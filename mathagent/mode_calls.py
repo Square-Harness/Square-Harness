@@ -670,7 +670,7 @@ class ModeOrchestrator(Orchestrator):
                 if startable:
                     instruction += (
                         '\nThese objectives of the current request needed an earlier result and have not started. '
-                        'The results above are now available. Delegate them now with the listed mode and files. '
+                        'The results above are now available. Delegate them now with the listed mode and files (and format, for a document). '
                         f'Use high effort for literature and {decision["effort"]} for other tasks. '
                         'Put in each request what it needs from those results. '
                         'Copy a python_lab request exactly. If the result an objective needs is missing or failed, '
@@ -954,7 +954,8 @@ class ModeOrchestrator(Orchestrator):
                 actions = [state['suggested_specialist']]
             else:
                 actions = [dict(mode=task['mode'], request=task['request'], files=list(task.get('files', state['files'])),
-                                effort=decision['effort'], reason='An independent objective from the current request.')
+                                effort=decision['effort'], reason='An independent objective from the current request.',
+                                **({'format': task['format']} if task.get('format') else {}))
                            for task in decision['tasks']]
             if not actions:
                 state['force_final'] = True

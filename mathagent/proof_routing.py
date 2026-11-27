@@ -18,6 +18,7 @@ from .agent import AgentError
 from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
+from .documents import valid_format
 from .router import DELIVERABLE_SCOPE, JOB_MODES
 from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
@@ -34,6 +35,7 @@ SCHEMA = {
             'type': 'object', 'properties': {
                 'mode': {'type': 'string', 'enum': [*JOB_MODES, 'python_lab', 'clarify']},
                 'request': {'type': 'string'},
+                'format': {'type': 'string'},
                 'files': {'type': 'array', 'items': {'type': 'string'}},
                 'authorization': {'type': 'string'},
                 'after_results': {'type': 'boolean'}},
@@ -78,9 +80,18 @@ task for a mathematical review even when the user mentions typos. Use typo_check
 alone or a separately requested list of typos. Use quick_review to check one specified proof.
 If the user asks to compare the reviewed paper with the literature, include that request in the referee
 task. The controller arranges the comparison. A separate survey on another topic is its own task.
-Use writeup when the user asks for a document: a LaTeX note, a write-up, a .tex
-or PDF file of results. It writes the file from the results of the conversation,
-so it waits (after_results) for the tasks whose results it states or cites.
+When the user asks for a document or file to be produced, choose its kind by what it is.
+Use writeup when it writes up existing mathematical material (results of this conversation or
+of tasks of this turn, the user's notes, a draft or a file) as a mathematical text typeset in
+LaTeX in the user's style: an article, a note or write-up of results or proofs, lecture notes,
+an exercise sheet or an exam, a .tex or PDF file of results. A writeup needs that material.
+Use document for every other requested document or file, in any format, LaTeX included: a
+report or a list of remarks, a table, a reference sheet, a draft, a plan, code, data, and any
+document whose content is composed now rather than written up from existing material. Give
+a document its format in "format": md for a document made of many separate points, the code's
+extension for code, csv or json for data, tex when the user asks for LaTeX or a typeset
+document. Both write from the results of the conversation, so they wait (after_results) for the
+tasks whose results they state or use. A question to answer needs no document.
 Use summarize only when the user wants a separate summary document. A request to recap findings, including
 what is already known in the current conversation or project, asks for a chat reply. Use direct for the
 recap alone. With other independent work, let the parent recap the saved findings alongside those results.
@@ -427,6 +438,8 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
             phrase = phrase.strip() if verbatim else covered[0]
             python_requests = [part for part in python_requests if part not in covered]
         assignment = {key: task[key].strip() for key in ('mode', 'request')}
+        if task['mode'] == 'document' and valid_format(task.get('format')):
+            assignment['format'] = valid_format(task['format'])
         if task['mode'] == 'python_lab':
             assignment['authorization'] = phrase
             if not verbatim:
@@ -447,12 +460,12 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
     for source in reading:
         if not any(a['mode'] == source['mode'] and set(source['files']) <= set(a['files']) for a, _ in validated):
             validated.append((source, False))
-    other_work = any(not waits and a['mode'] not in ('writeup', 'summarize') for a, waits in validated)
+    other_work = any(not waits and a['mode'] not in ('writeup', 'summarize', 'document') for a, waits in validated)
     assignments, later = [], []
     for assignment, waits in validated:
         # A write-up is made from the conversation's results: beside other work of
         # the turn it waits for them, unless it has its own files to write up.
-        document = assignment['mode'] in ('writeup', 'summarize') and not assignment['files']
+        document = assignment['mode'] in ('writeup', 'summarize', 'document') and not assignment['files']
         (later if waits or document and other_work else assignments).append(assignment)
     if later and not assignments and not questions:
         assignments.append(later.pop(0))  # Nothing in this turn precedes it.

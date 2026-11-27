@@ -314,7 +314,7 @@ class Agent:
                                 payload.pop('tools', None)
                             continue
                     if not recovery_notes:
-                        if (self.mode in ('free', 'explore', 'python_lab', 'sanity_check') and
+                        if (self.mode in ('free', 'explore', 'document', 'python_lab', 'sanity_check') and
                                 _fit_read_history(messages, projected, seen_messages)):
                             continue
                         raise

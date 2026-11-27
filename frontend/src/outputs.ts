@@ -7,12 +7,15 @@ import { MODE_CALLS } from './modeCalls'
 import { href, resultHref } from './router'
 
 export type OutputKind = 'investigation' | 'answer' | 'proof' | 'report' | 'check' | 'pdf' | 'tex' | 'source' | 'body' | 'bib' | 'file' | 'conversation' | 'experiment'
+  | 'document'
 export type WorkOutput = {
   id: string; aliases: string[]; job: string; kind: OutputKind; name: string; producer: string; mode: string
   status: string; time: string; objective: string; text?: string; page?: string; url?: string; download?: string; file?: Artifact
   synthesis?: string; synthesis_steps?: string[]
   /** The document's file name, for the file viewer's title (a write-up's .tex and .pdf, review.md, references.bib). */
   fileName?: string
+  /** A Document's file and PDF, relative to the open folder. */
+  path?: string; pdfPath?: string
 }
 
 export function modeLabel(mode?: string) {
@@ -22,7 +25,7 @@ export function modeLabel(mode?: string) {
 const researchNames: Record<string, string> = {
   prove: 'Proof', explore: 'Exploration', check: 'Literature check', literature: 'Literature review',
   quick_review: 'Proof check', detailed_review: 'Manuscript review', referee: 'Manuscript review', typo_check: 'Typo',
-  explain: 'Explanation', writeup: 'Write-up', summarize: 'Summary', numerics: 'Numerical check',
+  explain: 'Explanation', writeup: 'Write-up', summarize: 'Summary', document: 'Document', numerics: 'Numerical check',
   python_lab: 'Python lab', sanity_check: 'Numerical check',
 }
 
@@ -126,6 +129,15 @@ export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: 
       continue
     }
     if (item.role !== 'route' || item.discarded || !item.mode) continue
+    if (item.mode === 'document' && item.outputs?.document) {
+      // A file the Document worker saved in the folder.
+      const id = 'document:' + item.outputs.document
+      outputs.set(id, { id, aliases: ['card-' + card, ...(agent ? [agent.id] : [])], job: id, kind: 'document',
+        name: item.outputs.document.split('/').pop()!, producer, mode: 'document', status: item.status || 'saved', time,
+        objective: item.request || '', path: item.outputs.document,
+        pdfPath: typeof item.outputs.pdf === 'string' ? item.outputs.pdf : undefined })
+      continue
+    }
     const receipt = answers.get(card)
     const job = item.answer_id || item.job_id || (receipt ? 'card-' + card : null)
     if (!job) continue

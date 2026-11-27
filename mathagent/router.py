@@ -14,7 +14,7 @@ import re
 from .model_limits import DEFAULT_TEMPERATURE, output_limit
 
 JOB_MODES = ('prove', 'explore', 'check', 'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain',
-             'writeup', 'summarize')
+             'writeup', 'summarize', 'document')
 # detailed_review is the former name of the review: still accepted (saved chats, explicit calls), never offered.
 OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review')
 # Old clients and saved jobs can still name the previous levels. New work uses High.
@@ -41,6 +41,9 @@ TASK_SCHEMA = {
         'files': {'type': 'array', 'items': {'type': 'string'}},
         'effort': {'type': 'string', 'enum': ['high']},
         'reason': {'type': 'string'},
+        # Only for document: the file's format, as an extension (md, tex, py, csv...).
+        'format': {'type': 'string', 'description': 'document only: the format of the file, as an extension '
+                                                    '(md, tex, py, csv...). Omit it for other modes.'},
     },
 }
 
@@ -88,6 +91,8 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
 - writeup: turn notes, a draft or a PDF the user names or attaches, or results obtained earlier in the
   conversation, into a clean LaTeX document in the user's saved style.
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.
+- document: any other document the user asks to have written as a file (a report of many points, remarks, a
+  draft, a plan, code, data), in the format that suits it; a .tex file is compiled.
 A question (why, what, how, is it true that) is answered with explore. A request for a
 reference or citation to a known result is a check, not a literature review. A given proof to verify is
 a quick_review; a whole manuscript to referee, or all of its proofs to check, is a referee report. Choose prove,

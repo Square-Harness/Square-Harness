@@ -12,7 +12,7 @@ import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
 import { BackIcon, ChevronIcon } from './Icons'
 import { Glyph } from './Glyph'
-import { hasDocument, JobDownloads } from './JobDownloads'
+import { DocumentActions, hasDocument, JobDownloads } from './JobDownloads'
 import { Inline, Markdown } from './Markdown'
 import { Square, type Variant } from './Square'
 import '../agentGroups.css'
@@ -190,6 +190,9 @@ const documentOf = (lane: AgentLane) => !activeAgent(lane) && lane.documents && 
 function LaneDocuments({ lane }: { lane: AgentLane }) {
   const documents = documentOf(lane)
   if (!documents) return null
+  // A Document worker's file is in the folder: View opens it in the file viewer.
+  if (documents.outputs.document) return <div className="agent-document-actions"><DocumentActions outputs={documents.outputs} /></div>
+  if (!documents.job) return null
   const output = lane.result.outputId
   return <div className="agent-document-actions">
     {output && <button type="button" className="btn btn-small" onClick={() => openResult(output)}>View</button>}

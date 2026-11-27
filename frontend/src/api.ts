@@ -550,7 +550,7 @@ export type ChatListItem = {
 
 export type ToolCall = { id?: string; function: { name: string; arguments: Record<string, unknown> | string } }
 
-export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize'
+export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize' | 'document'
   | 'python_lab' | 'sanity_check'
 
 export type TranscriptItem = AgentOrigin & {
@@ -579,7 +579,8 @@ export type TranscriptItem = AgentOrigin & {
   status?: 'proposed' | 'starting' | 'queued' | 'started' | 'done' | 'failed' | 'cancelled' | 'stopped' | 'dismissed'
   job_id?: string
   answer_id?: string
-  outputs?: { download?: string; pdf?: boolean; tex?: string; source?: string; body?: string; review?: string; bib?: string }
+  /** A Document's `document` (and `pdf`, for LaTeX) are paths relative to the open folder; a write-up's `pdf` is a flag. */
+  outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string }
   task?: string
   error?: string | null
   missing?: string[]

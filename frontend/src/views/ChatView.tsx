@@ -36,7 +36,7 @@ import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
 import { AgentGroup, FirstReading, WaitingForResults } from '../components/AgentGroup'
-import { JobDownloads } from '../components/JobDownloads'
+import { DocumentActions, JobDownloads } from '../components/JobDownloads'
 import { AttachMenu } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
@@ -68,7 +68,7 @@ const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] 
 // How a card names what the model started. Explore and saved Critique are both answers here;
 // a literature check also answers here, with its evidence.
 type Kind = 'answer' | 'check' | 'prove' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize'
-  | 'python_lab' | 'sanity_check'
+  | 'document' | 'python_lab' | 'sanity_check'
 // `cover` names the mark (components/Glyph.tsx) and its colour class.
 const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   answer: { noun: 'an answer', label: 'Answer', cover: 'free' },
@@ -82,6 +82,7 @@ const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   explain: { noun: 'an explanation', label: 'Explanation', cover: 'explain' },
   writeup: { noun: 'a write-up', label: 'Write-Up', cover: 'writeup' },
   summarize: { noun: 'a summary', label: 'Summary', cover: 'writeup' },
+  document: { noun: 'a document', label: 'Document', cover: 'document' },
   python_lab: { noun: 'a Python Lab run', label: 'Python Lab', cover: 'python_lab' },
   sanity_check: { noun: 'a numerical sanity check', label: 'Numerical Sanity Check', cover: 'sanity_check' },
 }
@@ -90,9 +91,10 @@ const effortKind = (mode: RouteMode): EffortKind | null =>
   mode === 'prove' ? 'proof' : mode === 'writeup' || mode === 'summarize' ? 'writeup' : mode === 'literature' ? 'literature' : ['referee', 'detailed_review', 'typo_check', 'quick_review', 'explain'].includes(mode) ? 'research' : null
 // Quick reviews and explanations are pages of the Review notebook; summaries are write-ups.
 // Python Lab and sanity checks answer in the conversation: they have no notebook page.
-type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check'>
+type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check' | 'document'>
 const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
   mode !== 'critic' && mode !== 'free' && mode !== 'investigate' && mode !== 'check' && mode !== 'python_lab' && mode !== 'sanity_check'
+  && mode !== 'document'
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
 
@@ -774,7 +776,8 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
               {item.orchestrated && running ? <PauseIcon size={14} /> : <CloseIcon size={14} />} {item.orchestrated && running ? 'Pause assistant' : 'Cancel'}
             </button>
           )}
-          {item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
+          {item.outputs?.document ? <DocumentActions outputs={item.outputs} />
+            : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
           {link && <a className="btn btn-small btn-quiet" href={link.url}>{link.label}</a>}
           {mode !== 'critic' && mode !== 'free' && !item.orchestrated && ['proposed', 'failed', 'cancelled'].includes(item.status || '') && (
             <button type="button" className="btn btn-small" disabled={acting} onClick={() => start(mode)}>

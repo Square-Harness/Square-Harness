@@ -664,6 +664,12 @@ Version 1.1.0. The source of truth for the machine-readable version is
     sends only PDFs and PNG/JPEG/WebP images, with a fixed content type, except
     with `download=1`: any file the explorer lists (`store._listable`), as an
     `application/octet-stream` attachment;
+  - the Document worker (`documents.py`, `workers._write_document`) saves the file
+    it writes without an approval, because the user asked for the document: only
+    as a new file (`documents.save` opens it exclusively and numbers the name when
+    it is taken), in a text format of `tools.TEXT` (plus the PDF of a `.tex`), in
+    the open folder or the conversation's project folder; it never replaces or
+    edits a file, and its own tools are read-only;
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the

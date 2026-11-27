@@ -442,7 +442,7 @@ one with a message.
   it starts when the current turn ends, and **Cancel** removes it.
 - **Call a skill yourself** by typing `@` in the text box: `@prove`, `@check`,
   `@literature`, `@quick_review`, `@referee`, `@typo_check`, `@explain`,
-  `@writeup`, `@summarize`, `@explore`, `@python_lab`, `@sanity_check`.
+  `@writeup`, `@summarize`, `@document`, `@explore`, `@python_lab`, `@sanity_check`.
   Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
   selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
   This is for users who know the skills: each one is built for a specific goal,
@@ -669,6 +669,7 @@ app and the other way round: both use the same saved files.
 | Typo check | The typos and presentation problems of a manuscript, each correction checked | `@typo_check`, New review | `/typo_check` |
 | Explain | A result and its proof, a page or a section explained step by step | `@explain` | `/explain` |
 | Write-up | Your notes or results as LaTeX in your own style | `@writeup`, `@summarize`, New write-up | `/writeup` |
+| Document | Any other document you ask for, saved as a file in your folder: notes, a report of many points, remarks, code, data (LaTeX is compiled) | `@document`, automatic | web app only |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
 | Sanity check | An attempt to falsify a claim numerically | `@sanity_check`, automatic | `/sanity-check` |
 
@@ -1645,6 +1646,30 @@ description, have no departures and still work; learn them again to get the
 full guide. A departure learnt against a rule that has changed since is not
 applied, and the write-up says so. Styles and the active style are kept in the
 `.mathagent/` folder of `--gui-root` and shared by every folder.
+
+### Document
+
+Saves a document you ask for as a file in your folder, when it is not a
+mathematical write-up: a report or a list of remarks (for example on something
+you asked the Assistant to check), a table, a reference sheet, a draft or a
+plan, a long script that would not read well in a reply, data, or any document
+whose content is written now. Ask for it in your own words ("give me a document
+listing every remark", "write the script as a file"); the Assistant then replies
+with a short recap and the document holds the detailed answer. Writing up
+existing mathematical material (the conversation's results, your notes, a draft)
+as a text typeset in your style (an article, a note or write-up of results or
+proofs, lecture notes, an exercise sheet) remains a **Write-up**.
+
+The format is chosen for what you asked: Markdown for a document made of many
+separate points (one heading or item for each), the language's own extension
+for code, CSV or JSON for data, LaTeX when you ask for it. A LaTeX document is
+compiled, and the errors LaTeX reports are repaired passage by passage (at most
+three rounds), as in a write-up; its PDF is saved beside it. The file is named
+after its title and saved where your uploads go (the project's folder in a
+project's conversation, otherwise the open folder). It is always a new file:
+an existing file is never replaced (a name already taken gets `-2`, `-3`...).
+Its box in the conversation, and the notebook's **Results**, have **View**
+(the file viewer) and **Download**.
 
 ### Python Lab and Sanity check
 

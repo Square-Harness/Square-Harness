@@ -19,6 +19,7 @@ import { TexSource } from '../views/WriteupView'
 import { ArtifactView } from '../views/ChatView'
 import { CodeView } from './CodeEditor'
 import { ErrorNote, useLoad } from './common'
+import { DocumentActions } from './JobDownloads'
 import { Inline, Markdown, MathMacrosProvider } from './Markdown'
 import './workTabs.css'
 
@@ -418,5 +419,7 @@ function OutputPreview({ output, chat }: { output: WorkOutput; chat: string }) {
     {(output.kind === 'pdf' || display === 'document') && <iframe className="work-output-frame" title={output.name}
       src={output.url} />}
     {output.kind === 'source' && <p className="muted">Download the ZIP to inspect the source files.</p>}
+    {output.kind === 'document' && output.path && <div className="work-tab-actions">
+      <DocumentActions outputs={{ document: output.path, ...(output.pdfPath && { pdf: output.pdfPath }) }} /></div>}
   </section>
 }

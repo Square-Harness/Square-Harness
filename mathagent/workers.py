@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, images
+from . import bibcheck, briefs, documents, images
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -316,6 +316,8 @@ def run_worker(host, parent, budget, action, child, save):
                        + context['messages'], ensure_ascii=False) +
             '\n\nDELEGATED OBJECTIVE:\n' + action['request'])
     goal += host.project_context(context.get('project_snapshot'))
+    if mode == 'document':
+        goal += documents.instructions(documents.valid_format(action.get('format')))
     with state_lock:
         pending = [c for c in parent.state['children'] if c.get('status') != 'complete' and 'allocation' not in c]
         if pending:
@@ -395,12 +397,19 @@ def run_worker(host, parent, budget, action, child, save):
                 child['job_id'] = native
                 host.update_card(child, job_id=native)
                 save()
+    saved_document = child.get('document_result') if mode == 'document' else None
+    if saved_document and (Path(root) / saved_document['outputs']['document']).is_file():
+        # The file was saved before an interruption: it is the result, never written a second time.
+        host.update_card(child, status='done', outcome=saved_document['outcome'], native_status='complete',
+                         outputs=saved_document['outputs'], job_id=None)
+        host.saved()
+        return copy.deepcopy(saved_document['result'])
     whole_review = REVIEW_MODES.get(mode) == 'review'
     agent = host.engine('explore' if whole_review else mode)
     agent.notebook_source = context.get('notebook_source', '')
     if whole_review:
         agent.project_context = host.project_context(context.get('project_snapshot'))
-    if mode in ('explore', 'writeup') or whole_review:
+    if mode in ('explore', 'writeup', 'document') or whole_review:
         # A write-up keeps the user's Personalization (standing instructions, macros) in its saved state.
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
     images.bind(agent, image_refs)
@@ -477,8 +486,9 @@ def run_worker(host, parent, budget, action, child, save):
             session.runs = len(child['experiment_ids'])
             goal += ('\nUse these saved results from your interrupted attempt. Repeat a run only if '
                      'its outcome cannot satisfy the objective:\n' + _sandbox_observations(session, child, _packet_room(agent)))
-    if mode in ('explore',) + USER_MODES:
-        # These workers return analysis; file mutation belongs to Write-up,
+    if mode in ('explore', 'document') + USER_MODES:
+        # These workers return analysis or a document's text; the controller saves a document. File mutation
+        # belongs to Write-up,
         # whose durable runner already checkpoints approved tool actions.
         schemas = agent.workspace.schemas
         if numerical_assignment:
@@ -782,6 +792,8 @@ def run_worker(host, parent, budget, action, child, save):
                                    for need in runner.state.get('needs') or [] if need.get('blocking')]
             if result_error:
                 result['error'] = result_error
+        elif mode == 'document':
+            result, outcome = _write_document(host, agent, action, goal, emit, child, state_lock, save, root)
         else:
             legacy_packet = child.get('source_overview') if mode == 'explore' else None
             if legacy_packet:
@@ -882,9 +894,10 @@ def run_worker(host, parent, budget, action, child, save):
                              if answered else {}), outcome=outcome,
                           error=(result.get('error') or {}).get('message') or (outcome if failed else None),
                           native_status=result['status'], error_code=(result.get('error') or {}).get('code'),
-                          job_id=result['job_id'] if mode not in ('explore',) + USER_MODES else None,
+                          job_id=result['job_id'] if mode not in ('explore', 'document') + USER_MODES else None,
                           **({'outputs': runner.state.get('outputs') or {}}
-                             if (whole_review or mode in ('writeup', 'summarize', 'literature')) and runner and runner.state else {}))
+                             if (whole_review or mode in ('writeup', 'summarize', 'literature')) and runner and runner.state else {}),
+                          **({'outputs': result['outputs']} if mode == 'document' and result.get('outputs') else {}))
         host.saved()
         return result
     except KeyboardInterrupt:
@@ -915,6 +928,63 @@ def run_worker(host, parent, budget, action, child, save):
         return {'status': 'failed', 'answer': ('The saved Write-Up could not be compiled. ' + str(exc)
                 if parent.state.get('compile_job') else ''), 'warnings': [str(exc)], 'error': error,
                 'job_id': child.get('job_id')}
+
+
+def _write_document(host, agent, action, goal, emit, child, state_lock, save, root):
+    """The Document worker: the model writes the whole file as its answer (continued when it stops at its length
+    limit), a LaTeX file is compiled and repaired, and the file is saved as a new file where the user's uploads go.
+    Returns (result, outcome). The parent gets the file's name and outline, never its whole text."""
+    fmt = documents.valid_format(action.get('format'))
+    output_cap = output_limit(agent, 'assistant_final', 16384)
+    agent.predict = min(output_cap, agent.document_output_cap or output_cap)
+    agent.max_rounds = getattr(host.args, 'max_rounds', None)
+    answer = agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True)
+    schemas = agent.workspace.schemas
+    agent.workspace.schemas = lambda: []  # continuations and repairs only write
+    compiled = None
+    try:
+        for _ in range(documents.CONTINUATIONS):
+            if agent.last_stats.get('done_reason') != 'length' or not answer.strip():
+                break
+            emit('notice', 'Continuing the document')
+            answer += agent.run('You are writing a document and your answer stopped at its length limit. Continue it '
+                                'exactly where it stops: output only the rest, from the next character on, with no '
+                                'repetition and no comment. The document so far ends with:\n\n' + answer[-4000:],
+                                emit, fresh=True)
+        truncated = agent.last_stats.get('done_reason') == 'length'
+        text, fmt = documents.take_document(answer, fmt)
+        if not text.strip():
+            raise ValueError('The worker returned no document')
+        if fmt == 'tex':
+            def call(prompt):
+                try:
+                    return agent.run(prompt, emit, fresh=True)
+                except (AgentError, ValueError):
+                    return None
+            text, compiled = documents.compile_document(text, call, emit, cancel=host.cancel,
+                                                        deadline=time.monotonic() + 300)
+    finally:
+        agent.workspace.schemas = schemas
+    folder = Path(root) / host.document_folder()
+    path = documents.save(folder, documents.file_name(text, fmt), text.encode('utf-8'))
+    outputs = {'document': path.relative_to(root).as_posix(), 'format': fmt}
+    if compiled and compiled.get('pdf'):
+        outputs['pdf'] = documents.save(path.parent, path.stem + '.pdf', compiled['pdf']).relative_to(root).as_posix()
+    warnings = (['The document may be cut short: the model stopped at its length limit.'] if truncated else []) + (
+        [documents.compile_note(compiled)] if fmt == 'tex' and documents.compile_note(compiled) else [])
+    lines = text.count('\n')
+    saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
+    outcome = 'Saved ' + saved + '.' + (' ' + warnings[-1] if warnings else '')
+    answer = (f'The document is saved as {saved} ({lines} lines). The user sees it with this result and can open it. '
+              + ' '.join(warnings) + ' Reply with a short recap of what it contains; never repeat its content. '
+              'Its outline:\n' + documents.outline(text, fmt))
+    result = {'status': 'complete', 'answer': answer, 'job_id': None, 'warnings': warnings,
+              'document': outputs['document'], 'outputs': outputs}
+    with state_lock:
+        # Saved before the card: an interruption from here on reuses the file instead of writing another.
+        child['document_result'] = {'outputs': outputs, 'outcome': outcome, 'result': copy.deepcopy(result)}
+        save()
+    return result, outcome
 
 
 def _passed_over(runs, answer):

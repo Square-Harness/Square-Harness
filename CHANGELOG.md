@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A Document worker (`@document`, mode `document`): any document the user asks for that is not a mathematical
+  write-up (a report or list of remarks, a draft, a plan, notes, long code, data) is written in full by a worker
+  and saved as a new file in the folder (where uploads go), named after its title; an existing file is never
+  replaced. The format is given in a new optional `format` field of `delegate` and of the routing step's tasks
+  (an extension: md, py, csv, tex...), or chosen by the worker: Markdown for a document of many separate points.
+  A `.tex` document is compiled, and LaTeX's errors are repaired passage by passage (at most three rounds) before
+  it is saved with its PDF. The Assistant replies with a short recap: the document holds the detailed answer.
+  Write-up stays the choice for writing up existing mathematical material (the conversation's results, notes, a
+  draft) as a mathematical text in the user's style; the routing step and the Assistant choose between the two by
+  what the document is, Document taking every other case, LaTeX documents composed from scratch included. The card,
+  the worker's box and the notebook's Results have View (the file viewer) and Download.
+
 - The Assistant routes source-dependent mathematical explanations to Explore.
   Explore can finish an answer while an optional citation is still being
   checked. Checks requested by the user or needed for the answer still return

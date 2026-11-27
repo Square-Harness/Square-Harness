@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { api, type TranscriptItem } from '../api'
+import { api, fileDownloadUrl, type TranscriptItem } from '../api'
+import { openFile } from '../router'
+import { useApp } from '../store'
 
 /** The files a finished write-up, summary or literature review can be downloaded as. The first is the primary one. */
 export function JobDownloads({ job, outputs, partial = false }: {
@@ -21,4 +23,22 @@ export function JobDownloads({ job, outputs, partial = false }: {
 
 /** Whether a card's outputs include a document to download. */
 export const hasDocument = (outputs?: TranscriptItem['outputs'] | null) =>
-  !!outputs && !!(outputs.pdf || outputs.source || outputs.download || outputs.review || outputs.bib)
+  !!outputs && !!(outputs.document || outputs.pdf || outputs.source || outputs.download || outputs.review || outputs.bib)
+
+/** A document the Document worker saved in the folder (paths relative to the open folder): View opens it in the
+ * file viewer beside the conversation, Download saves it; a LaTeX document also has its PDF. */
+export function DocumentActions({ outputs }: { outputs: NonNullable<TranscriptItem['outputs']> }) {
+  const { status } = useApp()
+  if (!outputs.document) return null
+  const prefix = status?.workspace_path ? status.workspace_path + '/' : ''
+  const file = prefix + outputs.document
+  const pdf = typeof outputs.pdf === 'string' ? prefix + outputs.pdf : null
+  const name = outputs.document.split('/').pop()
+  return <>
+    <button type="button" className="btn btn-small" onClick={() => openFile(file)} title={'Open ' + name}>View</button>
+    <a className="btn btn-small btn-primary" href={fileDownloadUrl(file)} download={name} title={'Download ' + name}>
+      Download {name?.includes('.') ? '.' + name.split('.').pop() : 'file'}</a>
+    {pdf && <button type="button" className="btn btn-small" onClick={() => openFile(pdf)}>View PDF</button>}
+    {pdf && <a className="btn btn-small" href={fileDownloadUrl(pdf)} download>Download PDF</a>}
+  </>
+}
