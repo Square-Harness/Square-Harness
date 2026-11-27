@@ -499,7 +499,9 @@ def run_worker(host, parent, budget, action, child, save):
                      'Do not infer moment existence or an asymptotic law from a simulation. If a run errors, '
                      'correct it or report its limitation.')
         else:
-            agent.workspace.schemas = lambda: [s for s in schemas() if s['function']['name'] not in ('write_file', 'run_python')]
+            # A document is saved by the controller as a new file: its worker cannot edit one (replace_text) either.
+            blocked = ('write_file', 'run_python') + (('replace_text',) if mode == 'document' else ())
+            agent.workspace.schemas = lambda: [s for s in schemas() if s['function']['name'] not in blocked]
         if mode == 'sanity_check':
             goal += ('\nEvery run sets RESULT["classification"] to exactly one of: ' + ', '.join(SANITY_VERDICTS)
                      + '. The harness states the verdict from these; do not write your own verdict heading.')
