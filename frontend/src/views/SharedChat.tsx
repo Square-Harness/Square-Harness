@@ -265,7 +265,7 @@ function Reader({ snapshot }: { snapshot: Snapshot }) {
     {tab === 'conversation' && <section aria-label="Conversation">
       {messages.length ? messages.map((message, index) =>
         <article className={'shared-message shared-' + message.role} key={index}>
-          <header><h2>{message.role === 'user' ? 'Question' : message.role === 'review' ? 'Review' : 'Square Harness'}</h2><MessageTime value={message.time} /></header>
+          <header><h2>{message.role === 'user' ? 'User' : message.role === 'review' ? 'Review' : 'Square Harness'}</h2><MessageTime value={message.time} /></header>
           <EntryBody entry={message} files={files} />
         </article>)
         : <p className="shared-empty">No messages in this snapshot.</p>}

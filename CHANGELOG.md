@@ -4,7 +4,7 @@
 
 - Hosted chats can publish a read-only link to their conversation, notebook
   and files. Readers can open the link without an account. Owners can update
-  the shared copy at the same URL or revoke it. Shared pages pair each question
+  the shared copy at the same URL or revoke it. Shared pages pair each user message
   with the reply and present notebook results alongside expandable numerical
   experiments with figures, output and Python code.
 - Parallel work shows the same fixed limits for everyone, with ten slots for

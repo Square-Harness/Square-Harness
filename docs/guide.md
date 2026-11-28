@@ -58,8 +58,8 @@ gateway keeps its existing interface.
 
 On a hosted installation with sharing enabled, open a saved conversation and
 choose **Share**, then **Create link**. Anyone with the link can read the
-conversation and its files without an account. **Conversation** shows each
-question with Square Harness’s reply. In **Notebook**, select a result to read
+conversation and its files without an account. **Conversation** labels the two
+speakers **User** and **Square Harness**. In **Notebook**, select a result to read
 it, or open a numerical experiment to see its figures, output and Python code.
 Open **Files** to preview text and TeX, view figures, open a PDF or download
 a copy. Files include explicit attachments and saved outputs such as reports
