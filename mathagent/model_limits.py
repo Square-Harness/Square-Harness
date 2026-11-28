@@ -42,7 +42,7 @@ DEFAULTS = {
     'research_tokens': 15 * MODEL_OUTPUT_TOKENS, 'research_input_tokens': 33_554_432,
     'research_seconds': 15 * PROOF_CALL_SECONDS,
     'assistant_tokens': 12_568_576, 'assistant_input_tokens': 33_554_432,
-    'gui_model_concurrency': 200, 'gui_concurrency': 5, 'assistant_concurrency': 5,
+    'assistant_concurrency': 5,
 }
 EFFORTS = {
     'low': dict(tries=1, minutes=3 * PROOF_CALL_SECONDS // 60, tokens=3 * MODEL_OUTPUT_TOKENS, research_tokens=3 * MODEL_OUTPUT_TOKENS,

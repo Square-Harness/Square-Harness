@@ -42,7 +42,6 @@ from ..style import (delete_profile, edit_profile, list_profiles, load_choice, m
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
 from .. import images
-from .inference import MAX_CAPACITY
 from .source_lines import PaperSourceLines
 from . import agent_views, personalization, projects
 
@@ -1679,23 +1678,6 @@ def remember_folder(root, relative):
     state = _private_json(base / 'gui-state.json') or {}
     recent = [relative] + [r for r in state.get('recent', []) if isinstance(r, str) and r != relative]
     state['recent'] = recent[:8]
-    _atomic_write(base / 'gui-state.json', json.dumps(state, indent=1).encode())
-
-
-def saved_concurrency(root):
-    """Concurrency limits last set in the interface for conversations and model requests."""
-    state = _private_json(Path(root) / '.mathagent' / 'gui-state.json') or {}
-    saved = state.get('concurrency') if isinstance(state.get('concurrency'), dict) else {}
-    maxima = {'chats': 8, 'requests': MAX_CAPACITY}
-    return {key: value for key, value in saved.items()
-            if key in maxima and type(value) is int and 1 <= value <= maxima[key]}
-
-
-def save_concurrency(root, limits):
-    base = Path(root) / '.mathagent'
-    _directory(base, create=True)
-    state = _private_json(base / 'gui-state.json') or {}
-    state['concurrency'] = {**saved_concurrency(root), **limits}
     _atomic_write(base / 'gui-state.json', json.dumps(state, indent=1).encode())
 
 

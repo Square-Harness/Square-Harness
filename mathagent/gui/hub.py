@@ -57,6 +57,7 @@ from . import effort, personalization, projects, store
 from .inference import MAX_CAPACITY, InferencePool
 from .store import one_line
 
+TASK_SLOTS = 10
 RUNNING = ('starting', 'running', 'pausing')
 LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'style': 'Writing style', 'check': 'Literature check',
           'quick_review': 'Proof check', 'explain': 'Review · explanation', 'typo_check': 'Typo'}
@@ -558,17 +559,7 @@ class Hub:
         self._lock = threading.Lock()
         self.task = None
         self._tasks = collections.OrderedDict()
-        # Limits set in the interface are saved with the interface root and outlive a restart;
-        # a launch flag given explicitly (--gui-concurrency, --gui-model-concurrency) wins.
-        try:
-            saved = store.saved_concurrency(self.base)
-        except (OSError, ValueError):
-            saved = {}
-        for key, name in (('chats', 'gui_concurrency'), ('requests', 'gui_model_concurrency')):
-            if key in saved and not getattr(args, name + '_explicit', False):
-                setattr(args, name, saved[key])
-        self.concurrency = getattr(args, 'gui_concurrency', 2)
-        self.inference = InferencePool(getattr(args, 'gui_model_concurrency', 2))
+        self.inference = InferencePool()
         self._closing = False
         self.queue = collections.deque()
         # At most one queued follow-up message per conversation, started when its current turn ends.
@@ -606,34 +597,12 @@ class Hub:
                 for position, t in enumerate([*self.queue, *self.followups.values()], 1)]
 
     def _capacity(self):
-        return {'chats': self.concurrency, 'requests': self.inference.capacity,
+        return {'chats': TASK_SLOTS, 'requests': self.inference.capacity,
                 'active': len(self._tasks)}
 
     def limits(self):
         with self._lock:
             return self._capacity()
-
-    def set_concurrency(self, *, chats=None, requests=None):
-        for value, most in ((chats, 8), (requests, MAX_CAPACITY)):
-            if value is not None and (type(value) is not int or not 1 <= value <= most):
-                raise ValueError(f'Concurrency limits must be integers from 1 to 8 (conversations) and to {MAX_CAPACITY} (model requests).')
-        with self._lock:
-            if chats is not None:
-                self.concurrency = chats
-                self.args.gui_concurrency = chats
-            if requests is not None:
-                self.inference.set_capacity(requests)
-                self.args.gui_model_concurrency = requests
-        try:
-            store.save_concurrency(self.base, {key: value for key, value in (('chats', chats), ('requests', requests))
-                                               if value is not None})
-        except (OSError, ValueError):
-            pass  # The new limits apply now; only their persistence failed.
-        self._advance()
-        with self.bus._cond:
-            limits = self.limits()
-            self.bus.publish('concurrency', concurrency=limits)
-        return limits
 
     def _register(self, task):
         self._tasks[task.id] = task
@@ -677,7 +646,7 @@ class Hub:
                            or (target is not None and t.kind == kind and t.target == target)
                            for t in pending)):
                 raise Busy('This conversation or job already has running or queued work.')
-            queued = not light and (self._held() >= self.concurrency or bool(self.queue))
+            queued = not light and (self._held() >= TASK_SLOTS or bool(self.queue))
             if queued and not queue:
                 raise Busy('All active task slots are occupied. Queue this request or wait for a slot.')
             if task is None:
@@ -785,7 +754,7 @@ class Hub:
                         and not any(t.origin_chat == chat or t.target == chat for t in [*self._tasks.values(), *self.queue])):
                     followup = self.followups.pop(chat)
                     changed = True
-            while not self._closing and self._held() < self.concurrency and self.queue:
+            while not self._closing and self._held() < TASK_SLOTS and self.queue:
                 task = self.queue.popleft()
                 changed = True
                 task.slot = True
@@ -859,7 +828,7 @@ class Hub:
                 raise KeyboardInterrupt
             queued = task not in self.queue
             if queued:
-                if self._held() < self.concurrency and not self.queue:
+                if self._held() < TASK_SLOTS and not self.queue:
                     task.slot = True
                     task.granted.set()
                     return

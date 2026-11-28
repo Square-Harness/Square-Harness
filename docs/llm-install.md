@@ -335,8 +335,9 @@ The launcher opens a paired browser window with online scholarly search.
 For hosted services, use `--backend openai --api-profile openrouter --allow-remote-model`
 and set `OPENROUTER_API_KEY_FILE` to the backend account's private key file outside its workspace.
 Keep each tester's existing quota path, budget and rates when changing providers.
-A service that explicitly sets `--gui-model-concurrency` keeps that value; set it
-to 200 or omit the override to use the hosted default on a fresh workspace.
+Existing launch commands can omit `--gui-concurrency` and
+`--gui-model-concurrency`. The GUI uses ten job slots and 200 model-request
+slots even when an older service passes these flags.
 
 ### DeepInfra
 
@@ -360,8 +361,7 @@ inside private directories. Use `--key-name NAME` if the dashboard key has a
 different name. An existing credential prevents minting another allowance.
 `--replace` explicitly creates a new allowance; it does not revoke the old JWT.
 The provider's spending limit is distinct from workflow token limits; ongoing
-requests may settle after admission. Changing parallel work does not mint a
-new credential or increase its existing spending allowance.
+requests may settle after admission.
 
 Both the DeepInfra and OpenRouter profiles accept native images with the pinned
 **DS4.1 Flash 1017** model. Image input uses the configured provider and needs
@@ -382,7 +382,7 @@ python3 scripts/start-deepinfra.py --profile ds4
 
 This opens the local GUI on port 8780, uses the private workspace
 `.local/deepinfra/workspace`, keeps web research off and selects the DS4
-budgets. Both hosted profiles allow five active jobs and share a pool of up to
+budgets. Both hosted profiles allow ten active jobs and share a pool of up to
 200 model requests. A standard manuscript Review can use 64 of those slots.
 An Assistant turn can coordinate five independent workers. A Proof run still
 solves and reviews in sequence. Logs and the PID stay under
@@ -410,8 +410,9 @@ python3 scripts/start-deepinfra.py --profile qwen
 The Qwen GUI opens on port 8781 by default and uses the existing local
 OpenAI-compatible server at
 `http://127.0.0.1:18020`, model `qwen3.8-27b`, and its previous 65,536-token
-context and Proof rules, with one active job, one model request and one
-Assistant worker at a time. Start the model server and SSH tunnel first, as in
+context and Proof rules, with one worker at a time per Assistant turn. The GUI
+uses the same ten job slots and 200 model-request slots as the hosted profiles.
+Start the model server and SSH tunnel first, as in
 Plan B; selecting this profile does not allocate a GPU or create a tunnel.
 Its isolated workspace, log and PID live under `.local/qwen-test/`; it does
 not need or send a DeepInfra credential. Only one GUI can occupy a port.

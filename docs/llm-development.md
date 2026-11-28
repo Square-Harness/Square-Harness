@@ -162,7 +162,7 @@ Version 1.1.0. The source of truth for the machine-readable version is
     margin, the red rule, a serif title and its actions (`.modal-actions`) on
     the bottom edge. Pass an `icon`; do not style a dialog on its own;
   - form controls come from `shell.css` (`.field`, `.text-input`, `select`,
-    `Toggle`, `CellScale` for a small whole number), icons from `Icons.tsx`;
+    `Toggle`), icons from `Icons.tsx`;
   - Square Concrete (CMU Concrete, OFL) with KaTeX for prose, Atkinson
     Hyperlegible Next for the interface.
 
@@ -790,7 +790,9 @@ For an interpretation, supply the explicitly selected notebook as a separate
 tool result, frozen for the turn and its workers. Later turns do not inherit
 the notebook as an attachment or as project preferences.
 
-Task slots (`--gui-concurrency`) bound running jobs and worker turns. An
+Each GUI has ten task slots for running jobs and worker turns, and a shared
+pool of 200 model requests. These limits apply across profiles and to existing
+workspaces with saved concurrency preferences. An
 Assistant turn starts at once without a slot (`Hub._begin(light=True)`): its
 routing and direct answers only make model calls, which the inference pool
 bounds. Its first delegated worker calls `Hub._hold_slot`, which takes a free
@@ -881,8 +883,8 @@ workspace, selected paths and file-change events; late responses cannot replace
 the next selection. Image-only chat requests retain an explicit visible text
 instruction, including when a user selected an `@` skill.
 
-`gui/feedback.py` exports only an explicitly consented selected conversation and
-its linked durable worker traces. Inline worker output is already in the chat;
+`gui/feedback.py` exports the selected conversation and its linked durable
+worker traces when the submission requests it. Inline worker output is already in the chat;
 its non-UUID child IDs are not durable job directories. Never follow source-file
 references or export a workspace/journal wholesale. Validate UUIDs, reject
 symlinks, redact credential fields and recognizable secret patterns, and enforce
@@ -898,7 +900,8 @@ the message thread. Signed upload URLs are restricted to Slack's HTTPS upload
 host, with no redirects and no bot credential forwarded to upload URLs. Progress
 is checkpointed privately, and only acknowledged messages and files count as
 delivered. Webhook-only installations retain their previous summary fallback.
-Trace preview is optional; the unchecked-by-default checkbox remains the consent.
+When the form opens with a conversation, its trace checkbox starts checked.
+Preview is optional. Clearing the checkbox submits feedback without a chat ID or trace.
 
 Keep one Feedback dialog owner outside the collapsible sidebar, with a compact
 floating opener in the work area's upper-right corner. Resolve its
@@ -1674,8 +1677,9 @@ thinking proof check writes 15–30k tokens, so reasoning, not concurrency, sets
 duration (a live review with reasoning everywhere took 40–64 minutes; the
 "low" reasoning level made checks think longer, not shorter). On DS4 a review gets four times the
 input allowance of other workers (`gui/effort.py` `REVIEW_INPUT`) and up to
-`inference.MAX_CAPACITY` (16) concurrent calls (`Hub.review_concurrency`, within the
-model-request limit). Pool admission counts only the new call: running calls have
+64 concurrent calls (`PaperReviewRunner` caps the capacity passed by
+`Hub.review_concurrency`). All reviews share the GUI's model-request pool.
+Pool admission counts only the new call: running calls have
 already reserved their output and input in the job's counters. Extra passes go to
 `_near_chain()` (the main results and what they use directly:
 `PAPER['depth']`). A minor
@@ -2182,15 +2186,13 @@ authoritative and saved jobs retain their original allowances on resume.
 `scripts/setup-deepinfra.py` reads the parent API key invisibly and saves only a
 short-lived, model-restricted, capped credential under ignored `.local/`.
 `scripts/start-deepinfra.py` launches an isolated loopback GUI. Its
-`--profile ds4` default sets `--gui-concurrency`, `--gui-model-concurrency`
-and `--assistant-concurrency` to 5, 200 and 5 respectively and uses the private API credential
-and `.local/deepinfra/` runtime on port 8780; `--profile qwen` uses an already
-running local server, the original Qwen budgets and a separate
-`.local/qwen-test/` runtime on port 8781, with all three concurrency settings
-kept at one. The global inference pool shares 200 DS4 model-request slots
-across active chats and their workers; one Proof runner still performs solve
-and review calls sequentially. Increasing concurrency must not increase any
-saved job's token or time allowance or mint a replacement API credential.
+`--profile ds4` default sets `--assistant-concurrency` to five and uses the private
+API credential and `.local/deepinfra/` runtime on port 8780. The Qwen profile
+uses an already running local server, the original Qwen budgets and a separate
+`.local/qwen-test/` runtime on port 8781, with one worker per Assistant turn.
+Both use the GUI's shared pool of 200 model requests. One Proof runner
+performs solve and review calls sequentially. Keep saved job allowances and
+existing API credentials when updating the launcher.
 The launcher accepts `--service-tier standard|priority` for DS4 only. It
 defaults to Standard and sets `SH_DEEPINFRA_SERVICE_TIER` explicitly rather
 than inheriting a potentially more expensive tier from its environment; the

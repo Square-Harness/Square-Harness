@@ -11,7 +11,7 @@ import { setPanelHidden } from '../panels'
 import { href, notebook, type Mode, type Route } from '../router'
 import { applyTheme, deleteConversation, readTheme, refreshLists, refreshStatus, useApp, type AppState, type Theme } from '../store'
 import { ProjectNav } from './Projects'
-import { CellScale, ErrorNote, Meter, Modal } from './common'
+import { ErrorNote, Meter, Modal } from './common'
 import { PersonalizationSettings } from './Personalization'
 import { FolderBrowser } from './FolderBrowser'
 import { Inline, MathMacrosProvider } from './Markdown'
@@ -551,7 +551,7 @@ function WorkspacePanel({ about }: { about: boolean }) {
       </div>
       {!ready && <p className="workspace-warning">{modelHint}</p>}
       <nav className="side-menu" aria-label="Settings and information">
-        <button type="button" className="side-menu-item" title={`See running and queued work, and set how much may run at once. Now: ${active} of ${limits.chats} active${queued ? `, ${queued} queued` : ''}.`} onClick={() => setParallel(true)}>
+        <button type="button" className="side-menu-item" title={`See running and queued work. ${active} of ${limits.chats} slots in use${queued ? `, ${queued} queued` : ''}.`} onClick={() => setParallel(true)}>
           {active ? <Square variant="running" size={16} /> : <StackIcon size={16} />}
           <span className="side-menu-label">Parallel work</span>
           {(active > 0 || queued > 0) && <span className="side-menu-value">{active}/{limits.chats}{queued > 0 && ` +${queued}`}</span>}
@@ -567,7 +567,7 @@ function WorkspacePanel({ about }: { about: boolean }) {
       </nav>
       {account ? <AccountMenu account={account} allowance={allowance} />
         : allowance && <PilotAllowance allowance={allowance} />}
-      {parallel && <ConcurrencySettings onClose={() => setParallel(false)} />}
+      {parallel && <ParallelWork onClose={() => setParallel(false)} />}
       {personalization && <PersonalizationSettings onClose={() => setPersonalization(false)} />}
       {pairing && (
         <Modal title="Connect a phone" icon={<PhoneIcon />} onClose={() => setPairing(false)}>
@@ -620,28 +620,16 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
   )
 }
 
-function ConcurrencySettings({ onClose }: { onClose: () => void }) {
+function ParallelWork({ onClose }: { onClose: () => void }) {
   const app = useApp()
   const limits = concurrencyLimits(app.snapshot, app.status)
-  const [chats, setChats] = useState(limits.chats)
-  const [requests, setRequests] = useState(limits.requests)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
   const active = activeTasks(app.snapshot)
   const queue = app.snapshot.queue
-  const valid = Number.isInteger(chats) && chats >= 1 && chats <= 8 && Number.isInteger(requests) && requests >= 1 && requests <= 200
-  const save = async () => {
-    if (!valid || saving) return
-    setSaving(true)
-    setError('')
-    try { await api.concurrency({ chats, requests }); onClose() }
-    catch (reason) { setError((reason as Error).message); setSaving(false) }
-  }
   return (
-    <Modal title="Parallel work" icon={<StackIcon />} onClose={saving ? undefined : onClose}>
-      <p className="modal-lede">Several conversations and jobs can run at once. Each keeps its full token budget; work beyond the limit waits in the queue.</p>
+    <Modal title="Parallel work" icon={<StackIcon />} onClose={onClose}>
+      <p className="modal-lede">Jobs and conversations using workers share {limits.chats} slots. When all slots are in use, additional work waits in the queue. Conversations and their workers can make up to {limits.requests} model requests at once.</p>
       <section aria-labelledby="parallel-active">
-        <h3 className="work-heading" id="parallel-active">Running now <span className="aside-count">{active.length} of {limits.chats}</span></h3>
+        <h3 className="work-heading" id="parallel-active">Running now <span className="aside-count">{active.length}</span></h3>
         {active.length > 0 ? <ul className="work-list" role="list">
           {active.map(({ task }) => <WorkRow key={task.id} task={task} app={app} queued={false} onOpen={onClose} />)}
         </ul> : <p className="work-empty">Nothing is running.</p>}
@@ -652,19 +640,8 @@ function ConcurrencySettings({ onClose }: { onClose: () => void }) {
           {queue.map((task) => <WorkRow key={task.id} task={task} app={app} queued onOpen={onClose} />)}
         </ul>
       </section>}
-      <h3 className="work-heading">Limits</h3>
-      <div className="field-grid">
-        <CellScale label="Conversations and jobs at once" value={chats} onChange={setChats} min={1} max={8}
-          hint="One turn at a time in each conversation." />
-        <CellScale label="Model requests at once" value={requests} onChange={setRequests} min={1} max={200}
-          values={[...new Set([1, 2, 4, 8, 16, 32, 64, 128, 200, requests])].sort((a, b) => a - b)}
-          hint="Shared by all active conversations and their workers." />
-      </div>
-      <p className="muted small">Active requests share the model's throughput, so their speed depends on the model server and hardware. Lowering a limit lets current work finish before new work starts.</p>
-      <ErrorNote>{error}</ErrorNote>
       <div className="modal-actions">
-        <button type="button" className="btn" disabled={saving} onClick={onClose}>Cancel</button>
-        <button type="button" className="btn btn-primary" disabled={saving || !valid} onClick={save}>{saving ? 'Saving…' : 'Save limits'}</button>
+        <button type="button" className="btn btn-primary" onClick={onClose}>Close</button>
       </div>
     </Modal>
   )

@@ -376,15 +376,6 @@ def kill(h, body):
     return {'task': h.server.hub.kill(task).summary()}
 
 
-@route('POST', '/api/concurrency')
-def concurrency(h, body):
-    if not body or set(body) - {'chats', 'requests'}:
-        raise ValueError('Give chats or requests as whole numbers.')
-    if any(type(value) is not int for value in body.values()):
-        raise ValueError('Concurrency limits must be whole numbers.')
-    return {'concurrency': h.server.hub.set_concurrency(**body)}
-
-
 @route('POST', '/api/approvals/(?P<approval>[0-9a-f]{32})')
 def approval(h, body, approval):
     decision = _flag(body, 'approve')

@@ -244,10 +244,9 @@ def parser():
     p.add_argument('--gui-root', type=Path, metavar='PATH',
                    help='With --gui, folders at or below this one can be opened in the interface (default: the workspace)')
     p.add_argument('--gui-port', type=int, default=8765, help='Interface port; the next free port is used if taken (default: %(default)s)')
-    p.add_argument('--gui-concurrency', type=int, default=2,
-                   help='Maximum active interface chats/jobs (1–8; each keeps its full token budget)')
-    p.add_argument('--gui-model-concurrency', type=int, default=2,
-                   help='Maximum simultaneous model requests across interface jobs and workers (1–200)')
+    # Older service definitions still pass these options. GUI capacity is now fixed.
+    p.add_argument('--gui-concurrency', type=int, help=argparse.SUPPRESS)
+    p.add_argument('--gui-model-concurrency', type=int, help=argparse.SUPPRESS)
     p.add_argument('--explore-samples', type=int, default=1, metavar='N',
                    help='Independent Explore readings of attached documents, combined by one more reading (1–5; '
                         'default: %(default)s). A conversation setting overrides it.')
@@ -306,9 +305,8 @@ def main():
         p.error('Request timeout must be finite and positive')
     if not math.isfinite(args.proof_call_seconds) or args.proof_call_seconds <= 0:
         p.error('Proof call seconds must be finite and positive')
-    from .gui.inference import MAX_CAPACITY
-    if not 1 <= args.gui_concurrency <= 8 or not 1 <= args.gui_model_concurrency <= MAX_CAPACITY:
-        p.error(f'Use gui-concurrency from 1 to 8 and gui-model-concurrency from 1 to {MAX_CAPACITY}')
+    if args.gui_concurrency is not None or args.gui_model_concurrency is not None:
+        print('The GUI now uses fixed parallel work limits. Legacy GUI concurrency flags are ignored.', file=sys.stderr)
     assistant_limit = 5 if remote_profile else 4
     if (not 1 <= args.assistant_concurrency <= assistant_limit
             or args.assistant_tokens is not None and args.assistant_tokens < 4096
@@ -336,8 +334,6 @@ def main():
         p.error('--proof-verify-temperature must be between 0 and 2')
     if not math.isfinite(args.resume_add_seconds) or not 0 <= args.resume_add_seconds <= (1 << 53) - 1:
         p.error('Use finite, nonnegative resume-add-seconds within the JSON-safe range')
-    args.gui_concurrency_explicit = any(value.split('=')[0] == '--gui-concurrency' for value in sys.argv[1:])
-    args.gui_model_concurrency_explicit = any(value.split('=')[0] == '--gui-model-concurrency' for value in sys.argv[1:])
     args.research_seconds_explicit = any(value.split('=')[0] == '--research-seconds' for value in sys.argv[1:])
     args.research_tokens_explicit = any(value.split('=')[0] == '--research-tokens' for value in sys.argv[1:])
     args.proof_rounds_explicit = any(value.split('=')[0] == '--proof-rounds' for value in sys.argv[1:])

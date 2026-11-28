@@ -767,7 +767,6 @@ export const api = {
   task: () => get<TaskSnapshot>('/api/task'),
   pause: (task: string, investigationId?: string, chatId?: string) => post<{ task: TaskSummary }>('/api/task/pause', { task, investigation_id: investigationId, chat_id: chatId }),
   kill: (task: string) => post<{ task: TaskSummary }>('/api/task/kill', { task }),
-  concurrency: (limits: { chats?: number; requests?: number }) => post<{ concurrency: Concurrency }>('/api/concurrency', limits),
   decide: (id: string, approve: boolean) => post<{ ok: boolean }>(`/api/approvals/${id}`, { approve }),
   files: () => get<{ files: WorkspaceFile[]; truncated?: boolean }>('/api/files'),
   /** Every listed file below the interface root, with paths relative to it (the explorer's search). */

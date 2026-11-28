@@ -87,12 +87,11 @@ busy periods, but does not guarantee a particular generation speed. This choice
 does not change Proof budgets; it applies to subsequent calls after restarting
 the local server. The option is only available with `--profile ds4`.
 
-The DS4 profile starts with capacity for five active conversations or jobs,
-five simultaneous model requests across the interface, and up to five
-independent workers within one Assistant turn. All conversations and worker
-roles share those five model slots. Within one Proof run, solving and review
-remain sequential; this setting does not launch five attempts of the same
-proof. The Qwen launcher keeps its previous single-job settings.
+Across all profiles, the GUI has ten slots for jobs and conversations running
+workers. All conversations and workers share up to 200 simultaneous model
+requests. Within one Assistant turn, the DS4 launcher allows up to five
+independent workers and the Qwen launcher allows one. Within one Proof run,
+solving and review remain sequential.
 
 The DS4 profile uses a 1,048,576-token context with separate generation and
 workflow allowances. New DS4 jobs allow up to 384,000 output tokens per substantive model call.
@@ -297,8 +296,8 @@ choose the tab or window in the browser's sharing dialog, then select a region
 from the captured image. Confirm the region to attach it, or cancel to return to
 the unchanged draft. Capture stops after one frame; the image is sent only when
 you submit the report. Upload and paste remain available on other browsers.
-When a conversation is open, **Include this conversation and its diagnostic
-trace** is off by default. If selected, you can send immediately. Previewing the
+When a conversation is open, **Include this conversation’s trace** is checked
+by default. Clear the checkbox to send feedback without the trace. Previewing the
 file list and downloading the diagnostic ZIP are optional. It includes the
 selected conversation and its linked worker traces, not original workspace
 documents or unrelated chats. Original model-input image bytes are not copied
@@ -314,7 +313,7 @@ rather than silently shortened.
 Reports are saved privately before delivery. With Slack file delivery configured,
 the private feedback channel receives the formatted report text, screenshots as
 native image attachments, and the complete report ZIP in its thread. The ZIP
-includes the selected trace only with your consent. Channel members can read
+includes the trace if the checkbox is selected when you send. Channel members can read
 these submitted files directly in Slack. The interface distinguishes completed
 delivery from a report that was only saved on the server. Older webhook-only
 installations send a summary and protected archive link instead.
@@ -523,10 +522,8 @@ one with a message.
 - **The sidebar footer** shows the model and its status, the theme and phone
   pairing, then four buttons:
   - **Parallel work** shows running and queued jobs, with controls to pause,
-    stop or cancel them. Set how many jobs and model requests may run at once there
-    (1–8 each; 2 and 2 by default). The values are saved and apply again after
-    a restart, unless you launch with `--gui-concurrency` or
-    `--gui-model-concurrency`. The button shows the count while work is
+    stop or cancel them. It shows the fixed capacity of ten job slots and
+    200 simultaneous model requests. The button shows the count while work is
     running, and an animated square marks active conversations in the sidebar.
     A conversation turn starts at once and takes a job place only when it
     starts its first worker: a direct answer never waits behind long jobs, and

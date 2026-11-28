@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Parallel work shows the same fixed limits for everyone, with ten slots for
+  conversations running workers or standalone jobs and 200 simultaneous model
+  requests. Running and queued work can still be managed from the dialog.
+- Feedback opens with the current conversation’s trace selected. Clear the
+  checkbox to send the report without it.
 - Explore can read an attached document several times in parallel and combine the
   readings into one checked answer (`--explore-samples`, or a conversation's `samples`
   setting). The first complete reading appears at once as a preliminary answer while
@@ -217,9 +222,8 @@
   drops to the ledger rates under a tester ledger, so testers use the same providers as everyone else. The
   account menu shows used and remaining amounts (no "Reserved" line).
 
-- Model requests at once: up to 200 (DeepInfra's account limit), 200 by default with DS4 (was 5, at most 16),
-  shared by every conversation; one review may run 64 calls at once on a hosted provider. The Parallel work dialog
-  offers 1, 2, 4 ... 200.
+- One review may run 64 calls at once on a hosted provider, within the pool
+  shared by all conversations.
 
 - OpenRouter fixes: an error inside a stream is waited out only when its code or error type says the provider is
   busy (a request every provider rejects is no longer resent five times); a 402 is waited out only when OpenRouter
@@ -588,7 +592,6 @@
 - @sanity_check: the verdict (exact counterexample, numerically verified candidate, no counterexample detected, inconclusive, or unclassified when no run reported one) is derived by code from the runs and stated first, with a note that numerical runs do not prove a claim; the model's discussion below it is kept as written.
 - `--allow-python` now also offers `run_python` in the Assistant, with the same per-call approval; the tool result no longer claims the output was capped when it was not; the startup line is flushed.
 - Folder and upload API: clean messages instead of OS errors with server paths, 409 for an existing folder, control characters and hidden names (`node_modules`, `build`, …) refused for new folders, over-long upload names shortened, 404 for an unknown project on upload; `POST /api/chats/<id>/project` needs an explicit `project_id` (null removes).
-- Concurrency set under Parallel work is saved and applies after a restart unless the launch flag is given explicitly.
 - Pausing during a literature lookup stops at once: rate-limit waits, waits for another job's turn at a host and open HTTP requests observe the pause (previously up to ~15 s).
 - Workers no longer comment on the absence of a conflict between the delegated task and the original request.
 - User-requested Literature reviews always use High workflow effort. Previously the
@@ -991,8 +994,8 @@
   back; conversations show their project. The footer shows the model's status
   and four labelled buttons (Parallel work, File access, Personalization,
   About). Every dialog is a small notebook page with its mark in the margin and
-  its actions on the bottom edge; limits in Parallel work are chosen on a row
-  of cells. Explain has its own cover, a lightbulb, distinct from Review.
+  its actions on the bottom edge. Explain has its own cover, a lightbulb,
+  distinct from Review.
 - Put job controls in Parallel work and keep animated running indicators in the
   sidebar. Add an About page for skills and update their notebook colors.
 - Add standing chat instructions and LaTeX macros under Personalization. Save

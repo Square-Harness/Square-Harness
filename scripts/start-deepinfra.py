@@ -110,8 +110,6 @@ def main():
                '--gui-host', '127.0.0.1', '--gui-port', str(options.port),
                '--workspace', str(workspace), '--backend', 'openai',
                '--api-profile', options.provider if ds4 else 'default',
-               '--gui-concurrency', '5' if ds4 else '1',
-               '--gui-model-concurrency', '200' if ds4 else '1',  # DeepInfra's account limit; shared fairly
                '--assistant-concurrency', '5' if ds4 else '1']
     model = 'deepseek-ai/DeepSeek-V4.1-Flash-1017' if ds4 else options.model or 'qwen3.8-27b'
     if ds4 or options.allow_remote_model:

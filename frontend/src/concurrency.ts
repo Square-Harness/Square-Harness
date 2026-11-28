@@ -31,7 +31,7 @@ export function chatWork(snapshot: TaskSnapshot, id: string | null) {
 }
 
 export const concurrencyLimits = (snapshot: TaskSnapshot, status?: { concurrency?: Concurrency } | null): Concurrency =>
-  snapshot.concurrency || status?.concurrency || { chats: 2, requests: 2, active: activeTasks(snapshot).length }
+  snapshot.concurrency || status?.concurrency || { chats: 10, requests: 200, active: activeTasks(snapshot).length }
 
 export const capacityFull = (snapshot: TaskSnapshot, status?: { concurrency?: Concurrency } | null) =>
   activeTasks(snapshot).length >= concurrencyLimits(snapshot, status).chats || snapshot.queue.length > 0

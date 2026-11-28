@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { api, type Budget, type WorkProgress, type WorkspaceFile } from '../api'
 import { meterDisplay } from '../usage'
@@ -126,39 +126,6 @@ export function NumberField({ label, value, onChange, min, max, step = 1, hint, 
       </span>
       {hint && <span className="field-hint">{hint}</span>}
     </label>
-  )
-}
-
-/** A small whole number chosen on a row of cells, like squares filled on grid paper. */
-export function CellScale({ label, value, onChange, min = 1, max, hint, values }: {
-  label: string; value: number; onChange: (value: number) => void; min?: number; max: number; hint?: string
-  /** The values offered, when not every integer from min to max (a long range). */
-  values?: number[]
-}) {
-  const id = useId()
-  const cells = values ?? Array.from({ length: max - min + 1 }, (_, index) => min + index)
-  const row = useRef<HTMLDivElement>(null)
-  const keys = (event: ReactKeyboardEvent) => {
-    const step = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? -1 : 0
-    if (!step) return
-    event.preventDefault()
-    const at = Math.max(0, cells.findIndex((cell) => cell >= value))
-    const index = Math.min(cells.length - 1, Math.max(0, at + step))
-    onChange(cells[index])
-    row.current?.querySelectorAll<HTMLButtonElement>('button')[index]?.focus()
-  }
-  return (
-    <div className="field">
-      <span className="field-label" id={id}>{label}</span>
-      <div className="cells" role="radiogroup" aria-labelledby={id} ref={row} onKeyDown={keys}>
-        {cells.map((cell) => (
-          <button key={cell} type="button" role="radio" aria-checked={cell === value} tabIndex={cell === value ? 0 : -1}
-            className={'cell' + (cell <= value ? ' cell-on' : '') + (cell === value ? ' cell-current' : '')}
-            onClick={() => onChange(cell)}>{cell}</button>
-        ))}
-      </div>
-      {hint && <span className="field-hint">{hint}</span>}
-    </div>
   )
 }
 

@@ -95,7 +95,7 @@ class OpenRouterWorkflowTests(GuiCase):
     fake_class = FakeOpenRouter
     model = MODEL
     extra_args = ('--backend', 'openai', '--api-profile', 'openrouter', '--allow-remote-model',
-                  '--gui-model-concurrency', '1', '--ctx', '65536')
+                  '--ctx', '65536')
 
     def setUp(self):
         env = patch.dict(os.environ, {'OPENROUTER_ALLOW_LOOPBACK': '1', 'OPENROUTER_API_KEY': FakeOpenRouter.key,

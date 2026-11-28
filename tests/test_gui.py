@@ -87,7 +87,7 @@ class GuiCase(unittest.TestCase):
         self.addCleanup(self.fake.close)
         args = cli.parser().parse_args(['--workspace', str(self.root), '--host', self.fake.host, '--model', self.model,
                                         '--ctx', '16384', '--predict', '1024', '--proof-solve-tokens', '4096',
-                                        '--proof-verify-tokens', '2048', '--gui-concurrency', '1', *self.extra_args])
+                                        '--proof-verify-tokens', '2048', *self.extra_args])
         args.workspace = self.root
         args.gui_auto_titles = False  # Scripted workflows opt into cosmetic model calls explicitly.
         self.token = server.workspace_token(self.root)
@@ -244,7 +244,7 @@ class DeepInfraWorkflowTests(GuiCase):
     fake_class = FakeDeepInfra
     model = DEEPINFRA_MODEL
     extra_args = ('--backend', 'openai', '--api-profile', 'deepinfra',
-                  '--gui-model-concurrency', '1', '--ctx', '65536')
+                  '--ctx', '65536')
 
     def setUp(self):
         environment = patch.dict(os.environ, {
