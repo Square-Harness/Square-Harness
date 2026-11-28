@@ -30,6 +30,7 @@ import signal
 import socket
 import stat
 import sys
+import tempfile
 import threading
 import unicodedata
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
@@ -627,6 +628,30 @@ def chat_create(h, body):
 @route('GET', '/api/chats/' + UUID + r'/experiments/(?P<experiment>exp-\d{8}-\d{6}-[0-9a-f]{6})')
 def chat_experiment(h, body, id, experiment):
     return store.saved_chat_experiment(h.server.hub.root, id, experiment)
+
+
+@route('GET', '/api/chats/' + UUID + '/share-export')
+def chat_share_export(h, body, id):
+    from . import chat_share
+    if h.headers.get('X-SH-Share-Export') != '1':
+        raise store.NotFound('Unknown route')
+    root = h.server.hub.root
+    chat = store.load_chat(root, id)
+    with tempfile.TemporaryFile() as stream:
+        try:
+            size = chat_share.export(root, chat, _chat_view(chat, root), _investigation_view, stream, base=h.server.hub.base)
+        except chat_share.ShareTooLarge as exc:
+            h.error(413, str(exc))
+            return Streamed
+        stream.seek(0)
+        h.send_response(200)
+        h.send_header('Content-Type', 'application/zip')
+        h.send_header('Content-Length', str(size))
+        h.send_header('Cache-Control', 'private, no-store')
+        h.security_headers()
+        h.end_headers()
+        shutil.copyfileobj(stream, h.wfile, 64 * 1024)
+    return Streamed
 
 
 @route('GET', '/api/chats/' + UUID + '/checks/' + UUID.replace('P<id>', 'P<job_id>'))

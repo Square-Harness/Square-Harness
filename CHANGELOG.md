@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Hosted chats can publish a read-only link to their conversation, notebook
+  and files. Readers can open the link without an account. Owners can update
+  the shared copy at the same URL or revoke it.
 - Parallel work shows the same fixed limits for everyone, with ten slots for
   conversations running workers or standalone jobs and 200 simultaneous model
   requests. Running and queued work can still be managed from the dialog.

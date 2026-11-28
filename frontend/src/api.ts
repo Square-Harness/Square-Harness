@@ -63,7 +63,10 @@ export type TesterAllowance = {
 export type Account = {
   email: string
   logout_url: string
+  sharing_enabled?: boolean
 }
+
+export type ChatShare = { url: string | null; shared_at: string | null }
 
 export type Personalization = {
   instructions: string
@@ -763,6 +766,11 @@ export const api = {
       throw error
     }
   },
+  chatShare: (id: string) => get<ChatShare>(`/api/chats/${encodeURIComponent(id)}/share`),
+  publishChat: (id: string, previousUrl: string | null) =>
+    post<ChatShare>(`/api/chats/${encodeURIComponent(id)}/share`, { previous_url: previousUrl }),
+  revokeChat: (id: string, previousUrl: string) =>
+    request<ChatShare>('DELETE', `/api/chats/${encodeURIComponent(id)}/share`, { previous_url: previousUrl }),
   login: (token: string) => post<{ ok: boolean }>('/api/login', { token }),
   task: () => get<TaskSnapshot>('/api/task'),
   pause: (task: string, investigationId?: string, chatId?: string) => post<{ task: TaskSummary }>('/api/task/pause', { task, investigation_id: investigationId, chat_id: chatId }),

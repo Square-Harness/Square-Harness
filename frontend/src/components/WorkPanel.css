@@ -60,10 +60,10 @@
 .composer-usage summary { cursor: pointer; }
 .composer-usage p { margin: 4px 0; overflow-wrap: anywhere; }
 @media(min-width:761px) {
-  .main:has(.notebook-rail) > .feedback-open { right: 70px; }
+  .main:has(.notebook-rail) > .page-actions { right: 70px; }
 }
 @media(min-width:1200px) {
-  .main:has(.work-panel) > .feedback-open { right: calc(var(--work-panel-width, 380px) + 16px); }
+  .main:has(.work-panel) > .page-actions { right: calc(var(--work-panel-width, 380px) + 16px); }
   .chat-workspace:has(.work-panel) .composer { padding-right: 20px; }
 }
 @media(max-width:1199px) {
@@ -74,13 +74,17 @@
   .work-panel-scroll { padding: 16px; }
   .work-panel-head .icon-btn, .work-panel-tabs button { min-height: 44px; }
   .notebook-rail { position: absolute; top: calc(4px + env(safe-area-inset-top)); right: 56px; z-index: 10; display: block; padding: 0; border: 0; background: none; }
-  .notebook-pull-agents, .main:has(.chat-workspace) > .feedback-open span { display: none; }
+  .notebook-pull-agents, .main:has(.chat-workspace) .feedback-open span { display: none; }
   .notebook-pull { flex-direction: row; gap: 6px; min-height: 40px; padding: 1px 5px; font-size: 13px; }
   .notebook-pull-cover { width: 26px; height: 29px; }
   .notebook-pull-cover { width: 26px; height: 29px; }
   .notebook-pull svg { width: 16px; }
-  .main:has(.chat-workspace) > .feedback-open { padding: 0; width: 40px; height: 40px; min-height: 40px; top: calc(4px + env(safe-area-inset-top)); justify-content: center; }
+  .main:has(.chat-workspace) .page-actions { top: calc(4px + env(safe-area-inset-top)); }
+  .main:has(.chat-workspace) .feedback-open { padding: 0; width: 40px; height: 40px; min-height: 40px; justify-content: center; }
   .main:has(.chat-workspace) .topbar { padding-right: 148px; }
+  .main:has(.share-open) .notebook-rail { right: 130px; }
+  .main:has(.share-open) .notebook-pull-label { display: none; }
+  .main:has(.share-open):has(.notebook-rail) .topbar { padding-right: 176px; }
 }
 /* A wide notebook narrows the conversation column. Below 620px the column takes the phone layout's
    tighter margins and compact composer, whatever the window size; below 420px the send button keeps

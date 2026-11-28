@@ -5,8 +5,8 @@
 // no raw HTML, no external images, KaTeX with trust disabled, and only http(s)/mailto links.
 // The one image source allowed is an image saved by a sandbox run in this folder, which the
 // authenticated /api/artifacts endpoint serves after validating its id and name.
-import { createContext, memo, useContext, useEffect, useMemo, type ReactNode } from 'react'
-import { renderToString } from 'katex'
+import { memo, useContext, useEffect, useMemo, type ReactNode } from 'react'
+import { KATEX, MathMacros } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -22,27 +22,7 @@ import { citationChat, citationTarget, openViewer, useRoute, viewerHref } from '
 import { CopyButton, useLoad } from './common'
 import { FileIcon } from './Icons'
 
-const KATEX = { throwOnError: false, strict: 'ignore', trust: false, maxExpand: 500, maxSize: 20 } as const
-const MathMacros = createContext<Record<string, string | object>>({})
-
-export function MathMacrosProvider({ definitions, children }: { definitions?: Record<string, string>; children: ReactNode }) {
-  const macros = useMemo(() => {
-    const macros: Record<string, string | object> = {}
-    for (const [name, definition] of Object.entries(definitions || {})) {
-      // The server selected each definition with request notation ahead of templates.
-      const source = definition.replace(/^\\(?:newcommand|providecommand)\b/, '\\renewcommand')
-      const replacement = source.startsWith('\\renewcommand')
-      if (replacement) macros['\\' + name] = ''
-      try {
-        renderToString(source, { ...KATEX, throwOnError: true, macros, globalGroup: true })
-      } catch {
-        if (replacement) delete macros['\\' + name]
-      }
-    }
-    return macros
-  }, [definitions])
-  return <MathMacros.Provider value={macros}>{children}</MathMacros.Provider>
-}
+export { MathMacrosProvider } from './MathMacros'
 
 // -- rendering ---------------------------------------------------------------------
 

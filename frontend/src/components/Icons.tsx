@@ -22,6 +22,9 @@ export const InvestigationIcon = (p: IconProps) => <Icon {...p}>
   <rect x="2.5" y="9.5" width="5" height="5" fill="currentColor" />
   <rect x="16" y="3" width="5" height="5" /><rect x="16" y="16" width="5" height="5" />
 </Icon>
+export const ShareIcon = (p: IconProps) => <Icon {...p}>
+  <path d="M12 15V3m-4 4 4-4 4 4M7 10H5v11h14V10h-2" />
+</Icon>
 export const NotebookIcon = (p: IconProps) => <Icon {...p}>
   <rect x="4" y="3" width="16" height="18" rx="1.5" /><path d="M8 3v18m3.5-13h5m-5 3.5h4" />
 </Icon>

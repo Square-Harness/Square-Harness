@@ -137,12 +137,40 @@ then add the same identity to the gateway's `tenants` mapping and Access email
 allowlist. An operator's one-email helper may automate these steps; it is
 deployment-specific, not part of Cloudflare email-code authentication.
 
-The authenticated gateway endpoint `GET /api/account` returns only the verified
-email and the configured application's same-origin Access logout URL. It never
+The authenticated gateway endpoint `GET /api/account` returns the verified
+email, the configured application's same-origin Access logout URL and, when
+enabled, the sharing capability. It never
 returns a JWT, provider key or workspace token. The frontend uses this optional
 endpoint for its account menu; ordinary local backends answer an empty object
 and keep the local interface. A public presentation website and a protected app subdomain can
 share a domain while only the app is routed through this gateway.
+
+**Optional public conversation links.** Deploy the matching tenant backend,
+built frontend and both gateway modules (`deployment/tester_gateway.py` and
+`deployment/share_store.py`). Add these three fields to the private gateway
+JSON, using the actual absolute directories on the VM:
+
+```json
+{
+  "share_host": "share.example.org",
+  "share_store": "/var/lib/square-harness/shares",
+  "share_static": "/opt/square-harness/mathagent/gui/static"
+}
+```
+
+Give the gateway a private persistent directory for `share_store` (owner
+gateway, mode 0700), outside every workspace and the static directory. Include
+its SQLite database in backups using SQLite's backup facility. An individual
+publication supports up to 128 MiB, including a conversation and notebook of
+up to 32 MiB and at most 2,048 files. An oversize update leaves the previous
+publication available. Point
+`share_static` at the release's built GUI assets. Route the separate public
+hostname through the tunnel to the same loopback gateway, preserving the
+original Host header. The app hostname keeps its Access application. The
+sharing hostname must be reachable without Access login and have caching
+disabled. Restart the gateway with the updated configuration, share a test
+conversation, then verify in a signed-out browser that its files open and that
+revocation withdraws both the page content and the file URLs.
 
 For a capped Standard-service tester, configure `SH_DEEPINFRA_QUOTA_FILE` as an
 absolute file outside served workspaces, inside a tenant-owned mode-0700 directory.

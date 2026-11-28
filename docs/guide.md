@@ -56,6 +56,21 @@ Signing out ends the browser's Access session; saved files, conversations and
 running work remain on the server. A local installation without the hosted
 gateway keeps its existing interface.
 
+On a hosted installation with sharing enabled, open a saved conversation and
+choose **Share**, then **Create link**. Anyone with the link can read the
+messages, open the chat’s notebook and read its shared files without an account.
+Open **Files** to preview text and TeX, view figures, open a PDF or download
+a copy. Files include explicit attachments and saved outputs such as reports
+and write-ups. Ordinary attachments reflect their contents when the owner
+creates or updates the link. The file list identifies unavailable attachments.
+Other conversations and project-wide findings stay private.
+
+**Update shared copy** replaces the published snapshot at the same link.
+Until then, readers see the messages and files from the last publication.
+**Revoke link** withdraws the page and its downloads. Sharing again creates a
+new link. Deleting the conversation also revokes its link. Copies a reader
+has already downloaded remain on their device.
+
 Hosted testers may have a separate allowance shared across their conversations.
 Its meter counts output-equivalent tokens, including thinking, with input
 weighted by the configured input/output price ratio. At conservative Standard

@@ -2044,11 +2044,24 @@ request Origin before rewriting them for the backend; strip client credentials,
 backend cookies and pairing redirects. Preserve SSE streaming and disable caching.
 The optional JWT dependency belongs to this deployment layer, not SH's core.
 
-`GET /api/account` exposes only the validated email and a logout URL derived
-from the configured hostname. It applies the same identity checks as workspace
+`GET /api/account` exposes the validated email and a logout URL derived
+from the configured hostname, plus `sharing_enabled` when available. It applies the same identity checks as workspace
 requests. The local backend answers `{}` (no email), which disables the account menu. Hosted documents reload
 after a restored browser-cache entry or an identity change, and lose their old
 content before browser caching; signing out does not mutate server history.
+
+The authenticated gateway owns `GET/POST/DELETE /api/chats/<id>/share`.
+On publication it selects the verified owner's backend and reads its private
+`share-export` ZIP. Keep the export limited to that chat's transcript, notebook
+and file manifest. Project-wide indexes, raw workspace access and private model
+traces must stay out of the public reader. Older records that cannot identify
+an attachment safely should describe the omission in the snapshot.
+The gateway stores the manifest and file contents together in SQLite. Publishing
+again keeps the URL, revocation removes all file access through it, and private
+chat deletion also revokes the share. The dedicated share hostname serves the
+reader and its assets. The reader loads from the snapshot alone. Verify with
+separate authenticated and signed-out browser contexts, including stale-link
+updates and independent accounts.
 
 `hosted_quota.py` is opt-in through `SH_DEEPINFRA_QUOTA_FILE`. It reserves
 nothing: `HostedQuota.admit()` refuses a call only once the charged total has

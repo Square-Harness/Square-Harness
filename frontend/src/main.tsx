@@ -7,21 +7,30 @@ import '@fontsource-variable/atkinson-hyperlegible-next'
 import './theme.css'
 import './shell.css'
 import './content.css'
-import { App } from './App'
-import { applyTheme, readTheme, start } from './store'
+
+const shared = /^\/s(?:\/|$)/.test(location.pathname)
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false }
   static getDerivedStateFromError() { return { failed: true } }
   render() {
-    return this.state.failed ? <div className="sheet paper"><p role="alert">This page could not be displayed. <a href="#/free" onClick={() => this.setState({ failed: false })}>Open conversations</a> or reload the page.</p></div> : this.props.children
+    return this.state.failed ? <div className="sheet paper"><p role="alert">This page could not be displayed. {shared
+      ? <a href={location.pathname}>Reload the shared conversation</a>
+      : <><a href="#/free" onClick={() => this.setState({ failed: false })}>Open conversations</a> or reload the page.</>}</p></div> : this.props.children
   }
 }
 
-applyTheme(readTheme())
-start()
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary><App /></ErrorBoundary>
-  </StrictMode>,
-)
+async function openPage() {
+  if (shared) {
+    const { SharedChat } = await import('./views/SharedChat')
+    return <SharedChat />
+  }
+  const [{ App }, { applyTheme, readTheme, start }] = await Promise.all([import('./App'), import('./store')])
+  applyTheme(readTheme())
+  start()
+  return <App />
+}
+
+const root = createRoot(document.getElementById('root')!)
+openPage().then(page => root.render(<StrictMode><ErrorBoundary>{page}</ErrorBoundary></StrictMode>))
+  .catch(() => root.render(<p role="alert">This page could not be loaded. <a href={location.href}>Reload the page</a>.</p>))

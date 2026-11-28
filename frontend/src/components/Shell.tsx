@@ -83,7 +83,7 @@ function HistoryMark({ mode }: { mode: Mode }) {
   return <span className={`history-mark mode-${mode}`} aria-hidden="true"><Glyph mode={mode} /></span>
 }
 
-export function Sidebar({ route }: { route: Route }) {
+export function Sidebar({ route, account }: { route: Route; account: Account | null }) {
   const app = useApp()
   const info = MODES[notebook(route.mode)]
   return (
@@ -104,7 +104,7 @@ export function Sidebar({ route }: { route: Route }) {
           {info.kind === 'free' && <ProjectNav />}
           <SideList route={route} app={app} />
         </div>
-        <WorkspacePanel about={route.mode === 'about'} />
+        <WorkspacePanel about={route.mode === 'about'} account={account} />
       </div>
     </aside>
   )
@@ -479,16 +479,11 @@ function AccountMenu({ account, allowance }: { account: Account; allowance?: Tes
   )
 }
 
-function WorkspacePanel({ about }: { about: boolean }) {
-  const app = useApp()
-  const { status } = app
-  const limits = concurrencyLimits(app.snapshot, status)
-  const [parallel, setParallel] = useState(false)
-  const [pairing, setPairing] = useState(false)
-  const [personalization, setPersonalization] = useState(false)
+export function useHostedAccount(signedIn: boolean, instance?: string) {
   const [account, setAccount] = useState<Account | null>(null)
   const accountEmail = useRef<string | null>(null)
   useEffect(() => {
+    if (!signedIn) return
     let current = true
     const load = () => { void api.account().then((value) => {
       if (!current) return
@@ -511,7 +506,17 @@ function WorkspacePanel({ about }: { about: boolean }) {
     load()
     window.addEventListener('focus', focus)
     return () => { current = false; window.removeEventListener('focus', focus) }
-  }, [status?.instance])
+  }, [signedIn, instance])
+  return signedIn ? account : null
+}
+
+function WorkspacePanel({ about, account }: { about: boolean; account: Account | null }) {
+  const app = useApp()
+  const { status } = app
+  const limits = concurrencyLimits(app.snapshot, status)
+  const [parallel, setParallel] = useState(false)
+  const [pairing, setPairing] = useState(false)
+  const [personalization, setPersonalization] = useState(false)
   const hasAllowance = Boolean(status?.tester_allowance)
   useEffect(() => {
     if (!hasAllowance) return
