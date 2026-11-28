@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useContext, useEffect, useId, useMemo, useState } from 'react'
+import { useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import 'katex/contrib/copy-tex'
-import { CommentIcon, DownloadIcon, FileIcon, NotebookIcon } from '../components/Icons'
+import { ChevronIcon, CommentIcon, DownloadIcon, FileIcon, NotebookIcon } from '../components/Icons'
+import { Glyph, type Cover } from '../components/Glyph'
 import { KATEX, MathMacros, MathMacrosProvider } from '../components/MathMacros'
 import { bytes } from '../format'
 import { normalizeMath } from '../mathtext'
+import { isSharedFigure, SharedFigure } from './SharedFigure'
 import './SharedChat.css'
 
 type SharedFile = { id: string; name: string; mime: string; size: number }
@@ -22,8 +24,6 @@ type Snapshot = {
   warnings?: string[]; math_macros?: Record<string, string>
 }
 type FileIndex = Map<string, SharedFile>
-const roleNames: Record<string, string> = { user: 'User', assistant: 'Square Harness', tool: 'Tool', system: 'System' }
-const raster = (file: SharedFile) => /^image\/(png|jpeg|webp)$/.test(file.mime)
 const base = location.pathname.replace(/\/$/, '')
 const fileUrl = (file: SharedFile) => base + '/files/' + encodeURIComponent(file.id)
 const fileFromMarkdown = (url: string, files: FileIndex) => {
@@ -52,7 +52,7 @@ function SharedText({ text, files }: { text: string; files: FileIndex }) {
       },
       img: ({ src, alt }) => {
         const file = typeof src === 'string' && fileFromMarkdown(src, files)
-        return file && raster(file) ? <img src={fileUrl(file)} alt={alt || file.name} loading="lazy" />
+        return file && isSharedFigure(file) ? <SharedFigure file={file} url={fileUrl(file)} alt={alt || file.name} />
           : <span className="img-alt">{alt || 'Image'}</span>
       },
     }}>{source}</ReactMarkdown></div>
@@ -129,7 +129,7 @@ function FileRow({ file }: { file: SharedFile }) {
       </a>
     </div>
     <div className="shared-text-preview" id={previewId} hidden={!expanded}>{expanded && <TextPreview file={file} />}</div>
-    {raster(file) && <img src={fileUrl(file)} alt={file.name} loading="lazy" />}
+    {isSharedFigure(file) && <SharedFigure file={file} url={fileUrl(file)} alt={file.name} />}
   </li>
 }
 
@@ -146,12 +146,93 @@ function EntryBody({ entry, files }: { entry: Message | Entry; files: FileIndex 
   </>
 }
 
-function NotebookEntry({ entry, files }: { entry: Entry; files: FileIndex }) {
+// The published transcript also contains tool calls and route cards. A clarification
+// is the one route that actually speaks to the reader.
+function conversationMessages(messages: Message[]) {
+  const visible: Message[] = []
+  let reply: Message | undefined
+  function finishReply() {
+    if (reply) visible.push(reply)
+    reply = undefined
+  }
+  for (const [index, message] of messages.entries()) {
+    if (message.role === 'user' || message.role === 'review') {
+      finishReply()
+      visible.push(message)
+    } else if (message.role === 'assistant' && messages[index + 1]?.role !== 'tool') {
+      if (message.text.trim() || message.files?.length) reply = message
+    } else if (message.role === 'route' && message.title === 'Question') {
+      const question = message.text.split(/\n\n(?:proposed|accepted|answered|dismissed|pending|done)(?:\n\n|$)/, 1)[0]
+      if (question.trim()) reply = { ...message, role: 'assistant', text: question }
+    }
+  }
+  finishReply()
+  return visible
+}
+
+const successLine = /^(?:ok|done|finished|complete|completed|ran)(?:\n\n|$)/i
+const covers = new Map<string, Cover>([
+  ['Proof', 'prove'], ['Proof check', 'proof_check'], ['Literature check', 'check'], ['Literature review', 'literature'],
+  ['Review', 'referee'], ['Write-up', 'writeup'], ['Explanation', 'explain'], ['Typo', 'typo'],
+])
+
+function NotebookEntry({ title, cover, children }: {
+  title: string; cover: Cover; children: ReactNode
+}) {
   const [open, setOpen] = useState(false)
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{entry.title || 'Notebook entry'}</summary>
-    {open && <EntryBody entry={entry} files={files} />}
+  return <details className="shared-result" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>
+      <span aria-hidden="true" className={'route-cover mode-' + cover}><Glyph mode={cover} /></span>
+      <span>{title}</span><ChevronIcon size={16} />
+    </summary>
+    {open && <div className="shared-result-body">{children}</div>}
   </details>
+}
+
+// Snapshots already in circulation store the purpose, run status, fenced code and
+// output together. If the saved format differs, keep the original text readable.
+function Experiment({ entry, files }: { entry: Entry; files: FileIndex }) {
+  const opening = /(?:^|\n\n)~~~python\n/.exec(entry.text)
+  const body = opening ? entry.text.slice(opening.index + opening[0].length) : ''
+  const closing = /\n~~~(?:\n\n|$)/.exec(body)
+  if (!opening || !closing) return <NotebookEntry title={entry.title} cover="python_lab"><EntryBody entry={entry} files={files} /></NotebookEntry>
+  const code = body.slice(0, closing.index)
+  const output = body.slice(closing.index + closing[0].length)
+  const parts = entry.text.slice(0, opening.index).split('\n\n')
+  const status = parts[parts.length - 1]
+  const known = /^(?:ok|done|completed?|ran|error|timeout|memory|output_limit|cancelled|sandbox_error)$/.test(status)
+  if (known) parts.pop()
+  const title = parts.join(' ').trim() || entry.title
+  return <NotebookEntry title={title} cover="python_lab">
+    <EntryBody entry={{ ...entry, text: '' }} files={files} />
+    {known && !successLine.test(status) && <p className="shared-run-status">Run status · {status.replaceAll('_', ' ')}</p>}
+    {output && <pre className="shared-run-output" aria-label="Experiment output" tabIndex={0}>{output}</pre>}
+    <details className="shared-code"><summary>Python code</summary><pre tabIndex={0}><code>{code}</code></pre></details>
+  </NotebookEntry>
+}
+
+function Notebook({ entries, files }: { entries: Entry[]; files: FileIndex }) {
+  const results: Entry[] = []
+  const experiments: Entry[] = []
+  for (const entry of entries) {
+    if (entry.section !== 'Results') continue
+    if (entry.title === 'Numerical experiment') {
+      experiments.push(entry)
+      continue
+    }
+    const answer = entry.title === 'Worker answer'
+    const text = answer || entry.title === 'Literature check' ? entry.text.replace(successLine, '') : entry.text
+    if (text.trim() || entry.files?.length) results.push({ ...entry, title: answer ? 'Answer' : entry.title, text })
+  }
+  return <section aria-label="Notebook">
+    {results.length > 0 && <section className="shared-group"><h2>Results</h2>
+      {results.map((entry, i) => <NotebookEntry key={i} title={entry.title} cover={covers.get(entry.title) || 'free'}>
+        <EntryBody entry={entry} files={files} />
+      </NotebookEntry>)}</section>}
+    {experiments.length > 0 && <section className="shared-group"><h2>Numerical experiments</h2>
+      {experiments.map((entry, i) => <Experiment key={i} entry={entry} files={files} />)}</section>}
+    {!results.length && !experiments.length && <p className="shared-empty">No saved results in this conversation.</p>}
+  </section>
 }
 
 const timestamps = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -176,31 +257,20 @@ function Reader({ snapshot }: { snapshot: Snapshot }) {
     return () => window.removeEventListener('hashchange', select)
   }, [])
   const files = useMemo(() => new Map(snapshot.files.map(file => [file.id, file])), [snapshot.files])
-  const sections = useMemo(() => {
-    const grouped = new Map<string, Entry[]>()
-    for (const entry of snapshot.notebook) {
-      const title = entry.section || 'Notebook'
-      if (!grouped.has(title)) grouped.set(title, [])
-      grouped.get(title)!.push(entry)
-    }
-    return grouped
-  }, [snapshot.notebook])
+  const messages = useMemo(() => conversationMessages(snapshot.messages), [snapshot.messages])
   return <MathMacrosProvider definitions={snapshot.math_macros}>
     <header className="shared-heading"><p>Shared conversation</p><h1>{snapshot.title || 'Untitled conversation'}</h1></header>
     <nav className="shared-sections" aria-label="Shared conversation sections">{tabs.map(({ key, name, Icon }) =>
       <a key={key} href={'#' + key} aria-current={tab === key ? 'page' : undefined}><Icon size={17} />{name}</a>)}</nav>
     {tab === 'conversation' && <section aria-label="Conversation">
-      {snapshot.messages.length ? snapshot.messages.map((message, index) =>
-        <article className="shared-message" key={index}>
-          <header><h2>{message.title || roleNames[message.role] || message.role}</h2><MessageTime value={message.time} /></header>
+      {messages.length ? messages.map((message, index) =>
+        <article className={'shared-message shared-' + message.role} key={index}>
+          <header><h2>{message.role === 'user' ? 'Question' : message.role === 'review' ? 'Review' : 'Square Harness'}</h2><MessageTime value={message.time} /></header>
           <EntryBody entry={message} files={files} />
         </article>)
         : <p className="shared-empty">No messages in this snapshot.</p>}
     </section>}
-    {tab === 'notebook' && <section aria-label="Notebook">
-      {sections.size ? Array.from(sections, ([section, entries]) => <section className="shared-group" key={section}>
-        <h2>{section}</h2>{entries.map((entry, index) => <NotebookEntry key={index} entry={entry} files={files} />)}</section>) : <p className="shared-empty">No notebook entries in this snapshot.</p>}
-    </section>}
+    {tab === 'notebook' && <Notebook entries={snapshot.notebook} files={files} />}
     {tab === 'files' && <section aria-label="Files" className="shared-file-section">
       {files.size ? <FileLinks files={snapshot.files} /> : <p className="shared-empty">No files in this snapshot.</p>}
       {!!snapshot.warnings?.length && <aside aria-label="File availability"><h2>File availability</h2>

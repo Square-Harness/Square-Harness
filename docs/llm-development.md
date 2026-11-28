@@ -2059,7 +2059,11 @@ an attachment safely should describe the omission in the snapshot.
 The gateway stores the manifest and file contents together in SQLite. Publishing
 again keeps the URL, revocation removes all file access through it, and private
 chat deletion also revokes the share. The dedicated share hostname serves the
-reader and its assets. The reader loads from the snapshot alone. Verify with
+reader and its assets. The reader loads from the snapshot alone. Its conversation
+view selects prompts, replies and explicit clarification questions. Its notebook
+displays saved results and numerical experiments from the Results section.
+Apply these presentation rules when reading existing as well as new snapshots.
+Verify with
 separate authenticated and signed-out browser contexts, including stale-link
 updates and independent accounts.
 
