@@ -203,9 +203,9 @@ or result when a bundle contains several documents.
 
 For literature lookup, ordinary arXiv links open the HTML or PDF. An explicit
 source URL such as `https://arxiv.org/src/2207.09284v1` requests TeX.
-Manuscript Review tries TeX automatically for any arXiv paper link. When
-arXiv restricts automated source downloads, you can attach the TeX bundle
-yourself. Cached sources are available offline. [arXiv access rules](https://arxiv.org/robots.txt)
+For Manuscript Review, attach the TeX bundle to review the author's source.
+Review can also use a matching source already in its cache. For other arXiv
+links it retrieves the HTML article body or PDF. Cached sources are available offline.
 
 ## Images
 
@@ -1208,9 +1208,9 @@ The review kinds work on a proof you paste, or on a manuscript you attach
 - **Review** (`@review` or `@referee`) reads a whole manuscript. In chat or the
   Review form, attach the paper or paste its arXiv or public full-text link.
   For example, write “Review this paper” followed by its URL. Review opens the
-  article and saves the text it reads. Even for an arXiv PDF link, Review
-  first tries the author's TeX source. If it cannot retrieve or read the TeX,
-  it tries the HTML article body and then the PDF. A versioned link keeps the
+  article and saves the text it reads. For an arXiv link, Review reuses a
+  readable TeX source for that edition if it is cached. Otherwise it opens
+  the HTML article body and falls back to the PDF. A versioned link keeps the
   requested revision. If no readable copy is available, Review explains the
   problem. Offline, the paper must already be cached or attached.
   You can specify a focus such as “check the proof of Theorem 1.4”.

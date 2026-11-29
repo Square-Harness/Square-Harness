@@ -1504,8 +1504,9 @@ snapshot. Dispatch uses the saved pipeline.
 For a new Review without a local source, the plan phase resolves a single
 paper URL from the original user request through `LiteratureTools.open_manuscript`.
 Use the scoped library so retrieval shares the job's network policy, request
-counter and deadline. For arXiv, try the source bundle first, then the HTML
-article body and finally the PDF, keeping the requested edition at every step.
+counter and deadline. For arXiv, check the source cache locally. Apply the
+ordinary freshness rule to unversioned links when online. Network retrieval
+starts with the HTML article body and falls back to the PDF for the same edition.
 Assemble TeX inputs with the archive reader and keep bibliography and macro
 files alongside the main document. HTML snapshots exclude arXiv's navigation
 and feedback form. Give the assembled or cleaned text its own document ID so

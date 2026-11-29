@@ -2025,9 +2025,7 @@ class LiteratureTools:
             document.update(self._html(body, document['content_type'])[2])
         return document['article_body']
 
-    def _arxiv_manuscript(self, identifier, source_url):
-        # Each representation shares the same network policy, deadline and allowance.
-        # A cached rendered paper can still be used when the source bundle is unavailable.
+    def _arxiv_manuscript(self, identifier):
         retryable = None
         for representation in ('tex', 'html', 'pdf'):
             if self.cancelled():
@@ -2035,7 +2033,9 @@ class LiteratureTools:
             self._remaining_timeout()
             try:
                 if representation == 'tex':
-                    document = self.open_paper(source_url)
+                    document = self.open_paper('arxiv-source:' + identifier, cache_only=True)
+                    if self.online and document.get('stale_cache'):
+                        continue  # An unversioned link asks for the current edition.
                     metadata, lines = self._document(document['document_id'])
                     assembled = assemble_source_manuscript(metadata, lines,
                         deadline=time.monotonic() + self._remaining_timeout(), cancelled=self.cancelled)
@@ -2061,10 +2061,9 @@ class LiteratureTools:
 
     def open_manuscript(self, url):
         """Resolve one supplied paper, including a publisher's advertised PDF, to its verified extraction."""
-        canonical, resolved, identifier = self._canonical(url)
+        _, _, identifier = self._canonical(url)
         if identifier:
-            source = resolved if canonical.startswith('arxiv-source:') else 'https://arxiv.org/src/' + identifier
-            return self._arxiv_manuscript(identifier, source)
+            return self._arxiv_manuscript(identifier)
         document = self.open_paper(url)
         if document['original_file'].endswith('.html') and not self._has_article_body(document):
             pdf_url = document.get('citation_pdf_url')
