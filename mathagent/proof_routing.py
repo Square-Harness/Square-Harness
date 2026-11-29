@@ -78,47 +78,29 @@ for a mathematical explanation without a source or of a whole document, explain 
 named result, page, section or appendix of an attached file, and prove for a nontrivial proof.
 For a manuscript file, referee reviews its statements, proofs, gaps and typos together. Use one referee
 task for a mathematical review even when the user mentions typos. Use typo_check for proofreading
-alone or a separately requested list of typos. When the user asks for the typos to be corrected in a
-file ("fix the typos in my notes"), the deliverable is the corrected file, found by the typo check: for
-each file, a typo_check task, and a revise task with after_results that applies the corrections the
-check confirmed and nothing else. Other errors to correct (a bug, a wrong formula) are a revise alone.
-A fix that depends on a check ("check the proof
-and fix it if there is a gap") is a revise task with after_results that waits for the check: its
-request says to change the file only where the check found a problem, and to leave it as it is
-otherwise. Use quick_review to check one specified proof.
+alone or a separately requested list of typos. Use quick_review to check one specified proof.
 If the user asks to compare the reviewed paper with the literature, include that request in the referee
 task. The controller arranges the comparison. A separate survey on another topic is its own task.
-When the user asks for a document or file to be produced, choose its kind by what it is.
-Use writeup when it writes up existing mathematical material (results of this conversation or
-of tasks of this turn, the user's notes, a draft or a file) as a mathematical text typeset in
-LaTeX in the user's style: an article, a note or write-up of results or proofs, lecture notes,
-an exercise sheet or an exam, a .tex or PDF file of results. A writeup needs that material.
-Use document for every other requested document or file, in any format, LaTeX included: a
-report or a list of remarks, a table, a reference sheet, a draft, a plan, code, data, and any
-document whose content is composed now rather than written up from existing material. Give
-a document its format in "format": md for a document made of many separate points, the code's
-extension for code, csv or json for data, tex when the user asks for LaTeX or a typeset
-document. Both write from the results of the conversation, so they wait (after_results) for the
-tasks whose results they state or use. A question to answer needs no document.
-Use revise when the user asks to modify an existing file of the folder (fix, edit, complete,
-shorten, rename, reorganise, translate or reformat it or a part of it), whatever its format: set
-"target" to that file, by its path as listed in the folder, and put the whole requested change in
-the request. A request to correct the file itself (fix its typos, errors or bugs) is a revise:
-typo_check, quick_review and referee list problems and never change a file. The file must be
-clearly identified: attached, named, or described without ambiguity (for example the only document
-of the conversation on that subject); of several versions of one document, the newest is meant
-(above). Ask with clarify only when different documents could be meant. A new file is a document or a writeup, never a revise; a change to the
-write-up this conversation produced (not a file of the folder) is a writeup. A revise that uses
-results of other tasks of this turn waits for them (after_results).
-A revise edits; it never takes the place of the task that produces content with its own checks. When
-the change needs such content and neither the request, the conversation nor the files give it, plan
-that task first and the revise with after_results, whose request says to insert that task's result:
-any proof the change adds, a new one or the missing proof of a stated result (prove; inserted only if
-its review found no issue; expanding the steps of a proof already in the file is a revise); numbers, a table or a figure from a computation or a simulation the user asks for (python_lab);
-a reference or a citation (check); an account of the literature (literature); the typos of the file
-(typo_check, as above); where the error is in a proof to correct, when the user does not say
-(quick_review). A revise alone is for editorial changes (wording, structure, notation, formatting, a
-translation) and for content the request, the conversation or the files give.
+Use writeup when the user asks for a mathematical write-up: a LaTeX note, a write-up, a .tex
+or PDF file of results. It writes the file from the results of the conversation,
+so it waits (after_results) for the tasks whose results it states or cites.
+Use document for any other new file the user asks for (a report or a list of remarks, a table, a
+plan, code, data), with its extension in "format" (md, py, csv, tex...). Use revise when the user
+asks to change an existing file of the folder (add to, complete, fix, edit, reorganise or translate
+it or a part of it): "target" is that file, by its path in the folder. A change to a file is never
+route=direct. Like writeup, document and revise only write: they never produce the mathematics
+they write. Route that content as you would if the user asked for it in the conversation: content
+you would give a worker is that worker's task, and the writing task waits for it (after_results)
+and writes its result. A proof is prove: a missing proof, and how to prove a result that is not
+proved (the path, outline or tools of its proof); so are a verified reference (check), a survey
+(literature), a requested computation (python_lab) and the check of a proof (quick_review).
+"Complete the missing proof of Lemma 2 in notes.tex" and "add at the end of notes.tex the path to
+prove Proposition 2" are route=workers with a prove task now and a revise with after_results. A writing task alone is
+for what you would answer directly, for editorial changes (wording, structure, notation, format,
+translation) and for corrections the user states. To correct the typos of a file, typo_check
+finds them and the revise (after_results) applies only the corrections it confirmed. "Check the
+proof and fix it if needed" is the check now and a revise with after_results that changes the
+file only where the check found a problem.
 Use summarize only when the user wants a separate summary document. A request to recap findings, including
 what is already known in the current conversation or project, asks for a chat reply. Use direct for the
 recap alone. With other independent work, let the parent recap the saved findings alongside those results.
@@ -149,14 +131,11 @@ be the paper the user means. Never ask the user for a document that workspace_fi
 inspection shows.
 A question about the user's own files (which of them treat a subject, what one contains) is
 answered from workspace_files and those files, with explore or route direct, never with a
-literature review: literature searches the published literature. When several files are versions of
-one document (an old copy or a backup, numbered or dated drafts: notes.md and notes-old.md,
-report.tex and report-2.tex), a reference to that document means its newest version (the current
-name, otherwise the latest date), unless the request is about the earlier state (undo a change,
-compare with or restore the old version). A question about the user's
-own recent edits to a file ("check what I just changed", "is my change right?") is route direct:
-the Assistant compares the file with the version this conversation last wrote. quick_review
-checks a mathematical proof, never code.
+literature review: literature searches the published literature. Of several versions of one
+document (notes.md and notes-old.md, numbered or dated drafts), the newest is meant unless the
+request is about the earlier state (undo a change, restore the old version); clarify which file
+only when different documents could be meant. A question about the user's own recent edits to a
+file ("check what I just changed") is route direct: the Assistant compares the versions.
 A request to explain or summarize a whole attached PDF calls for explore with that file, even if its
 title, subject and contents are unknown. Explain handles one named result and its proof, or one named
 page, section, appendix or short passage of a file (give it in the request, e.g. "page 4"); summarize
@@ -512,12 +491,14 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
                                'request': f"List the typos of {assignment['target']}, each correction checked."}, False))
             validated[index] = ({**assignment, 'request': assignment['request'].rstrip() + ' Apply the corrections '
                                  'that the typo check of this file confirmed, and nothing else.'}, True)
-    other_work = any(not waits and a['mode'] not in ('writeup', 'summarize', 'document') for a, waits in validated)
+    other_work = any(not waits and a['mode'] not in ('writeup', 'summarize', 'document', 'revise') for a, waits in validated)
     assignments, later = [], []
     for assignment, waits in validated:
         # A write-up is made from the conversation's results: beside other work of
-        # the turn it waits for them, unless it has its own files to write up.
-        document = assignment['mode'] in ('writeup', 'summarize', 'document') and not assignment['files']
+        # the turn it waits for them, unless it has its own files to write up. A revision writes into its file
+        # what the other work of the turn produces: it waits for it too.
+        document = (assignment['mode'] in ('writeup', 'summarize', 'document') and not assignment['files']
+                    or assignment['mode'] == 'revise')
         (later if waits or document and other_work else assignments).append(assignment)
     if later and not assignments and not questions:
         assignments.append(later.pop(0))  # Nothing in this turn precedes it.

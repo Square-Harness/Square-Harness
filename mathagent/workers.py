@@ -36,6 +36,8 @@ from .writeup import WriteupRunner
 
 # Characters of output shown for each sandbox run that did not finish (timeout, error, memory).
 FAILED_RUN_OUTPUT = 1000
+# The tools of the Document and Revise workers, beside the folder index: they read the user's files, nothing else.
+WRITER_TOOLS = ('list_files', 'search_text', 'read_file')
 
 REPAIR_REQUEST = re.compile(r"\A(?=.{0,300}\Z)(?=.*\b(?:fix|repair|correct|corrige[rz]?|r[ée]pare[rz]?)\b)"
                             r"(?!.*\b(?:proof|preuve|d[ée]monstration|lemma|lemme|theorem|th[ée]or[èe]me|argument)\b)",
@@ -498,10 +500,16 @@ def run_worker(host, parent, budget, action, child, save):
                      'output for your numerical answer. Report finite-sample averages as sample statistics. '
                      'Do not infer moment existence or an asymptotic law from a simulation. If a run errors, '
                      'correct it or report its limitation.')
+        elif mode in ('document', 'revise'):
+            # Writers only: they read the user's files and write what the objective gives them. Searching, proving
+            # and computing belong to the workers planned before them (the routing step and the main agent plan
+            # those), never to a writer on its own. The controller saves the file (a revised one from the working
+            # copy): neither writes to the folder itself.
+            workspace = agent.workspace
+            agent.workspace.schemas = lambda: [s for s in schemas() if s['function']['name'] in WRITER_TOOLS
+                                               or workspace.index is not None and s['function']['name'] in workspace.index.names]
         else:
-            # A document is saved by the controller as a new file, and a revised file from the worker's working
-            # copy: neither worker writes to the folder itself (replace_text) either.
-            blocked = ('write_file', 'run_python') + (('replace_text',) if mode in ('document', 'revise') else ())
+            blocked = ('write_file', 'run_python')
             agent.workspace.schemas = lambda: [s for s in schemas() if s['function']['name'] not in blocked]
         if mode == 'sanity_check':
             goal += ('\nEvery run sets RESULT["classification"] to exactly one of: ' + ', '.join(SANITY_VERDICTS)
@@ -1045,14 +1053,6 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
     note = agent.run(goal + revisions.instructions(target, working.count('\n') + 1, draft.check_note)
                      + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True, recover_empty_tool_answer=True)
-    missing = revisions.needs(note)
-    if missing:
-        # Content another worker produces with its own checks: nothing is written (even a partial edit); the main
-        # agent obtains it and delegates the revision again.
-        return ({'status': 'needs_input', 'job_id': None, 'warnings': [], 'needs': missing,
-                 'answer': f'The revision of {target} stopped before changing it: the change needs content that another '
-                           'worker produces with its own checks.\n' + '\n'.join(f"- {n['type']}: {n['what']}" for n in missing)},
-                f"Needs {', '.join(dict.fromkeys(n['type'] for n in missing))} first: {target} was not changed.")
     if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
         reason = agent.last_stop_reason or 'the worker stopped before it finished'
         return ({'status': 'incomplete', 'job_id': None, 'warnings': [reason],

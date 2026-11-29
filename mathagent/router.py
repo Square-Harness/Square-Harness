@@ -99,6 +99,8 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
 - revise: modify an existing file of the folder that the user names or attaches (fix its typos, errors or bugs,
   edit, complete, rename, reformat, translate part of it); the change is saved in place and listed, and a .tex
   file is compiled. typo_check and quick_review only list problems.
+  document and revise only write: a proof, a reference or a computation they are to write in is its own task,
+  before them (a missing proof to complete in a file is a prove task, then a revise).
 A question (why, what, how, is it true that) is answered with explore. A request for a
 reference or citation to a known result is a check, not a literature review. A given proof to verify is
 a quick_review; a whole manuscript to referee, or all of its proofs to check, is a referee report. Choose prove,

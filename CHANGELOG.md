@@ -20,12 +20,15 @@
   to fix typos ("fix the typos in notes.md"), the Typo check finds and checks them first and the revision applies
   what it confirmed (planned by the routing step, enforced for its revise tasks, and asked of the Assistant for an
   explicit @revise); a list of typos stays a Typo check, and "check, then fix if needed" plans the revision after
-  the check. Generally, a revision never takes the place of the worker that produces content with its own checks:
-  a proof (Prove), a computed result (Python Lab), a reference (Literature check), an account of the literature
-  (Literature), typos (Typo check), where an error is (Proof check) are obtained first and inserted by the revision
-  (planned by the routing step, and by the Assistant, which now prepares every explicit @revise instead of a seeded
-  call); a revision worker that meets such a need anyway changes nothing
-  and returns `needs_input` with its needs, and the Assistant obtains them and revises again. "Run solver.py" now
+  the check. The Revise and Document workers only write: their tools read the user's files (no search, literature,
+  computation or reference tools), and the planning stays with the routing step and the Assistant, which route the
+  content to write as they would route the same request asked in the conversation. A proof (Prove, inserted only if
+  its review found no issue), a computed result (Python Lab), a reference (Literature check), an account of the
+  literature (Literature), typos (Typo check), where an error is (Proof check) are obtained first, and the writer
+  waits for them (after_results) and writes them in ("complete the missing proof of Lemma 2 in notes.tex", or "add
+  the path to prove Proposition 2", is a Prove task, then a revision); a change to a file is never routed direct. A routed revision also waits for any other work of its turn. An explicit @revise or
+  @document is prepared by the Assistant the same way instead of starting the worker at once. A writer asked for
+  content it was not given leaves it out (a revision) or marks a TODO (a document). "Run solver.py" now
   counts as an explicit request for a Python Lab run (a named `.py` file is a run object). When several files are versions of one document (notes.md and notes-old.md,
   report.tex and report-2.tex), a reference to it means its newest version unless the request is about the
   earlier state; the file listing the planners read now gives each file's time of day as well as its date.

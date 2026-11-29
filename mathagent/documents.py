@@ -55,7 +55,11 @@ def instructions(fmt):
             'folder. ' + chosen + latex +
             'It is the detailed version of the answer: give everything the objective asks for, in full (every point, '
             'every remark, the whole code), never "etc." or a reference to the conversation for the details. Read the '
-            'files you need first. Your final answer is the complete content of the file and nothing else: no '
+            'files you need first. You only write: you cannot search, prove or compute. The results the document '
+            'states come from the objective (it carries the results of the workers that ran before you), the '
+            'conversation and the files: never add a proof (beyond an elementary step), a computed value or a '
+            'citation that they do not give; where the objective asks for one that is missing, write a short TODO '
+            'note in its place. Your final answer is the complete content of the file and nothing else: no '
             'introduction, no closing remark, no code fence around it. Give the document a title in its own syntax '
             '(a # heading, \\title, a comment line) when the format has one: the file is named after it.')
 

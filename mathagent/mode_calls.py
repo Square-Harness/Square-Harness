@@ -11,7 +11,7 @@ from .agent import AgentError
 from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
-from .orchestrator import REVISION_NEEDS, Orchestrator
+from .orchestrator import Orchestrator
 from .proof_routing import route_request
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
@@ -65,22 +65,21 @@ NAMING = ('Refer to runs, worker results and earlier records by what they comput
           'identifiers (experiment, job, task and record ids) and tool names are for tool calls only: '
           'never write them in the answer.')
 
-# A selected @revise is prepared by the main agent, as the routing step plans a routed one: the file, and the content
-# other workers produce with their own checks, obtained before the revision.
-REVISE_FILE = ('The message names {target}: that is the file to change, unless it clearly means another one.')
+# A selected @document or @revise is prepared by the main agent, as the routing step plans a routed one: the writer
+# only writes, so the content other workers produce is obtained first. A revise also needs its file.
+REVISE_FILE = ('The message names {target}: that is the file to change, unless it clearly means another one. ')
 REVISE_FIND = ('Identify the one file of the folder the message asks to change (it may be described rather than named, '
                'or be a file this conversation produced). Of several versions of one document (an old copy, numbered '
                'drafts), the newest is meant unless the message is about the earlier state. If no file, or different '
-               'documents, could be meant, ask the user which file instead.')
-REVISE_PREPARE = ('CONTROLLER: the user selected @revise. {file} The revision edits; it never takes the place of the worker '
-                  'that produces content with its own checks. If the change needs content that neither the message, the '
-                  'conversation nor the files give, delegate that worker first, then revise with its result in the '
-                  'request: a proof (any proof the change adds) from prove, inserted only if its review found no issue; '
-                  'a reference from check; an account of the literature from literature; the typos of the file from '
-                  'typo_check (the revision then applies the corrections it confirmed and nothing else); where the error '
-                  'is in a proof to correct, when the message does not say, from quick_review; a computed result from '
-                  'the python_lab run the user asked for (if there is none, ask them to run one). Otherwise delegate '
-                  'revise now, with the target and every requested change in the request.')
+               'documents, could be meant, ask the user which file instead. ')
+WRITE_PREPARE = ('CONTROLLER: the user selected @{mode}. {file}The {worker} only writes: it cannot search, prove or '
+                 'compute. Plan what it is to write as you would if the user asked for it in the conversation. If that '
+                 'needs a worker (a proof, or the path or outline of the proof of a result that is not proved, from '
+                 'prove, written in only if its review found no issue; a reference from '
+                 'check; earlier work from literature; the typos of a file from typo_check; where the error is in a '
+                 'proof, when the message does not say, from quick_review; a computation from the python_lab run the '
+                 'user asked for, else ask them to run one), delegate it first, then {mode} with its result in the '
+                 'request. Otherwise delegate {mode} now, with every requested point in the request.')
 
 PROOF_PREPARATION = """
 You are the main mathematical assistant preparing one task for a Proof child.
@@ -630,11 +629,13 @@ class ModeOrchestrator(Orchestrator):
         if self.state.get('open_problem_suggestion'):
             return super()._payload([], instruction=OPEN_PROBLEM_NOTE)
         payload = self._mode_payload(tools)
-        prepare = self.state.get('revise_prepare')
-        if prepare and 'messages' in payload and not any(c['action']['mode'] == 'revise' for c in self.state['children']):
-            # Until the revision is delegated: its file, and what other workers must produce first.
-            payload['messages'].append({'role': 'user', 'content': REVISE_PREPARE.format(
-                file=REVISE_FILE.format(target=prepare) if isinstance(prepare, str) else REVISE_FIND)})
+        prepare = self.state.get('write_prepare')
+        if prepare and 'messages' in payload and not any(c['action']['mode'] == prepare['mode'] for c in self.state['children']):
+            # Until the writer is delegated: what other workers must produce first, and a revision's file.
+            target = prepare.get('target')
+            payload['messages'].append({'role': 'user', 'content': WRITE_PREPARE.format(
+                mode=prepare['mode'], worker='revision' if prepare['mode'] == 'revise' else 'document worker',
+                file='' if prepare['mode'] != 'revise' else REVISE_FILE.format(target=target) if target else REVISE_FIND)})
         fan = self.state.get('review_fanout')
         if fan and 'messages' in payload and any(c['action']['mode'] in REVIEW_MODES and c['status'] == 'complete'
                                                  and (c.get('result') or {}).get('answer') for c in self.state['children']):
@@ -704,11 +705,6 @@ class ModeOrchestrator(Orchestrator):
                 modes_to_start = [task['mode'] for task in startable]
                 if retry:
                     modes_to_start.append(retry['action']['mode'])
-                revision = self._revision_waiting(tools)
-                if revision:
-                    # A revision that stopped for content: the workers that produce it, then the revision again.
-                    modes_to_start += [REVISION_NEEDS[n['type']] for n in revision['result'].get('needs') or []
-                                       if n['type'] in REVISION_NEEDS] + ['revise']
                 narrowed = bool(self.state.get('children')) and not decision.get('assignment_recovery')
                 if narrowed:
                     # Every branch that could start has run. The parent reads full results for
@@ -853,12 +849,14 @@ class ModeOrchestrator(Orchestrator):
             action = {'mode': self.required_mode, 'request': query, 'files': list(files),
                       'effort': effort_for(self.required_mode, self.required_effort or 'high'),
                       'reason': 'User explicitly selected @' + self.required_mode + '.'}
-            if self.required_mode == 'revise':
-                # Never seeded: the main agent prepares it (REVISE_PREPARE), as the routing step plans a routed one.
+            if self.required_mode in ('document', 'revise'):
+                # Never seeded: the main agent prepares it (WRITE_PREPARE), as the routing step plans a routed one.
                 from .revisions import named_target
                 workspace = getattr(self.agent, 'workspace', None)
-                target = named_target(query, files, workspace) if workspace is not None else None
-                self.state.update(required_mode='revise', required_effort=action['effort'], revise_prepare=target or True)
+                target = (named_target(query, files, workspace) if self.required_mode == 'revise' and workspace is not None
+                          else None)
+                self.state.update(required_mode=self.required_mode, required_effort=action['effort'],
+                                  write_prepare={'mode': self.required_mode, 'target': target})
                 return
         elif compile_job:
             action = {'mode': 'writeup', 'request': query, 'files': [], 'effort': 'high',

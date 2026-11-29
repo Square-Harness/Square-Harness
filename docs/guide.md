@@ -1663,6 +1663,13 @@ existing mathematical material (the conversation's results, your notes, a draft)
 as a text typeset in your style (an article, a note or write-up of results or
 proofs, lecture notes, an exercise sheet) remains a **Write-up**.
 
+The Document worker only writes: it reads your files but cannot search, prove
+or compute. A proof, a reference or a computed result that the document is to
+contain is obtained first, by the skill you would get if you asked for it in
+the conversation (see the table under Revise), and the worker writes from that
+result; where one is still missing, it puts a TODO note instead of writing it
+unchecked.
+
 The format is chosen for what you asked: Markdown for a document made of many
 separate points (one heading or item for each), the language's own extension
 for code, CSV or JSON for data, LaTeX when you ask for it. A LaTeX document is
@@ -1723,26 +1730,29 @@ list without changing anything. "Check the
 proof of Lemma 3 and fix it if there is a gap" runs the check first, then a
 revision that changes the file only where the check found a problem.
 
-More generally, the revision edits; it never takes the place of the skill that
-produces content with its own checks. When the change needs such content that
-the request, the conversation or the files do not already give, that skill runs
-first and the revision inserts its result:
+More generally, the revision only writes, like the Document worker: it reads
+your files but cannot search, prove or compute. The routing step plans what it
+is to write as it would plan the same request asked in the conversation: what
+needs another skill runs first, and the revision waits for its result and
+writes it into the file. "Complete the missing proof of Lemma 2 in notes.tex"
+or "add the path to prove Proposition 2 at the end of my notes" starts a Proof,
+and the revision writes the proof in once it returns.
 
 | The change needs | Produced first by |
 |---|---|
-| any proof the change adds: a new one, or the missing proof of a stated result | Prove (inserted only if its review found no issue) |
+| a proof: a missing one, a new one, or how to prove a result (the path or outline of its proof) | Prove (inserted only if its review found no issue) |
 | numbers, a table or a figure from a computation or a simulation | Python Lab, when your message asks for the run ("run solver.py for n = 10, 20, 40"); otherwise the Assistant asks you to run it |
 | a reference or a citation | Literature Check |
 | an account of earlier work | Literature |
 | the typos of the file | Typo check |
 | where the error is in a proof to correct, when you do not say | Proof Check |
 
-The routing step and the Assistant plan this before the revision. If they did
-not, the revision worker changes nothing and hands back what it needs; the
-Assistant obtains it and starts the revision again. Wording, structure,
-notation, formatting, translations and the expansion of a proof already in the
-file are written by the revision itself. An explicit `@revise` is prepared by
-the Assistant the same way before the revision starts.
+Wording, structure, notation, formatting, translations, corrections you state
+and the details of a proof already in the file are written by the revision
+alone. An explicit `@revise` (or `@document`) is planned the same way by the
+Assistant before the worker starts. If a revision is still asked for content
+it was not given, it leaves that part out and says so in its reply, rather
+than writing an unchecked proof, value or citation.
 
 The conversation keeps the version before and after each change, and the
 version of each file a Document worker created, in its private storage
