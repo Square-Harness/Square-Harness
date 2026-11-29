@@ -70,7 +70,7 @@ def upgrade_url(value):
 def question_urls(text):
     """Explicit URLs in a reference question, excluding surrounding prose and Markdown delimiters."""
     result = []
-    for match in re.findall(r'https?://[^\s<>"`\]]+', text):
+    for match in re.findall(r'https?://[^\s<>"`\]]+', text, flags=re.I):
         url = match.rstrip('.,;:\'”’')
         for left, right in [('(', ')'), ('[', ']')]:
             while url.endswith(right) and url.count(right) > url.count(left):
@@ -580,6 +580,16 @@ class _ArxivPageHeader(HTMLParser):
 
 class _HTMLText(HTMLParser):
     """Readable HTML; retain TeX math alttext where available, omit scripts."""
+    _CONTAINERS = ('article', 'main', 'section', 'div')
+    _HEADINGS = ('h1', 'h2', 'h3', 'h4', 'h5', 'h6')
+    _BODY_HEADING = re.compile(r'^(?:§?\s*\d+\b|introduction|preliminar\w*|background|methods?|'
+                               r'(?:main )?results?|discussion|proofs?|conclusions?|appendi\w*)\b', re.I)
+    _FRONT_BACK = re.compile(r'^(?:abstract|résumé|summary|references|bibliograph\w*|acknowledg\w*|'
+                             r'author information|related articles|access options)\b', re.I)
+    _ACCESS = re.compile(r'\b(?:sign in|log in|login|subscri(?:be|ption)|purchase|paywall|'
+                         r'(?:buy|access|unlock|rent) (?:this|the) (?:full )?(?:text|article|content)|'
+                         r'access (?:through|via|options)|institutional access)\b', re.I)
+
     def __init__(self, check=lambda: None):
         super().__init__(convert_charrefs=True)
         self.check = check
@@ -589,6 +599,13 @@ class _HTMLText(HTMLParser):
         self.suppress_math = False
         self.title = []
         self.in_title = False
+        self.in_head = False
+        self.pdf_url = ''
+        self.article_body = False
+        self.article_containers = []
+        self.body_heading = None
+        self.block_start = 0
+        self.leaf_start = None
 
     def handle_starttag(self, tag, attrs):
         self.check()
@@ -597,8 +614,26 @@ class _HTMLText(HTMLParser):
             self.hidden += 1
         if tag == 'title':
             self.in_title = True
+        if tag == 'head':
+            self.in_head = True
         if self.hidden:
             return
+        if self.in_head and tag == 'meta' and (attrs.get('name') or '').lower() == 'citation_pdf_url':
+            self.pdf_url = (attrs.get('content') or '').strip()
+        if not self.article_body and tag in self._CONTAINERS:
+            classes = (attrs.get('class') or '').split()
+            marked = ('articleBody' in (attrs.get('itemprop') or '').split()
+                      or 'article-body' in classes or 'ltx_section' in classes
+                      or tag == 'article' and 'ltx_document' in classes)
+            if self.article_containers or marked or tag == 'article':
+                inherited = bool(self.article_containers and self.article_containers[-1][1])
+                if marked and not inherited:
+                    self.body_heading = None
+                self.article_containers.append((tag, marked or inherited))
+                self.leaf_start = len(self.parts)
+        if self.article_containers and (tag in self._HEADINGS or tag == 'p'):
+            self.block_start = len(self.parts)
+            self.leaf_start = None
         if tag == 'math':
             self.math_depth += 1
             if self.math_depth == 1 and (attrs.get('alttext') or attrs.get('aria-label')):
@@ -611,10 +646,31 @@ class _HTMLText(HTMLParser):
 
     def handle_endtag(self, tag):
         self.check()
+        if self.article_containers and not self.hidden and not self.article_body:
+            container, marked = self.article_containers[-1]
+            if tag in self._HEADINGS:
+                heading = ''.join(self.parts[self.block_start:]).strip()
+                body_section = marked or tag != 'h1' and self._BODY_HEADING.match(heading)
+                self.body_heading = bool(body_section and not self._FRONT_BACK.match(heading)
+                                         and not self._ACCESS.search(heading))
+            elif tag == 'p' and (self.body_heading or marked and self.body_heading is None):
+                self._check_body_text(self.block_start)
+            elif tag == container:
+                # A marked leaf can contain plain text without paragraph markup.
+                if self.leaf_start is not None and marked and self.body_heading is None:
+                    self._check_body_text(self.leaf_start)
+                self.leaf_start = None
+                self.article_containers.pop()
+                if not self.article_containers:
+                    self.body_heading = None
+            if self.article_body:
+                self.article_containers.clear()
         if tag in ('script', 'style', 'noscript', 'nav', 'svg'):
             self.hidden = max(0, self.hidden - 1)
         if tag == 'title':
             self.in_title = False
+        if tag == 'head':
+            self.in_head = False
         if tag == 'math':
             self.math_depth = max(0, self.math_depth - 1)
             if not self.math_depth:
@@ -628,6 +684,10 @@ class _HTMLText(HTMLParser):
             self.title.append(data)
         if not self.hidden and not self.suppress_math:
             self.parts.append(data)
+
+    def _check_body_text(self, start):
+        text = ''.join(self.parts[start:]).strip()
+        self.article_body = bool(re.search(r'\w', text) and not self._ACCESS.search(text))
 
     def text(self):
         # Stable line numbers refer to this exact stored extraction, not PDF lines.
@@ -1793,7 +1853,8 @@ class LiteratureTools:
             text, extractor = self._pdf(body)
             suffix = '.pdf'
         elif 'html' in content_type or body.lstrip().lower().startswith((b'<!doctype html', b'<html')):
-            text, title = self._html(body, content_type)
+            text, title, article = self._html(body, content_type)
+            source_details.update(article)
             extractor, suffix = 'stdlib HTMLParser with math alttext', '.html'
         elif content_type.startswith('text/plain'):
             text, extractor, suffix = decode_page(body, content_type), 'decoded public text', '.txt'
@@ -1833,7 +1894,31 @@ class LiteratureTools:
             self._remaining_timeout()
             parser.feed(decoded[offset:offset + 8192])
         self._remaining_timeout()
-        return parser.text(), _plain(' '.join(parser.title), 300)
+        return (parser.text(), _plain(' '.join(parser.title), 300),
+                {'article_body': parser.article_body, 'citation_pdf_url': parser.pdf_url if len(parser.pdf_url) <= 2000 else ''})
+
+    def _has_article_body(self, document):
+        if 'article_body' not in document:
+            # Older cached HTML has the same immutable original but no full-text metadata.
+            body = self._read_bytes(('documents', document['original_file']), MAX_BYTES)
+            if body is None or _digest(body) != document['sha256']:
+                raise LiteratureError('The cached HTML original is missing or changed.')
+            document.update(self._html(body, document['content_type'])[2])
+        return document['article_body']
+
+    def open_manuscript(self, url):
+        """Resolve one supplied paper, including a publisher's advertised PDF, to its verified extraction."""
+        document = self.open_paper(url)
+        if document['original_file'].endswith('.html') and not self._has_article_body(document):
+            pdf_url = document.get('citation_pdf_url')
+            if not pdf_url:
+                raise LiteratureError('The linked page has no identifiable article body or full-text PDF.')
+            document = self.open_paper(urljoin(document['source_url'], pdf_url))
+            if not document['original_file'].endswith('.pdf') and not (
+                    document['original_file'].endswith('.html') and document['canonical_identifier'].startswith('arxiv:')
+                    and self._has_article_body(document)):
+                raise LiteratureError('The publisher’s full-text PDF link did not return a readable paper.')
+        return self._document(document['document_id'])
 
     def _landing_check(self, doi, title, text, source_url):
         """A DOI's web page must show its work: a page that never names the registered title (a journal's home

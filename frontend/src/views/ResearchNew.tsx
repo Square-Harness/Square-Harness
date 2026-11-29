@@ -37,9 +37,9 @@ const REVIEW: Record<ReviewVariant, Copy> = {
   review: {
     title: 'Review a manuscript',
     lede: 'Two readers independently examine the manuscript. You can read the first report while the final reviewer checks their findings against the paper. Specify a focus or a target journal if you have one.',
-    placeholder: 'Optional focus, e.g. concentrate on the proof of Theorem 1.4 and the lemmas it uses.',
-    pinHint: 'Pin the manuscript (a TeX source gives the best results; PDF, Markdown and text work too).',
-    field: 'Focus of the review (optional)', files: 'Manuscript', noun: 'review',
+    placeholder: 'Paste the paper’s URL here. You can add a focus, such as the proof of Theorem 1.4.',
+    pinHint: 'TeX, PDF, Markdown and text files are supported.',
+    field: 'Paper link or review instructions', files: 'Or pin a manuscript', noun: 'review',
   },
   typos: {
     title: 'Check the typos of a manuscript',
@@ -123,9 +123,11 @@ export function ResearchNew({ kind }: { kind: Kind }) {
 
   const running = capacityFull(snapshot, status)
   const noun = copy.noun
-  const fileNamed = /\.(tex|md|txt|pdf)\b/.test(goal)
+  const fileNamed = /\.(tex|md|txt|pdf)\b/.test(goal.replace(/https?:\/\/\S+/gi, ''))
+  const paperLinked = paperReview && /\bhttps?:\/\/[^\s<>]+/i.test(goal)
+  const hasManuscript = files.length > 0 || fileNamed || paperLinked
   const ready = !!d && (!review ? !!goal.trim()
-    : manuscript ? files.length > 0 || fileNamed
+    : manuscript ? hasManuscript
       : files.length ? !!(goal.trim() || target.trim()) : !!goal.trim())
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -239,7 +241,9 @@ export function ResearchNew({ kind }: { kind: Kind }) {
             <button type="submit" className="btn btn-primary btn-large" disabled={busy || !!uploading || !ready}>
               {uploading ? 'Uploading…' : busy ? 'Starting…' : running ? `Add ${noun} to the queue` : `Start ${noun}`}
             </button>
-            {manuscript && !files.length && <p className="field-hint">Pin the manuscript, or name its file in the request.</p>}
+            {manuscript && !hasManuscript && <p className="field-hint">{paperReview
+              ? 'Paste a paper link, pin a manuscript, or name its workspace file.'
+              : 'Pin the manuscript, or name its file in the request.'}</p>}
             {pasted && files.length > 0 && !goal.trim() && !target.trim() && <p className="field-hint">Name the result to {variant === 'quick' ? 'check' : 'explain'}.</p>}
           </div>
         </div>

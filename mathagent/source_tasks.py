@@ -13,6 +13,7 @@ import json
 import re
 import unicodedata
 
+from .conversation_sources import instruction_prose, review_paper_urls, without_web_links
 from .router import FIXED_EFFORT
 from .tools import pdf_page_label, source_suffix
 from .worker_errors import WorkerInputError
@@ -79,19 +80,6 @@ def access_check_source(query, files):
     return None
 
 
-def instruction_prose(query, *, keep_quoted_urls=False):
-    # Quoted documents and examples cannot select a workflow. Keep contractions,
-    # but omit quoted prose, fenced examples, inline code and Markdown quotes.
-    value = re.sub(r'```[\s\S]*?```|~~~[\s\S]*?~~~', ' ', query)
-    value = re.sub(r'(?m)^\s*>.*$', ' ', value)
-    def quoted(match):
-        content = match.group()[1:-1].strip()
-        return content if keep_quoted_urls and re.fullmatch(r'https?://[^\s<>]+', content) else ' '
-    value = re.sub(r'"[^"\n]*"|“[^”\n]*”|«[^»]*»|`[^`\n]*`', quoted, value)
-    value = re.sub(r"(?<!\w)'[^'\n]*\s[^'\n]*'(?!\w)", ' ', value)
-    return value
-
-
 def _instruction_text(query):
     return _fold(instruction_prose(query))
 
@@ -110,6 +98,16 @@ _COMPARISON = re.compile(
 
 def simple_manuscript_review(query):
     """A whole-paper instruction with an unambiguous scope, including the common comparison request."""
+    urls = review_paper_urls(query)
+    if urls:
+        if len(urls) != 1:
+            return False
+        request = _fold(without_web_links(query)).strip(' \t\r\n.,:!?<>"“”`')
+        return bool(re.fullmatch(
+            r'(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?'
+            r'(?:review|referee|(?:do|give(?: me)?|write) (?:a )?(?:review|referee report)(?: of| on)?)'
+            r'(?:\s+(?:(?:this|that|the|following|linked)\s+)*(?:paper|article|manuscript|preprint|document)|\s+this)?'
+            r'(?:\s+at)?', request))
     return bool(re.fullmatch(
         r"\s*(?:please\s+)?(?:review|referee)\s+(?:(?:my|our|the|this|that|attached|uploaded)\s+)*"
         r"(?:paper|article|manuscript|preprint|document)(?:\s+and (?:also )?compare (?:it|its results) "
@@ -212,9 +210,12 @@ def automatic_source_action(query, files=()):
                      r"s.il te plait[,]?\s*|s.il vous plait[,]?\s*)+", '', text.strip())
     request_lead = re.sub(r"^(?:(?:can|could|would|will) you\s+|i (?:want|would like) (?:you )?to\s+|"
                           r"(?:peux|pourrais|pouvez|pourriez)[ -](?:tu|vous)\s+)", '', leading)
-    named_files = list(dict.fromkeys(_FILE.findall(query)))
+    named_files = list(dict.fromkeys(_FILE.findall(without_web_links(query))))
     refs = list(files) or named_files
     if not refs:
+        if review_paper_urls(query) and simple_manuscript_review(query):
+            return {'mode': 'referee', 'request': query, 'files': [], 'effort': FIXED_EFFORT['referee'],
+                    'reason': 'Review the linked manuscript.'}
         return None
     source_article = bool(_ARTICLE.search(text) or named_files)
     proof_word = bool(re.search(r'\b(?:proofs?|preuves?|demonstrations?)\b', text))
@@ -306,7 +307,7 @@ _EXCLUDE_FILE = re.compile(
 def named_explore_sources(workspace, query, known_files, assigned=()):
     """Resolve user-named readable files and explicit exclusions. Preserve attached-file authority."""
     from .conversation_sources import _instruction
-    text = _instruction(query)
+    text = without_web_links(_instruction(query))
     known_names = set(assigned) | set(known_files)
     known_names.update(name.rsplit('/', 1)[-1] for name in list(known_names))
     def literal(match):

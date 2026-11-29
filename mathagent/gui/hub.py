@@ -25,7 +25,7 @@ import uuid
 from ..agent import Agent, AgentError, ModelNotDispatched, Ollama
 from ..assistant_budget import AssistantBudget, BudgetClient
 from ..call_policy import CallContextError
-from ..conversation_sources import conversation_sources, references_previous_pdf
+from ..conversation_sources import conversation_sources, references_previous_pdf, review_paper_urls
 from ..deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, generation_deadline
 from ..format_request import can_recover_previous_markdown, compile_followup_request, markdown_conversion_request, previous_markdown_request
 from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, RepetitionLoop, create_client
@@ -1925,7 +1925,7 @@ class Hub:
     def _review_reference(self, chat, content, files):
         # Only a conversation's own review cards can select a saved manuscript.
         # An explicit source starts from that source instead of an older snapshot.
-        if files or conversation_sources(content, [], chat['transcript'], inherit=False):
+        if files or review_paper_urls(content) or conversation_sources(content, [], chat['transcript'], inherit=False):
             return None
         reviews = []
         for item in reversed(chat['transcript']):

@@ -1198,9 +1198,12 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   is never rewritten. When the proof is in an attached file and the model has a
   large context (DS4), every pass also sees the whole file, so definitions and
   standing assumptions made elsewhere are in force.
-- **Review** (`@review` or `@referee`) reads a whole manuscript. Attach the paper in an
-  Assistant conversation and say “review that paper”, or choose Review from the
-  form. You can specify a focus such as “check the proof of Theorem 1.4”.
+- **Review** (`@review` or `@referee`) reads a whole manuscript. In chat or the
+  Review form, attach the paper or paste its arXiv or public full-text link.
+  For example, write “Review this paper” followed by its URL. Review opens the
+  article and saves the text it reads. A versioned arXiv link selects that
+  revision. Offline, the paper must already be cached or attached.
+  You can specify a focus such as “check the proof of Theorem 1.4”.
   Two readers independently read the same manuscript with your question in view.
   The first finished reading appears as a preliminary answer. When both are
   ready, a final reader checks their findings against the manuscript, including

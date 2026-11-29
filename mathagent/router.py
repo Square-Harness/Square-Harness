@@ -74,9 +74,9 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
 - literature: a written mathematical survey answering the user's question, with its central results,
   hypotheses, competing examples and sources. Preserve the topic and scope the user requested.
   Treat any proposed theorem or status as a question to investigate. Every literature review runs at high effort.
-- referee: a referee report on a whole manuscript file the user names or attaches: an overview of the paper,
-  its statements and proofs, gaps, and typos. Keep the user's focus in their own words. Include a requested
-  comparison with the literature in that review task; the controller arranges it.
+- referee: a referee report on a whole manuscript the user names, attaches or links. Keep a supplied URL in the
+  request. Give an overview of the paper, its statements and proofs, gaps, and typos. Keep the user's focus in
+  their own words. Include a requested comparison with the literature in that review task; the controller arranges it.
 - typo_check: only the typos, misprints and presentation problems of a manuscript file the user names or
   attaches, each correction checked; no proof is checked. Choose it when the user asks only for typos,
   proofreading or the presentation, or explicitly request a separate list of typos alongside a review.

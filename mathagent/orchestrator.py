@@ -99,7 +99,8 @@ do not read hidden storage paths or put generated figures in the files argument.
 
 quick_review checks one given proof (verdict, located issues), never a whole document; explain explains a result and
 its proof, or a named page, section or short text line by line; referee reviews a whole manuscript (statements,
-proofs, gaps and typos). Give it the user's focus. If the user requests a comparison with the literature,
+proofs, gaps and typos). Give it the user's focus and any supplied manuscript URL. The worker can open the link.
+If the user requests a comparison with the literature,
 the controller starts a separate survey and adds its findings after the report. typo_check lists the typos and
 presentation problems of a manuscript, with checked corrections, and checks no proof. For a numbered result of an attached file, delegate at
 once with the file and its name (e.g. "Lemma 3.2"); the worker finds it, so do not search first.

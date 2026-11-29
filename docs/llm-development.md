@@ -1486,6 +1486,15 @@ used for the Notebook and download. A partial result keeps the first reading
 labeled as preliminary. Resume reuses completed readings and the pinned source
 snapshot. Dispatch uses the saved pipeline.
 
+For a new Review without a local source, the plan phase resolves a single
+paper URL from the original user request through `LiteratureTools.open_manuscript`.
+Use the scoped library so retrieval shares the job's network policy, request
+counter and deadline. An arXiv link uses the existing edition-aware reader.
+A publisher page can supply a marked article body or advertise its PDF.
+Store the source URL, document ID, hashes, extracted text and available PDF
+page boundaries with the job before either reader starts. Resume and review
+follow-ups use this snapshot.
+
 Explore readers can submit independent calculations and reference checks in the
 background through `explore_tasks.py`. They can continue working until the
 result arrives at a model boundary or they explicitly await the check.

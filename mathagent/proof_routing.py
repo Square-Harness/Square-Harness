@@ -73,7 +73,8 @@ All tasks run at high effort. Use check for a targeted verified reference, liter
 python_lab for a specifically requested execution or numerical simulation, explore
 for a mathematical explanation without a source or of a whole document, explain for one
 named result, page, section or appendix of an attached file, and prove for a nontrivial proof.
-For a manuscript file, referee reviews its statements, proofs, gaps and typos together. Use one referee
+For a manuscript the user attaches, names or links, referee reviews its statements, proofs, gaps and typos together.
+Keep the supplied paper URL in that task's request. Use one referee
 task for a mathematical review even when the user mentions typos. Use typo_check for proofreading
 alone or a separately requested list of typos. Use quick_review to check one specified proof.
 If the user asks to compare the reviewed paper with the literature, include that request in the referee

@@ -5,6 +5,7 @@
 import re
 import unicodedata
 
+from .literature import question_urls
 from .worker_errors import WorkerInputError
 
 
@@ -21,6 +22,43 @@ _POINTER = (r'\b(?:this|that|attached|same|previous|earlier|the|my|your|these|th
 _PDF_POINTER = re.compile(_POINTER + r'pdfs?\b')
 _OLDER_PDF = re.compile(r'\b(?:earlier|previous(?:ly (?:sent|uploaded|attached))?|precedent|anterieur)\s+pdfs?\b|'
                         r'\bpdfs?\s+(?:precedent|anterieur|.{0,45}\b(?:earlier|previously|plus tot))\b')
+_WEB_LINK = re.compile(r'\[[^\[\]\n]*\]\(\s*<?https?://\S+|<?https?://[^\s<>"`\]]+>?', re.I)
+_COMPARISON = re.compile(r'\b(?:in (?:the )?light of|in view of|with reference to|alongside|compared? (?:it )?(?:with|to)|'
+                         r'[àa] la lumi[èe]re de|en tenant compte de|en comparaison avec)\b', re.I)
+_PRIOR_SUBJECT = re.compile(r'\b(?:your|previous|earlier|prior|same|attached|uploaded)\s+'
+                           r'(?:(?:previous|earlier|prior|referee)\s+)*(?:report|review|comment|manuscript|paper|pdf)\b|'
+                           r'\b(?:(?:ton|votre)\s+(?:rapport|avis|commentaire)|'
+                           r'(?:rapport|article|manuscrit|relecture)\s+pr[ée]c[ée]dent)', re.I)
+
+
+def without_web_links(text):
+    """A URL and its Markdown label, such as [paper.pdf](...), never name a workspace file."""
+    return _WEB_LINK.sub(' ', text)
+
+
+def instruction_prose(query, *, keep_quoted_urls=False):
+    # Quoted documents and examples cannot select a workflow. Keep contractions,
+    # but omit quoted prose, fenced examples, inline code and Markdown quotes.
+    value = re.sub(r'```[\s\S]*?```|~~~[\s\S]*?~~~', ' ', query)
+    value = re.sub(r'(?m)^\s*>.*$', ' ', value)
+    def quoted(match):
+        content = match.group()[1:-1].strip()
+        return content if keep_quoted_urls and re.fullmatch(r'https?://[^\s<>]+', content, re.I) else ' '
+    value = re.sub(r'"[^"\n]*"|“[^”\n]*”|«[^»]*»|`[^`\n]*`', quoted, value)
+    value = re.sub(r"(?<!\w)'[^'\n]*\s[^'\n]*'(?!\w)", ' ', value)
+    return value
+
+
+def review_paper_urls(query):
+    """Candidate manuscripts in the user's instruction. An explicit comparison can name a supporting paper."""
+    if '://' not in query:
+        return []
+    instruction = instruction_prose(query, keep_quoted_urls=True)
+    subject = _COMPARISON.split(instruction, maxsplit=1)[0]
+    primary = question_urls(subject)
+    if subject == instruction or primary or _PRIOR_SUBJECT.search(subject):
+        return primary
+    return question_urls(instruction)
 
 
 def _instruction(query):
@@ -79,9 +117,13 @@ def conversation_sources(query, supplied, transcript, *, mode=None, inherit=True
                if item.get('role') == 'user' and item.get('files')]
     instruction = _instruction(query)
     attached = dict.fromkeys(name for group in [known_names, *history] for name in group)
-    named = _named_sources(instruction, attached, suffixes)
+    named = _named_sources(without_web_links(instruction), attached, suffixes)
     if named or not inherit:
         return named
+    if review_paper_urls(query) and (mode in ('referee', 'detailed_review') or
+            mode is None and re.search(r'\b(?:review|referee|relecture|relis(?:ez)?|relire|revue|rapport de lecture)\b',
+                                       instruction_prose(without_web_links(instruction)), re.I)):
+        return []  # An explicit review link identifies this turn's manuscript, even after another attachment.
     if corrected:
         return []
     if re.search(r'(?i)\b(?:previous|last|above|précédente?|ci-dessus)\s+(?:proof|result|preuve|résultat)\b', query):

@@ -846,7 +846,7 @@ class ModeOrchestrator(Orchestrator):
                 return
             action = automatic_source_action(query, files) or automatic_reference_action(query, files, history)
             if (action and getattr(self.agent.client, 'profile', 'default') in HOSTED_DS4
-                    and not (action['mode'] == 'referee' and len(files) == 1 and simple_manuscript_review(query))):
+                    and not (action['mode'] == 'referee' and len(files) <= 1 and simple_manuscript_review(query))):
                 # A source/reference match may describe only one clause. Ask the normal
                 # whole-turn router whether it covers every requested deliverable.
                 self.state['suggested_specialist'] = action

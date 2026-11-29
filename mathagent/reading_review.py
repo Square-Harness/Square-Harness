@@ -3,6 +3,7 @@
 
 """A saved Review runs two ordinary Explore readings and checks their synthesis against the original."""
 import copy
+import hashlib
 import json
 import time
 import threading
@@ -12,6 +13,7 @@ from functools import partial
 from pathlib import Path
 
 from .agent import Agent
+from .conversation_sources import review_paper_urls, without_web_links
 from .explore_samples import CHECK_CHARS, _combined_goal, _reference_checks, _stopped
 from .ledger import _atomic_write, _bytes, _read
 from .literature import LiteratureError
@@ -19,7 +21,7 @@ from .proof_tools import outbound_terms
 from .model_limits import substantive_output
 from .refcheck import nested_checker
 from .referee import MeteredClient, _public_words, copies_manuscript
-from .research import ResearchRunner
+from .research import ResearchBudget, ResearchRunner
 from .review import READINGS_PIPELINE, PaperReviewRunner, ReviewBase
 from .source_tasks import explore_sources, scoped_literature
 from .tools import Workspace
@@ -170,10 +172,47 @@ class ReadingReviewRunner(PaperReviewRunner):
         if not self.state['sources']:
             super()._prepare_images()
 
+    def _inferred_sources(self, goal):
+        reference = getattr(self, '_reference', None)
+        if reference and review_paper_urls(reference['query']):
+            goal = reference['query']
+        return super()._inferred_sources(without_web_links(goal))
+
+    def _linked_manuscript(self):
+        # Only the human can select a remote manuscript. A delegated goal may paraphrase the request.
+        reference = self.state.get('reference_context')
+        urls = review_paper_urls(reference['query'] if reference else self.state['goal'])
+        if not urls:
+            raise WorkerInputError('Attach the manuscript or send a link to the paper.', code='needs_source')
+        if len(urls) > 1:
+            raise WorkerInputError('Which paper should I review? Send one manuscript link or attach the paper.',
+                                   code='ambiguous_source', details={'urls': urls})
+        if not self.literature:
+            raise WorkerInputError('Paper retrieval is unavailable. Attach the manuscript to review it.', code='needs_source')
+        self.emit('progress', 'Opening the linked manuscript')
+        try:
+            metadata, lines = self.literature.open_manuscript(urls[0])
+        except LiteratureError as exc:
+            if exc.code == 'workflow_budget':
+                raise ResearchBudget(str(exc)) from exc
+            remedy = ('Resume to retry the download.' if exc.code == 'source_unavailable'
+                      else 'Send a direct full-text link or attach the manuscript.')
+            raise LiteratureError(f'Could not open the linked manuscript. {exc} {remedy}', code=exc.code) from exc
+        content = '\n'.join(lines)
+        canonical = metadata['canonical_identifier']
+        name = metadata['document_id']
+        if canonical.startswith(('arxiv:', 'arxiv-source:')):
+            name = canonical.replace(':', '-').replace('/', '-')
+        extension = '.pdf' if metadata['original_file'].endswith('.pdf') else '.txt'
+        return {'id': 'M1', 'path': name + extension, 'content': content,
+                'sha256': hashlib.sha256(content.encode()).hexdigest(), 'document_id': metadata['document_id'],
+                'requested_url': urls[0], 'source_url': metadata['source_url'], 'original_sha256': metadata['sha256'],
+                'pages': metadata.get('pdf_page_starts', [])}
+
     def _step(self, phase):
         if phase == 'plan':
             if not self.state['sources']:
-                raise WorkerInputError('Pin the manuscript to review.', code='needs_source')
+                self.state['sources'] = [self._linked_manuscript()]
             self._assemble_archives()
             if len(self.state['sources']) > 1:
                 self._select_pinned_source()

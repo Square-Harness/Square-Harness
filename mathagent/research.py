@@ -22,7 +22,7 @@ import uuid
 from .reporting import usage_footer
 from .agent import AgentError
 from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetError
-from .literature import UNLIMITED_SOURCE
+from .literature import LiteratureError, UNLIMITED_SOURCE
 from .source_tasks import scoped_literature
 from .ledger import MAX_FILE_BYTES, _atomic_write, _bytes, _directory, _publish_job, _read, _regular, _now, _ID, MAX_STREAM_BYTES
 from .proof import count_input
@@ -563,6 +563,12 @@ class ResearchRunner:
             except WorkerInputError as exc:
                 self.state['status'], self.state['stop_reason'] = 'error', str(exc)
                 self.state['worker_error'] = exc.as_dict()
+            except LiteratureError as exc:
+                retryable = exc.code == 'source_unavailable'
+                self.state['status'] = 'paused' if retryable else 'error'
+                self.state['stop_reason'] = str(exc)
+                self.state['worker_error'] = {'code': exc.code, 'message': str(exc), 'retryable': retryable,
+                                              'scope': 'source', 'details': {'phase': self.state['phase']}}
             except ResearchBudget as exc:
                 self.state['status'] = 'budget_exhausted'
                 self.state['stop_reason'] = str(exc)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Manuscript Review now opens a paper link supplied in chat or the Review form.
+  Both readers and the final reviewer use the saved article text. If the full
+  text is inaccessible, Review explains what prevented it from opening the paper.
+
 - The Assistant routes source-dependent mathematical explanations to Explore.
   Explore can finish an answer while an optional citation is still being
   checked. Checks requested by the user or needed for the answer still return
