@@ -12,7 +12,7 @@ import { InvestigationReport } from './InvestigationReading'
 import { BackIcon, FileIcon } from './Icons'
 import { reviewStatusLook, Square } from './Square'
 import { chatOutputs, type WorkOutput, type JobFormats } from '../outputs'
-import { href, openResult } from '../router'
+import { href, openFile, openResult } from '../router'
 import { useApp, useTick } from '../store'
 import { Report, Passage, flaggedCitations } from '../views/ResearchView'
 import { TexSource } from '../views/WriteupView'
@@ -86,6 +86,8 @@ export function PendingReview({ url }: { url: string }) {
 }
 
 export function OutputsTab({ chat, selected, onSelect }: Props) {
+  const workspacePath = useApp().status?.workspace_path
+  const folder = workspacePath ? workspacePath + '/' : ''  // Document paths are relative to the open folder
   const { outputs, pendingReview, loaded, error } = useChatOutputs(chat, selected)
   const chosen = outputs.find(item => item.id === selected || item.aliases.includes(selected || ''))
   const panel = useRef<HTMLDivElement>(null)
@@ -103,6 +105,8 @@ export function OutputsTab({ chat, selected, onSelect }: Props) {
   }, [selected])
   function choose(id: string | null) {
     const document = id ? outputs.find(item => item.id === id) : undefined
+    // A Document's file is in the folder: it opens in the file viewer, as any file does.
+    if (document?.kind === 'document' && document.path) { openFile(folder + document.path); return }
     if (document && isDocument(document)) { openResult(document.id); return }
     if (id) restore.current = id
     else if (chosen) restore.current = chosen.id
@@ -305,6 +309,14 @@ function usePaperLinks(data?: ResearchDetail) {
  * notebook and in the worker's box. Citations still show their source passage.
  */
 export function ResultDocument({ output, chat }: { output: WorkOutput; chat: string }) {
+  if (output.kind === 'document' && output.path) {
+    // A Document's file is in the folder (an older link to it as a result): its own buttons open it.
+    return <div className="work-tab-actions"><DocumentActions outputs={{ document: output.path, ...(output.pdfPath && { pdf: output.pdfPath }) }} /></div>
+  }
+  return <ResultText output={output} chat={chat} />
+}
+
+function ResultText({ output, chat }: { output: WorkOutput; chat: string }) {
   const tick = useTick(output.job)
   const textual = ['report', 'tex', 'body', 'bib'].includes(output.kind)
   const [value, setValue] = useState<Preview | null>(null)

@@ -6,7 +6,7 @@ import { api, type Activity, type AgentStatus, type Chat, type RouteMode } from 
 import { activeAgent, agentLabels, agentSquares, deriveAgents, skillName, stamp, type AgentLane } from '../agents'
 import { duration } from '../format'
 import { coverOf, MODE_CALLS } from '../modeCalls'
-import { openResult, openWorkPanel } from '../router'
+import { openFile, openResult, openWorkPanel } from '../router'
 import { useApp } from '../store'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
@@ -119,6 +119,8 @@ function batchTitle(lanes: AgentLane[]) {
 }
 
 function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) {
+  const status = useApp().status
+  const folder = status?.workspace_path ? status.workspace_path + '/' : ''
   const id = useId()
   const active = lanes.some(activeAgent)
   const running = lanes.filter(lane => lane.status === 'running').length
@@ -175,8 +177,9 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
         <span className="agent-chip-outcome"><Square variant={lane.result.variant} size={12} />{lane.result.label}</span></>
       return <li key={lane.id} className={documentOf(lane) ? 'agent-result-document' : undefined}>{lane.notebook
         ? <a className="agent-chip" href={lane.notebook.url}>{content}</a>
-        : <button type="button" className="agent-chip" onClick={() =>
-          openWorkPanel(lane.result.outputId ? 'outputs' : 'agents', lane.result.outputId || lane.id)}>{content}</button>}
+        : <button type="button" className="agent-chip" onClick={() => lane.documents?.outputs.document
+          ? openFile(folder + lane.documents.outputs.document)  // a Document's file: the file viewer
+          : openWorkPanel(lane.result.outputId ? 'outputs' : 'agents', lane.result.outputId || lane.id)}>{content}</button>}
         <LaneDocuments lane={lane} /></li>
     })}</ul>}
   </section>
