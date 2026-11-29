@@ -212,6 +212,13 @@ let unsaved: { path: string; discard: () => void } | null = null
 /** The viewer reports its unsaved changes (or null); `discard` forgets them once the reader agrees to leave. */
 export function setUnsavedFile(value: typeof unsaved) { unsaved = value }
 
+/** A file was deleted: its unsaved changes in the viewer go with it, without asking. */
+export function dropUnsavedFile(path: string) {
+  if (unsaved?.path !== path) return
+  unsaved.discard()
+  unsaved = null
+}
+
 /** True when the viewer may be replaced: nothing unsaved, or the reader agreed to drop the changes. */
 export function leaveFile() {
   if (!unsaved) return true

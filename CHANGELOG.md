@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **My files** can delete files: **Delete files…** switches the explorer to a delete mode where a click selects each
+  file (Shift-click a range, in any folder or from a search), and **Delete N files** removes them all at once
+  (`POST /api/files/delete`, for the files the explorer lists only; a project's notes stay with the project). A
+  deleted file open in the viewer closes.
+
 - A Revise worker (`@revise`, mode `revise`) changes a file of the folder that the user names, attaches or
   describes without ambiguity (the routing step and the Assistant ask when two files could be meant). The
   delegation names the file in a new `target` field of `delegate` and of the routing step's tasks. The worker edits

@@ -946,6 +946,23 @@ def files_save_bytes(h, body):
                           'sha256': (h.query.get('sha256') or [''])[0]})
 
 
+@route('POST', '/api/files/delete')
+def files_delete(h, body):
+    """Delete the files selected in My files (paths relative to the interface root); each one is reported."""
+    paths = body.get('paths')
+    if not isinstance(paths, list) or not paths or len(paths) > 500 or any(not isinstance(p, str) for p in paths):
+        raise ValueError('Give 1 to 500 file paths relative to the interface root')
+    results = []
+    for path in dict.fromkeys(paths):
+        try:
+            results.append({'path': path, 'deleted': True, 'removed': store.delete_file(h.server.hub.base, path)})
+        except (ValueError, OSError, store.NotFound) as exc:
+            results.append({'path': path, 'deleted': False, 'error': str(exc) or 'not deleted'})
+    if any(item['deleted'] for item in results):
+        h.server.hub.bus.publish('files', path=next(item['removed'] for item in results if item['deleted']))
+    return {'files': [{key: value for key, value in item.items() if key != 'removed'} for item in results]}
+
+
 @route('POST', '/api/files/copy')
 def files_copy(h, body):
     """Copy files of other folders into the open folder (or a project's folder) to attach them."""

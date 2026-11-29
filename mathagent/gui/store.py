@@ -2007,6 +2007,20 @@ def save_text(base, relative, content, sha256):
     return {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
 
 
+def delete_file(base, relative):
+    """Delete one file the file explorer lists, at or below the interface root: never a folder, a hidden file or
+    folder, a symlink, a file of a skipped folder (node_modules...) or a project's notebook. Returns its path."""
+    path = root_file(base, relative)
+    root = Path(base).resolve(strict=True)
+    parts = path.relative_to(root).parts
+    if not _listable(path) or any(part in SKIP for part in parts[:-1]):
+        raise ValueError('Only the files the file explorer lists can be deleted')
+    if path.name in ('PROJECT.md', projects.DELETED) and projects.folder_label(path.parent):
+        raise ValueError("A project's notes are deleted with the project")
+    path.unlink()
+    return path.relative_to(root).as_posix()
+
+
 def copy_into(base, workspace, destination, relative):
     """A file of another folder below the interface root, copied into `destination` (the open folder, or a
     project's folder in it) so that it can be attached: the model reads only the open folder, and that limit

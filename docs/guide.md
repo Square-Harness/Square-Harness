@@ -475,6 +475,10 @@ one with a message.
   Mac) to add or remove one, Shift-click to select a range; sort by name, size or
   date; the search box searches every folder. Double-click a file to attach it to
   your next message. Point at a file to show **Download** and **View file**.
+  To delete files, click **Delete files…** in **My files**: a click then selects
+  each file to delete (Shift-click a range; open other folders or search, the
+  selection is kept), and **Delete N files** removes them all from their
+  folders. It cannot be undone; a deleted file open in the viewer closes.
   **View file**, or a double click on a file attached above the text box or in a
   message, opens the file viewer beside the conversation, in the notebook's
   place (the notebook comes back when you close the file). Resize it by its left

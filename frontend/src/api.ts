@@ -801,6 +801,8 @@ export const api = {
    *  to attach them; each result gives the copy's path relative to the open folder, or an error. */
   copyFiles: (paths: string[], project_id?: string) =>
     post<{ files: { source: string; path?: string; copied?: boolean; error?: string }[] }>('/api/files/copy', { paths, project_id }),
+  /** Delete files the file explorer lists (paths relative to the interface root); each one says whether it was deleted. */
+  deleteFiles: (paths: string[]) => post<{ files: { path: string; deleted: boolean; error?: string }[] }>('/api/files/delete', { paths }),
   /** One folder below the interface root; paths are relative to the root, not to the open folder. */
   browse: (path = '') => get<FolderFiles>('/api/files/browse?path=' + encodeURIComponent(path)),
   /** One file for the viewer, by its path relative to the interface root. */

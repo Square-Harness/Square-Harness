@@ -663,7 +663,10 @@ Version 1.1.0. The source of truth for the machine-readable version is
     409 otherwise), atomically and in the file's encoding; `GET /api/files/raw`
     sends only PDFs and PNG/JPEG/WebP images, with a fixed content type, except
     with `download=1`: any file the explorer lists (`store._listable`), as an
-    `application/octet-stream` attachment;
+    `application/octet-stream` attachment; `POST /api/files/delete` (My files'
+    delete mode, on the user's **Delete N files**) removes each file the explorer
+    lists (`store.delete_file`: `store.root_file` checks, a `_listable` type, not in a
+    skipped folder, never a project's notebook, a folder or a symlink);
   - the Document worker (`documents.py`, `workers._write_document`) saves the file
     it writes without an approval, because the user asked for the document: only
     as a new file (`documents.save` opens it exclusively and numbers the name when
