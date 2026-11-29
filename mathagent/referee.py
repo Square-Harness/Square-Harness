@@ -1566,10 +1566,11 @@ class RefereeRunner(PaperReviewRunner):
         sandbox = self.sandbox
         if sandbox is None:
             return None
+        cancel = getattr(self, 'cancel', None)
         if probe:
-            return sandbox if sandbox.enabled and sandbox.automatic and not sandbox.unavailable() else None
+            return sandbox if sandbox.enabled and sandbox.automatic and not sandbox.unavailable(cancel) else None
         role = 'lead' if who == 'lead' else 'co-referee' if who.startswith('C') else 'judge'
-        return sandbox.review_session(self.agent.workspace.root, role, cancel=getattr(self, 'cancel', None))
+        return sandbox.review_session(self.agent.workspace.root, role, cancel=cancel)
 
     def _loop_agent(self, role, who, stop_at, rounds, desk):
         base = self.agent

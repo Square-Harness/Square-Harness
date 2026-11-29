@@ -2106,9 +2106,10 @@ budgets to fit a depleted quota.
 `numerics/admission.py` optionally shares heavy-run capacity across processes and
 Linux accounts. `SH_NUMERICS_SLOTS_DIR` and `SH_NUMERICS_SLOTS` point to administrator-
 created, non-replaceable lock files. Waiting is cancellable and bounded to 45
-seconds. Container startup timing starts after admission; tiny availability
-calibration may occur outside this gate. Unset configuration preserves the
-single-user path. Keep all existing container restrictions intact.
+seconds. Every container, including the first availability check in each backend,
+takes a slot for its lifetime. Concurrent callers in one backend share the
+completed calibration. Docker metadata queries and cached availability checks
+need no host slot. Container startup timing starts after admission.
 
 ### Hosted provider profiles (DeepInfra, OpenRouter)
 

@@ -15,6 +15,11 @@
   or URL the user supplied keeps the full citation search available when
   Explore checks that source.
 
+- On a multi-account host, the Python sandbox now uses the configured shared
+  slots for its first availability check as well as for calculations. Starting
+  Explore on several cold accounts can no longer start a calibration container
+  for every account at once. A warmed backend reuses its calibration.
+
 - Hosted chats can publish a read-only link to their conversation, notebook
   and files. Readers can open the link without an account. Owners can update
   the shared copy at the same URL or revoke it. Shared pages pair each user message

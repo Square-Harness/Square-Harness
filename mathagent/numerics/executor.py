@@ -11,6 +11,7 @@ JSON result comes back. The host enforces the deadline, caps what it reads,
 and removes the container on every exit path.
 """
 import base64
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import hashlib
 from datetime import datetime, timezone
@@ -57,6 +58,24 @@ DOCKER_ENV = ('PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAM
 
 class SandboxUnavailable(RuntimeError):
     """Docker or the sandbox image cannot be used."""
+
+
+class SandboxAdmissionUnavailable(SandboxUnavailable):
+    """The host's numerical slots could not be acquired."""
+
+
+@contextmanager
+def _acquire(lock, cancel):
+    while cancel is None or not cancel.is_set():
+        if lock.acquire(timeout=0.1):
+            try:
+                if cancel is not None and cancel.is_set():
+                    raise AdmissionCancelled
+                yield
+            finally:
+                lock.release()
+            return
+    raise AdmissionCancelled
 
 
 @dataclass
@@ -206,11 +225,14 @@ class DockerExecutor:
         except OSError as exc:
             raise SandboxUnavailable(f'Cannot run Docker: {exc}') from exc
 
-    def probe(self, refresh=False):
+    def probe(self, refresh=False, *, cancel=None):
         """Check the CLI, the daemon and the image once; return image facts or raise SandboxUnavailable."""
-        with self._lock:
-            if self._image_info is not None and not refresh:
-                return dict(self._image_info)
+        with _acquire(self._lock, cancel):
+            if self._image_info is None or refresh:
+                self._image_info = self._probe_image(cancel)
+            return dict(self._image_info)
+
+    def _probe_image(self, cancel):
         version = self._docker('version', '--format', '{{.Server.Version}}', timeout=20)
         if version.returncode != 0:
             detail = version.stderr.decode(errors='replace').strip()[-500:]
@@ -235,15 +257,12 @@ class DockerExecutor:
                                      '(Dockerfile, runner or package lock). Rebuild it with: '
                                      'python -m mathagent.numerics build')
         self.reap_stale()
-        info = {'image': self.image, 'id': image_id, 'architecture': arch, 'os': osname, 'version': IMAGE_VERSION,
+        return {'image': self.image, 'id': image_id, 'architecture': arch, 'os': osname, 'version': IMAGE_VERSION,
                 'content': labels.get(CONTENT_LABEL), 'concurrency': self.concurrency,
                 'docker': version.stdout.decode(errors='replace').strip(),
-                'no_new_privileges': 'docker+process' if self._calibrate() else 'process'}
-        with self._lock:
-            self._image_info = info
-        return dict(info)
+                'no_new_privileges': 'docker+process' if self._calibrate(cancel) else 'process'}
 
-    def _calibrate(self):
+    def _calibrate(self, cancel):
         """Run one trivial container; True when Docker's no-new-privileges option works here.
 
         Snap-packaged Docker refuses exec under that option (an AppArmor rule). The runner's
@@ -252,7 +271,9 @@ class DockerExecutor:
         from .policy import SANITY_DEFAULTS
         failure = ''
         for nnp in (True, False):
-            result = self._execute('pass', SANITY_DEFAULTS, runtime_nnp=nnp)
+            result = self._execute('pass', SANITY_DEFAULTS, cancel=cancel, runtime_nnp=nnp)
+            if result.status == 'cancelled':
+                raise AdmissionCancelled
             if result.ok:
                 self.runtime_nnp = nnp
                 return nnp
@@ -327,13 +348,6 @@ class DockerExecutor:
                 names.append(name)
         return names
 
-    def _wait_for_slot(self, cancel):
-        """Queue behind the runs already in progress in this process; False when cancelled."""
-        while not self._slots.acquire(timeout=0.1):
-            if cancel is not None and cancel.is_set():
-                return False
-        return True
-
     def run(self, code, limits, *, seed=None, parameters=None, cancel=None):
         """Execute ``code`` under ``limits``; user errors come back in the result, never as exceptions."""
         if not isinstance(code, str) or not code.strip():
@@ -346,20 +360,21 @@ class DockerExecutor:
         if not isinstance(parameters, dict):
             raise ValueError('parameters must be a JSON object')
         try:
-            with numerical_slot(cancel):
-                self.probe()
-                if not self._wait_for_slot(cancel):
-                    raise AdmissionCancelled
-                try:
-                    return self._execute(code, limits, seed=seed, parameters=parameters, cancel=cancel)
-                finally:
-                    self._slots.release()
+            self.probe(cancel=cancel)
+            return self._execute(code, limits, seed=seed, parameters=parameters, cancel=cancel)
         except AdmissionCancelled:
             return ExperimentResult('cancelled', message='Cancelled while waiting for a numerical worker.')
-        except AdmissionUnavailable as exc:
-            raise SandboxUnavailable(str(exc)) from None
 
     def _execute(self, code, limits, *, seed=None, parameters=None, cancel=None, runtime_nnp=None):
+        # Both readiness calibration and user computations start containers here.
+        try:
+            with _acquire(self._slots, cancel), numerical_slot(cancel):
+                return self._run_container(code, limits, seed=seed, parameters=parameters, cancel=cancel,
+                                           runtime_nnp=runtime_nnp)
+        except AdmissionUnavailable as exc:
+            raise SandboxAdmissionUnavailable(str(exc)) from None
+
+    def _run_container(self, code, limits, *, seed, parameters, cancel, runtime_nnp):
         nonce = uuid.uuid4().hex
         name = f'sqh-py-{uuid.uuid4().hex[:16]}'
         request = json.dumps({'code': code, 'nonce': nonce, 'timeout': limits.timeout_seconds, 'seed': seed,

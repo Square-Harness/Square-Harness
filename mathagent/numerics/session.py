@@ -17,8 +17,9 @@ import warnings
 from .. import __version__
 from .. import skill_catalog
 from ..tools import result_budget, schema
+from .admission import AdmissionCancelled
 from .artifacts import ExperimentStore
-from .executor import DEFAULT_CONCURRENCY, IMAGE, PROTOCOL_BYTES, DockerExecutor, SandboxUnavailable
+from .executor import DEFAULT_CONCURRENCY, IMAGE, PROTOCOL_BYTES, DockerExecutor, SandboxAdmissionUnavailable, SandboxUnavailable
 from .policy import LAB, REVIEW, SANITY, PolicyError, load_policies, resolve, review_policy
 
 TOOL_NAMES = ('execute_python', 'read_experiment', 'read_skill_reference')
@@ -224,18 +225,20 @@ class NumericsSession:
             if self.on_run_change:
                 self.on_run_change(self.runs)
         try:
-            image = self.executor.probe()
             from ..explore_tasks import active_check
             background = active_check.get()
             cancel = background[0].cancellations[background[1]] if background else self.cancel
+            image = self.executor.probe(cancel=cancel)
             result = self.executor.run(code, limits, seed=seed, parameters=parameters, cancel=cancel)
-        except (SandboxUnavailable, OSError, ValueError) as exc:
+        except (AdmissionCancelled, SandboxUnavailable, OSError, ValueError) as exc:
             with self._lock:
                 self.runs -= 1
                 if self.on_run_change:
                     self.on_run_change(self.runs)
             if isinstance(exc, ValueError):
                 raise
+            if isinstance(exc, AdmissionCancelled):
+                return {'status': 'cancelled', 'message': 'Cancelled before the numerical check started.'}
             return {'status': 'sandbox_unavailable',
                     'message': f'{exc} Continue without numerical evidence and say that no computation was run.'}
         record = self.store.save(code=code, result=result, limits=limits, policy=self.policy.name, image=image,
@@ -331,7 +334,7 @@ class PythonSandbox:
                    limits_file=getattr(args, 'python_limits', None),
                    concurrency=getattr(args, 'python_concurrency', DEFAULT_CONCURRENCY))
 
-    def unavailable(self):
+    def unavailable(self, cancel=None):
         """None when the sandbox can run, else why (a failure is rechecked after 30 s)."""
         if not self.enabled:
             return 'The Python sandbox is disabled (--no-python-sandbox).'
@@ -339,8 +342,12 @@ class PythonSandbox:
             if self._failure and time.monotonic() - self._failure[0] < 30:
                 return self._failure[1]
         try:
-            self.executor.probe()
+            self.executor.probe(cancel=cancel)
             failure = None
+        except AdmissionCancelled:
+            return 'Cancelled while checking the Python sandbox.'
+        except SandboxAdmissionUnavailable as exc:
+            return str(exc)
         except SandboxUnavailable as exc:
             failure = (time.monotonic(), str(exc))
         with self._lock:
@@ -356,7 +363,7 @@ class PythonSandbox:
             raise ValueError('Only a validated Python Lab assignment can be routed')
         if skill.invocation == 'explicit' and explicit is not True and routed is not True:
             raise PermissionError(f'{skill.name} runs only when the user invokes it')
-        if reason := self.unavailable():
+        if reason := self.unavailable(cancel):
             raise SandboxUnavailable(reason)
         return NumericsSession(self.executor, ExperimentStore(workspace_root), self.policies[skill.name], skill,
                                explicit=bool(explicit), routed=routed, approve=approve if skill.name == LAB else None, cancel=cancel)
@@ -368,7 +375,7 @@ class PythonSandbox:
         if not (self.enabled and self.automatic):
             return None
         try:
-            if self.unavailable():
+            if self.unavailable(cancel):
                 return None
             skill = skill_catalog.load(SANITY)
         except (SandboxUnavailable, OSError, ValueError):
