@@ -8,6 +8,8 @@ const TOOLS: Record<string, string> = {
   read_file: 'Reading the source', search_text: 'Finding a passage', list_files: 'Finding source files',
   list_index: 'Looking through earlier work', read_index: 'Reading earlier findings',
   check_reference: 'Checking a reference', read_paper: 'Reading the paper',
+  search_web: 'Searching the web', web_lookup: 'Looking up a public source',
+  open_url: 'Opening the source page', read_page: 'Reading the source page', search_page: 'Finding a passage on the page',
   run_python: 'Running a calculation', sanity_check: 'Testing examples', run_experiment: 'Testing examples',
   replace_text: 'Revising the document', write_file: 'Writing the document',
 }

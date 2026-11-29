@@ -457,7 +457,7 @@ one with a message.
   files in the active workspace. Click it to select another workspace, a folder
   below `--gui-root` (by default only the workspace itself). Other open tabs
   follow the new workspace and say so. Drop files onto the
-  window to add them to the folder (`.tex .sty .cls .bib .md .txt .pdf`, code
+  window to add them to the folder (`.tex .sty .cls .bib .md .txt .log .pdf`, code
   such as `.py .jl .rs .c .cpp .r .m .js .sh`, data in `.json .yaml .toml .csv`,
   and `.png .jpg` figures for write-ups; up to 20 MB). An existing file is never
   replaced: the new one is renamed. Empty files are refused, and so is a `.pdf`
@@ -705,8 +705,19 @@ other workers. Python Lab starts when you select **@python_lab**, or, with DS4,
 when your message itself asks for a computation, a simulation or a plot to be
 run ("simulate…", "plot…", "compute… numerically"). A suggestion in a document,
 in an earlier turn or from the model never starts it, and neither does a
-message that declines it ("do not run code", "by hand"). The Assistant can open a web address you give it and read
-the page or its bibliography.
+message that declines it ("do not run code", "by hand").
+
+In an ordinary chat you can ask the Assistant to find a link, check an
+announcement, or research a practical question online. For a quick lookup it
+answers directly with the source. When it needs several sources, a **Web research**
+card shows the work and its answer appears in the conversation. You can follow up
+about a source or ask a mathematical question about the result. Use Literature
+for a scholarly survey of published results and Check for a particular reference.
+You can also supply a public URL or ask the Assistant to work offline.
+For a build failure, attach the source or the compiler's `.log` file. The
+Assistant can use the diagnostic when searching public documentation. Your
+configured model processes the attachment. A search provider receives the
+search terms.
 
 The Assistant receives each worker's written answer in full. For a Python Lab
 run it also receives what the run printed, up to the model's input allowance; a
@@ -1849,9 +1860,10 @@ work.
 What leaves your computer:
 
 - **Search requests**: short public queries to arXiv, Semantic Scholar, zbMATH,
-  Crossref, OpenCitations and Open Library (book metadata); downloads of open-access papers; web pages you ask
-  the Assistant to open; and, only with a `BRAVE_SEARCH_API_KEY`, general web
-  search. In both the web app and terminal, research workers can consult online
+  Crossref, OpenCitations and Open Library (book metadata), downloads of open-access papers,
+  and public pages the Assistant opens to answer your question. General web search
+  sends public search terms to Exa, with Mwmbl as a fallback for undated searches.
+  A configured `BRAVE_SEARCH_API_KEY` selects Brave. In both the web app and terminal, research workers can consult online
   sources or reuse papers already cached in the workspace. Source-only tasks
   such as a typo check or a write-up use their supplied material.
 - **Prompts and selected file contents** go to the model server you configure.

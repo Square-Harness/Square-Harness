@@ -565,7 +565,7 @@ export type ChatListItem = {
 export type ToolCall = { id?: string; function: { name: string; arguments: Record<string, unknown> | string } }
 
 export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize'
-  | 'python_lab' | 'sanity_check'
+  | 'python_lab' | 'sanity_check' | 'web_research'
 
 export type TranscriptItem = AgentOrigin & {
   investigation_id?: string

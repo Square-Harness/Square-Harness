@@ -100,7 +100,7 @@ export function DropZone() {
     const choose = (event: Event) => {
       if (!input.current) return
       pickerTarget = dropTarget()
-      const formats = ['.tex', '.sty', '.cls', '.bib', '.tar.gz', '.tgz', '.tar', '.gz', '.md', '.txt', '.pdf', '.py']
+      const formats = ['.tex', '.sty', '.cls', '.bib', '.tar.gz', '.tgz', '.tar', '.gz', '.md', '.txt', '.log', '.pdf', '.py']
       if (imageSupport.current) formats.push(...IMAGE_SUFFIXES)
       input.current.accept = event instanceof CustomEvent && typeof event.detail === 'string' ? event.detail : formats.join(',')
       input.current.click()
@@ -141,7 +141,7 @@ export function DropZone() {
           <div className="drop-card">
             <p className="drop-title">{target?.staged ? 'Drop to attach' : `Drop to add to ${folder}`}</p>
             <p className="drop-hint">{target?.staged ? `Saved in ${folder} when you send the message` : target ? target.label : 'Files are saved in the folder; nothing is replaced.'}{project ? ` · ${project.name}` : ''}</p>
-            <p className="drop-types">.tex .sty .cls .bib .tar.gz .md .txt .pdf · code (.py .jl .rs .c .cpp .r .m …) · .json .yaml .toml .csv{status?.image_support ? ' · PNG JPEG WebP' : ''}</p>
+            <p className="drop-types">.tex .sty .cls .bib .tar.gz .md .txt .log .pdf · code (.py .jl .rs .c .cpp .r .m …) · .json .yaml .toml .csv{status?.image_support ? ' · PNG JPEG WebP' : ''}</p>
           </div>
         </div>
       )}

@@ -61,6 +61,107 @@ survey synthesizing published results. A suggested specialist is a possible owne
 additional objective. Before dispatch, remove tasks whose work is already assigned to another.
 Preserve the user's terminology, including abbreviations, in the assignment."""
 
+PUBLIC_WEB_SCOPE = """Choose the workflow from the information needed to answer. Finding a known
+person's homepage, a specific recording, a named event's programme or date, or a solution to one
+identified public diagnostic is a focused public lookup even when its subject is mathematics.
+Discovering an unknown set of suitable events, resources or recommendations, comparing options,
+or briefing the user across developments requires one web_research worker. A single list or
+recommendation can require searching several independent sources. Establishing what happened
+or changed AND assessing its reception or comparing accounts likewise needs a web_research
+worker even for one selected item. Preserve the user's field,
+time range and selection criteria throughout discovery. Use primary public sources for what happened.
+Distinguish personal preferences or a starting location from explicit eligibility restrictions.
+Literature is a survey of mathematical results and their hypotheses, Check verifies
+a scholarly reference, and Explore explains mathematics. A word like "recent" does
+not decide the route. An explicit request to use only supplied material rules out
+public retrieval. Give a web task only a short self-contained public objective in the
+user's language: resolve earlier references to people or events and include supplied public
+URLs and dates it needs. Preserve requested number, superlatives, selection criteria and scope.
+A request for the single latest success and reactions to it concerns one selected item: do not
+expand it into a checklist of categories, organizations or benchmarks. Exclude workspace
+filenames, private text, personal details and
+unrelated conversation. For technical troubleshooting that asks to consult the web, identify the
+public error and relevant versions from the user's description or a narrow read of the supplied
+file/log. Request a missing diagnostic when necessary. Never put the text of an attachment in
+a search request."""
+
+
+def previous_web_context(history, current_question=None):
+    """Only the last user turn's public assignment and, on continuation, its opened-page identities."""
+    start = next((i + 1 for i in range(len(history) - 1, -1, -1) if history[i].get('role') == 'user'), 0)
+    calls, objectives = {}, set()
+    for message in history[start:]:
+        if message.get('role') != 'assistant':
+            continue
+        for call in message.get('tool_calls') or ():
+            function = call.get('function') or {}
+            args = function.get('arguments') or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            if not isinstance(args, dict) or not isinstance(args.get('request'), str):
+                continue
+            if function.get('name') == 'web_lookup' or (
+                    function.get('name') == 'delegate' and args.get('mode') == 'web_research' and not args.get('files')):
+                objectives.add(args['request'].strip())
+                if call.get('id'):
+                    calls[call['id']] = function['name']
+    if len(objectives) != 1:
+        return {}
+    context = {'previous_public_topic': next(iter(objectives))}
+    if current_question is None:
+        return context
+    candidates = {}
+    named = set()
+    for message in history[start:]:
+        name = calls.get(message.get('tool_call_id'))
+        if not name or message.get('role') != 'tool' or message.get('tool_name') != name:
+            continue
+        try:
+            row = json.loads(message['content'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if name == 'delegate':
+            row = row.get('result') if isinstance(row, dict) and row.get('mode') == 'web_research' else None
+        for page in (row.get('web_sources') or ()) if isinstance(row, dict) else ():
+            if not isinstance(page, dict):
+                continue
+            url = page.get('source_url')
+            if not isinstance(url, str) or not url.startswith(('https://', 'http://')):
+                continue
+            title = ' '.join(str(page.get('title') or '').split())[:180]
+            # An opened redirect also verified the original address if the human names it.
+            original = page.get('requested_url')
+            if isinstance(original, str) and original.startswith(('https://', 'http://')) and original in current_question:
+                url = original
+            candidates[url] = {'title': title, 'source_url': url}
+            if url in current_question or (title and title.casefold() in current_question.casefold()):
+                named.add(url)
+    # Select identities only. Prefer explicitly named URLs/titles, then matches in the current
+    # question. A long redirect or navigation title should not crowd out a named target.
+    words = set(re.findall(r'\w{4,}', current_question.casefold()))
+    def priority(url):
+        tokens = set(re.findall(r'\w{4,}', (candidates[url]['title'] + ' ' + url).casefold()))
+        return (url in named, len(tokens & words))
+    sources, room = [], 8000
+    for url in sorted(candidates, key=priority, reverse=True):
+        page = candidates[url]
+        size = len(url) + len(page['title']) + 32
+        if url not in named and size > room:
+            continue
+        sources.append(page)
+        room -= size
+    if sources:
+        context['previous_public_sources'] = sources
+    return context
+
+
+def previous_web_objective(history):
+    return previous_web_context(history).get('previous_public_topic')
+
+
 ROUTER_POLICY = """You route a mathematician's message to the workflows of a local research harness.
 """ + DELIVERABLE_SCOPE + """
 - explore: answer a mathematical question or discuss approaches, ideas, background or connections.

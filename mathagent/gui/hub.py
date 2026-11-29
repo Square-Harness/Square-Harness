@@ -2305,9 +2305,10 @@ class Hub:
             def capture_main(kind, value):
                 if kind == 'tool':
                     name = str(value).split(' ', 1)[0]
-                    message = ('Delegating a mathematical task…' if name == 'delegate' else
+                    message = ('Starting the requested task…' if name == 'delegate' else
                                'Waiting for your approval to save a file…' if name == 'write_file' else
-                               'Reading web sources…' if name in ('open_url', 'read_page', 'search_page', 'read_references', 'search_web')
+                               'Searching the web…' if name in ('web_lookup', 'search_web') else
+                               'Reading web sources…' if name in ('open_url', 'read_page', 'search_page', 'read_references')
                                else 'Reading earlier results…' if name in briefs.IndexReader.names else 'Reading mathematical sources…')
                     capture.emit('progress', message)
                 elif kind != 'result':

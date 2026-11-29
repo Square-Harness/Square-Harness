@@ -27,6 +27,7 @@ export function AgentSquares({ agents }: { agents: { id: string; mode: string; s
 }
 
 function skillCover(mode: string) {
+  if (mode === 'web_research') return mode
   return MODE_CALLS.some(call => call.mode === mode) ? coverOf(mode as RouteMode) : 'free'
 }
 

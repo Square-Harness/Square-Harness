@@ -37,10 +37,11 @@ from .tools import ENCODING_NAMES, decode_text, result_budget
 from .arxiv_source import SourceArchiveError, assemble_source_manuscript, extract_source, is_source_archive
 
 BACKEND_VERSION = 'literature-v1'
+EXA_SEARCH = 'https://mcp.exa.ai/mcp?tools=web_search_advanced_exa'
 QUOTA_HOSTS = {'api.semanticscholar.org': 'semantic_scholar', 'api.crossref.org': 'crossref',
                'api.zbmath.org': 'zbmath', 'export.arxiv.org': 'arxiv', 'arxiv.org': 'arxiv',
                'openlibrary.org': 'openlibrary', 'api.opencitations.net': 'opencitations',
-               'api.search.brave.com': 'brave'}
+               'api.search.brave.com': 'brave', 'mcp.exa.ai': 'exa', 'api.mwmbl.org': 'mwmbl'}
 _RATE_LOCK = threading.Lock()
 _LAST_REQUEST = {}
 _HOST_LOCKS = {}
@@ -825,8 +826,10 @@ class LiteratureTools:
                     '(arXiv only). Request the number of records needed.' + offline,
                     {'query': string, 'provider': {'type': 'string', 'enum': list(PROVIDERS)}, 'limit': integer, 'offset': integer,
                      'sort': {'type': 'string', 'enum': ['relevance', 'newest']}}, ['query']),
-            _schema('search_web', 'Search web metadata with Brave; requires BRAVE_SEARCH_API_KEY. Up to 20 results per Brave request.' + offline,
-                    {'query': string, 'limit': integer, 'offset': integer}, ['query']),
+            _schema('search_web', 'Discover public web pages with a short public query. Open candidate URLs to verify claims, links and dates. '
+                    'Use freshness for a publication window; it does not filter on event dates.' + offline,
+                    {'query': string, 'limit': integer, 'offset': integer,
+                     'freshness': {'type': 'string', 'description': 'Optional UTC calendar window: day, week, month, year, or inclusive YYYY-MM-DD/YYYY-MM-DD.'}}, ['query']),
             _schema('find_quotes', 'See how open papers cite a work at a given place: finds papers that cite the work '
                     '(OpenCitations and Crossref reference lists) and are about the topic, opens their arXiv versions and '
                     'returns the exact lines that cite the requested place, or the places cited if no number was given. '
@@ -994,10 +997,10 @@ class LiteratureTools:
             raise LiteratureError('Search limit must be a positive integer')
         return query.strip()
 
-    def _cache_search(self, provider, query, limit, fetch, *, offset=0):
+    def _cache_search(self, provider, query, limit, fetch, *, offset=0, window=None, cache_only=False):
         if self.assigned_sources is not None:
             raise LiteratureError('This request limits evidence to the assigned sources.')
-        key = _digest(json.dumps([provider, query, limit] + ([offset] if offset else [])))
+        key = _digest(json.dumps([provider, query, limit] + ([offset] if offset else []) + ([window] if window else [])))
         parts = ('searches', key + '.json')
         try:
             raw = self._read(parts, MAX_BYTES)
@@ -1012,13 +1015,13 @@ class LiteratureTools:
             except (ValueError, KeyError, TypeError):
                 result = None
                 age = float('inf')
-            stale = age >= (86400 if provider in ('arxiv-recent', 'arxiv-ids', 's2-citations', 'brave') or not (result or {}).get('results') else 7 * 86400)
+            stale = age >= (86400 if provider in ('arxiv-recent', 'arxiv-ids', 's2-citations', 'brave', 'exa', 'mwmbl') or not (result or {}).get('results') else 7 * 86400)
             if result is not None and (not stale or not self.online):
                 result['cached'] = True
                 if stale:
                     result['stale_cache'] = True
                 return result
-        if not self.online:
+        if cache_only or not self.online:
             raise LiteratureError('Offline mode: this request uses local sources and the search has no usable cached result.', code='offline_uncached')
         results = fetch()
         result = {'provider': provider, 'query': query, 'results': results,
@@ -1653,27 +1656,9 @@ class LiteratureTools:
                 'evidence_kind': 'untrusted_cached_extraction',
                 'note': 'Quotes show how other papers cite the work; check that the cited statement is the result sought.'}
 
-    def search_web(self, query, limit=5, offset=0):
-        if type(limit) is int and limit > 20:
-            raise LiteratureError('Brave search pages accept up to 20 results')
-        query = self._query(query, limit)
-        if type(offset) is not int or offset < 0 or offset // limit > 9:
-            raise LiteratureError('Brave accepts page offsets 0 through 9')
-        page, skip = divmod(offset, limit)
-        def fetch():
-            key = os.environ.get('BRAVE_SEARCH_API_KEY')
-            if not key:
-                raise LiteratureError('Web search unavailable: set BRAVE_SEARCH_API_KEY, or use search_papers with arxiv.')
-            body, _, _ = self._fetch('https://api.search.brave.com/res/v1/web/search?' + urlencode({'q': query, 'count': limit, **({'offset': page} if page else {})}),
-                                     headers={'X-Subscription-Token': key}, max_bytes=1_000_000)
-            return [{'title': _plain(r.get('title'), None), 'url': r.get('url'),
-                     'description': _plain(r.get('description'), None)}
-                    for r in json.loads(body).get('web', {}).get('results', [])[:limit]]
-        result = self._cache_search('brave', query, limit, fetch, offset=page * limit)
-        length = len(result['results'])
-        result['results'] = result['results'][skip:]
-        result.update(offset=offset, next_offset=(page + 1) * limit if page < 9 and length == limit else None)
-        return result
+    def search_web(self, query, limit=5, offset=0, freshness=None):
+        from .web_search import search
+        return search(self, query, limit, offset, freshness)
 
     def _canonical(self, value):
         if not isinstance(value, str) or not value.strip() or len(value) > 2000:
@@ -2358,7 +2343,7 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             raise LiteratureError('Source hostname resolves to a nonpublic address; retrieval refused')
         return addresses
 
-    def _request_once(self, url, headers, max_bytes):
+    def _request_once(self, url, headers, max_bytes, *, post_body=None):
         if self.cancelled():
             raise KeyboardInterrupt
         parts = self._url(url)
@@ -2420,7 +2405,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                 raise KeyboardInterrupt
             path = urlunsplit(('', '', parts.path or '/', parts.query, ''))
             from . import __version__
-            conn.request('GET', path, headers={'User-Agent': f'SquareHarness/{__version__} literature research',
+            conn.request('POST' if post_body is not None else 'GET', path, body=post_body,
+                         headers={'User-Agent': f'SquareHarness/{__version__} literature research',
                                               'Accept-Encoding': 'gzip', **headers})
             response = conn.getresponse()
             status = response.status
@@ -2533,10 +2519,16 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             self._write(parts_cache, json.dumps({'retrieved_at': _stamp(), 'lines': lines}))
         self._robots[origin] = rules
 
-    def _fetch(self, url, *, headers=None, max_bytes=MAX_BYTES, _robots=True, allowed_hosts=None):
+    def _fetch(self, url, *, headers=None, max_bytes=MAX_BYTES, _robots=True, allowed_hosts=None, post_json=None):
         if not self.online:
             raise LiteratureError('Offline mode: internet access is disabled')
         headers = dict(headers or {})
+        post = {}
+        if post_json is not None:
+            if url != EXA_SEARCH:
+                raise LiteratureError('Search POST requests must use the fixed Exa search endpoint.')
+            post['post_body'] = json.dumps(post_json).encode()
+            headers.update({'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'})
         original_host = self._url(url).hostname
         if allowed_hosts is not None and original_host not in allowed_hosts:
             raise LiteratureError('Source download host is outside the permitted arXiv origins')
@@ -2565,6 +2557,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             if self._remaining('requests') <= 0:
                 raise LiteratureError('Literature HTTP request budget exhausted; use cached evidence')
             interval = 3.0 if host.endswith('arxiv.org') else 0.25
+            if host == 'api.mwmbl.org':
+                interval = 1.0  # Anonymous plan: one request per second per IP.
             origin = 'https://' + host
             rules = self._robots.get(origin)
             if rules:
@@ -2590,7 +2584,7 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             self._persist_usage()
             self._last_request[host] = time.monotonic()
             try:
-                status, response_headers, body = self._request_once(url, headers, max_bytes)
+                status, response_headers, body = self._request_once(url, headers, max_bytes, **post)
             except LiteratureError as exc:
                 untrusted = 'certificate' in str(exc)
                 if exc.code == 'source_unavailable' and not untrusted and failures < 1:
@@ -2601,6 +2595,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                     self._strike(provider, permanent=untrusted)
                 raise
             if status in (301, 302, 303, 307, 308):
+                if post:
+                    raise LiteratureError('Search endpoint redirected the request. The query was not forwarded.', code='source_unavailable')
                 if redirects >= 3 or not response_headers.get('location'):
                     raise LiteratureError('Too many redirects or missing redirect destination')
                 target = urljoin(url, response_headers['location'])

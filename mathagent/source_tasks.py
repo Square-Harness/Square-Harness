@@ -35,7 +35,7 @@ _TYPOS = re.compile(r"\b(?:typos?|typographical (?:errors?|mistakes?)|misprints?
                     r"orthographe|relecture orthographique)\b")
 _ADDITIONAL_WORK = re.compile(
     r'(?:\b(?:and(?: also)?|also|then|et(?: aussi)?|puis|ensuite)\s+|[.!?]\s+)'
-    r'(?:please\s+|s.il te plait\s+|s.il vous plait\s+)?'
+    r'(?:(?:please|separately|independently)\s+|s.il te plait\s+|s.il vous plait\s+)?'
     r'(?:prove|check|verify|audit|review|referee|write|create|draft|find|search|survey|translate|'
     r'explain|walk me through|prouve(?:r|z)?|demontre(?:r|z)?|verifie(?:r|z)?|controle(?:r|z)?|'
     r'relis|relisez|ecris|ecrivez|redige(?:r|z)?|cree(?:r|z)?|trouve(?:r|z)?|cherche(?:r|z)?|'
@@ -98,6 +98,14 @@ _COMPARISON = re.compile(
 
 def simple_manuscript_review(query):
     """A whole-paper instruction with an unambiguous scope, including the common comparison request."""
+    # A focus clause qualifies the whole report. It does not request a second proof check.
+    # Keep an independently requested output visible to the whole-turn planner.
+    focus = re.split(r'\s*,?\s+(?:focu(?:s|ss)ing on|concentrating on|with (?:a |particular )?focus on|'
+                     r'paying (?:particular |special )?attention to)\s+', query, maxsplit=1, flags=re.I)
+    if (len(focus) == 2 and not _ADDITIONAL_WORK.search(_instruction_text(focus[1]))
+            and not re.search(r'[;\n]|[.!?]\s+\S|\b(?:separately|independently|a separate|also|in addition)\b',
+                              focus[1], re.I)):
+        query = focus[0].strip()
     urls = review_paper_urls(query)
     if urls:
         if len(urls) != 1:
@@ -154,6 +162,24 @@ def only_assigned_sources(query):
                      r'\b' + material + r'\s+' + only + r'\b(?!\s+(?:as|for|if|when|comme|pour))', clause):
             return True
     return False
+
+
+_REJECT_MEMORY = re.compile(
+    r"\b(?:(?:not|don.t|never|avoid) (?:(?:just|only|solely|simply) )?"
+    r"(?:answer(?:ing)?|guess(?:ing)?|work(?:ing)?) (?:(?:it|(?:this|that)(?: question)?) )?|(?:not|pas) )"
+    r"(?:(?:just|only|solely|entirely) )?(?:from memory|de memoire)\b")
+_SEARCH_SCOPE = (r"(?=\s*(?:$|[,.;:!?\n])|\s+(?:and|but|please|online|for|anything|anywhere|it|"
+                 r"(?:the |public )*(?:internet|web)|en ligne|sur internet)\b)")
+_NO_SEARCH = re.compile(
+    r"\b(?:from memory|memory only|no search|no (?:online|web) (?:search|lookup)|"
+    r"without looking (?:it up|online)|de memoire)\b|"
+    r"\b(?:(?:do not|don.t|never) (?:search|check|verify|browse)|without (?:searching|checking|browsing)|"
+    r"sans (?:chercher|verifier|recherche))\b" + _SEARCH_SCOPE)
+
+
+def declines_lookup(query):
+    """An explicit request to answer from memory or without searching, outside quoted material."""
+    return bool(_NO_SEARCH.search(_REJECT_MEMORY.sub(' ', _instruction_text(query))))
 
 
 def excludes_external_sources(query):
@@ -231,7 +257,7 @@ def automatic_source_action(query, files=()):
                 'reason': 'List the typos of the supplied manuscript, each correction checked.'}
     correctness = bool(re.match(r'^(?:is|are|est.ce que)\b', request_lead)
                        and re.search(r'\b(?:correct|valid|right|rigorous|correcte?|valide|rigoureuse?)\b', text))
-    if source_article and ((review and not proof_word) or ((review or check) and all_proofs)):
+    if source_article and ((review and (not proof_word or simple_manuscript_review(query))) or ((review or check) and all_proofs)):
         return {'mode': 'referee', 'request': query, 'files': refs, 'effort': FIXED_EFFORT['referee'],
                 'reason': 'Review the supplied manuscript with the explicitly requested scope.'}
     if proof_word and (review or check or correctness) and _RESULT.search(text):

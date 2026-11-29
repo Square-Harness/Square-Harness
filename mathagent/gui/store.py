@@ -48,7 +48,7 @@ from . import agent_views, personalization, projects
 CHAT_MODES = ('explore', 'free')
 SAVED_CHAT_MODES = (*CHAT_MODES, 'critic')
 # How the interface names a suggestion in chat previews, including saved suggestions.
-ROUTE_NAMES = {'prove': 'Proof', 'critic': 'Answer', 'explore': 'Answer', 'literature': 'Literature review',
+ROUTE_NAMES = {'prove': 'Proof', 'critic': 'Answer', 'explore': 'Answer', 'literature': 'Literature review', 'web_research': 'Web research',
                'referee': 'Review', 'detailed_review': 'Review', 'typo_check': 'Typo', 'quick_review': 'Proof check',
                'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary', 'clarify': 'Question', 'python_lab': 'Python Lab',
                'sanity_check': 'Numerical sanity check'}
@@ -2085,7 +2085,7 @@ def copy_into(base, workspace, destination, relative):
     if source.is_relative_to(workspace):
         return source.relative_to(workspace).as_posix(), False
     if not is_source_archive(source.name) and source.suffix.lower() not in UPLOAD_SUFFIXES:
-        raise ValueError('Only the files that can be uploaded (.tex .sty .cls .bib .md .txt .pdf .py, TeX source '
+        raise ValueError('Only the files that can be uploaded (.tex .sty .cls .bib .md .txt .log .pdf .py, TeX source '
                          'archives, PNG, JPEG and WebP images) can be copied into the open folder')
     if info.st_size > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')
@@ -2194,7 +2194,7 @@ def delete_style(root, name):
         raise NotFound('Unknown style') from None
 
 
-_RESULT_NAMES = {'prove': 'Proof', 'critic': 'Critique', 'explore': 'Exploration', 'check': 'Literature check',
+_RESULT_NAMES = {'prove': 'Proof', 'critic': 'Critique', 'explore': 'Exploration', 'check': 'Literature check', 'web_research': 'Web research',
                  'literature': 'Literature review', 'referee': 'Review', 'detailed_review': 'Review', 'typo_check': 'Typo',
                  'quick_review': 'Proof check', 'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary'}
 _PROOF_STATUS = {'candidate_complete': 'response reviewed; it may be a proof or counterexample', 'uncertain': 'the model review is uncertain',
@@ -2432,9 +2432,8 @@ def conversation_references(root, chat_id, before=None, skip=None):
 
 
 def _card_answer(root, chat, card):
-    from ..workers import _answer_path
-    from ..mode_calls import USER_MODES
-    if card.get('mode') not in ('explore', *USER_MODES):
+    from ..workers import ANSWER_MODES, _answer_path
+    if card.get('mode') not in ANSWER_MODES:
         raise NotFound('No small worker answer for this card')
     ident = card['answer_id']
     path = _answer_path(root, chat['id'], ident)

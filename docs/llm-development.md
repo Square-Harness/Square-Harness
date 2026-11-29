@@ -194,7 +194,11 @@ Version 1.1.0. The source of truth for the machine-readable version is
 - Adding a runtime dependency needs the maintainers' agreement. Python ≥ 3.10:
   CI tests 3.10 and 3.14 on Ubuntu and 3.12 on macOS.
 - Literature sources must work without keys. Optional keys:
-  `SEMANTIC_SCHOLAR_API_KEY`, and `BRAVE_SEARCH_API_KEY` (general web search).
+  `SEMANTIC_SCHOLAR_API_KEY`, and `BRAVE_SEARCH_API_KEY` (selects Brave
+  for general web search). Keyless discovery uses Exa, with Mwmbl available
+  for undated searches. Keep search queries public and minimal, use the shared
+  network, cache and budget controls, and preserve the distinction between
+  search-result descriptions and passages read on the source page.
   OpenAlex was removed on purpose: do not reintroduce it. Its key-less quota is
   shared per IP address and runs out quickly.
 
@@ -1009,6 +1013,7 @@ documented together when releasing these features.
 | | `texcheck.py` | Write-up source checker: deterministic findings (BLOCKER, MATH, PROSE, LAYOUT, FIDELITY) on the body and the compile log, and the gate each rule belongs to |
 | Sources | `literature.py` | `LiteratureTools`: arXiv, Semantic Scholar, zbMATH, Crossref, OpenCitations, optional Brave; cache; request budgets; retries and the provider breaker (`down`); a wider CA-bundle fallback for TLS |
 | | `reference_search.py`, `web.py` | Bounded reference retrieval; web pages and paginated bibliographies |
+| | `web_search.py`, `web_research.py` | General discovery providers and the Assistant's resumable public-source reader |
 | | `tools.py` | `Workspace`: `list_files`, `search_text`, `read_file`, `write_file` (approval), `run_python` (approval, unsandboxed), `check_reference` |
 | Assistant | `orchestrator.py` | Owns the conversation, delegates to `router.JOB_MODES`, persists each child before running it and its result before returning it |
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
@@ -2314,6 +2319,20 @@ it must never fall back to an unreviewed direct proof. A routing call the provid
 (`deepinfra.provider_busy`, after `ROUTING_PATIENCE`) is the one exception: the turn answers directly (the Assistant
 can still delegate), the decision is saved with `fallback: provider_busy`, and a resume before the first answer call
 (`main_calls` 0) routes again. Otherwise resume reuses the saved decision and child.
+For general public information the hosted planner can choose an inline
+`web_lookup` or assign an internal `web_research` child. Both use the same
+read-only search/page loop, the original turn date and the conversation budget.
+For an attachment-dependent question the planner can inspect local material
+and pass the minimal public diagnostic. A web follow-up can carry the previous
+public search objective and the titles and URLs of pages opened for it.
+Those links are leads that the reader can reopen before citing them. Its tool results distinguish
+candidate URLs, opened pages and labeled links on those pages. The checkpoint
+keeps the full tool receipts. Later model calls retain the passages and use a
+shorter view of earlier search results and navigation. A dependent mathematical
+task can use the saved web result through the ordinary delayed-worker path.
+When the planner assigns a single Literature review and has no other obligation,
+deliver its finished or partial review verbatim, with its source qualifications.
+
 The raw benchmark path bypasses this conversational routing. Other model
 profiles retain their existing controller path until separately validated.
 

@@ -955,9 +955,11 @@ Install the parts the user chose in step 1:
 - **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.
-- **Search keys** (optional, set in the environment of the web app):
-  `SEMANTIC_SCHOLAR_API_KEY` (fewer rate limits) and `BRAVE_SEARCH_API_KEY`
-  (general web search for the Assistant). Literature tools work without keys.
+- General web search works with the public Exa search service without an account or a key.
+  Anonymous providers have shared rate limits. Set `BRAVE_SEARCH_API_KEY` in the
+  service environment to use Brave for general discovery. A supplied public URL
+  can be opened directly. Scholarly discovery also works without keys, and
+  `SEMANTIC_SCHOLAR_API_KEY` can raise its Semantic Scholar allowance.
 - Never add `--allow-python` (unsandboxed Python running as the user) unless the
   user explicitly asks for it.
 

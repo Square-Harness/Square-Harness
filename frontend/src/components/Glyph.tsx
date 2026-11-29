@@ -11,12 +11,12 @@ export const CHECK_GLYPH = '[1]'
 export const SANITY_GLYPH = '¬∀'
 
 /** Marks of the Assistant's @ calls that are not notebooks. */
-export type Cover = Mode | 'investigate' | 'check' | 'explain' | 'proof_check' | 'typo' | 'python_lab' | 'sanity_check'
+export type Cover = Mode | 'investigate' | 'check' | 'explain' | 'proof_check' | 'typo' | 'python_lab' | 'sanity_check' | 'web_research'
 
 /** A mark. Literature, Explain and the Python Lab are drawn (sized by the font); the others are notation. */
 export function Glyph({ mode }: { mode: Cover }) {
   if (mode === 'investigate') return <InvestigationIcon size="1em" />
-  if (mode === 'literature') return <SearchIcon size="1em" />
+  if (mode === 'literature' || mode === 'web_research') return <SearchIcon size="1em" />
   if (mode === 'explain') return <BulbIcon size="1em" />
   if (mode === 'proof_check') return <ProofCheckIcon size="1em" />
   if (mode === 'typo') return <TypoIcon size="1em" />

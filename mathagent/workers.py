@@ -32,6 +32,7 @@ from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
 from .source_tasks import explore_sources, named_explore_sources, requests_workspace_search
 from .worker_errors import WorkerInputError
+from .web_research import run_public_web, turn_date
 from .writeup import WriteupRunner
 
 # Characters of output shown for each sandbox run that did not finish (timeout, error, memory).
@@ -43,6 +44,7 @@ REPAIR_REQUEST = re.compile(r"\A(?=.{0,300}\Z)(?=.*\b(?:fix|repair|correct|corri
 
 # detailed_review, the former name of the review, runs the review; typo_check is the typo check. A saved child of
 # a review started at Low effort resumes as a typo check (the runner reads the saved level).
+ANSWER_MODES = ('explore', 'web_research') + USER_MODES
 REVIEW_MODES = {'referee': 'review', 'detailed_review': 'review', 'typo_check': 'typos', 'quick_review': 'quick',
                 'explain': 'explain'}
 
@@ -96,7 +98,7 @@ def _save_answer(root, chat_id, child, result, agent, ident):
                   created=_now(), warnings=result.get('warnings', []),
                   experiments=list(dict.fromkeys(experiments)), checks=checks, trail=trail,
                   launch_project=(child['context'].get('project_snapshot') or {}).get('id'),
-                  result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements', 'experiments')
+                  result_fields={k: result[k] for k in ('source_excerpt', 'source_coverage', 'shown_files', 'recorded_measurements', 'experiments', 'web_sources')
                                  if k in result})
     data = _bytes(json.dumps(record, ensure_ascii=False, allow_nan=False))
     _atomic_write(_answer_path(root, chat_id, ident, create=True), data)
@@ -332,7 +334,11 @@ def run_worker(host, parent, budget, action, child, save):
             requested = sum(l['tokens'] for l in levels)
             remaining = budget.remaining_tokens
             reserve = 2 * output_limit(parent.agent, 'assistant_final', FINAL_PREDICT)
-            if is_ds4(parent.agent):
+            if (len(pending) == 1 and pending[0]['action']['mode'] == 'web_research'
+                    and len(parent.state['children']) == 1 and (parent.state.get('proof_routing') or {}).get('tasks')
+                    and not any(parent.state['proof_routing'].get(k) for k in ('later', 'question', 'assignment_recovery', 'chat_recap'))):
+                reserve = 0  # The checked whole-turn web answer is delivered verbatim.
+            elif is_ds4(parent.agent) or any(c['action']['mode'] == 'web_research' for c in pending):
                 # Give small explicit totals room for a worker as well as its reply.
                 reserve = min(reserve, remaining // 4 if math.isfinite(remaining) else reserve)
             available = max(0, remaining - reserve)
@@ -358,14 +364,14 @@ def run_worker(host, parent, budget, action, child, save):
         save()
     native = child.get('native_id')
     answer_id = native
-    if mode in ('explore',) + USER_MODES and answer_id is None:
+    if mode in ANSWER_MODES and answer_id is None:
         answer_id = str(uuid.UUID(child['id'].removeprefix('child_')))
     use_original = (mode in ('writeup', 'summarize') and (parent.state.get('proof_routing') or {}).get('route') != 'workers') or (
         mode == 'literature' and parent.state.get('required_mode') == 'literature')
     native_request = context['query'] if use_original else child.get('shared_proof_objective', action['request'])
     if native and (not isinstance(native, str) or not _ID.fullmatch(native)):
         raise ValueError('Invalid native worker job ID')
-    if mode in ('explore',) + USER_MODES:
+    if mode in ANSWER_MODES:
         path = _answer_path(root, host.chat_id, answer_id)
         if path.exists():
             saved = json.loads(_read(path))
@@ -426,7 +432,7 @@ def run_worker(host, parent, budget, action, child, save):
                 agent.workspace.numerics = host.bind_sandbox(skill, routed=not selected)
             except SandboxUnavailable as exc:
                 sandbox_error = f'@{mode} needs the Python sandbox on this computer. {exc}'
-    scoped = briefs.load_view(root, parent.state.get('index_view'))
+    scoped = None if mode == 'web_research' else briefs.load_view(root, parent.state.get('index_view'))
     deps = child.get('evidence_jobs', [])
     if 'evidence_jobs' not in child and mode in ('explore', 'prove'):
         # In an ordinary turn a Proof or an exploration builds on what the Assistant had
@@ -539,8 +545,6 @@ def run_worker(host, parent, budget, action, child, save):
     # within the interface's model-request limit, instead of the Assistant tree's few.
     slots = (threading.BoundedSemaphore(host.review_concurrency())
              if REVIEW_MODES.get(mode) == 'review' and hasattr(host, 'review_concurrency') else None)
-    agent.client = budget.fork(agent.client, allowance=allocation, usage=child['usage'], max_seconds=seconds, slots=slots,
-                               **({'input_allowance': limits['input_tokens']} if limits else {}))
     input_limit = budget.pool.state['max_input_tokens']
     configured_input = getattr(host.args, 'research_input_tokens', None)
     if configured_input is not None:
@@ -549,6 +553,9 @@ def run_worker(host, parent, budget, action, child, save):
         input_limit = level['input'] if input_limit is None else min(input_limit, level['input'])
     if limits:
         input_limit = min(input_limit, limits['input_tokens']) if input_limit is not None else limits['input_tokens']
+    worker_input = input_limit if mode == 'web_research' else limits.get('input_tokens')
+    agent.client = budget.fork(agent.client, allowance=allocation, usage=child['usage'], max_seconds=seconds,
+                               slots=slots, input_allowance=worker_input)
     runner = None
 
     def clear_progress():
@@ -683,6 +690,25 @@ def run_worker(host, parent, budget, action, child, save):
                                   ([] if online else ['The specified source scope allowed only cached material.'])}
             if references.get('lookup') == 'standard':
                 result['disposition'] = 'answer_with_qualification'
+        elif mode == 'web_research':
+            # Public tools use this child's source accounting and the parent's shared model budget.
+            library = agent.workspace.literature
+            library.deadline = time.monotonic() + seconds
+            if child.get('source_budget'):
+                library.restore(child['source_budget'])
+            def checkpoint_web(state=None):
+                with state_lock:
+                    if state is not None:
+                        child['web_run'] = state
+                    child['source_budget'] = library.snapshot()
+                    save()
+            library.on_budget_change = checkpoint_web
+            result = run_public_web(agent, action['request'], as_of=parent.state.get('as_of') or turn_date(),
+                                    broad=True, state=child.get('web_run'), save=checkpoint_web, emit=emit,
+                                    previous_topic=child['context'].get('previous_public_topic'),
+                                    previous_sources=child['context'].get('previous_public_sources'))
+            result['job_id'] = answer_id
+            outcome = 'Web research finished.' if result['status'] == 'complete' else 'Web research has gaps.'
         elif mode in ('literature', 'writeup', 'summarize') or mode in REVIEW_MODES:
             # Literature writes a review from verified records; the exact conversation sets its scope.
             # Independent review calls use the same bounded global inference pool.
@@ -875,7 +901,7 @@ def run_worker(host, parent, budget, action, child, save):
             save()
             raise KeyboardInterrupt
         clear_progress()
-        answered = mode in ('explore',) + USER_MODES and not unanswered
+        answered = mode in ANSWER_MODES and not unanswered
         if answered:
             _save_answer(root, host.chat_id, child, result, agent, answer_id)
         failed = result['status'] in FAILED or bool(result.get('error'))
@@ -884,7 +910,7 @@ def run_worker(host, parent, budget, action, child, save):
                              if answered else {}), outcome=outcome,
                           error=(result.get('error') or {}).get('message') or (outcome if failed else None),
                           native_status=result['status'], error_code=(result.get('error') or {}).get('code'),
-                          job_id=result['job_id'] if mode not in ('explore',) + USER_MODES else None,
+                          job_id=result['job_id'] if mode not in ANSWER_MODES else None,
                           **({'outputs': runner.state.get('outputs') or {}}
                              if (whole_review or mode in ('writeup', 'summarize', 'literature')) and runner and runner.state else {}))
         host.saved()

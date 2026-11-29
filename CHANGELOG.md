@@ -14,6 +14,13 @@
   answer: the markup is dropped and, when nothing is left, the answer is
   retried once. After a write-up it does not reprint the document.
 
+- The Assistant can look up public information without a search key. It can
+  answer a quick lookup in chat or research several sources and return a
+  dated, linked answer. The page reader includes navigation and embedded media
+  in its link index. Literature and Check still handle scholarly surveys and
+  targeted reference checks. When Literature completes the sole requested
+  task, the chat displays its source-checked review directly.
+
 - The sanity check and Summarize are no longer skills to call. `@sanity_check`,
   `/sanity-check` and `@summarize` are removed from the `@` menu, typed calls,
   the About page and `/help`. The sanity check remains the short Python check
