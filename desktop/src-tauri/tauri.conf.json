@@ -12,8 +12,29 @@
     }
   },
   "bundle": {
-    "active": false,
-    "icon": ["icons/icon.png"],
-    "resources": { "resources/python/": "python/", "resources/helper/": "helper/" }
+    "active": true,
+    "targets": ["app", "dmg", "deb", "appimage"],
+    "category": "Education",
+    "shortDescription": "A research assistant for mathematics",
+    "longDescription": "Square Harness turns a language model into a research assistant for mathematics: proofs checked by solve, verify and repair, literature checks, reviews and LaTeX write-ups. This desktop app bundles its own Python and uses the DeepSeek model through DeepInfra.",
+    "publisher": "Square Harness",
+    "copyright": "Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors",
+    "license": "PolyForm-Noncommercial-1.0.0",
+    "homepage": "https://github.com/Square-Harness/Square-Harness",
+    "icon": ["icons/32x32.png", "icons/64x64.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.icns"],
+    "resources": {
+      "resources/python/": "python/",
+      "resources/helper/": "helper/",
+      "resources/legal/": "legal/"
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "13.0",
+      "dmg": { "windowSize": { "width": 600, "height": 400 } }
+    },
+    "linux": {
+      "deb": { "section": "science", "priority": "optional" },
+      "appimage": { "bundleMediaFramework": false }
+    }
   }
 }

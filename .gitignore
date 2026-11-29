@@ -28,3 +28,5 @@ frontend/node_modules/
 /desktop/.cache/
 /desktop/src-tauri/resources/python/
 /desktop/src-tauri/resources/helper/
+/desktop/node_modules/
+/desktop/src-tauri/resources/legal/

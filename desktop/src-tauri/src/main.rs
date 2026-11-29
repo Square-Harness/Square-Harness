@@ -288,6 +288,7 @@ fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&MenuItemBuilder::with_id("show_log", "Show Log").build(app)?)
         .item(&MenuItemBuilder::with_id("releases", "Releases and Updates").build(app)?)
+        .item(&MenuItemBuilder::with_id("licences", "Licences").build(app)?)
         .build()?;
     menu.append(&workspace)?;
     Ok(menu)
@@ -315,6 +316,11 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
         }
         "releases" => {
             let _ = app.opener().open_url(RELEASES, None::<&str>);
+        }
+        "licences" => {
+            if let Ok(resources) = app.path().resource_dir() {
+                let _ = app.opener().reveal_item_in_dir(resources.join("legal").join("README.txt"));
+            }
         }
         _ => {}
     }
