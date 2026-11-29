@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
+import { api, type FileUpload } from '../api'
 import { beginUpload, dropTarget, useUploadsPending } from '../drop'
 import { useApp } from '../store'
 import { displayPath } from '../format'
@@ -56,13 +56,14 @@ export function DropZone() {
       if (!files.length) return
       const finish = beginUpload(target)
       const attach = target?.handler
-      const saved: string[] = []
+      const saved: FileUpload[] = []
       try {
         for (const file of files) {
           try {
             if ((isImagePath(file.name) || file.type.startsWith('image/')) && !imageSupport.current) throw new Error('This model cannot read images. Use a vision-capable model or attach text instead.')
             const result = await api.upload(file, target?.project_id, !!target?.staged)
-            saved.push(result.path)
+            if (target?.staged && !result.upload_id) throw new Error('The server did not return a draft attachment.')
+            saved.push(result)
             const original = target?.project_id ? `projects/${target.project_id}/${file.name}` : file.name
             const verb = target?.staged ? 'Attached' : 'Added'
             toast((result.path === original ? `${verb} ${displayPath(result.path)}` : `${verb} ${file.name} as ${displayPath(result.path)} (a file with that name exists)`)
@@ -72,8 +73,8 @@ export function DropZone() {
           }
         }
         // Navigation during an upload must not attach old files to the new composer.
-        if (saved.length && target === dropTarget()) attach?.(saved)
-        else if (target?.staged) api.discardUploads(saved)  // its message box is gone: nothing will send them
+        if (saved.length && target === dropTarget()) attach?.(saved.map(item => item.path), saved)
+        else if (target?.staged) api.discardUploads(saved.flatMap(item => item.upload_id ? [item.upload_id] : []))  // its message box is gone: nothing will send them
       } finally { finish() }
     }
     const drop = (event: DragEvent) => {

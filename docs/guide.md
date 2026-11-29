@@ -138,9 +138,10 @@ the uncertainty. Reasoning tokens count toward generated-token usage.
 
 DS4 enables thinking for the solver and verifier. Its provider reasoning effort
 defaults to High and is separate from workflow limits. In the interface, the
-“Reasoning” setting above Send chooses Low, High or Max for work started
-afterwards; running and resumed work keep their effort, and steps that run
-without thinking are unchanged. Each Proof call can use up
+“Reasoning” setting above Send chooses Low, High or Max. Send and Queue
+record the displayed level for the turn. Its workers use that level whenever
+they reason, including after you resume. Changing the picker sets a new
+default for later turns. Each Proof call can use up
 to three hours by default, configurable with `--proof-call-seconds`. Five
 passes allow up to 5,760,000 generated tokens and 45 hours of active work.
 Explicit numeric budgets and the provider's spending allowance can stop the job
@@ -282,9 +283,9 @@ idle conversation to a project using the **Project** selector above its message
 box, including conversations that have no project yet. The conversation menu
 also offers this action. The top-level list includes unassigned chats.
 Opening a project in the sidebar also opens a new conversation in that project;
-an unsent draft is not discarded without confirmation. Dropped or pasted files
-are saved in that project's folder. An upload already started stays with its
-original destination if you navigate elsewhere. **Files** on the project card
+an unsent draft is not discarded without confirmation. When you send or queue
+the message, its dropped or pasted files are saved in their selected project
+folder. **Files** on the project card
 lists what the project's folder holds; **Attach** adds a file to your next
 message. The folder picker shows a project's folder by the project's name and
 does not open it as a separate folder. **Delete project…** in **Project notes**
@@ -462,8 +463,11 @@ one with a message.
   and `.png .jpg` figures for write-ups; up to 20 MB). An existing file is never
   replaced: the new one is renamed. Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
-  are attached to your next message and stay in the folder once you send it:
-  removing one first, or leaving without sending, deletes it again. **Attach files** opens a menu: **From my
+  stay private to the draft while you preview or remove them. They appear
+  in the folder when Send or Queue succeeds. A rejected send keeps the
+  attachments available for retry in the same draft. If another file takes
+  the displayed name before you send, remove and reattach the draft file to
+  get its new name. **Attach files** opens a menu: **From my
   device** uploads files the same way, and **From the workspace** opens a file
   browser on the files already in the folder, to attach some of them. **See my
   files**, at the bottom of the folder window, opens the same browser on all your

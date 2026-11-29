@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from 'react'
 import {
   api, ApiError, onUnauthorized,
-  type ChatListItem, type ProofListItem, type ResearchListItem,
+  type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
 } from './api'
 import { reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
@@ -17,6 +17,7 @@ export type Connection = 'connecting' | 'open' | 'reconnecting'
 export type AppState = {
   auth: 'checking' | 'ok' | 'needed'
   status: Status | null
+  pendingThinking?: ThinkingLevel
   connection: Connection
   snapshot: TaskSnapshot
   proofs: ProofListItem[] | null
@@ -204,6 +205,17 @@ function leaveWorkspace(path?: string) {
 }
 
 let statusGeneration = 0
+export async function saveThinking(level: ThinkingLevel) {
+  set({ pendingThinking: level })
+  try {
+    const result = await api.setThinking(level)
+    set((s) => ({ status: s.status && { ...s.status, thinking: result.thinking } }))
+    await refreshStatus()
+  } finally {
+    set({ pendingThinking: undefined })
+  }
+}
+
 export async function refreshStatus() {
   const generation = ++statusGeneration
   try {

@@ -60,6 +60,25 @@ def _named_sources(query, attachments, suffixes):
                               if name in attachments or name.lower().endswith(suffixes)))
 
 
+def check_upload_mentions(query, selected, renamed):
+    """A name collision must not silently add an older manuscript alongside the attached copy."""
+    if not renamed:
+        return
+    paths = {path for pair in renamed for path in pair}
+    known = paths | {path.rsplit('/', 1)[-1] for path in paths}
+    mentions = _named_sources(_instruction(query), known, ())
+    for original, new in renamed:
+        if original in selected:
+            continue
+        basename = original.rsplit('/', 1)[-1]
+        for mention in (original, basename):
+            if mention in mentions:
+                replacement = new if mention == original else new.rsplit('/', 1)[-1]
+                raise ValueError(f'The attached copy of "{basename}" is named "{new}". '
+                                 f'If you mean the attachment, change "{mention}" in your message to "{replacement}". '
+                                 f'To include the existing "{original}" as well, select it in Attach files.')
+
+
 def conversation_sources(query, supplied, transcript, *, mode=None, inherit=True,
                          suffixes=_DOCUMENTS + _TEMPLATES + _IMAGES, known_names=()):
     """Inherit only an unambiguous user attachment for a source-dependent follow-up.

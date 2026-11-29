@@ -777,12 +777,20 @@ is refused while that conversation is active, queued or routing. New project
 navigation does not cancel other jobs. Keep upload destinations bound to the
 drop target captured before I/O; changing views must not attach those files to
 the next composer. Submission waits until the current target's uploads finish.
-A file dropped, pasted or picked on a message box is uploaded with `pending=1`:
-it is saved at once (previews and checks need it) but `Hub` remembers it until a
-turn reads it (`check_files` → `keep_uploads`). Removing the attachment, or
-leaving the composer without sending, posts `/api/files/discard`, which deletes
-only a remembered upload whose size, time and inode are unchanged. Drops on
-other targets (forms, the folder itself) are ordinary workspace files at once.
+Uploads from a message box carry `pending=1`. The composer receives an opaque
+upload ID for preview, discard and submission. Keep draft bytes outside the
+workspace and its permanent image cache. The open composer renews the private
+uploads while editing. The server releases abandoned uploads after 24 hours of
+inactivity or when it restarts. Publish exactly the submitted uploads
+at successful turn or queue admission, using the original destination and
+the usual collision-safe names. Forms and the workspace browser support
+immediate imports.
+
+The composer sends its displayed `reasoning_effort` with each new hosted
+DeepSeek turn. Capture it at admission and pass it to the queued turn and its
+workers. Persist it with the turn so Resume can restore it. A client that
+omits the field uses the server default at admission. Steps configured to run
+without thinking still use the provider's disabled setting.
 
 `DELETE /api/projects/<id>` (`Hub.delete_project`) is refused with 409 while a
 conversation of the project is active, queued or routing. It renames

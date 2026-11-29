@@ -99,8 +99,7 @@
   .chat-scroll .page-title { font-size: 25px; overflow-wrap: anywhere; }
   .chat-scroll .lede { font-size: 16px; }
   .composer { padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
-  .composer .composer-top { flex-wrap: nowrap; gap: 6px; margin-bottom: 6px; overflow-x: auto; scrollbar-width: none; }
-  .composer .composer-top::-webkit-scrollbar { display: none; }
+  .composer .composer-top { flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
   .composer .composer-top > *, .composer-top .project-selector { flex: none; }
   .composer-top .project-selector { display: flex; gap: 6px; align-items: center; }
   .composer-chip-label, .composer-long-label { display: none; }
