@@ -125,7 +125,6 @@ HELP = '''Commands
   /explain [result + proof]           Precise step-by-step explanation of a result and its proof
   /writeup [instructions]             LaTeX write-up of --research-file notes in the --template-file style
   /python-lab [request or code]       Run Python computations and plots in the Docker sandbox
-  /sanity-check [claim]               Try to falsify a claim with cheap numerical experiments
   /experiments                       List saved sandbox experiments
   /investigate <question>              Plan and run a bounded multi-mode investigation
   /investigations                     List saved investigations
@@ -159,8 +158,9 @@ Reports save automatically in .mathagent/research/; --output exports Markdown.
 '''
 
 
-COMMAND_ALIASES = {'/python-lab': 'python_lab', '/sanity-check': 'sanity_check',
-                   '/numerical-sanity-check': 'sanity_check'}
+COMMAND_ALIASES = {'/python-lab': 'python_lab'}
+# Worker modes that are not terminal commands: Explore, Proof and /review run the sanity check themselves.
+NOT_COMMANDS = ('sanity_check',)
 
 
 def parser():
@@ -224,13 +224,13 @@ def parser():
     p.add_argument('--research-requests', type=int, default=None, help='Maximum external HTTP requests per new report (default: no cumulative source-request limit)')
     p.add_argument('--research-chars', type=int, default=UNLIMITED_SOURCE, help='Maximum response characters for model-invoked literature tools (survey synthesis uses the input-token budget)')
     p.add_argument('--output', metavar='PATH', help='Export the research/referee Markdown report inside the workspace')
-    p.add_argument('--mode', choices=MODES, default='prove')
+    p.add_argument('--mode', choices=[m for m in MODES if m not in NOT_COMMANDS], default='prove')
     p.add_argument('--no-think', action='store_true')
     p.add_argument('--show-thinking', action='store_true')
     p.add_argument('--allow-python', action='store_true', help='Offer unsandboxed Python with per-call approval')
     sandbox = p.add_argument_group('Python sandbox (Docker; see docs/guide.md)')
     sandbox.add_argument('--no-numerical-checks', action='store_true',
-                         help='Do not offer automatic numerical sanity checks in chat (/python-lab and /sanity-check remain)')
+                         help='Do not offer automatic numerical sanity checks in chat (/python-lab remains)')
     sandbox.add_argument('--no-python-sandbox', action='store_true',
                          help='Disable the Docker Python sandbox entirely (python-lab and numerical checks)')
     sandbox.add_argument('--python-image', metavar='TAG', help=f'Sandbox image (default: {IMAGE})')
@@ -479,7 +479,7 @@ def main():
         nonlocal sandbox_noted
         skill = SANDBOX_MODES.get(mode)
         if skill:
-            try:  # The user's own /python-lab or /sanity-check.
+            try:  # The user's own /python-lab.
                 return sandbox.bind(skill, workspace.root, explicit=True, approve=ui.approve)
             except SandboxUnavailable as exc:
                 raise ValueError(f'{skill} needs the Python sandbox. {exc}') from None
@@ -620,7 +620,7 @@ def main():
                     for name in ('check', 'literature', 'review', 'typo-check', 'review-quick', 'explain', 'writeup'):
                         ui.say(f'{name}: {Path(__file__).parent / "skills" / name / "SKILL.md"}')
                     for skill in skill_catalog.catalog():
-                        how = '/python-lab only' if skill.invocation == 'explicit' else 'automatic in Explore, Proof and /review, or /sanity-check'
+                        how = '/python-lab only' if skill.invocation == 'explicit' else 'automatic in Explore, Proof and /review'
                         ui.say(f'{skill.name} ({how}): {Path(__file__).parent / "skills" / skill.name / "SKILL.md"}')
                 elif command == '/experiments':
                     from .numerics.artifacts import ExperimentStore
@@ -666,7 +666,7 @@ def main():
                     research_running = False
                     model_checked = False
                     research_result(result, export=not writeup)
-                elif command in {'/' + m for m in MODES} or command in COMMAND_ALIASES:
+                elif command in {'/' + m for m in MODES if m not in NOT_COMMANDS} or command in COMMAND_ALIASES:
                     agent.mode = COMMAND_ALIASES.get(command, command[1:])
                     ui.say('Mode: ' + agent.mode)
                     if rest:

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The sanity check and Summarize are no longer skills to call. `@sanity_check`,
+  `/sanity-check` and `@summarize` are removed from the `@` menu, typed calls,
+  the About page and `/help`. The sanity check remains the short Python check
+  that Explore, Proof and Review run themselves. Summarize remains the summary
+  form of the Write-up, started by `@writeup` with nothing after it or by the
+  Assistant. The guide describes both that way, and saved conversations open as
+  before.
+
 - Manuscript Review now opens a paper link supplied in chat or the Review form.
   Both readers and the final reviewer use the saved article text. If the full
   text is inaccessible, Review explains what prevented it from opening the paper.

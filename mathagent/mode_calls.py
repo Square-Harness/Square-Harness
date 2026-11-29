@@ -51,6 +51,11 @@ NO_POSITION_NOTE = ('CONTROLLER REVIEW AND LITERATURE: no literature review was 
 
 # Sandbox modes stay out of general delegation. A scoped, routed execution can also start Python Lab.
 USER_MODES = ('python_lab', 'sanity_check')
+# Modes a new message can no longer select. The sanity check is the Python check that Explore, Proof and Review run
+# themselves; a summary is @writeup with nothing after it, or a job the Assistant delegates. Both stay worker modes:
+# the Assistant still delegates summarize, and saved turns that selected either one still open and resume.
+RETIRED_CALLS = {'sanity_check': '@sanity_check is no longer a command: ask Explore to test the claim numerically.',
+                 'summarize': '@summarize is no longer a command: use @writeup with nothing after it, or ask for a summary.'}
 PROOF_PREP_OUTPUT = 2048
 PROOF_PREP_CALLS = 2
 PROOF_PREP_INPUT = 16384
@@ -300,6 +305,8 @@ def validated_mode_call(content, selection, files=()):
     mode, start = selection['mode'], selection['start']
     if not isinstance(mode, str) or mode not in JOB_MODES + USER_MODES + ('investigate',) or type(start) is not int:
         raise ValueError('Unknown selected mode call')
+    if mode in RETIRED_CALLS:
+        raise ValueError(RETIRED_CALLS[mode])
     token = '@' + mode
     if mode == 'referee' and content.startswith('@review', start):
         token = '@review'
@@ -311,7 +318,7 @@ def validated_mode_call(content, selection, files=()):
     query = (content[:start] + content[end:]).strip()
     if not query and mode == 'writeup' and files:
         return ATTACHED_REQUEST, 'writeup'  # a bare @writeup with files: write them up
-    if not query and mode in ('writeup', 'summarize'):
+    if not query and mode == 'writeup':
         # Nothing narrows the write-up: summarize what the conversation obtained.
         return SUMMARY_REQUEST, 'summarize'
     if not query:

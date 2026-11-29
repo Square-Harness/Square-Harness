@@ -614,8 +614,8 @@ Ollama, so it bounds each request conservatively from its size in bytes. Chat
 requests carry tool definitions, which makes the estimate about four times the
 real prompt; at `--ctx 8192` the harness refuses them. It also enforces
 `128 ≤ --predict < --ctx − 1024` (the default `--predict` is 4096). Automatic
-numerical sanity checks need `--ctx` ≥ 32768, so the small and tiny settings
-don't offer them.
+numerical checks are offered only when a call has room for their tools, so the
+small and tiny settings may not get them.
 
 Record the choice (this example is the tiny row), then pull the model unless
 `ollama list` already shows it. Pulling an installed tag updates it to the
@@ -945,7 +945,7 @@ on macOS).
 
 Install the parts the user chose in step 1:
 
-- **Python sandbox** (`@python_lab`, `@sanity_check`): requires Docker (Docker
+- **Python sandbox** (`@python_lab`, and the automatic numerical checks of Explore, Proof and Review): requires Docker (Docker
   Engine on Linux, Docker Desktop on macOS). From the repository, run
   `.venv/bin/python -m mathagent.numerics build` (builds the required version 3 image and leaves an installed version 2 available for older checkouts), then
   `.venv/bin/python -m mathagent.numerics doctor`; the doctor must report the

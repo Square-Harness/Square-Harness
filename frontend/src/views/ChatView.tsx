@@ -280,7 +280,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
         raw = (raw.trimEnd() ? raw.trimEnd() + '\n\n' : '') + 'Please examine the attached images.'
       }
     }
-    // A message that is only a mode name ("@summarize") is that call, picked from the menu or not.
+    // A message that is only a mode name ("@writeup") is that call, picked from the menu or not.
     const call = validCall(raw, selectedCall) ? selectedCall : imageOnlyCall || (raw.trim().match(/^@[a-z_]+$/) ? typedCall(raw, true) : null)
     const modeCall = free && text === undefined ? callPayload(raw, call) : undefined
     const content = modeCall ? raw : raw.trim()

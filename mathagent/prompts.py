@@ -81,4 +81,4 @@ MODES = {
 }
 
 # Modes whose sandbox binding the user chose explicitly (see mathagent.numerics).
-SANDBOX_MODES = {"python_lab": "python-lab", "sanity_check": "numerical-sanity-check"}
+SANDBOX_MODES = {"python_lab": "python-lab"}

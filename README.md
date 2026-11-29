@@ -75,7 +75,8 @@ Mac. For smaller machines and other model servers, see the
   and what it found, a typo check, and step-by-step explanations.
 - **Write-ups**: LaTeX in your own style (a template, or a style learnt from your
   articles), with numbered equations and checked references.
-- **Python Lab and Sanity check**: run in a Docker sandbox.
+- **Python Lab**: your computations and plots, run in a Docker sandbox. Explore,
+  Proof and Review use the same sandbox for short numerical checks of their own.
 - **Projects**: private saved conversations, project notes and research files.
 
 Every job has a bounded budget, can be paused and resumed, and saves what the
