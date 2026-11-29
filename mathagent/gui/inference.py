@@ -24,23 +24,23 @@ class _Waiter:
     deadline: float | None = None
 
 
-# A hosted provider (DeepInfra) serves many requests at once: a review of a whole paper runs some 60 calls.
-MAX_CAPACITY = 16
+# A hosted provider (DeepInfra) serves many requests at once: a review of a whole paper runs some 60 calls, and several
+# reviews and conversations run together. DeepInfra's default account limit is about 200 concurrent requests.
+MAX_CAPACITY = 200
 
 
 class InferencePool:
     """Share a bounded number of streams between registered task owners.
 
-    An owner may hold at most ceil(capacity / registered owners) streams. One
-    task can therefore use both default slots; two tasks can each use one.
-    Changes never interrupt streams already admitted. They take effect as those
-    streams finish. The oldest eligible waiter enters next, so a busy owner's
-    waiting workers cannot block another owner's request.
+    Each owner may hold at most ceil(capacity / registered owners) streams.
+    Registering a new owner leaves admitted streams running. The oldest
+    eligible waiter enters next, so a busy owner's waiting workers cannot
+    block another owner's request.
     """
 
     _CANCEL_POLL_SECONDS = 0.05
 
-    def __init__(self, capacity: int = 2):
+    def __init__(self, capacity: int = MAX_CAPACITY):
         self._validate_capacity(capacity)
         self._capacity = capacity
         self._condition = threading.Condition()
@@ -55,15 +55,7 @@ class InferencePool:
 
     @property
     def capacity(self) -> int:
-        with self._condition:
-            return self._capacity
-
-    def set_capacity(self, capacity: int) -> None:
-        """Resize admission capacity, allowing existing streams to drain."""
-        self._validate_capacity(capacity)
-        with self._condition:
-            self._capacity = capacity
-            self._condition.notify_all()
+        return self._capacity
 
     def free(self) -> bool:
         """Whether a stream could start now with no other request waiting."""

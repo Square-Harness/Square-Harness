@@ -18,14 +18,30 @@ import tempfile
 import time
 from threading import Lock
 
-TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.py', '.json', '.yaml', '.yml', '.toml', '.csv'}
-# File groups the user can let the model discover and read. Pinned sources are
-# explicit choices and stay readable whatever is enabled here.
+from .ledger import _ID
+
+# Code in other languages than Python (Julia, Rust, C/C++, R, MATLAB, JavaScript, shell) and settings, read as
+# text. Not .ts: it is as often a video file as TypeScript.
+CODE = {'.jl', '.rs', '.c', '.h', '.cpp', '.hpp', '.r', '.m', '.js', '.sh', '.ini', '.cfg'}
+TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.py', '.json', '.yaml', '.yml', '.toml', '.csv'} | CODE
+# File groups a workspace discovers and reads. An unrestricted workspace allows every group.
+# Explicit attachments stay readable even when their group is disabled.
 READ_GROUPS = {'tex': {'.tex', '.bib', '.sty', '.cls'}, 'pdf': {'.pdf'}, 'py': {'.py'},
-               'text': {'.md', '.txt', '.json', '.yaml', '.yml', '.toml', '.csv'}}
+               'text': {'.md', '.txt', '.json', '.yaml', '.yml', '.toml', '.csv'}, 'code': CODE}
 SKIP = {'__pycache__', 'node_modules', 'venv', 'build', 'dist'}
-MAX_BYTES = 1_000_000
+MAX_BYTES = 20 * 1024 * 1024  # Same per-file storage guard as GUI uploads.
 MAX_RESULT = 6000
+
+
+def result_budget(ctx):
+    """One paged tool reply in characters. Leave most of the window for sources, prior turns and output.
+
+    The next request is fitted with its actual schemas and encoding. Retained source replies also count
+    toward the cumulative input allowance each time they are sent again.
+    """
+    return max(256, ctx // 4) if type(ctx) is int and ctx > 0 else MAX_RESULT
+
+
 _WRITE_LOCK = Lock()
 SOURCE_ARCHIVE_SUFFIXES = ('.tar.gz', '.tgz', '.tar', '.gz')
 
@@ -45,6 +61,14 @@ def is_source_archive(path):
 def source_suffix(path):
     """Source archives belong to the existing TeX read permission."""
     return '.tex' if is_source_archive(path) else Path(path).suffix.lower()
+
+
+def is_project_notebook(path):
+    """Recognize the managed notebook path, including in a nested workspace."""
+    parts = Path(path).parts
+    return (len(parts) >= 3 and parts[-3].casefold() == 'projects'
+            and parts[-1].casefold() in ('project.md', 'project-deleted.md')
+            and _ID.fullmatch(parts[-2].lower()) is not None)
 
 # Reading user files. UTF-8 first; otherwise the 8-bit encoding the file declares; otherwise UTF-8
 # with Windows-1252 for the bytes that are not UTF-8 (French accents saved by an older editor).
@@ -142,6 +166,88 @@ def schema(name, description, properties, required=()):
                        'required': list(required), 'additionalProperties': False}}}
 
 
+_TEX_TITLE = re.compile(r'\\title\s*(?:\[[^\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}', re.S)
+
+
+def _file_title(path, deadline):
+    """(label, words) naming a document when it is cheap to read: \\title{} of a .tex, the first heading of a
+    Markdown file, the title in a PDF's metadata, else the first line of its first page ("first line": not a
+    checked title). ('', '') otherwise, and once `deadline` (time.monotonic) has passed."""
+    if time.monotonic() >= deadline:
+        return '', ''
+    suffix = path.suffix.lower()
+    label = 'title'
+    try:
+        if suffix == '.pdf':
+            from pypdf import PdfReader
+            reader = PdfReader(str(path))
+            title = str((reader.metadata or {}).get('/Title') or '')
+            if len(title.strip()) < 8 and reader.pages:
+                text = reader.pages[0].extract_text() or ''
+                title, label = next((line for line in text.splitlines() if len(line.strip()) > 12), ''), 'first line'
+
+        elif suffix in ('.tex', '.md', '.txt'):
+            with open(path, 'rb') as stream:
+                head = stream.read(20000).decode('utf-8', 'replace')
+            match = _TEX_TITLE.search(head) if suffix == '.tex' else re.search(r'^#\s+(.+)$', head, re.M)
+            title = match.group(1) if match else ''
+        else:
+            return '', ''
+    except Exception:  # an unreadable or malformed file simply has no title here
+        return '', ''
+    greek = ('alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi rho sigma '
+             'tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Phi Psi Omega').split()
+    title = re.sub(r'\\([a-zA-Z]+)\*?', lambda m: f' {m.group(1)} ' if m.group(1) in greek else ' ', title)
+    title = re.sub(r'[{}$\\~]', ' ', title)
+    words = ' '.join(title.split())[:160]
+    return (label, words) if words else ('', '')
+
+
+def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=2.0):
+    """What the open folder holds, for the planners (the routing step and the main agent): one line per file the
+    model may be given (the kinds its workspace allows, plus the attachments), with its kind, size, date and a
+    title when cheap. Files from earlier conversations are there too. With more files than fit, the most
+    recently modified are kept. Returns (text, paths)."""
+    root, allowed = workspace.root, workspace.allowed_types | {'.png', '.jpg', '.jpeg', '.webp'}
+    max_chars = workspace.result_chars if max_chars is None else max_chars
+    found = []
+    for folder, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP and not (Path(folder) / d).is_symlink())
+        for name in names:
+            path = Path(folder) / name
+            if (name.startswith('.') or path.is_symlink() or is_project_notebook(path)
+                    or (source_suffix(path) not in allowed and path not in workspace.pinned)):
+                continue
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                found.append((info.st_mtime, path, info.st_size))
+    total = len(found)
+    found.sort(key=lambda item: -item[0])
+    deadline = time.monotonic() + title_seconds
+    lines, paths, size = [], [], 0
+    for mtime, path, nbytes in found[:max_files]:
+        rel = path.relative_to(root).as_posix()
+        kind = 'PDF' if path.suffix.lower() == '.pdf' else 'image' if path.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp') \
+            else source_suffix(path).lstrip('.') or 'file'
+        amount = f'{nbytes / 1e6:.1f} MB' if nbytes >= 1e6 else f'{max(1, round(nbytes / 1e3))} kB'
+        label, title = _file_title(path, deadline)
+        line = (f'{rel} · {kind} · {amount} · {time.strftime("%Y-%m-%d", time.localtime(mtime))}'
+                + (f' · {label}: {title}' if title else '') + (' · attached to this message' if path in workspace.pinned else ''))
+        if size + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        paths.append(rel)
+        size += len(line) + 1
+    order = sorted(range(len(lines)), key=lambda i: paths[i])
+    text = '\n'.join(lines[i] for i in order)
+    if total > len(lines):
+        text += f'\n[{total - len(lines)} older files not listed: use list_files or search_text]'
+    return text, sorted(path.relative_to(root).as_posix() for _, path, _ in found)
+
+
 class Workspace:
     def __init__(self, root, approve=lambda preview: False, allow_python=False, literature=None, read_types=None,
                  numerics=None):
@@ -162,10 +268,15 @@ class Workspace:
         self.cancelled = lambda: False
         groups = set(READ_GROUPS) if read_types is None else set(read_types)
         if groups - set(READ_GROUPS):
-            raise ValueError('Unknown file group; use tex, pdf, py or text')
+            raise ValueError('Unknown file group; use tex, pdf, py, text or code')
         self.readable = set().union(*(READ_GROUPS[g] for g in groups)) if groups else set()
+        # The kinds of files this workspace allows, kept when a message's attachments narrow `readable`:
+        # the workspace overview (workspace_overview) lists those, never more.
+        self.allowed_types = set(self.readable)
         self.index = None
+        self.result_chars = MAX_RESULT  # set from the model's context by its Agent (result_budget)
         self.pinned = set()
+        self.excluded_files = set()  # Explicit per-turn file exclusions.
         self.selected_files_only = False
         self.encodings = {}  # path -> encoding of the last read, for files that are not UTF-8
         self.source_archives = {}  # path -> last bounded, immutable source extraction
@@ -179,7 +290,7 @@ class Workspace:
             self.selected_files_only = True
             self.readable.clear()
             self.pinned.clear()
-        self.pinned.update(paths)
+        self.pinned.update(paths - self.excluded_files)
 
     def path(self, filename, *, pdf=False):
         if not isinstance(filename, str) or not filename:
@@ -187,21 +298,25 @@ class Workspace:
         rel = Path(filename)
         if rel.is_absolute() or '..' in rel.parts or any(p.startswith('.') for p in rel.parts):
             raise ValueError('Use a relative path; parent traversal and hidden paths are excluded')
-        p = (self.root / rel).resolve()
+        requested = self.root / rel
+        p = requested.resolve()
         if not p.is_relative_to(self.root):
             raise ValueError('Path escapes workspace, possibly through a symlink')
         if any(part.startswith('.') for part in p.relative_to(self.root).parts):
             raise ValueError('Hidden paths are excluded, including symlink targets')
+        if is_project_notebook(requested) or is_project_notebook(p):
+            raise ValueError('Project notebooks are supplied through the chat’s project or an explicit request to inspect one.')
         if source_suffix(p) not in TEXT and not (pdf and p.suffix.lower() == '.pdf'):
-            raise ValueError('Unsupported extension; use text/LaTeX/Markdown/Python files or a TeX source archive (.tar.gz/.tgz/.tar/.gz)')
+            raise ValueError('Unsupported extension; use text, LaTeX, Markdown or code files, or a TeX source archive (.tar.gz/.tgz/.tar/.gz)')
         return p
 
     def _readable(self, p):
+        if p in self.excluded_files:
+            raise ValueError('The user excluded this file from the current request')
         if self.selected_files_only and p not in self.pinned:
             raise ValueError('This file is outside the document selection for this request')
         if source_suffix(p) not in self.readable and p not in self.pinned:
-            raise ValueError(f'The user has not allowed reading {p.suffix} files in this workspace; '
-                             'ask them to pin the file or enable that file type')
+            raise ValueError(f'{p.suffix} files cannot be read in this task; ask the user to attach the file')
 
     def text(self, p, *, deadline=None):
         name = p.relative_to(self.root).as_posix() if p.is_relative_to(self.root) else p.name
@@ -216,7 +331,7 @@ class Workspace:
         with os.fdopen(fd, 'rb') as stream:
             st = os.fstat(stream.fileno())
             if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
-                raise ValueError(f'{name}: only regular {"source archives up to 10 MB" if archive else "text files up to 1 MB"} can be read')
+                raise ValueError(f'{name}: only regular files up to {limit:,} bytes can be read here')
             data = stream.read(limit + 1)
         if len(data) > limit:
             raise ValueError(f'{name}: file exceeds its bounded read limit')
@@ -248,27 +363,27 @@ class Workspace:
         allowed = TEXT if suffixes is None else suffixes
         if not allowed or self.selected_files_only:
             return
-        count = 0
         for folder, dirs, files in os.walk(self.root, followlinks=False):
+            if self.cancelled():
+                raise KeyboardInterrupt
             dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in SKIP
                              and not (Path(folder) / d).is_symlink())
             for name in sorted(files):
                 p = Path(folder) / name
-                if name.startswith('.') or source_suffix(p) not in allowed or p.is_symlink():
+                if (name.startswith('.') or source_suffix(p) not in allowed or p.is_symlink()
+                        or p in self.excluded_files or is_project_notebook(p)):
                     continue
                 yield p
-                count += 1
-                if count >= 2000:
-                    return
 
-    def list_files(self, offset=0, limit=100):
-        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 200:
-            raise ValueError('Use a nonnegative file offset and a limit from 1 to 200')
-        paths = sorted(self.pinned) if self.selected_files_only else self.files(self.readable)
+    def list_files(self, offset=0, limit=None):
+        if type(offset) is not int or offset < 0 or (limit is not None and (type(limit) is not int or limit < 1)):
+            raise ValueError('Use a nonnegative file offset and a positive optional page limit')
+        # Include individually pinned file types even if their group is disabled for the wider workspace.
+        paths = sorted(self.pinned | set(self.files(self.readable))) if not self.selected_files_only else sorted(self.pinned)
         names = [str(p.relative_to(self.root)) for p in paths]
         selected, size = [], 0
-        for name in names[offset:offset + limit]:
-            if selected and size + len(name) + 1 > MAX_RESULT - 300:
+        for name in names[offset:offset + limit if limit is not None else None]:
+            if selected and size + len(name) + 1 > self.result_chars - 300:
                 break
             selected.append(name)
             size += len(name) + 1
@@ -276,28 +391,40 @@ class Workspace:
         suffix = (f'\n[Continue list_files with offset={next_offset}]' if next_offset < len(names) else '')
         return ('\n'.join(selected) or '(no readable files at this offset)') + suffix
 
+    def _document_lines(self, p, deadline=None, needle=None):
+        if p.suffix.lower() != '.pdf':
+            text = self.text(p, deadline=deadline)
+            return (text.splitlines() if not needle or needle in text.casefold() else []), (), ''
+        previous = self.literature.deadline
+        if deadline is not None:
+            self.literature.deadline = min(deadline, previous) if previous is not None else deadline
+        try:
+            summary = self.literature.import_local(str(p.relative_to(self.root)))
+            metadata, lines = self.literature._document(summary['document_id'])
+            pages = metadata.get('extracted_pages')
+            return lines, metadata.get('pdf_page_starts', ()), f'{pages} extracted PDF pages; ' if pages else ''
+        finally:
+            self.literature.deadline = previous
+
     def read_file(self, path, start_line=1, end_line=None, start_column=1):
+        text, _ = self._file_excerpt(path, start_line, end_line, start_column)
+        return text
+
+    def _file_excerpt(self, path, start_line, end_line, start_column):
+        # Without end_line, the excerpt runs as far as the result budget allows (result_chars, a share of the
+        # model's context); a cut excerpt says where to continue.
         if end_line is None:
-            end_line = start_line + 99 if type(start_line) is int else 100
+            end_line = start_line + 10 ** 9 if type(start_line) is int else 1
         if type(start_column) is not int or start_column < 1:
             raise ValueError('start_column must be a positive character position on the first line')
         if type(start_line) is not int or type(end_line) is not int or not 1 <= start_line <= end_line:
             raise ValueError('Line bounds must be positive integers with start <= end')
         p = self.path(path, pdf=True)
         self._readable(p)
-        pagination, page_starts = '', ()
-        if p.suffix.lower() == '.pdf':
-            # Local extraction, cached with the literature evidence; nothing is uploaded.
-            summary = self.literature.import_local(str(p.relative_to(self.root)))
-            metadata, lines = self.literature._document(summary['document_id'])
-            page_starts = metadata.get('pdf_page_starts', ())
-            if metadata.get('extracted_pages'):
-                pagination = f"{metadata['extracted_pages']} extracted PDF pages; "
-        else:
-            lines = self.text(p).splitlines()
-        end = min(end_line, start_line + 199, len(lines))
+        lines, page_starts, pagination = self._document_lines(p)
+        end = min(end_line, len(lines))
         result = f'{path}: {pagination}{len(lines)} total lines; requested excerpt {start_line}-{end}\n'
-        remaining = MAX_RESULT - len(result) - 250
+        remaining = self.result_chars - len(result) - 250
         selected = []
         for index in range(start_line - 1, end):
             column = start_column if index == start_line - 1 else 1
@@ -306,60 +433,63 @@ class Workspace:
             prefix = pdf_page_label(page_starts, index + 1, first=index + 1 == start_line) + prefix
             if len(prefix) + len(text) + 1 > remaining:
                 if selected:
-                    return result + '\n'.join(selected) + f'\n[Continue read_file at start_line={index + 1}, start_column={column}]'
+                    return result + '\n'.join(selected) + f'\n[Continue read_file at start_line={index + 1}, start_column={column}]', index
                 take = max(1, remaining - len(prefix) - 1)
-                return result + prefix + text[:take] + f'\n[Partial line; continue read_file at start_line={index + 1}, start_column={column + take}]'
+                return result + prefix + text[:take] + f'\n[Partial line; continue read_file at start_line={index + 1}, start_column={column + take}]', index
             selected.append(prefix + text)
             remaining -= len(prefix) + len(text) + 1
-        return result + '\n'.join(selected)
+        return result + '\n'.join(selected), end
 
-    def search_text(self, pattern, offset=0):
+    def search_text(self, pattern, offset=0, start_line=1):
         if not isinstance(pattern, str) or not pattern:
             raise ValueError('Provide nonempty literal search text (not regex)')
         if type(offset) is not int or offset < 0:
             raise ValueError('Use a nonnegative file offset')
-        hits, needle = [], pattern.casefold()
+        if type(start_line) is not int or start_line < 1:
+            raise ValueError('Use a positive starting line')
+        hits, room, needle = [], self.result_chars - 180, pattern.casefold()
         deadline = time.monotonic() + 10
         # PDFs are searched in their local text extraction (as read_file reads them): pinned ones,
         # and all readable ones when the user allows PDFs. Nothing is uploaded.
         pdfs = [] if self.literature is None else [q for q in self.pinned if q.suffix.lower() == '.pdf']
         if self.literature is not None and '.pdf' in self.readable:
             pdfs += [q for q in self.files({'.pdf'}) if q not in pdfs]
-        paths = list(dict.fromkeys(list(self.files(self.readable - {'.pdf'}))
-                                  + sorted(self.pinned - set(pdfs)) + pdfs))
+        paths = sorted(set(self.files(self.readable - {'.pdf'})) | self.pinned | set(pdfs))
         for index, p in enumerate(paths[offset:], offset):
             if self.cancelled():
                 raise KeyboardInterrupt()
             if time.monotonic() >= deadline:
-                return ('\n'.join(hits) or '(no matches in files scanned so far)') + f'\n[Search time limit; continue search_text with offset={index}]'
-            page_starts = ()
+                return ('\n'.join(hits) or '(no matches in files scanned so far)') + f'\n[Search time limit; continue search_text with offset={index}, start_line={start_line if index == offset else 1}]'
             try:
-                if p.suffix.lower() == '.pdf':
-                    previous = self.literature.deadline
-                    self.literature.deadline = min(deadline, previous) if previous is not None else deadline
-                    try:
-                        summary = self.literature.import_local(str(p.relative_to(self.root)))
-                        metadata, lines = self.literature._document(summary['document_id'])
-                        page_starts = metadata.get('pdf_page_starts', ())
-                    finally:
-                        self.literature.deadline = previous
-                else:
-                    text = self.text(p, deadline=deadline)
-                    if needle not in text.casefold():
-                        continue
-                    lines = text.splitlines()
+                lines, page_starts, _ = self._document_lines(p, deadline=deadline, needle=needle)
             except (OSError, ValueError, UnicodeError):  # LiteratureError is a ValueError
                 continue
-            for i, line in enumerate(lines, 1):
-                if needle in line.casefold():
-                    page = pdf_page_label(page_starts, i, first=True)
-                    hits.append(f'{p.relative_to(self.root)}:{i}: {page}{line[:500]}')
-                    if len(hits) >= 50:
-                        return '\n'.join(hits) + '\n[50-match limit]'
+            for i in range(start_line - 1 if index == offset else 0, len(lines)):
+                line = lines[i]
+                if self.cancelled():
+                    raise KeyboardInterrupt
+                if time.monotonic() >= deadline:
+                    return ('\n'.join(hits) or '(no matches in files scanned so far)') + (
+                        f'\n[Search time limit; continue search_text with offset={index}, start_line={i+1}]')
+                if needle not in line.casefold():
+                    continue
+                prefix = f'{p.relative_to(self.root)}:{i+1}: ' + pdf_page_label(page_starts, i+1, first=True)
+                if hits and len(prefix) + len(line) + 1 > room:
+                    return '\n'.join(hits) + f'\n[Continue search_text with offset={index}, start_line={i+1}]'
+                if len(prefix) + len(line) + 1 > room:
+                    # An isolated very long line is still addressable with read_file at this line and column.
+                    match = re.search(re.escape(pattern), line, re.I)
+                    width = max(1, room - len(prefix) - 80)
+                    left = max(0, (match.start() if match else 0) - width // 4)
+                    excerpt = f'(from column {left+1}) ' + line[left:left + width] + ' [partial line]'
+                else:
+                    excerpt = line
+                hits.append(prefix + excerpt)
+                room -= len(hits[-1]) + 1
         return '\n'.join(hits) or '(no matches in supported files scanned)'
 
     def write_file(self, path, content):
-        return self._write_file(path, content, max_bytes=100_000)
+        return self._write_file(path, content, max_bytes=MAX_BYTES)
 
     def _write_file(self, path, content, *, max_bytes, expected=None):
         if not isinstance(content, str) or len(content.encode()) > max_bytes:
@@ -425,15 +555,13 @@ class Workspace:
         old = self.text(p)
         if old.count(old_text) != 1:
             raise ValueError('old_text must match exactly once; read a larger unique passage first')
-        if max(len(old_text.encode()), len(new_text.encode())) > 100_000:
-            raise ValueError('The changed passage must be at most 100 KB')
         return self._write_file(path, old.replace(old_text, new_text, 1), max_bytes=MAX_BYTES, expected=old)
 
     def run_python(self, code):
         if not self.allow_python:
             return 'Python execution disabled; restart with --allow-python to enable approval prompts.'
-        if not isinstance(code, str) or len(code) > 20000:
-            raise ValueError('Provide Python source, at most 20000 characters')
+        if not isinstance(code, str):
+            raise ValueError('Provide Python source')
         if not self.approve('RUN PYTHON (not sandboxed; has your account permissions and the server\'s environment)\n' + code):
             return 'User denied Python execution.'
         # A timeout and output-file limit are guardrails, NOT a security sandbox.
@@ -441,8 +569,10 @@ class Workspace:
 resource.setrlimit(resource.RLIMIT_FSIZE, (1048576, 1048576))
 resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
 '''
-        with tempfile.TemporaryFile() as out:
-            p = subprocess.Popen([sys.executable, '-c', wrapper + code], cwd=self.root,
+        with tempfile.TemporaryFile() as script, tempfile.TemporaryFile() as out:
+            script.write((wrapper + code).encode())
+            script.seek(0)
+            p = subprocess.Popen([sys.executable, '-'], cwd=self.root, stdin=script,
                                  stdout=out, stderr=out, start_new_session=True)
             timed_out = False
             try:
@@ -457,17 +587,22 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                     pass
                 p.wait()
             out.seek(0)
-            data = out.read(MAX_RESULT + 1)
-            output = data[:MAX_RESULT].decode('utf-8', errors='replace')
+            data = out.read(self.result_chars + 1)
+            output = data[:self.result_chars].decode('utf-8', errors='replace')
         return f'Exit {p.returncode}; timeout={timed_out}\n{output}' + (
-            f'\n[output cut at {MAX_RESULT} bytes]' if len(data) > MAX_RESULT else '')
+            f'\n[output cut at {self.result_chars} bytes]' if len(data) > self.result_chars else '')
 
-    def check_reference(self, statement, guesses=None):
-        if not isinstance(statement, str) or not statement.strip() or len(statement) > 2000:
-            raise ValueError('Describe the result to find a reference for, in at most 2000 characters')
+    def check_reference(self, statement, guesses=None, lookup='precise'):
+        if not isinstance(statement, str) or not statement.strip():
+            raise ValueError('Describe the result to find a reference for')
         if guesses is not None and (not isinstance(guesses, list) or not all(isinstance(g, dict) for g in guesses)):
             raise ValueError('guesses must be a list of objects')
-        return self.checker(statement.strip(), (guesses or [])[:3])
+        if lookup not in ('standard', 'precise'):
+            raise ValueError('lookup must be standard or precise')
+        if lookup == 'standard':
+            return self.checker(statement.strip(), guesses or [], lookup=lookup)
+        # Existing precise checker callbacks accept the statement and guesses.
+        return self.checker(statement.strip(), guesses or [])
 
     def schemas(self):
         string = {'type': 'string'}
@@ -476,17 +611,17 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
         if '.tex' in self.readable:
             kinds += ', .tar.gz/.tgz/.tar/.gz TeX sources'
         result = [] if not self.readable and not self.pinned else [
-            schema('list_files', f'List nonhidden files the user allows you to read ({kinds}; scan cap 2000). Continue with offset when paginated.', {'offset': integer, 'limit': integer}),
+            schema('list_files', f'List nonhidden files the user allows you to read ({kinds}). Continue with offset when paginated.', {'offset': integer, 'limit': integer}),
             schema('search_text', 'Case-insensitive literal search in allowed files'
                    + (', including the extracted text of attached or readable PDFs' if self.literature is not None else ' (not PDFs)')
-                   + '; max 50 matches and 10 seconds. Continue with the returned file offset.',
-                   {'pattern': string, 'offset': integer}, ['pattern']),
+                   + '; continue with the returned file offset and starting line.',
+                   {'pattern': string, 'offset': integer, 'start_line': integer}, ['pattern']),
         ]
         if self.readable or self.pinned:
             result.append(schema('read_file', 'Read numbered lines of an allowed or explicitly pinned file'
                    + (', including extracted PDF text' if self.literature is not None else '')
                    + '; TeX source archives are read as a labelled, read-only source bundle; members are never executed or written to disk'
-                   + '. At most 200 lines / 6000 characters.',
+                   + f'. At most {self.result_chars:,} characters a call; a longer excerpt says where to continue.',
                    {'path': string, 'start_line': integer, 'end_line': integer, 'start_column': integer}, ['path']))
         result += [
             schema('write_file', 'Create/replace a text file ONLY when requested by the user; shows a diff for approval.',
@@ -509,13 +644,18 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
         if self.checker is not None and self.literature is not None and self.literature.online:
             guess = {'type': 'object', 'properties': {
                 'authors': {'type': 'array', 'items': string}, 'title': string, 'year': string,
-                'locator': {'type': 'string', 'description': 'Theorem, proposition or section, e.g. "Theorem 9.26"'}}}
+                'locator': {'type': 'string', 'description': 'The theorem, proposition or section named in the citation.'}}}
             result.append(schema('check_reference',
-                'Find and verify a precise reference (book or paper, and the theorem or section) for a known result. '
-                'Give the result and your best guesses of where it is stated; a separate verifier checks them against '
-                'zbMATH, Crossref, OpenCitations and open papers and returns how far each was confirmed (read, cited, located, not '
-                'found). Takes a few minutes. Use it before giving a theorem number from memory.',
-                {'statement': string, 'guesses': {'type': 'array', 'items': guess}}, ['statement']))
+                'Choose the lookup according to what the answer needs from the source. '
+                'For books, papers or notes to learn a topic, use standard and give the topic. '
+                'For a conclusion that depends on verifying a source, use precise and state the claim, '
+                'attribution, quotation or locator. Supply known clues for that task.',
+                {'statement': string, 'guesses': {'type': 'array', 'items': guess},
+                 'lookup': {'type': 'string', 'enum': ['standard', 'precise'], 'description':
+                            'For further reading, use one standard lookup covering the requested topic. '
+                            'A record and assessed relevance complete a recommendation; omit unchecked locators. '
+                            'Use precise only when the task needs passage evidence for a specific statement, '
+                            'attribution or locator.'}}, ['statement', 'lookup']))
         return result
 
     def execute(self, name, arguments, *, on_result=None):
@@ -528,8 +668,9 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
             if not isinstance(arguments, dict):
                 raise ValueError('Tool arguments must be an object')
             if self.index is not None and name in self.index.names:
-                return self.index.execute(name, arguments)
+                return self.index.execute(name, arguments, budget=self.result_chars)
             if self.numerics is not None and name in self.numerics.tool_names:
+                self.numerics.result_chars = self.result_chars
                 return self.numerics.execute(name, arguments)
             if self.web is not None and name in {item['function']['name'] for item in self.web.schemas()}:
                 return self.web.execute(name, arguments, on_result=on_result)
@@ -539,6 +680,6 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                 # its own offline gate. Do not split citation JSON mid-record.
                 return self.literature.execute(name, arguments)
             value = str(getattr(self, name)(**arguments))
-            return value if len(value) <= MAX_RESULT else value[:MAX_RESULT] + '\n[TRUNCATED: request a smaller excerpt]'
+            return value if len(value) <= self.result_chars else value[:self.result_chars] + '\n[TRUNCATED: request a smaller excerpt]'
         except (OSError, ValueError, TypeError, UnicodeError) as e:
             return f'Tool error: {e}'

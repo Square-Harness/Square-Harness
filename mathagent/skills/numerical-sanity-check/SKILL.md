@@ -74,8 +74,7 @@ until higher precision shows otherwise.
 
 ## Budget
 
-Each run: about 5 s, 2 GB, 1 CPU, no network or files; at most 3 runs per check;
-no escalation. Keep experiments small; a heavy computation is for `/python-lab`.
+Use the run allowance and per-script resources shown by the active sandbox. Continue with further calculations when they can resolve a mathematical question. Each run normally has 5 s, 2 GB and one CPU in isolation. Use `/python-lab` for a computation that needs more resources.
 
 ## Reporting
 

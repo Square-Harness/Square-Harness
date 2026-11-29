@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { api, type Budget, type WorkProgress, type WorkspaceFile } from '../api'
 import { meterDisplay } from '../usage'
@@ -78,8 +78,8 @@ export function ModelWaitNote({ taskId }: { taskId?: string }) {
   const waiting = taskById(snapshot, taskId)?.task.waiting_model_calls || 0
   if (!waiting) return null
   return <p className="muted small" role="status">{waiting === 1
-    ? 'DeepInfra accepted the request. Waiting for its first output.'
-    : `DeepInfra accepted ${waiting} requests that are still waiting for their first output.`}</p>
+    ? 'The model provider accepted the request. Waiting for its first output.'
+    : `The model provider accepted ${waiting} requests that are still waiting for their first output.`}</p>
 }
 
 export function WorkProgressNote({ progress, status, running = false, pipeline, taskId }: { progress?: WorkProgress | null; status: string; running?: boolean; pipeline?: string | null; taskId?: string }) {
@@ -129,43 +129,13 @@ export function NumberField({ label, value, onChange, min, max, step = 1, hint, 
   )
 }
 
-/** A small whole number chosen on a row of cells, like squares filled on grid paper. */
-export function CellScale({ label, value, onChange, min = 1, max, hint }: {
-  label: string; value: number; onChange: (value: number) => void; min?: number; max: number; hint?: string
-}) {
-  const id = useId()
-  const cells = Array.from({ length: max - min + 1 }, (_, index) => min + index)
-  const row = useRef<HTMLDivElement>(null)
-  const keys = (event: ReactKeyboardEvent) => {
-    const step = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? -1 : 0
-    if (!step) return
-    event.preventDefault()
-    const next = Math.min(max, Math.max(min, value + step))
-    onChange(next)
-    row.current?.querySelectorAll<HTMLButtonElement>('button')[next - min]?.focus()
-  }
-  return (
-    <div className="field">
-      <span className="field-label" id={id}>{label}</span>
-      <div className="cells" role="radiogroup" aria-labelledby={id} ref={row} onKeyDown={keys}>
-        {cells.map((cell) => (
-          <button key={cell} type="button" role="radio" aria-checked={cell === value} tabIndex={cell === value ? 0 : -1}
-            className={'cell' + (cell <= value ? ' cell-on' : '') + (cell === value ? ' cell-current' : '')}
-            onClick={() => onChange(cell)}>{cell}</button>
-        ))}
-      </div>
-      {hint && <span className="field-hint">{hint}</span>}
-    </div>
-  )
-}
-
-export function OptionalNumberField({ label, value, onChange, step = 1000, hint }: {
-  label: string; value: number | null; onChange: (value: number | null) => void; step?: number; hint?: string
+export function OptionalNumberField({ label, value, onChange, step = 1000, min = step, hint }: {
+  label: string; value: number | null; onChange: (value: number | null) => void; step?: number; min?: number; hint?: string
 }) {
   return <label className="field">
     <span className="field-label">{label}</span>
     <span className="field-input">
-      <input type="number" inputMode="numeric" value={value === null ? '' : value} min={step} step={step} placeholder="No limit"
+      <input type="number" inputMode="numeric" value={value === null ? '' : value} min={min} step={step} placeholder="No limit"
         onChange={(event) => onChange(event.target.value === '' ? null : event.target.valueAsNumber)} />
     </span>
     {hint && <span className="field-hint">{hint}</span>}

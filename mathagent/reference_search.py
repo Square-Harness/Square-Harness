@@ -15,7 +15,7 @@ class StandardReferenceSearch:
     def _standard_recall_instruction(self):
         return (
             'Find useful scholarly references for the exact question and its reference conversation. '
-            'Preserve every domain, boundary and regularity hypothesis; never replace nonsmooth by smooth. '
+            'Retain the stated hypotheses. A source requiring stronger assumptions covers only that narrower setting. '
             'Suggest up to three genuinely plausible alternatives, articles or books as appropriate. '
             'If the user asks for an article, prefer original papers; if a book, prefer a suitable text. '
             'For a broad classical topic a book is useful. For a specialized theorem an original article '
@@ -31,9 +31,9 @@ class StandardReferenceSearch:
             'Use public mathematical topic words in keywords, never private manuscript text. '
             'Provide search_queries with two alternative complete short public queries, each containing '
             'the main topic and essential setting. Use common terminology variants, including grammatical '
-            'variants where useful, keeping the core term itself (Dirichlet-Neumann is not Dirichlet-to-Neumann). '
-            'Keep each query to 4-8 words. Use the human topic and essential setting; '
-            'omit inferred methods, SDEs or uniqueness assumptions not asked by the human.')
+            'variants where useful, keeping the mathematical meaning of the core term. '
+            'Keep each query to 4-8 words. Use the requested topic and essential setting; '
+            'omit additional methods, hypotheses or conclusions not present in the question.')
 
     def _standard_step(self, phase):
         if self.state['check'].get('lookup') != 'standard':
@@ -91,7 +91,7 @@ class StandardReferenceSearch:
     def _standard_queue(self, provider, query, label):
         if not self.literature or not query.strip() or provider in self._standard_health():
             return False
-        if self._requests() >= self.state['settings']['max_requests'] or self._out_of_time(.9):
+        if self._requests() >= self.state['settings']['max_requests'] or self._out_of_time(1):
             return False
         arguments = {'provider': provider, 'query': query, 'limit': 8 if label == 'standard_discover' else 5}
         if provider == 'arxiv' and self.state.get('standard_author'):
@@ -127,9 +127,9 @@ class StandardReferenceSearch:
                 if str(earlier.get('year') or '') == str(record.get('year') or ''):
                     for field in ('abstract', 'review'):
                         if not earlier.get(field) and record.get(field):
-                            earlier[field] = str(record[field])[:2400]
+                            earlier[field] = str(record[field])
                             earlier['description_source_url'] = record.get('url')
-                            if len(str(record[field])) > 2400 or record.get(field + '_truncated'):
+                            if record.get(field + '_truncated'):
                                 earlier[field + '_truncated'] = True
                 if item in archive:
                     archive.remove(item)
@@ -140,10 +140,6 @@ class StandardReferenceSearch:
         # Retrieval is already bounded by the workflow's request and character
         # budgets. A first-come cutoff here hid later providers' relevant hits.
         saved = copy.deepcopy(record)
-        for name in ('review', 'abstract', 'source'):
-            if isinstance(saved.get(name), str) and len(saved[name]) > 2400:
-                saved[name] = saved[name][:2400]
-                saved[name + '_truncated'] = True
         saved.pop('references', None)
         saved.pop('reference_texts', None)
         number = max(s.get('standard_record_number', 0),
@@ -197,11 +193,7 @@ class StandardReferenceSearch:
                         ('crossref', ' '.join((surname, title))),
                         ('openlibrary' if kind != 'article' else 'zbmath',
                          ' '.join((surname, short)) if kind != 'article' else 'ti:' + short)]
-            if candidate.get('source') != 'caller':
-                attempts = attempts[:1]  # a recalled guess gets one search; the topic search needs the rest
             stage = candidate.get('standard_search_stage', 0)
-            if self._requests() >= max(1, s['settings']['max_requests'] - 5):
-                stage = len(attempts)
             while stage < len(attempts):
                 provider, query = attempts[stage]
                 stage += 1
@@ -262,12 +254,6 @@ class StandardReferenceSearch:
                     [('crossref', query), ('zbmath', query), ('arxiv', query), ('crossref', alternate), ('crossref', relaxed)]
                     + ([('openlibrary', query)] if kind == 'any' else []))
         stage = s.get('standard_discovery_stage', 0)
-        successes = sum(1 for e in evidence if any(self._standard_eligible(record)
-                         for record in self._records([e])))
-        if (not s.get('standard_discovery_continued') and
-                (author and s.get('standard_pool') or successes >= 2 or len(s.get('standard_pool', [])) >= 10)):
-            s['phase'] = 'standard_select' if s.get('standard_pool') else 'answer'
-            return
         while stage < len(attempts):
             provider, query = attempts[stage]
             stage += 1
@@ -296,7 +282,7 @@ class StandardReferenceSearch:
             'Use only R identifiers listed there. Do not supply bibliographic metadata from memory. '
             'The QUESTION and exact human context control scope, not the recalled interpretation. '
             'Do not strengthen the requested result or add hypotheses that the user did not ask for. '
-            'Preserve domain/regularity, quantifiers, boundary conditions, and all requested topics. '
+            'Preserve the objects, hypotheses, quantifiers and all requested topics. '
             'A record establishes existence; its abstract/review may support relevance, never an '
             'unread exact theorem, equivalence or stronger hypothesis. A source restricted to a '
             'narrower setting than the QUESTION does not establish its full scope; listing the '
@@ -309,12 +295,19 @@ class StandardReferenceSearch:
             'For a broad textbook or topic-reference request, indexed descriptions can establish relevance. '
             'Unread full text, missing theorem/page numbers and unasked domain assumptions are limitations, '
             'not unresolved requirements. Reserve partial coverage and unresolved for actual gaps in the QUESTION. '
-            'Return compact JSON: {"selections":[{"id":"R1","reason":"why useful from the indexed description",'
+            'Return compact JSON: {"requested_max":null,"selections":[{"id":"R1","reason":"why useful from the indexed description",'
+            '"scope_excerpt":"one short verbatim phrase from the record’s review or abstract showing this scope; empty if absent",'
             '"coverage":"supported|partial|unknown","limitations":"unverified scope or exact hypotheses"}],'
-            '"unresolved":"remaining question or empty"}. Select at most two. If none fits, selections is empty. '
+            '"unresolved":"remaining question or empty"}. Give the upper number of references requested by the user '
+            'in requested_max, or null when unspecified. Rank selections in recommendation order. If none fits, selections is empty. '
             'A truncated abstract/review is partial evidence; do not infer absent content. '
             'Never name, recommend or allude to any work outside these records, including in unresolved, '
             'reason or limitations. Unresolved describes missing mathematical scope only, not other references.')
+        if s.get('reading_request'):
+            instruction += ('\nIdentify the job the QUESTION gives these references. A source for learning a '
+                            'method has supported coverage when its indexed description shows it teaches the method. '
+                            'Use the SEARCH TOPIC to identify the subject. For an explicitly requested attribution or '
+                            'precise result, assess the requested source support and name any genuine gap.')
         if s.get('standard_author'):
             pool.sort(key=lambda item: item['record'].get('published') or '', reverse=True)
             instruction += ('\nThis is an author lookup. Preserve any topic and other constraints in the QUESTION; '
@@ -332,12 +325,14 @@ class StandardReferenceSearch:
             s['phase'] = 'answer'
             return
         known = {item['id']: item for item in pool}
+        requested_max = value.get('requested_max')
         selected = []
+        rejected_excerpts = []
         previous = [candidate for candidate in s['candidates'] if candidate.get('selected')]
         for candidate in previous:
             candidate['selected'] = False
         from .refcheck import _clean_candidate
-        for item in items[:2]:
+        for item in items:
             if (not isinstance(item, dict) or not isinstance(item.get('id'), str)
                     or item['id'] not in known or item['id'] in selected):
                 continue
@@ -369,21 +364,35 @@ class StandardReferenceSearch:
                 coverage = 'unknown'
             candidate['selected'] = True
             candidate['suitability'] = {
-                'reason': str(item.get('reason') or '')[:800],
+                'reason': str(item.get('reason') or ''),
                 'coverage': coverage,
-                'limitations': str(item.get('limitations') or '')[:800],
+                'limitations': str(item.get('limitations') or ''),
                 'basis': 'indexed_description' if described else 'metadata_only'}
+            excerpt = item.get('scope_excerpt')
+            if isinstance(excerpt, str) and (excerpt := ' '.join(excerpt.split())):
+                for field in ('review', 'abstract'):
+                    if excerpt in ' '.join((record.get(field) or '').split()):
+                        candidate['suitability']['scope_evidence'] = {'field': field, 'excerpt': excerpt}
+                        break
+                else:
+                    rejected_excerpts.append(item['id'])
+                    candidate['suitability'].update(coverage='unknown', reason='',
+                        limitations='The proposed excerpt could not be located in the indexed description.')
             if not described:
                 candidate['suitability']['limitations'] = 'Only bibliographic metadata was available; exact assumptions and coverage remain unchecked.'
             selected.append(item['id'])
+            if type(requested_max) is int and requested_max > 0 and len(selected) >= requested_max:
+                break
         s['standard_selection_done'] = True
         s['standard_selection_usable'] = True
         s['standard_selection_signature'] = signature
-        s['standard_unresolved'] = str(value.get('unresolved') or '')[:1200] if isinstance(value, dict) else ''
+        s['standard_unresolved'] = str(value.get('unresolved') or '') if isinstance(value, dict) else ''
+        if rejected_excerpts and not s['standard_unresolved']:
+            s['standard_unresolved'] = 'The indexed descriptions could not confirm the proposed scope for ' + ', '.join(rejected_excerpts) + '.'
         # Search by topic again only when no record fits. An "unresolved" note or a
         # partial coverage nearly always restates unread places; in live checks a
         # second round never changed the selection and doubled the waiting time.
-        if not selected and s['standard_selection_calls'] < 3 and not s.get('standard_discovery_continued'):
+        if not selected and not s.get('standard_discovery_continued'):
             # Rejected records are archived (rediscovery restores their R identifiers),
             # so the next selection judges what the topic search adds.
             s['standard_discovery_continued'] = True
@@ -445,7 +454,7 @@ class StandardReferenceSearch:
                 # A recalled place is never read: the answer says so, whatever the model wrote.
                 out.append('By memory, I think it is in **' + candidate['locator'] + '** (not checked in the text).')
             if not record:
-                out.append('Unverified suggestion from model recall; no bibliographic record was confirmed' + (' by the lookup.' if self.state['settings'].get('online') else ' (online search was disabled).'))
+                out.append('Unverified suggestion from model recall; no bibliographic record was confirmed by the lookup.')
                 continue
             recalled_year = candidate.get('locator_year') or candidate.get('year')
             if candidate.get('locator') and record.get('year') and recalled_year and str(record['year']) != str(recalled_year):

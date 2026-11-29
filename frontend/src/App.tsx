@@ -5,15 +5,17 @@ import { useEffect, useRef, useState } from 'react'
 import { ApprovalDialog } from './components/Approval'
 import { DropZone } from './components/DropZone'
 import { FeedbackButton } from './components/Feedback'
+import { ShareButton } from './components/Share'
 import { Login } from './components/Login'
 import { JobNavigation } from './components/JobNavigation'
-import { BrandMark, SideSpine, Sidebar, TopBar } from './components/Shell'
+import { BrandMark, SideSpine, Sidebar, TopBar, useHostedAccount } from './components/Shell'
 import { MODES } from './modes'
 import { usePanelHidden } from './panels'
 import { useRoute, type Route } from './router'
 import { dismissFolderNotice, useApp } from './store'
 import { CloseIcon } from './components/Icons'
 import { AboutView } from './views/AboutView'
+import { FileView, FilePanel } from './views/FileView'
 import { ChatView } from './views/ChatView'
 import { ProofNew } from './views/ProofNew'
 import { ProofView } from './views/ProofView'
@@ -25,6 +27,7 @@ import { StyleNew, StyleView } from './views/Style'
 
 function View({ route }: { route: Route }) {
   if (route.mode === 'about') return <AboutView />
+  if (route.mode === 'file') return <FileView key={route.viewer && route.viewer.kind + route.viewer.path} target={route.viewer} />
   const info = MODES[route.mode]
   if (info.kind === 'proof') return route.id ? <ProofView key={route.id} id={route.id} tab={route.tab} /> : <ProofNew />
   if (info.kind === 'chat' || info.kind === 'free') {
@@ -42,6 +45,7 @@ function View({ route }: { route: Route }) {
 export function App() {
   const app = useApp()
   const route = useRoute()
+  const account = useHostedAccount(app.auth === 'ok', app.status?.instance)
   const [drawer, setDrawer] = useState(false)
   const navigation = useRef<HTMLDivElement>(null)
   const listHidden = usePanelHidden('sidebar')
@@ -77,13 +81,16 @@ export function App() {
       }}>Skip to the message box</button>
       <div ref={navigation} className={'nav' + (drawer ? ' nav-open' : '')}
         role={drawer ? 'dialog' : undefined} aria-modal={drawer || undefined} aria-label={drawer ? 'Navigation' : undefined}>
-        <Sidebar route={route} />
+        <Sidebar route={route} account={account} />
       </div>
       {listHidden && <SideSpine route={route} />}
       {drawer && <div className="scrim" onClick={() => setDrawer(false)} />}
       <main className="main" tabIndex={-1}>
         <TopBar route={route} onMenu={() => setDrawer(true)} />
-        <FeedbackButton chatId={feedbackChatId} chatTitle={app.chats?.find((chat) => chat.id === feedbackChatId)?.title} />
+        <div className="page-actions">
+          {account?.sharing_enabled && feedbackChatId && <ShareButton key={feedbackChatId} chatId={feedbackChatId} />}
+          <FeedbackButton chatId={feedbackChatId} chatTitle={app.chats?.find((chat) => chat.id === feedbackChatId)?.title} />
+        </div>
         {app.connection === 'reconnecting' && (
           <div className="connection" role="status">Reconnecting to the harness. Saved work is safe; live updates resume when it answers.</div>
         )}
@@ -94,7 +101,12 @@ export function App() {
           </div>
         )}
         <JobNavigation route={route} />
-        <View route={route} />
+        {route.id && ['prove', 'referee', 'literature', 'style', 'writeup'].includes(route.mode) ? (
+          <div className="job-source-workspace">
+            <View route={route} />
+            {route.viewer && <FilePanel key={route.viewer.kind + route.viewer.path} target={route.viewer} />}
+          </div>
+        ) : <View route={route} />}
       </main>
       <ApprovalDialog />
       <DropZone />

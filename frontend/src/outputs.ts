@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { api, type Chat, type ProofListItem, type ResearchListItem, type ResearchDetail, type RecordEntry } from './api'
+import { api, type Chat, type ProofListItem, type ResearchListItem, type ResearchDetail, type RecordEntry, type TranscriptItem } from './api'
 import { artifactUrl, type Artifact } from './artifacts'
 import { MODE_CALLS } from './modeCalls'
-import { href } from './router'
+import { href, resultHref } from './router'
 
 export type OutputKind = 'investigation' | 'answer' | 'proof' | 'report' | 'check' | 'pdf' | 'tex' | 'source' | 'body' | 'bib' | 'file' | 'conversation' | 'experiment'
 export type WorkOutput = {
   id: string; aliases: string[]; job: string; kind: OutputKind; name: string; producer: string; mode: string
   status: string; time: string; objective: string; text?: string; page?: string; url?: string; download?: string; file?: Artifact
   synthesis?: string; synthesis_steps?: string[]
+  /** The document's file name, for the file viewer's title (a write-up's .tex and .pdf, review.md, references.bib). */
+  fileName?: string
 }
 
 export function modeLabel(mode?: string) {
@@ -76,6 +78,18 @@ export function conversationAnswers(chat: Chat) {
 }
 
 export type JobFormats = Record<string, NonNullable<ResearchDetail['outputs']>>
+
+export function literatureReviewState(job?: ResearchListItem, cardOutputs?: TranscriptItem['outputs']) {
+  const outputs = { ...cardOutputs, ...job?.outputs }
+  return { readable: !!(job?.has_review || outputs?.review), outputs }
+}
+
+export function literatureReviewLink(mode: Chat['mode'], chat: string, job: string, readable: boolean) {
+  return readable
+    ? { url: resultHref(mode, chat, job), label: 'Read literature review' }
+    : { url: href('literature', job, null, chat), label: 'View review progress' }
+}
+
 export function nativeResultPage(mode: string, job: string, chat: string) {
   const screen = mode === 'prove' || mode === 'literature' ? mode
     : ['quick_review', 'detailed_review', 'referee', 'typo_check', 'explain'].includes(mode) ? 'referee'
@@ -107,7 +121,7 @@ export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: 
         const id = item.experiment + ':' + file.filename
         outputs.set(id, { id, aliases: [file.artifact_id], job: item.experiment, kind: 'file', name: file.filename,
           mode: agent?.mode || 'numerics', producer: agent ? researchModeName(agent.mode) : 'Numerical experiment', status: item.run_status || 'saved',
-          time, objective: item.purpose || '', file, url, download: url })
+          time, objective: item.purpose || '', file, url, download: url, fileName: file.filename })
       }
       continue
     }
@@ -117,14 +131,21 @@ export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: 
     if (!job) continue
     const record = jobs.get(job)
     const mode = item.mode
-    const formats = item.outputs || discovered[job]
+    const review = mode === 'literature' ? literatureReviewState(record?.kind === 'literature' ? record : undefined, item.outputs) : null
+    const formats = review?.outputs || (record && 'outputs' in record && record.outputs) || item.outputs || discovered[job]
     const page = nativeResultPage(mode, job, chat.id)
     let primary = true
+    const named = (value: unknown, fallback: string) => typeof value === 'string' && value ? value : fallback
+    const stem = named(formats?.download || formats?.tex, 'writeup.tex').replace(/\.tex$/i, '')
+    const fileNames: Partial<Record<OutputKind, string>> = {
+      pdf: stem + '.pdf', tex: named(formats?.download || formats?.tex, stem + '.tex'), body: named(formats?.body, stem + '-body.tex'),
+      bib: named(formats?.bib, 'references.bib'), report: named(formats?.review, mode === 'writeup' || mode === 'summarize' ? 'report.md' : 'review.md'),
+    }
     function add(kind: OutputKind, name: string, url?: string, download?: string, text?: string) {
       const id = primary ? job! : job + ':' + kind
       const aliases = primary ? ['card-' + card, ...(agent ? [agent.id] : []), ...(receipt?.aliases || []), job + ':' + kind] : []
       outputs.set(id, { id, aliases, job: job!, kind, name, producer, mode, status: record?.status || item.status || 'saved',
-        time: record?.updated_at || time, objective: item.request || '', page, url, download, text })
+        time: record?.updated_at || time, objective: item.request || '', page, url, download, text, fileName: fileNames[kind] })
       primary = false
     }
     if (!item.answer_id && !item.job_id && receipt) add('conversation', 'Answer in conversation', undefined, undefined, receipt.text)
@@ -140,7 +161,8 @@ export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: 
       if (formats?.source) add('source', 'Source archive', undefined, api.researchSourceUrl(job))
       if (primary) add('report', 'Write-up report')
     } else if (page) {
-      add('report', mode === 'literature' ? 'Literature review' : 'Review report',
+      if (review && !review.readable) primary = false // Reserve the job ID for the review; its bibliography has its own ID.
+      else add('report', mode === 'literature' ? 'Literature review' : 'Review report',
         undefined, formats?.review ? api.reviewMarkdownUrl(job) : undefined)
       if (formats?.bib) add('bib', 'Bibliography (BibTeX)', undefined, formats?.review ? api.reviewBibtexUrl(job) : api.researchBibDownloadUrl(job))
     }

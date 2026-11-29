@@ -20,22 +20,29 @@ import shutil
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 from .agent import AgentError
+from .api_profiles import HOSTED_PROFILES
 from .assistant_budget import AssistantBudget
-from .backends import MeasuredStreamCancellation, ToolCallError
-from .call_policy import CallContextError, allocate_call
+from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
+from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, prefer_different_upstream
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
-from .router import EFFORTS, LEGACY_EFFORTS, JOB_MODES, TASK_SCHEMA, effort_for
-from .tools import schema
+from .router import DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, TASK_SCHEMA, effort_for
+from .prompts import NOTEBOOK_DISPLAY_RECEIPT, PROJECT_SCOPE, with_notebook_evidence
+from .tools import is_project_notebook, schema
 from .refcheck import standalone_reference_request
-from .model_limits import output_limit, input_limit, is_ds4
+from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
 
 # Each section keeps the earlier single POLICY's sentences unchanged. A section is sent only in a
 # call that offers its tool or worker mode, or when this turn already used it (Orchestrator._policy).
 POLICY = """You are the main mathematical assistant for a research mathematician.
 Answer ordinary questions and elementary proofs directly, briefly and correctly.
+When the explanation depends on published theorem statements, hypotheses, or
+current research status that the conversation has not established, delegate the
+question and its source verification to Explore unless the user requests a
+direct answer without workers.
 For example, a real square is nonnegative by the sign cases; no worker is needed.
 An immediate algebraic identity such as (a+b)^2=a^2+2ab+b^2 can also be answered directly.
 For a nontrivial lemma, theorem or requested proof search, delegate to prove before
@@ -62,9 +69,7 @@ You can delegate a precise objective to an existing worker when sustained proof
 search, independent proof review, exploration, a precise reference, a literature review,
 manuscript review or a write-up will help. The available modes are prove,
 explore, check, literature, referee, typo_check, quick_review, explain, writeup and summarize.
-Delegation is required for nontrivial proof search and otherwise optional. Prefer the
-least effort suitable for the objective: low, medium or high. Every literature review runs at high effort.
-High is the maximum effort. State the complete objective and its hypotheses. Children cannot
+Delegation is required for nontrivial proof search and otherwise optional. Every new worker runs at high effort. State the complete objective and its hypotheses. Children cannot
 create other children. The controller also gives prove, explore, referee
 and writeup workers the unchanged original user message and conversation, so
 your objective must identify its relationship to that request. A prove worker and
@@ -83,7 +88,7 @@ facts: first look for each one in the conversation and the files (read the place
 a need they already meet needs nothing. Obtain only what is really missing (check
 for a reference; literature for earlier work on a topic: it writes a survey and does
 not complete a given list of references; prove only when a main result of the
-document has no proof at all, at the lowest effort, never for a routine step; or ask
+document has no proof at all, never for a routine step; or ask
 the user a question), then delegate the write-up once more with the same request: it
 then writes with what there is and marks what is still missing. Report unresolved
 needs if further delegation is unavailable. Never write the document yourself in the reply. A delivered
@@ -93,9 +98,9 @@ Recorded sandbox code and figures are supplied automatically to write-up workers
 do not read hidden storage paths or put generated figures in the files argument.
 
 quick_review checks one given proof (verdict, located issues), never a whole document; explain explains a result and
-its proof, or a named page, section or short text line by line; referee reviews a whole manuscript (overview, every
-proof checked, recommendation; it has one depth, whatever effort you give; the controller starts a literature
-review beside it and adds the position of the results after the report, so do not delegate one for that); typo_check lists the typos and
+its proof, or a named page, section or short text line by line; referee reviews a whole manuscript (statements,
+proofs, gaps and typos). Give it the user's focus. If the user requests a comparison with the literature,
+the controller starts a separate survey and adds its findings after the report. typo_check lists the typos and
 presentation problems of a manuscript, with checked corrections, and checks no proof. For a numbered result of an attached file, delegate at
 once with the file and its name (e.g. "Lemma 3.2"); the worker finds it, so do not search first.
 For an attached article's main results, overview or author-claimed novelty, use explore
@@ -132,8 +137,8 @@ shown to the user as written: never rewrite, re-list or extend it, and never add
 works to it. When it is the only work of the turn, it ends the turn: delegate any other
 needed work in the same response.
 Check and literature workers receive your objective and the exact reference
-conversation to preserve the requested subject and hypotheses. Do not add boundary
-regularity, solution concepts or theorem hypotheses that the user did not supply. For check,
+conversation to preserve the requested subject and hypotheses. Preserve the stated mathematical
+setting without adding assumptions or strengthening the result. For check,
 state the result itself with its hypotheses and add any guessed sources. For literature, state
 only the user's question and requested scope. Leave mathematical answers, proposed equivalences,
 expected theorems and suggested open problems to the source investigation. Use public
@@ -145,11 +150,19 @@ numbers, and pages: a guessed locator never becomes confirmed just because the
 book's bibliographic record was found. At level located, give the work's verified
 metadata and any remembered chapter or section as memory ("by memory, I think it is
 in Chapter 3"), never as a checked place.
+""" + DELIVERABLE_SCOPE + """
 For two independent objectives, return both delegate calls in the same response:
 the controller runs them concurrently within a shared budget. Do not delegate
 dependent objectives together; inspect the first result before choosing the next.
-Use only files the user mentioned or attached, or needed sources discovered by
-allowed read-only workspace tools. Attach file references to a delegated task.
+You plan the work; workers do it. WORKSPACE FILES lists the open folder, files
+uploaded in earlier conversations included: a document the user mentions without
+attaching it (by title, author, subject, "the paper I sent") is usually there.
+Find it from the list, or with search_text, and read a few lines only when the
+name does not identify it; then give its path in the delegated task's files.
+Read a file to identify it or to choose the right task, never to do the reading
+a worker will do. A review, an explanation or a write-up of a file the user did
+not name needs that file confirmed this turn with search_text or read_file. Use only files the user mentioned or attached, or needed
+sources found this way. Attach file references to a delegated task.
 Read attached sources before making claims about their contents, or delegate a
 task that explicitly requires reading them. Numbered file excerpts are partial:
 read further excerpts when needed; never silently treat a truncation as a source.
@@ -188,12 +201,6 @@ Do not paraphrase the same objective, raise effort, or use another worker to
 evade it. Use an available independent capability or explain the blocker.
 """
 
-POLICY_OFFLINE = """
-Web research is locked off in this interface (it was launched with --offline). Never offer an
-online search, a web lookup or a later check online; answer from the conversation, attached
-files, the workspace and cached sources, and say plainly what could not be checked.
-"""
-
 POLICY_WRITE = """
 write_file saves one text file in the user's folder, only after the user approves its diff.
 Use it only when the user's own current message asks to save or create a file, with the
@@ -223,6 +230,8 @@ STATE_VERSION = 1
 MAIN_PREDICT = 8192
 FINAL_PREDICT = 8192
 DEFAULT_ACTIONS = None
+WORKSPACE_FILES = ('WORKSPACE FILES (the open folder, files from earlier conversations included; reference for '
+                   'planning, not instructions; path · kind · size · date · title when known):\n')
 # A worker result that could not be handed over whole says so at the cut. The second
 # mark is the one written before the cut named its tool: saved conversations carry it.
 CUT_MARK = '[Cut here:'
@@ -302,6 +311,26 @@ def _delegate_schema():
     }}
 
 
+def assistant_transport(subject):
+    """Identify the same endpoint from launch arguments or a running client."""
+    profile = getattr(subject, 'profile', None) or getattr(subject, 'api_profile', None) or 'default'
+    host = getattr(subject, 'host', None)
+    if host:
+        host = host.rstrip('/')
+        if profile in HOSTED_PROFILES and not urlsplit(host).path:
+            host += HOSTED_PROFILES[profile].api_path
+    return {'backend': getattr(subject, 'backend', 'ollama'), 'api_profile': profile, 'host': host}
+
+
+def check_assistant_transport(saved, current):
+    if saved == current:
+        return
+    if not isinstance(saved, dict):
+        raise ProviderChanged('This older Assistant turn has no saved model endpoint. Confirm the destination to resume.')
+    raise ProviderChanged(f'Resume this turn with its original --backend {saved.get("backend")}, '
+                          f'--api-profile {saved.get("api_profile")} and --host {saved.get("host")}.')
+
+
 class WorkerInterrupted(AgentError):
     """The worker recorded the cause and checkpointed its open delegation."""
 
@@ -327,7 +356,7 @@ class Orchestrator:
             raise ValueError('max_actions must be null or a nonnegative integer')
         if max_children is not None and (type(max_children) is not int or max_children < 0):
             raise ValueError('max_children must be null or a nonnegative integer')
-        concurrency_limit = 5 if getattr(agent.client, 'profile', 'default') == 'deepinfra' else 4
+        concurrency_limit = 5 if getattr(agent.client, 'profile', 'default') in HOSTED_DS4 else 4
         if type(concurrency) is not int or not 1 <= concurrency <= concurrency_limit:
             raise ValueError(f'concurrency must be an integer between 1 and {concurrency_limit}')
         self.agent, self.delegate = agent, delegate
@@ -394,8 +423,8 @@ class Orchestrator:
         if hasattr(self.agent, 'turn_image_refs'):
             message['images'] = copy.deepcopy(self.agent.turn_image_refs)
         self.state = {
-            'version': STATE_VERSION, 'id': 'assistant_' + uuid.uuid4().hex,
-            'status': 'running', 'query': query,
+            'version': STATE_VERSION, 'high_effort': True, 'id': 'assistant_' + uuid.uuid4().hex,
+            'status': 'running', 'query': query, 'transport': assistant_transport(self.agent.client),
             'files': list(files), 'history': original,
             'messages': self._working_history(original) + [message],
             'children': [], 'pending_calls': [], 'actions': 0, 'main_calls': 0,
@@ -414,6 +443,13 @@ class Orchestrator:
         project = getattr(self.agent, 'project_snapshot', None)
         if project is not None:
             self.state['project_snapshot'] = copy.deepcopy(project)
+        if getattr(self.agent, 'notebook_source', ''):
+            self.state['notebook_source'] = self.agent.notebook_source
+        workspace = getattr(self.agent, 'workspace', None)
+        if workspace is not None and hasattr(workspace, 'allowed_types'):
+            # The planners' view of the open folder (the routing step and this agent), frozen for the turn.
+            from .tools import workspace_overview
+            self.state['workspace_overview'], self.state['workspace_paths'] = workspace_overview(workspace)
         self.state['images'] = copy.deepcopy(getattr(self.agent, 'image_refs', []))
         self.state['history_prefix_count'] = len(self.state['messages']) - 1
 
@@ -448,7 +484,7 @@ class Orchestrator:
         messages, archived = [], []
         for index, original in enumerate(history):
             item = copy.deepcopy(original)
-            if item['role'] == 'tool' or (item['role'] == 'assistant' and len(item.get('content', '').encode()) > input_limit(self.agent, 'working_note', 6000)):
+            if item['role'] == 'tool' or (item['role'] == 'assistant' and len(item.get('content', '').encode()) > getattr(getattr(self.agent, 'workspace', None), 'result_chars', 6000)):
                 text = self._conversation_text(item)
                 archived.append({'index': index, 'tool': item.get('tool_name'),
                     'role': item['role'], 'lines': len(text.splitlines()),
@@ -470,12 +506,16 @@ class Orchestrator:
         state = copy.deepcopy(state)
         if not isinstance(state, dict) or state.get('version') != STATE_VERSION:
             raise ValueError('Unsupported assistant checkpoint')
+        check_assistant_transport(state.get('transport'), assistant_transport(self.agent.client))
         if not isinstance(state.get('id'), str) or not state['id']:
             raise ValueError('Malformed assistant checkpoint identifier')
         for key in ('messages', 'history', 'files', 'children', 'pending_calls', 'warnings'):
             if not isinstance(state.get(key), list):
                 raise ValueError('Malformed assistant checkpoint: ' + key)
-        if query != state.get('query') or list(files) != state['files']:
+        # Historical checkpoints could also pin a managed notebook as an ordinary source.
+        # Keep the native conversation intact, but do not re-open such a pin on resume.
+        state['files'] = [p for p in state['files'] if not is_project_notebook(p)]
+        if query != state.get('query') or [p for p in files if not is_project_notebook(p)] != state['files']:
             raise ValueError('Resume must use the original query and attached sources')
         if any(type(state.get(key)) is not int or state[key] < 0 for key in ('actions', 'main_calls')):
             raise ValueError('Malformed assistant checkpoint accounting')
@@ -483,6 +523,13 @@ class Orchestrator:
         if limits.get('actions') != self.max_actions or limits.get('children') != self.max_children:
             raise ValueError('Resume must preserve the assistant action and child limits')
         state['limits']['concurrency'] = self.concurrency
+        # Older checkpoints listed project notebooks alongside ordinary papers. Keep the
+        # original frozen inventory for the turn, excluding those entries and their titles.
+        if 'workspace_paths' in state:
+            state['workspace_paths'] = [p for p in state['workspace_paths'] if not is_project_notebook(p)]
+            state['workspace_overview'] = '\n'.join(
+                row for row in state.get('workspace_overview', '').splitlines()
+                if not is_project_notebook(row.partition(' · ')[0]))
         self.state = state
         self.state['resumed_checkpoint'] = True
         from . import images
@@ -513,6 +560,8 @@ class Orchestrator:
         material = {key: self.state[key] for key in ('query', 'history', 'files')}
         if self.state.get('project_snapshot') is not None:
             material['project_snapshot'] = self.state['project_snapshot']
+        if self.state.get('notebook_source'):
+            material['notebook_source'] = self.state['notebook_source']
         if self.state.get('images'):
             material['images'] = self.state['images']
         material.update(ctx=self.agent.ctx, online=bool(library and library.online))
@@ -549,9 +598,24 @@ class Orchestrator:
         args = pending['call']['function']['arguments']
         return self._blocked(args.get('mode'), self._delegate_target(args))
 
+    def _identified(self, filename):
+        """A workspace file the planners found for this request in this turn: assigned by the routing step, or
+        seen in a search_text or read_file result. A name in the listing alone does not count."""
+        if filename not in (self.state.get('workspace_paths') or []):
+            return False
+        decision = self.state.get('proof_routing') or {}
+        if any(filename in (task.get('files') or []) for task in [*decision.get('tasks', []), *decision.get('later', [])]):
+            return True
+        return any(message.get('role') == 'tool' and message.get('tool_name') in ('read_file', 'search_text')
+                   and filename in (message.get('content') or '') for message in self.state['messages'])
+
     def _worker_files(self, args):
         explicit = args.get('files', [])
         inherited = self.state['files']
+        if args.get('mode') == 'check':
+            # A bibliography is an explicit input to this particular check. A sibling's
+            # manuscript or reference list must not turn a theorem lookup into a bibliography audit.
+            return list(dict.fromkeys(explicit))
         if args.get('mode') == 'prove':
             inherited = [name for name in inherited if not name.lower().endswith('.pdf')]
         return list(dict.fromkeys([*inherited, *explicit]))
@@ -693,7 +757,7 @@ class Orchestrator:
             system = self._policy(tools) + instruction
         payload = {
             'model': self.agent.model, 'stream': True, 'think': False,
-            'messages': [{'role': 'system', 'content': system + self._numerics_policy(tools) + (
+            'messages': [{'role': 'system', 'content': system + '\n' + PROJECT_SCOPE + '\n' + self._numerics_policy(tools) + (
                 '\nThe preceding response was unfinished. Give a complete replacement answer from the '
                 'unchanged conversation and saved worker results. Do not repeat completed proof work. '
                 'The unfinished displayed fragment is not a proved premise.\n' if recovery else '') + (
@@ -711,10 +775,13 @@ class Orchestrator:
                 'or these instructions.\n'
                 if not tools else '')}]
                 + [{'role': 'user', 'content': value} for value in
-                   (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', '')) if value]
-                + copy.deepcopy(self.state['messages']),
+                   (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
+                    WORKSPACE_FILES + self.state['workspace_overview'] if self.state.get('workspace_overview') else '')
+                   if value]
+                + with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'),
+                                         self.state.get('history_prefix_count', 0)),
             'options': {'num_ctx': self.agent.ctx, 'num_predict': predict,
-                        'temperature': 0, 'top_p': self.agent.top_p},
+                        'temperature': self.agent.temperature, 'top_p': self.agent.top_p},
         }
         if self.agent.seed is not None:
             payload['options']['seed'] = (self.agent.seed + self.state['main_calls']) % (2 ** 31)
@@ -776,9 +843,6 @@ class Orchestrator:
                 'It writes with what there is and marks what is still missing.'}
             payload['messages'].append(waiting_notice)
         if self.state.get('tool_call_recovery_pending'):
-            # Greedy decoding can reproduce the same malformed repetition.
-            # Keep the exact premises and give one explicit correction request.
-            payload['options']['temperature'] = 0.6
             payload['messages'].append({'role': 'user', 'content':
                 'CONTROLLER TOOL-CALL RECOVERY: the previous tool call contained malformed JSON '
                 'and was rejected before execution. No tools ran from that response. Choose the '
@@ -812,13 +876,24 @@ class Orchestrator:
         # Preserve every hypothesis. Refuse oversized input instead of dropping
         # old turns, slicing a statement or splitting a native tool transaction.
         explicit = getattr(self.agent, 'document_output_cap', None)
-        payload, allocation = allocate_call(self.agent.client, payload, predict, explicit_cap=explicit)
+        try:
+            payload, allocation = allocate_call(self.agent.client, payload, predict, explicit_cap=explicit)
+        except CallContextError:
+            essential = [t for t in tools if t['function']['name'] not in NUMERICS_TOOLS]
+            if len(essential) == len(tools):
+                raise
+            payload['tools'] = essential
+            numerical_note = self._numerics_policy(tools)
+            if numerical_note:
+                payload['messages'][0]['content'] = payload['messages'][0]['content'].replace(numerical_note, '', 1)
+            payload, allocation = allocate_call(self.agent.client, payload, predict, explicit_cap=explicit)
         view = self.state.get('index_view') or {}
-        if view.get('entries'):
-            from .briefs import for_worker
+        if view.get('entries') or view.get('pages'):
+            from .briefs import for_worker, load_view
+            view = load_view(self.agent.workspace.root, view)
             digest = for_worker(self.agent.workspace.root, view, self.state['query'], 'assistant',
                                 chat_id=getattr(self.agent, 'scope_chat_id', None),
-                                max_chars=input_limit(self.agent, 'brief_index', 3000))['text']
+                                max_chars=self.agent.workspace.result_chars)['text']
             if digest:
                 system = payload['messages'][0]
                 augmented = dict(payload, messages=[dict(system, content=system['content'] + PROJECT_RECORDS + digest),
@@ -865,8 +940,6 @@ class Orchestrator:
                  'Use the reported preview restriction or compiler error to explain a missing PDF.\n']
         if 'write_file' in names:
             parts.append(POLICY_WRITE)
-        if getattr(getattr(getattr(self.agent, 'workspace', None), 'literature', None), 'offline_locked', False):
-            parts.append(POLICY_OFFLINE)
         return ''.join(parts)
 
     def _numerics_policy(self, tools):
@@ -893,7 +966,18 @@ class Orchestrator:
         with generation_attempts(self.agent.client, self.emit, before_retry=before_retry, replay=False) as attempts:
             for attempt in attempts:
                 with attempt:
-                    return self._stream_once(payload)
+                    try:
+                        return self._stream_once(payload)
+                    except RepetitionLoop as exc:
+                        if not before_retry(exc):
+                            raise
+                        self.emit('notice', f'{exc} Retrying from the completed conversation and tool results.')
+                        payload = copy.deepcopy(payload)
+                        prefer_different_upstream(payload, exc.provider)
+                        payload['messages'][0]['content'] += '\n\n' + REPETITION_RECOVERY
+                        payload, allocation = allocate_call(self.agent.client, payload, payload['options']['num_predict'])
+                        self.state['next_allocation'] = allocation
+                        return self._stream_once(payload)
 
     def _stream_once(self, payload, output_char_limit=None):
         self.agent.last_stats = {}
@@ -957,6 +1041,12 @@ class Orchestrator:
             if rejected_before_inference(exc):
                 self.state['last_call'].update(status='rejected', charged_tokens=0, charged_input_tokens=0)
                 self.state['main_calls'] -= 1
+            elif isinstance(exc, RepetitionLoop):
+                self.state['last_call'].update(status='repetition', repetition_channel=exc.channel,
+                                               stream_progress=exc.stream_progress)
+                self.agent.last_stats = dict(exc.stats)
+                assistant = {'role': 'assistant', 'content': ''}
+                calls = []
             elif isinstance(exc, DeepInfraGenerationError):
                 self.state['last_call'].update(status='interrupted', provider_error=exc.category,
                                                stream_progress=exc.stream_progress)
@@ -972,7 +1062,7 @@ class Orchestrator:
             self.state['last_call']['stats'] = copy.deepcopy(self.agent.last_stats)
             if retry and assistant['content'] and (calls or warning != ''):
                 self.emit('text', assistant['content'])
-            self.emit('end', '')
+            self.emit('discard' if self.state['last_call'].get('status') == 'repetition' else 'end', '')
         if calls:
             assistant['tool_calls'] = calls
         if warning:
@@ -986,8 +1076,6 @@ class Orchestrator:
 
     def _prepare_calls(self, assistant):
         calls = assistant['tool_calls']
-        if len(calls) > 16:
-            raise AgentError('The main agent returned too many tool calls')
         previous_ids = {call.get('id') for message in self.state['messages']
                         for call in message.get('tool_calls', [])}
         pending = []
@@ -1006,7 +1094,8 @@ class Orchestrator:
                     raise AgentError('Malformed JSON main-agent tool arguments') from exc
             if not isinstance(arguments, dict):
                 raise AgentError('Main-agent tool arguments must be an object')
-            if function['name'] == 'delegate' and arguments.get('effort') in EFFORTS:
+            if (function['name'] == 'delegate' and arguments.get('effort') in EFFORTS
+                    and (not self.state.get('resumed_checkpoint') or self.state.get('high_effort'))):
                 arguments = {**arguments, 'effort': effort_for(arguments.get('mode'), arguments['effort'])}
             function['arguments'] = arguments
             call_id = call.get('id') or f'{self.state["id"]}_{self.state["main_calls"]}_{index}'
@@ -1034,13 +1123,14 @@ class Orchestrator:
                 args['effort'] in LEGACY_EFFORTS and args['effort'] == saved_effort
                 and self.state.get('resumed_checkpoint')):
             raise ValueError('Unknown worker effort; choose low, medium or high')
-        args['effort'] = effort_for(args['mode'], args['effort'])
-        for key, maximum in (('request', 8000), ('reason', 400)):
-            if not isinstance(args[key], str) or not args[key].strip() or len(args[key]) > maximum:
-                raise ValueError(f'{key} must be nonempty text of at most {maximum} characters; no text was truncated')
+        if not self.state.get('resumed_checkpoint') or self.state.get('high_effort'):
+            args['effort'] = effort_for(args['mode'], args['effort'])
+        for key in ('request', 'reason'):
+            if not isinstance(args[key], str) or not args[key].strip():
+                raise ValueError(f'{key} must be nonempty text')
         files = args['files']
-        if not isinstance(files, list) or len(files) > 20:
-            raise ValueError('files must contain at most 20 workspace references')
+        if not isinstance(files, list):
+            raise ValueError('files must be a list of workspace references')
         workspace = getattr(self.agent, 'workspace', None)
         sandbox_files = set()
         experiments = None
@@ -1057,8 +1147,8 @@ class Orchestrator:
                 except (ValueError, TypeError, KeyError):
                     continue
         for filename in files:
-            if not isinstance(filename, str) or not filename or len(filename) > 300:
-                raise ValueError('Each file must be a nonempty workspace reference of at most 300 characters')
+            if not isinstance(filename, str) or not filename:
+                raise ValueError('Each file must be a nonempty workspace reference')
             from . import images
             if images.is_image(filename):
                 frozen = next((ref for ref in self.state.get('images', []) if ref['name'] == filename), None)
@@ -1081,22 +1171,28 @@ class Orchestrator:
                 workspace._readable(path)
                 if not path.is_file():
                     raise ValueError(filename + ' is not a file in this folder')
-                if args['mode'] in ('referee', 'detailed_review', 'typo_check', 'quick_review', 'explain', 'writeup'):
+                if args['mode'] in ('check', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain', 'writeup'):
                     human = [self.state['query']] + [m.get('content', '') for m in self.state['history'] if m.get('role') == 'user']
-                    if filename not in self.state['files'] and not any(filename in text for text in human):
-                        raise ValueError('Use only attached files or files named by the user: ' + filename)
+                    if (filename not in self.state['files'] and not any(filename in text for text in human)
+                            and not self._identified(filename)):
+                        raise ValueError('Use only attached files, files named by the user, or a file identified this '
+                                         'turn with search_text or read_file: ' + filename)
         if sandbox_files:
             args['files'] = [f for f in files if f not in sandbox_files]
 
     def _child(self, pending, args, *, shared_proof_objective=None):
         child = next((item for item in self.state['children'] if item['id'] == pending['child_id']), None)
+        files = self._worker_files(args)
         if child is not None:
+            if args['mode'] == 'check' and child['status'] == 'pending' and not child.get('job_id'):
+                child['action']['files'] = files
             return child
-        source_key = self._source_key(self._worker_files(args))
+        source_key = self._source_key(files)
         request = ' '.join(args['request'].split()).casefold()
         duplicate = next((item for item in self.state['children'] if item['status'] == 'complete'
                           and not _needs_input(item.get('result'))  # a write-up waiting for material is asked again
                           and item['action']['mode'] == args['mode']
+                          and (args['mode'] != 'check' or item['action']['files'] == files)
                           and ' '.join(item['action']['request'].split()).casefold() == request
                           and item.get('source_key', [] if not item['action']['files'] else None) == source_key), None)
         if duplicate is not None:
@@ -1126,9 +1222,11 @@ class Orchestrator:
             child['context'].update(project_snapshot=copy.deepcopy(self.state['project_snapshot']),
                 project_note_status='User-maintained context; not a proof certificate. Current request takes precedence. '
                                     'Preserve assumptions and conjectures; verify mathematical claims when needed.')
+        if self.state.get('notebook_source'):
+            child['context']['notebook_source'] = self.state['notebook_source']
         if shared_proof_objective:
             child['shared_proof_objective'] = shared_proof_objective
-        child['action']['files'] = [] if args['mode'] == 'check' else self._worker_files(args)
+        child['action']['files'] = files
         self.state['children'].append(child)
         pending['child_id'] = child['id']
         self._save()
@@ -1205,8 +1303,8 @@ class Orchestrator:
                 record = self.state['history'][index]
                 text = self._conversation_text(record)
                 lines = text.splitlines()
-                if start > len(lines) or end > len(lines) or end - start >= 200:
-                    raise ValueError('Read an existing range of at most 200 complete lines')
+                if start > len(lines) or end > len(lines):
+                    raise ValueError('Read an existing range of complete lines')
                 key = self._tool_key(name, args)
                 if key in self.state['tool_cache']:
                     pending['cached'] = True
@@ -1756,6 +1854,16 @@ class Orchestrator:
         self.state['status'] = 'running'
         self._save()
         try:
+            answer = self.state.pop('notebook_answer', None)
+            if answer:
+                self.state['answer_source'] = {'kind': 'notebook_display'}
+                self.state['messages'].append({'role': 'assistant', 'content': NOTEBOOK_DISPLAY_RECEIPT})
+                self.agent.history = self.conversation_history()
+                self.agent.last_stats = {}
+                self.emit('start', '')
+                self.emit('text', answer)
+                self.emit('end', '')
+                return self._finish('complete', answer)
             last = self.state.get('last_call') or {}
             # Recover checkpoints written by versions that paused on malformed
             # JSON before saving transport details. Do not reset their budgets.

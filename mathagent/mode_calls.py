@@ -19,9 +19,10 @@ from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION
                               position_prompt, render_position)
 from .router import JOB_MODES, EFFORTS, LEGACY_EFFORTS, effort_for
 from .source_tasks import (access_check_source, automatic_source_action, excludes_external_sources, _instruction_text,
-                           _source_lines)
+                           requests_literature_position, simple_manuscript_review, _source_text)
 from .refcheck import standalone_reference_request
 from .writeup import ATTACHED_REQUEST, SUMMARY_REQUEST
+from .model_limits import HOSTED_DS4
 
 # Seconds the routing call waits for a busy provider before the message is answered directly.
 ROUTING_PATIENCE = 20
@@ -37,7 +38,7 @@ _SEARCH_ALLOWED = re.compile(
     r'cherche(?:z)? (?:en ligne|sur internet))\b')
 
 
-# A review is started with a literature review beside it (the fixed fan-out); the reply joins the two.
+# The optional comparison uses a separate literature review with verified records.
 REVIEW_MODES = ('referee', 'detailed_review')
 POSITION_NOTE = ('CONTROLLER REVIEW AND LITERATURE: a literature review was started beside the referee report to place its '
                  'results. Give the report as it is, then a part "Position in the literature" written only from that '
@@ -54,7 +55,6 @@ PROOF_PREP_OUTPUT = 2048
 PROOF_PREP_CALLS = 2
 PROOF_PREP_INPUT = 16384
 PROOF_PREP_TOTAL_INPUT = 32768
-PROOF_PREP_REQUEST_CHARS = 4000
 # A Proof started without a prepared task proves the user's request: the request is its visible task
 # (card, Proof page, findings) and this controller note goes to the solver alone (`proof_statement`).
 PROOF_HANDOFF = ('You are the Proof child. Prove the exact original user request in the reference context. '
@@ -122,7 +122,7 @@ def _reference_followup(text, history):
 
 def automatic_reference_action(query, files=(), history=()):
     """Seed a bounded check for an explicit, standalone reference request."""
-    if (files or not isinstance(query, str) or len(query) > 8000
+    if (files or not isinstance(query, str)
             or re.search(r'https?://|www\.|(?<![\w.])\S+\.(?:pdf|tex|md|txt)\b', query, re.I)):
         return None
     text = _instruction_text(query)
@@ -139,7 +139,7 @@ def automatic_reference_action(query, files=(), history=()):
             search_allowed = True
     if not search_allowed:
         return None
-    return {'mode': 'check', 'request': query, 'files': [], 'effort': 'low',
+    return {'mode': 'check', 'request': query, 'files': [], 'effort': 'high',
             'reason': 'Find an appropriate scholarly reference for the exact request and verify its bibliographic metadata.'}
 
 
@@ -274,9 +274,8 @@ def _unrelated_proof_task(request, query):
 
 
 def _handoff_statement(query):
-    """What the solver of a Proof without a prepared task reads as its statement: the note, then the request
-    unless it is long (the reference context holds it in full)."""
-    return PROOF_HANDOFF + ('\n\nORIGINAL REQUEST:\n' + query if len(query) <= 6000 else '')
+    """Retain the original goal when no prepared Proof statement is available."""
+    return PROOF_HANDOFF + '\n\nORIGINAL REQUEST:\n' + query
 
 
 def routed_python_task(state, args):
@@ -301,9 +300,9 @@ def validated_mode_call(content, selection, files=()):
     mode, start = selection['mode'], selection['start']
     if not isinstance(mode, str) or mode not in JOB_MODES + USER_MODES + ('investigate',) or type(start) is not int:
         raise ValueError('Unknown selected mode call')
-    if mode == 'investigate' and selection.get('effort') == 'high':
-        raise ValueError('Investigation tasks support Low or Medium effort.')
     token = '@' + mode
+    if mode == 'referee' and content.startswith('@review', start):
+        token = '@review'
     end = start + len(token)
     if (start < 0 or content[start:end] != token
             or (start and _word(content[start - 1]))
@@ -317,9 +316,12 @@ def validated_mode_call(content, selection, files=()):
         return SUMMARY_REQUEST, 'summarize'
     if not query:
         raise ValueError('Add a request after selecting a mode')
-    if len(query) > 8000:
-        raise ValueError('Mode-call requests are limited to 8000 characters; attach longer material as a file')
     return query, mode
+
+
+# The file tools a routed turn's planner may use to find the files of its waiting tasks, and how many calls a turn.
+FILE_TOOLS = frozenset({'list_files', 'search_text', 'read_file'})
+FILE_LOOKUPS = 8
 
 
 class ModeOrchestrator(Orchestrator):
@@ -350,7 +352,7 @@ class ModeOrchestrator(Orchestrator):
                           or (self.state or {}).get('proof_routing_required'))
         if selected_proof and mode == 'prove':
             chosen = (self.required_effort or (self.state or {}).get('required_effort')
-                      or (self.state or {}).get('proof_routing', {}).get('effort') or 'medium')
+                      or (self.state or {}).get('proof_routing', {}).get('effort') or 'high')
             if args.get('effort') != chosen:
                 raise ValueError(f'The selected Proof effort is {chosen}; preparation cannot change it')
         selected = (self.required_mode or (self.state or {}).get('required_mode') or
@@ -371,9 +373,6 @@ class ModeOrchestrator(Orchestrator):
                 raise ValueError('Unknown worker mode')
             return super()._validate_delegate({**args, 'mode': 'explore'})
         super()._validate_delegate(args)
-        if self._companion_call(args):
-            # Only the controller-created call can start the review's Low-breadth companion.
-            args['effort'] = 'low'
 
     def _worker_files(self, args):
         # New independent assignments already carry their specific source set.
@@ -401,8 +400,7 @@ class ModeOrchestrator(Orchestrator):
                         for p in self.state['pending_calls']))
 
     def _plan_pending(self):
-        """The fixed fan-out of a review: a literature review at its lowest breadth joins the batch of a review
-        that is about to start, whoever chose the review (the user's @referee, the router, the Assistant). Its
+        """An explicitly requested literature comparison joins the review that is about to start. Its
         question is written from the manuscript's title, abstract and introduction, in public words. Without
         online search, or when the request excludes it, the review starts alone and the reply says why no
         position follows. Decided once per turn, before the review starts: an interruption decides again."""
@@ -411,7 +409,8 @@ class ModeOrchestrator(Orchestrator):
                      and isinstance(p['call']['function']['arguments'], dict)]
         pending = next((p for p in delegates if p['status'] == 'pending'
                         and p['call']['function']['arguments'].get('mode') in REVIEW_MODES), None)
-        if (pending is None or state.get('review_fanout') is not None or (state.get('review_reference') or {}).get('followup')
+        if (pending is None or state.get('review_fanout') is not None or not requests_literature_position(state['query'])
+                or (state.get('review_reference') or {}).get('followup')
                 or any(p['call']['function']['arguments'].get('mode') == 'literature' for p in delegates)
                 or any(c['action']['mode'] == 'literature' for c in state['children'])):
             return  # no new review, a reply to an earlier report, or a literature review asked for in its own right
@@ -428,7 +427,7 @@ class ModeOrchestrator(Orchestrator):
             self._save()
             return
         call = {'id': pending['call']['id'] + '_literature', 'type': 'function', 'function': {'name': 'delegate', 'arguments': {
-            'mode': 'literature', 'request': goal, 'files': [], 'effort': 'low',
+            'mode': 'literature', 'request': goal, 'files': [], 'effort': 'high',
             'reason': 'Place the main results of the reviewed manuscript in the literature, beside its review.'}}}
         state['pending_calls'].insert(state['pending_calls'].index(pending) + 1, {
             'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None, 'batch_id': pending.get('batch_id')})
@@ -450,21 +449,22 @@ class ModeOrchestrator(Orchestrator):
             else:
                 names = [f for f in self._worker_files(args)
                          if Path(f).suffix.lower() in ('.tex', '.ltx', '.latex', '.pdf', '.md', '.txt')]
-                text = '\n'.join(_source_lines(self.agent.workspace, names[0])[0])
-            head = manuscript_head(text)
+                text, _ = _source_text(self.agent.workspace, names[0])
+            head = manuscript_head(text, self.agent.workspace.result_chars)
             self.emit('progress', 'Writing the question of the literature review…')
             user = 'TITLE, ABSTRACT AND INTRODUCTION OF THE MANUSCRIPT:\n' + head
-            value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, BRIEF_POLICY, user, BRIEF_SCHEMA, BRIEF_OUTPUT)
-            goal = literature_goal(value, head)
-            copied = copied_phrases(value, head) if goal is None else []
+            value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, BRIEF_POLICY, user,
+                                 BRIEF_SCHEMA, BRIEF_OUTPUT, temperature=self.agent.temperature)
+            goal = literature_goal(value, text)
+            copied = copied_phrases(value, text) if goal is None else []
             if copied:
                 # One more try: a brief that repeats a phrase of the manuscript word for word is dropped whole (its
                 # text would reach a search engine), and the model often keeps one long technical phrase verbatim.
                 value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, BRIEF_POLICY, user
                                      + '\n\nYOUR PREVIOUS ANSWER COPIED THESE PHRASES OF THE MANUSCRIPT WORD FOR WORD; restate '
                                      'every sentence in your own words:\n' + '\n'.join('- ' + c for c in copied[:8]),
-                                     BRIEF_SCHEMA, BRIEF_OUTPUT)
-                goal = literature_goal(value, head)
+                                     BRIEF_SCHEMA, BRIEF_OUTPUT, temperature=self.agent.temperature)
+                goal = literature_goal(value, text)
         except (AgentError, CallContextError, ValueError, TypeError, OSError, IndexError, UnicodeError) as exc:
             return None, ('the question of the literature review could not be written from the manuscript '
                           f'({str(exc)[:160] or type(exc).__name__})')
@@ -474,13 +474,11 @@ class ModeOrchestrator(Orchestrator):
                                                 'words from the manuscript')
 
     def _review_reply(self):
-        """A review that is the whole work of the turn: its report as written (a later dispute cites its comment
-        numbers), then the position of its results in the literature. None when the parent must write the answer
-        (other workers, a review that saved nothing)."""
+        """Return the reviewer's saved report directly, plus a literature comparison when requested."""
         state = self.state
         fan = state.get('review_fanout')
         review = next((c for c in reversed(state['children']) if c['action']['mode'] in REVIEW_MODES), None)
-        if fan is None or review is None or review['status'] != 'complete':
+        if review is None or review['status'] != 'complete':
             return None
         companion = next((c for c in state['children'] if c.get('companion')), None)
         decision = state.get('proof_routing') or {}
@@ -492,6 +490,8 @@ class ModeOrchestrator(Orchestrator):
                 or not isinstance(report, str) or not report.strip()
                 or (companion is not None and companion['status'] != 'complete')):
             return None
+        if fan is None:
+            return self._worker_reply(review, report)
         if 'section' not in fan:
             fan['section'] = self._position(report, review, companion, fan)
             self._save()  # written once: a resumed turn shows the same text
@@ -526,7 +526,8 @@ class ModeOrchestrator(Orchestrator):
         try:
             self.emit('progress', 'Placing the results in the literature…')
             value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, POSITION_POLICY,
-                                 position_prompt(report, text, references, marks), POSITION_SCHEMA, POSITION_OUTPUT)
+                                 position_prompt(report, text, references, marks, self.agent.workspace.result_chars),
+                                 POSITION_SCHEMA, POSITION_OUTPUT, temperature=self.agent.temperature)
         except (AgentError, CallContextError) as exc:
             return missing_position('the position could not be written from the literature review '
                                     f'({str(exc)[:160] or type(exc).__name__}); that review is on its own card')
@@ -563,11 +564,9 @@ class ModeOrchestrator(Orchestrator):
         prep = self._preparation()
         prep.update(status='fallback', reason=reason)
         chosen = (self.required_effort or self.state.get('required_effort')
-                  or self.state.get('proof_routing', {}).get('effort') or 'medium')
+                  or self.state.get('proof_routing', {}).get('effort') or 'high')
         query = self.state['query']
-        # A request longer than a delegation is named by the controller note; the reference context holds it.
-        request = query if len(query) <= 8000 else _handoff_statement(query)
-        action = {'mode': 'prove', 'request': request, 'files': list(self.state['files']),
+        action = {'mode': 'prove', 'request': query, 'files': list(self.state['files']),
                   'effort': chosen, 'reason': 'Start Proof now from the unchanged original request and context.'}
         self._validate_delegate(action)
         self._save()
@@ -622,6 +621,15 @@ class ModeOrchestrator(Orchestrator):
                                         else NO_POSITION_NOTE.format(reason=fan.get('reason'))})
         return payload
 
+    def _routing_inspect(self, tool, arguments):
+        """A search or read the routing step asks for, through this turn's workspace (the message's
+        attachments still apply)."""
+        workspace = getattr(self.agent, 'workspace', None)
+        if workspace is None or tool not in ('search_text', 'read_file'):
+            return 'Tool error: file inspection is unavailable here'
+        self.emit('progress', 'Looking at the workspace files…')
+        return workspace.execute(tool, arguments)
+
     def _mode_payload(self, tools):
         if not self._proof_pending():
             decision = self.state.get('proof_routing', {})
@@ -642,6 +650,12 @@ class ModeOrchestrator(Orchestrator):
                                'When a document could not be extracted, request a readable copy of that document. '
                                'Do not use another file as a substitute or infer pagination from extracted lines.')
                 instruction += ' ' + NAMING
+                if decision.get('inspected'):
+                    # Why the routing step gave these tasks their files: what it saw, so that the answer does not
+                    # doubt or misname a file only the routing step looked at.
+                    instruction += ('\nThe routing step identified the files of these tasks from these searches and reads '
+                                    '(excerpts):\n' + '\n'.join(f'- {item["tool"]} {item["target"]!r}: {item.get("excerpt", "")}'
+                                                                  for item in decision['inspected']))
                 if decision.get('chat_recap'):
                     instruction += ' ' + recap
                 if decision.get('question'):
@@ -673,6 +687,13 @@ class ModeOrchestrator(Orchestrator):
                     # Every branch that could start has run. The parent reads full results for
                     # synthesis and can start a deferred objective or retry a write-up that asked for material.
                     allowed = {'read_result', 'read_experiment'} | ({'delegate'} if modes_to_start else set())
+                    # While it still has waiting tasks to delegate, it may find the files they need (FILE_LOOKUPS
+                    # calls a turn). It never gets them to wait for running workers or to write the answer: a live
+                    # test showed it then redoes the worker's reading (110 reads beside a quick review).
+                    looked = sum(message.get('role') == 'tool' and message.get('tool_name') in FILE_TOOLS
+                                 for message in self.state['messages'])
+                    if modes_to_start and looked < FILE_LOOKUPS:
+                        allowed |= FILE_TOOLS
                     if retry:
                         allowed.add('read_conversation')
                     if decision.get('chat_recap'):
@@ -701,13 +722,13 @@ class ModeOrchestrator(Orchestrator):
             allowed = {'delegate'}
         tools = [tool for tool in tools if tool['function']['name'] in allowed]
         chosen = (self.required_effort or self.state.get('required_effort')
-                  or self.state.get('proof_routing', {}).get('effort') or 'medium')
+                  or self.state.get('proof_routing', {}).get('effort') or 'high')
         for tool in tools:
             if tool['function']['name'] == 'delegate':
                 properties = tool['function']['parameters']['properties']
                 properties['mode']['enum'] = ['prove']
                 properties['effort']['enum'] = [chosen]
-                properties['request']['maxLength'] = PROOF_PREP_REQUEST_CHARS
+                properties['request'].pop('maxLength', None)
         exhausted = (prep['calls'] >= PROOF_PREP_CALLS
                      or prep['tokens'] >= PROOF_PREP_CALLS * PROOF_PREP_OUTPUT or self.state.get('force_final'))
         if exhausted:
@@ -766,8 +787,6 @@ class ModeOrchestrator(Orchestrator):
         if function['name'] == 'delegate':
             try:
                 self._validate_delegate(function['arguments'])
-                if len(function['arguments']['request']) > PROOF_PREP_REQUEST_CHARS:
-                    raise ValueError('The prepared task is too long')
                 if _unrelated_proof_task(function['arguments']['request'], self.state['query']):
                     # An earlier record or another statement can pass for the request; prove the request itself.
                     raise ValueError('The prepared task does not restate the current request')
@@ -782,7 +801,13 @@ class ModeOrchestrator(Orchestrator):
         return assistant, ''
 
     def _new_state(self, query, files, history):
+        if self.required_effort or self.required_mode:
+            self.required_effort = 'high'
         super()._new_state(query, files, history)
+        if not self.required_mode and not files and getattr(self.agent, 'notebook_answer', None):
+            self.state.pop('notebook_source', None)
+            self.state['notebook_answer'] = self.agent.notebook_answer
+            return
         previous = getattr(self.agent, 'previous_markdown', None)
         compile_job = getattr(self.agent, 'compile_job', None)
         experiments = getattr(self.agent, 'previous_experiments', None)
@@ -798,16 +823,16 @@ class ModeOrchestrator(Orchestrator):
             self.state['review_reference'] = copy.deepcopy(self.agent.review_reference)
         if self.required_mode is not None:
             action = {'mode': self.required_mode, 'request': query, 'files': list(files),
-                      'effort': effort_for(self.required_mode, self.required_effort or 'medium'),
+                      'effort': effort_for(self.required_mode, self.required_effort or 'high'),
                       'reason': 'User explicitly selected @' + self.required_mode + '.'}
         elif compile_job:
-            action = {'mode': 'writeup', 'request': query, 'files': [], 'effort': 'low',
+            action = {'mode': 'writeup', 'request': query, 'files': [], 'effort': 'high',
                       'reason': 'Compile the saved Write-Up with its original sources.'}
         elif experiments:
-            action = {'mode': 'writeup', 'request': query, 'files': [], 'effort': 'medium',
+            action = {'mode': 'writeup', 'request': query, 'files': [], 'effort': 'high',
                       'reason': 'Write up the previous result with its saved experiment files.'}
         elif self.local_markdown_conversion:
-            action = {'mode': 'writeup', 'request': query, 'files': list(files), 'effort': 'low',
+            action = {'mode': 'writeup', 'request': query, 'files': list(files), 'effort': 'high',
                       'reason': 'Convert the previous answer to LaTeX.' if previous else 'Convert the supplied Markdown file to LaTeX.'}
         else:
             source = access_check_source(query, files)
@@ -820,7 +845,8 @@ class ModeOrchestrator(Orchestrator):
                     'function': {'name': 'read_file', 'arguments': {'path': source, 'start_line': 1, 'end_line': 40}}}]})
                 return
             action = automatic_source_action(query, files) or automatic_reference_action(query, files, history)
-            if action and getattr(self.agent.client, 'profile', 'default') == 'deepinfra':
+            if (action and getattr(self.agent.client, 'profile', 'default') in HOSTED_DS4
+                    and not (action['mode'] == 'referee' and len(files) == 1 and simple_manuscript_review(query))):
                 # A source/reference match may describe only one clause. Ask the normal
                 # whole-turn router whether it covers every requested deliverable.
                 self.state['suggested_specialist'] = action
@@ -875,7 +901,7 @@ class ModeOrchestrator(Orchestrator):
             allow_tools = True
         super()._complete_pending(allow_tools=allow_tools)
         state = self.state
-        if (getattr(self.agent.client, 'profile', 'default') != 'deepinfra'
+        if (getattr(self.agent.client, 'profile', 'default') not in HOSTED_DS4
                 or self.required_mode is not None or state.get('required_mode')
                 or state.get('automatic_source_mode') or state.get('children')):
             return
@@ -897,8 +923,11 @@ class ModeOrchestrator(Orchestrator):
                 with busy_patience(ROUTING_PATIENCE):
                     decision = route_request(self.agent.client, self.agent.model, state['query'],
                                              history=state['history'], files=state['files'], ctx=self.agent.ctx,
-                                             current_images=current.get('images'),
-                                             suggested_mode=(state.get('suggested_specialist') or {}).get('mode'))
+                                             current_images=current.get('images'), temperature=self.agent.temperature,
+                                             suggested_mode=(state.get('suggested_specialist') or {}).get('mode'),
+                                             overview=state.get('workspace_overview', ''),
+                                             notebook_inspection=bool(state.get('notebook_source')),
+                                             known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect)
             except AgentError as exc:
                 if not provider_busy(exc):
                     state['proof_routing'] = {'status': 'error', 'error': str(exc)}
@@ -906,7 +935,7 @@ class ModeOrchestrator(Orchestrator):
                     raise
                 # The provider refused or was unavailable: answer directly instead of pausing the turn. Any other
                 # routing failure (malformed decision, invalid usage) still stops before an answer.
-                decision = {'route': 'direct', 'effort': 'medium', 'fallback': 'provider_busy',
+                decision = {'route': 'direct', 'effort': 'high', 'fallback': 'provider_busy',
                             'reason': 'Routing was skipped because the model provider was busy.', 'error': str(exc)[:300]}
                 self._routing_fell_back = True
                 self.emit('notice', 'The model provider was busy while choosing a workflow, so this message is answered '

@@ -11,12 +11,12 @@ import { setPanelHidden } from '../panels'
 import { href, notebook, type Mode, type Route } from '../router'
 import { applyTheme, deleteConversation, readTheme, refreshLists, refreshStatus, useApp, type AppState, type Theme } from '../store'
 import { ProjectNav } from './Projects'
-import { CellScale, ErrorNote, Meter, Modal } from './common'
+import { ErrorNote, Meter, Modal } from './common'
 import { PersonalizationSettings } from './Personalization'
-import { FileAccess, FolderBrowser } from './FolderBrowser'
+import { FolderBrowser } from './FolderBrowser'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { Glyph } from './Glyph'
-import { AutoIcon, ChevronIcon, CloseIcon, FileIcon, FolderIcon, InfoIcon, MenuIcon, MoonIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, SunIcon, TrashIcon } from './Icons'
+import { AutoIcon, ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoonIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, SunIcon, TrashIcon } from './Icons'
 import { clearDrafts } from '../drafts'
 import { proofLook, researchLook, reviewStatusLook, Square } from './Square'
 import { VARIANT_NAMES, VERDICTS } from '../review'
@@ -83,7 +83,7 @@ function HistoryMark({ mode }: { mode: Mode }) {
   return <span className={`history-mark mode-${mode}`} aria-hidden="true"><Glyph mode={mode} /></span>
 }
 
-export function Sidebar({ route }: { route: Route }) {
+export function Sidebar({ route, account }: { route: Route; account: Account | null }) {
   const app = useApp()
   const info = MODES[notebook(route.mode)]
   return (
@@ -98,18 +98,13 @@ export function Sidebar({ route }: { route: Route }) {
             </button>
           </div>
           <a className="btn btn-primary btn-block" href={href(info.mode)}><PlusIcon size={16} /> {info.newLabel}</a>
-          {route.mode !== 'style' && (
-            <a className="btn btn-block side-style" href={href('style')}>
-              <span className="history-mark mode-style" aria-hidden="true"><Glyph mode="style" /></span> Learn my writing style
-            </a>
-          )}
         </header>
         <div className="side-list">
           <ErrorNote>{app.listError}</ErrorNote>
           {info.kind === 'free' && <ProjectNav />}
           <SideList route={route} app={app} />
         </div>
-        <WorkspacePanel about={route.mode === 'about'} />
+        <WorkspacePanel about={route.mode === 'about'} account={account} />
       </div>
     </aside>
   )
@@ -398,7 +393,7 @@ function DeleteChatDialog({ chat, app, opener, onClose }: { chat: ChatListItem; 
   )
 }
 
-/** The folder the harness works in, shown above the text window; click to open another. */
+/** The workspace the agent works in (it has access to its files), shown above the text window; click to select another. */
 export function WorkspaceSwitch() {
   const { status } = useApp()
   const [browsing, setBrowsing] = useState(false)
@@ -406,10 +401,9 @@ export function WorkspaceSwitch() {
   const folder = status.workspace.split('/').filter(Boolean).pop() || status.workspace
   return (
     <div className="workspace-switch">
-      <button type="button" className="workspace-open" title={status.workspace + ' (open another folder)'} onClick={() => setBrowsing(true)}>
+      <button type="button" className="workspace-open" title={status.workspace + ': the active workspace, whose files the agent can access (click to select another)'} onClick={() => setBrowsing(true)}>
         <FolderIcon size={15} /><span>{folder}</span>
       </button>
-      {!status.online && <span className="pill" title="No external requests; local and cached sources only">Offline</span>}
       {browsing && <FolderBrowser onClose={() => setBrowsing(false)} />}
     </div>
   )
@@ -420,24 +414,22 @@ function PilotAllowance({ allowance, detailed = false }: { allowance: TesterAllo
   if (!Number.isFinite(outputUnit) || outputUnit <= 0) return null
   const inputWeight = Number(allowance.input_per_million) / Number(allowance.output_per_million)
   const inputShare = Math.abs(inputWeight - 1 / 3) < 1e-9 ? 'one third' : inputWeight.toLocaleString('en-US', { maximumFractionDigits: 3 })
-  const hint = `Across all conversations. Each input token counts as ${inputShare} of an output token; output includes thinking. This conservative pilot allowance uses Standard list prices; actual billing may be lower. The meter includes reservations.`
+  const hint = `Across all conversations. Each call is charged what the provider bills for it, or its tokens at the listed rates (each input token counts as ${inputShare} of an output token; output includes thinking). New calls stop once the allowance is spent; calls already running finish.`
   const money = (nanos: number) => '$' + (nanos / 1e9).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
   return (
     <div className={detailed ? 'account-allowance' : undefined} title={hint}>
       {detailed && <div className="account-budget-title"><strong>Pilot allowance (USD)</strong><span>{money(allowance.limit_nanos)}</span></div>}
       <Meter label={detailed ? 'Output-equivalent tokens' : 'Pilot allowance'}
-        used={(allowance.charged_nanos + allowance.reserved_nanos) / outputUnit / 1e6}
+        used={allowance.charged_nanos / outputUnit / 1e6}
         limit={allowance.limit_nanos / outputUnit / 1e6} unit="M" decimals={3} title={hint} />
       {detailed && <dl className="account-usage">
         <div><dt>Used</dt><dd>{money(allowance.charged_nanos)}</dd></div>
-        <div><dt>Reserved</dt><dd>{money(allowance.reserved_nanos)}</dd></div>
-        <div><dt>Remaining</dt><dd>{money(Math.max(0, allowance.limit_nanos - allowance.charged_nanos - allowance.reserved_nanos))}</dd></div>
+        <div><dt>Remaining</dt><dd>{money(Math.max(0, allowance.limit_nanos - allowance.charged_nanos))}</dd></div>
       </dl>}
       <p className="muted small">Output-equivalent tokens: {count(allowance.charged_nanos / outputUnit)} used.</p>
-      {allowance.reserved_nanos > 0 && <p className="muted small">{count(allowance.reserved_nanos / outputUnit)} reserved for unfinished or unreported calls.</p>}
       {detailed && <>
         <p className="muted small">{count(allowance.input_tokens)} input · {count(allowance.output_tokens)} output tokens, including thinking.</p>
-        <p className="muted small">Each input token counts as {inputShare} of an output token. Unused reservations are released when usage is known.</p>
+        <p className="muted small">Each call is charged when it ends. New calls stop once the allowance is spent; calls already running finish.</p>
       </>}
     </div>
   )
@@ -487,17 +479,11 @@ function AccountMenu({ account, allowance }: { account: Account; allowance?: Tes
   )
 }
 
-function WorkspacePanel({ about }: { about: boolean }) {
-  const app = useApp()
-  const { status } = app
-  const limits = concurrencyLimits(app.snapshot, status)
-  const [parallel, setParallel] = useState(false)
-  const [pairing, setPairing] = useState(false)
-  const [access, setAccess] = useState(false)
-  const [personalization, setPersonalization] = useState(false)
+export function useHostedAccount(signedIn: boolean, instance?: string) {
   const [account, setAccount] = useState<Account | null>(null)
   const accountEmail = useRef<string | null>(null)
   useEffect(() => {
+    if (!signedIn) return
     let current = true
     const load = () => { void api.account().then((value) => {
       if (!current) return
@@ -520,7 +506,17 @@ function WorkspacePanel({ about }: { about: boolean }) {
     load()
     window.addEventListener('focus', focus)
     return () => { current = false; window.removeEventListener('focus', focus) }
-  }, [status?.instance])
+  }, [signedIn, instance])
+  return signedIn ? account : null
+}
+
+function WorkspacePanel({ about, account }: { about: boolean; account: Account | null }) {
+  const app = useApp()
+  const { status } = app
+  const limits = concurrencyLimits(app.snapshot, status)
+  const [parallel, setParallel] = useState(false)
+  const [pairing, setPairing] = useState(false)
+  const [personalization, setPersonalization] = useState(false)
   const hasAllowance = Boolean(status?.tester_allowance)
   useEffect(() => {
     if (!hasAllowance) return
@@ -529,8 +525,6 @@ function WorkspacePanel({ about }: { about: boolean }) {
   }, [hasAllowance])
   if (!status) return null
   const allowance = status.tester_allowance
-  const readable = (['tex', 'pdf', 'py', 'text'] as const).filter((key) => status.read[key])
-  const readValue = readable.length === 4 ? 'all types' : readable.length ? readable.join(', ') : 'none'
   const reachable = status.ollama.reachable
   const installed = status.ollama.models.includes(status.model)
   const ollama = status.backend === 'ollama'
@@ -562,14 +556,10 @@ function WorkspacePanel({ about }: { about: boolean }) {
       </div>
       {!ready && <p className="workspace-warning">{modelHint}</p>}
       <nav className="side-menu" aria-label="Settings and information">
-        <button type="button" className="side-menu-item" title={`See running and queued work, and set how much may run at once. Now: ${active} of ${limits.chats} active${queued ? `, ${queued} queued` : ''}.`} onClick={() => setParallel(true)}>
+        <button type="button" className="side-menu-item" title={`See running and queued work. ${active} of ${limits.chats} slots in use${queued ? `, ${queued} queued` : ''}.`} onClick={() => setParallel(true)}>
           {active ? <Square variant="running" size={16} /> : <StackIcon size={16} />}
           <span className="side-menu-label">Parallel work</span>
           {(active > 0 || queued > 0) && <span className="side-menu-value">{active}/{limits.chats}{queued > 0 && ` +${queued}`}</span>}
-        </button>
-        <button type="button" className="side-menu-item" title={`Choose which kinds of files the model may read by itself in this folder. Now: ${readValue}.`} onClick={() => setAccess(true)}>
-          <FileIcon size={16} />
-          <span className="side-menu-label">File access</span>
         </button>
         <button type="button" className="side-menu-item" title="Standing instructions and LaTeX macros for every conversation" onClick={() => setPersonalization(true)}>
           <SlidersIcon size={16} />
@@ -582,8 +572,7 @@ function WorkspacePanel({ about }: { about: boolean }) {
       </nav>
       {account ? <AccountMenu account={account} allowance={allowance} />
         : allowance && <PilotAllowance allowance={allowance} />}
-      {parallel && <ConcurrencySettings onClose={() => setParallel(false)} />}
-      {access && <FileAccess onClose={() => setAccess(false)} />}
+      {parallel && <ParallelWork onClose={() => setParallel(false)} />}
       {personalization && <PersonalizationSettings onClose={() => setPersonalization(false)} />}
       {pairing && (
         <Modal title="Connect a phone" icon={<PhoneIcon />} onClose={() => setPairing(false)}>
@@ -636,28 +625,16 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
   )
 }
 
-function ConcurrencySettings({ onClose }: { onClose: () => void }) {
+function ParallelWork({ onClose }: { onClose: () => void }) {
   const app = useApp()
   const limits = concurrencyLimits(app.snapshot, app.status)
-  const [chats, setChats] = useState(limits.chats)
-  const [requests, setRequests] = useState(limits.requests)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
   const active = activeTasks(app.snapshot)
   const queue = app.snapshot.queue
-  const valid = Number.isInteger(chats) && chats >= 1 && chats <= 8 && Number.isInteger(requests) && requests >= 1 && requests <= 16
-  const save = async () => {
-    if (!valid || saving) return
-    setSaving(true)
-    setError('')
-    try { await api.concurrency({ chats, requests }); onClose() }
-    catch (reason) { setError((reason as Error).message); setSaving(false) }
-  }
   return (
-    <Modal title="Parallel work" icon={<StackIcon />} onClose={saving ? undefined : onClose}>
-      <p className="modal-lede">Several conversations and jobs can run at once. Each keeps its full token budget; work beyond the limit waits in the queue.</p>
+    <Modal title="Parallel work" icon={<StackIcon />} onClose={onClose}>
+      <p className="modal-lede">Jobs and conversations using workers share {limits.chats} slots. When all slots are in use, additional work waits in the queue. Conversations and their workers can make up to {limits.requests} model requests at once.</p>
       <section aria-labelledby="parallel-active">
-        <h3 className="work-heading" id="parallel-active">Running now <span className="aside-count">{active.length} of {limits.chats}</span></h3>
+        <h3 className="work-heading" id="parallel-active">Running now <span className="aside-count">{active.length}</span></h3>
         {active.length > 0 ? <ul className="work-list" role="list">
           {active.map(({ task }) => <WorkRow key={task.id} task={task} app={app} queued={false} onOpen={onClose} />)}
         </ul> : <p className="work-empty">Nothing is running.</p>}
@@ -668,18 +645,8 @@ function ConcurrencySettings({ onClose }: { onClose: () => void }) {
           {queue.map((task) => <WorkRow key={task.id} task={task} app={app} queued onOpen={onClose} />)}
         </ul>
       </section>}
-      <h3 className="work-heading">Limits</h3>
-      <div className="field-grid">
-        <CellScale label="Conversations and jobs at once" value={chats} onChange={setChats} min={1} max={8}
-          hint="One turn at a time in each conversation." />
-        <CellScale label="Model requests at once" value={requests} onChange={setRequests} min={1} max={16}
-          hint="Shared by all active conversations and their workers." />
-      </div>
-      <p className="muted small">Active requests share the model's throughput, so their speed depends on the model server and hardware. Lowering a limit lets current work finish before new work starts.</p>
-      <ErrorNote>{error}</ErrorNote>
       <div className="modal-actions">
-        <button type="button" className="btn" disabled={saving} onClick={onClose}>Cancel</button>
-        <button type="button" className="btn btn-primary" disabled={saving || !valid} onClick={save}>{saving ? 'Saving…' : 'Save limits'}</button>
+        <button type="button" className="btn btn-primary" onClick={onClose}>Close</button>
       </div>
     </Modal>
   )

@@ -19,12 +19,25 @@ the terminal. The current release is version 1.1.0.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
-uses DeepSeek V4.1 Flash 1017 through DeepInfra. The harness and saved jobs run
-on the computer or server hosting SH; model prompts, selected source text and tool context
-are sent to DeepInfra. Its retention policy applies to that processing. Keep
-the provider credential on the backend, never in the browser or a saved job.
-`--allow-remote-model --offline` permits those model calls while locking web
-research off. See the hosted-API setup in [llm-install.md](llm-install.md).
+uses DeepSeek V4.1 Flash 1017 through DeepInfra, and `--api-profile openrouter`
+uses the same model through OpenRouter, which routes each call among a fixed list
+of providers that keep no data (Cohere first, then DeepInfra, Crusoe, Parasail,
+CoreWeave, based on a comparison using citation lookups; change the order with
+`SH_OPENROUTER_PROVIDERS`), so a busy provider is replaced
+by the next one. The provider is only a setting: `scripts/start-deepinfra.py
+--provider openrouter` (or `deepinfra`, the default), each with its own key
+(`scripts/setup-deepinfra.py`, `scripts/setup-openrouter.py`). The harness and
+saved jobs run on the computer or server hosting SH; model prompts, selected source
+text and tool context are sent to the provider. Its retention policy applies to that
+processing: with OpenRouter, every request asks for zero data retention and no
+data collection; also turn on Zero Data Retention for all models and keep prompt
+logging off in your OpenRouter privacy settings. You can give the key a credit limit
+for hosted use. New Assistant turns remember the provider and endpoint that
+started them. If you switch providers, select the original one again to resume
+a paused turn. An older Assistant turn without a recorded endpoint asks you to
+confirm the destination before sending its saved conversation. The provider
+credential stays on the backend.
+Use `--allow-remote-model` to authorize a non-loopback model endpoint. See the hosted-API setup in [llm-install.md](llm-install.md).
 
 The current hosted checkpoint is `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
 Existing V4 Flash 0731 jobs keep their saved model and allowances; resuming
@@ -43,29 +56,46 @@ Signing out ends the browser's Access session; saved files, conversations and
 running work remain on the server. A local installation without the hosted
 gateway keeps its existing interface.
 
+On a hosted installation with sharing enabled, open a saved conversation and
+choose **Share**, then **Create link**. Anyone with the link can read the
+conversation and its files without an account. **Conversation** labels the two
+speakers **User** and **Square Harness**. In **Notebook**, select a result to read
+it, or open a numerical experiment to see its figures, output and Python code.
+Open **Files** to preview text and TeX, view figures, open a PDF or download
+a copy. Files include explicit attachments and saved outputs such as reports
+and write-ups. Ordinary attachments reflect their contents when the owner
+creates or updates the link. The file list identifies unavailable attachments.
+Other conversations and project-wide findings stay private.
+
+**Update shared copy** replaces the published snapshot at the same link.
+Until then, readers see the messages and files from the last publication.
+**Revoke link** withdraws the page and its downloads. Sharing again creates a
+new link. Deleting the conversation also revokes its link. Copies a reader
+has already downloaded remain on their device.
+
 Hosted testers may have a separate allowance shared across their conversations.
 Its meter counts output-equivalent tokens, including thinking, with input
 weighted by the configured input/output price ratio. At conservative Standard
 list prices of $0.20/M input and $0.60/M output, a $2 allowance is 3.333M
 output-equivalent tokens; each input token consumes one third of an output token.
-This is conservative allowance accounting, not the provider's bill: cached input
-uses the uncached price and promotional charges may be lower. Active calls reserve
-their worst-case allowance. Complete usage releases the unused part. When DeepInfra
-rejects a generation request with HTTP 429 or 5xx before streaming, the entire reservation
-is released. A stream that fails without reporting its usage (a silent, stalled or
-broken stream) is charged a conservative estimate: its whole input and every
-streamed character plus a margin, not the whole reservation.
-A small remaining balance may therefore
-be insufficient to start a full-length call. This pilot limit is separate from
-each Proof job's existing solve/review budgets.
-The account menu separates used, reserved and available amounts, with actual
-input/output counts and the same output-equivalent token meter.
+Each call is charged when it ends: on OpenRouter the price OpenRouter reports for
+it, on DeepInfra its reported tokens at these rates (cached input uses the uncached
+price, so the real bill may be lower). Nothing is set aside before a call: any number
+of calls can run at once while the allowance is not spent, and a new call is refused
+only once it is. Calls already running at that moment finish and are charged.
+The overshoot depends on their combined cost. A request the provider refuses before
+streaming (HTTP 429 or 5xx) costs nothing. A stream that fails without reporting its
+usage (a silent, stalled or broken stream) is charged an estimate: its whole input
+and every streamed character plus a margin. This pilot limit is separate from each
+Proof job's existing solve/review budgets.
+The account menu shows used and remaining amounts, with actual input/output counts
+and the same output-equivalent token meter.
 
 If DeepInfra accepts a request and takes time to produce its first output, the
 interface shows that it is waiting. If DeepInfra then reports a temporary
 internal error before producing any output, Square Harness can try the call
-once more within the remaining time and allowance. A reservation with unknown
-usage still counts toward that allowance.
+once more within the remaining time and allowance. A call with unknown usage is
+charged its estimate toward that allowance.
 
 The DS4 launcher uses Standard service by default. Add
 `--service-tier priority` to request DeepInfra's Priority service for all model
@@ -74,12 +104,11 @@ busy periods, but does not guarantee a particular generation speed. This choice
 does not change Proof budgets; it applies to subsequent calls after restarting
 the local server. The option is only available with `--profile ds4`.
 
-The DS4 profile starts with capacity for five active conversations or jobs,
-five simultaneous model requests across the interface, and up to five
-independent workers within one Assistant turn. All conversations and worker
-roles share those five model slots. Within one Proof run, solving and review
-remain sequential; this setting does not launch five attempts of the same
-proof. The Qwen launcher keeps its previous single-job settings.
+Across all profiles, the GUI has ten slots for jobs and conversations running
+workers. All conversations and workers share up to 200 simultaneous model
+requests. Within one Assistant turn, the DS4 launcher allows up to five
+independent workers and the Qwen launcher allows one. Within one Proof run,
+solving and review remain sequential.
 
 The DS4 profile uses a 1,048,576-token context with separate generation and
 workflow allowances. New DS4 jobs allow up to 384,000 output tokens per substantive model call.
@@ -87,13 +116,11 @@ This includes Assistant replies, Explore, Review and Explanation, Literature rev
 reference checking, Write-up, Summary, Writing Style and the Python modes. Short
 control operations such as routing and generating a conversation title have smaller
 limits. Research workers fit each request to its available context, explicit limits and
-remaining budget. Proof reserves room for each complete solve and verification.
-The Proof presets are
+remaining budget. Proof fits each solve and independent verification to the available
+context and remaining output. New jobs use the High workflow profile.
 
 | Proof effort | Solver passes | Solve / repair | Review | Total output allowance |
 | --- | ---: | ---: | ---: | ---: |
-| Low | 1 | 384,000 | 384,000 | 1,152,000 |
-| Medium | 3 | 384,000 | 384,000 | 3,456,000 |
 | High | 5 | 384,000 | 384,000 | 5,760,000 |
 
 These are ceilings, not target lengths. The total allows one solve and up to
@@ -109,20 +136,15 @@ calls were charged in full, are re-charged from their saved streams when resumed
 the report lists each change. A successful review ends the run early; an uncertain review preserves
 the uncertainty. Reasoning tokens count toward generated-token usage.
 
-Low, Medium and High select workflow allowances, separately from the provider's
-reasoning effort. DS4 uses thinking for both solving and review, with provider
-reasoning effort High by default; selecting Low here does not lower that setting.
-
-All three levels use the same per-call time guard; the workflow time
-allowance grows with the permitted number of calls. The default guard is three
-hours per call, configurable for Proof with `--proof-call-seconds`.
-The default cumulative DS4 worker allowances are 1,152,000, 3,456,000 and
-5,760,000 output tokens, with 9, 27 and 45 hours of active work. Explicit launch or Advanced limits and the provider's
-spending allowance can stop work earlier. Full input plus output must fit the
-context; the harness reports an insufficient allowance rather than silently
-shrinking a DS4 Proof call. These settings have not been established as optimal
-by a mathematical benchmark. Existing Qwen profiles keep their previous budget
-rules, and paused jobs keep their saved limits when resumed.
+DS4 enables thinking for the solver and verifier. Its provider reasoning effort
+defaults to High and is separate from workflow limits. Each Proof call can use up
+to three hours by default, configurable with `--proof-call-seconds`. Five
+passes allow up to 5,760,000 generated tokens and 45 hours of active work.
+Explicit numeric budgets and the provider's spending allowance can stop the job
+earlier. With a smaller budget, Proof gives both the solver and verifier a share.
+The verifier must receive the exact task and the entire candidate. If they cannot
+fit, Proof retains the candidate and reports that verification was unavailable.
+A paused job keeps its saved allowances.
 
 Pause interrupts an active model-response stream even if the provider stops
 sending data. The partial response remains unfinished and resumable. When the
@@ -184,7 +206,7 @@ text remains available offline.
 
 ## Images
 
-With the DeepInfra **DS4.1 Flash 1017** profile, attach PNG, JPEG or static WebP
+With **DS4.1 Flash 1017** on DeepInfra or OpenRouter, attach PNG, JPEG or static WebP
 images using **Attach files**, paste a screenshot, or drop files into the work
 pane. Check the thumbnails before sending; Send/Start waits for uploads to
 finish. Images work in conversations and all specialist modes, including Proof,
@@ -230,16 +252,20 @@ notation, assumptions, established results with their sources, conjectures and
 open questions. Saving writes a `PROJECT.md` in the project's file folder.
 Edits from another tab are detected before saving so they cannot silently
 replace your draft. You may also edit `PROJECT.md` in another editor. If its
-first line (the project header) is removed or damaged, or the notes grow past
-8,000 characters, the project stays listed and its conversations keep working:
-the notes editor shows a notice, the model receives only the first 8,000
-characters, and saving shorter notes writes the header again.
+first line (the project header) is removed or damaged, the project stays listed,
+the editor shows a notice and saving the notes writes the header again. Longer
+notes can be saved and are subject to the document storage and model context limits.
 
 Deleting a conversation keeps its saved proofs, reports and runs in its
 project's research record; only its short worker answers are deleted with it.
 
 New turns receive a bounded copy of the selected project's notes; their workers
-receive that same context. Switching projects or editing notes does not alter
+receive that same context. In a chat with no project, no project instructions
+apply. You can ask “What does the Fourier series notebook say?” to display
+another project's notes verbatim. If you ask for a summary, the Assistant
+receives those notes as source material for that turn.
+Its file tools skip project notebooks during ordinary searches and can still
+read papers in project folders. Switching projects or editing notes does not alter
 work already running. Resume uses the original saved copy. Project notes are
 user-maintained working context and are never updated
 automatically from model answers. The Assistant can also consult a bounded index
@@ -287,8 +313,8 @@ choose the tab or window in the browser's sharing dialog, then select a region
 from the captured image. Confirm the region to attach it, or cancel to return to
 the unchanged draft. Capture stops after one frame; the image is sent only when
 you submit the report. Upload and paste remain available on other browsers.
-When a conversation is open, **Include this conversation and its diagnostic
-trace** is off by default. If selected, you can send immediately. Previewing the
+When a conversation is open, **Include this conversation’s trace** is checked
+by default. Clear the checkbox to send feedback without the trace. Previewing the
 file list and downloading the diagnostic ZIP are optional. It includes the
 selected conversation and its linked worker traces, not original workspace
 documents or unrelated chats. Original model-input image bytes are not copied
@@ -304,7 +330,7 @@ rather than silently shortened.
 Reports are saved privately before delivery. With Slack file delivery configured,
 the private feedback channel receives the formatted report text, screenshots as
 native image attachments, and the complete report ZIP in its thread. The ZIP
-includes the selected trace only with your consent. Channel members can read
+includes the trace if the checkbox is selected when you send. Channel members can read
 these submitted files directly in Slack. The interface distinguishes completed
 delivery from a report that was only saved on the server. Older webhook-only
 installations send a summary and protected archive link instead.
@@ -344,22 +370,22 @@ result says so. It never turns that failure into a mathematical verdict.
 saved in your folder. You can pause work and resume it later with the budget it
 had left, and you can always see exactly what the model saw and wrote.
 
-**Bounded work.** Every job has a budget of attempts, working time and retrieval
-requests. Most skills offer Low, Medium and High effort. When you request a Literature review, it uses High.
+**Working budgets.** New jobs use High effort. You can set numeric limits on attempts,
+working time, tokens and external requests. Saved jobs retain their original allowances.
 
 **Text is data, never instructions.** Manuscripts, papers, web pages and model
 answers cannot change what the harness is allowed to do:
 
 - writing a file needs your approval;
-- online search sends short public queries, never your manuscript;
+- research tools can consult online sources. Referees use public bibliographic queries to look up cited papers;
 - generated Python runs in a locked-down sandbox. Unsandboxed Python exists
-  only as an opt-in launch option (`--allow-python`, with `--online`): the
+  only as an opt-in launch option (`--allow-python`): the
   Assistant and Explore chats may then propose `run_python`, and you approve
   each call after reading its code. Approved code runs with your account's
   permissions and the server's environment.
 
 **Simple for mathematicians.** A conversation is the entry point. Mathematics is
-typeset with LaTeX everywhere, and one menu sets the effort. Square Harness is a
+typeset with LaTeX throughout the interface. Square Harness is a
 practical tool for daily research. It will not solve Navier–Stokes overnight.
 
 ## Install
@@ -417,22 +443,63 @@ one with a message.
 - **Call a skill yourself** by typing `@` in the text box: `@prove`, `@check`,
   `@literature`, `@quick_review`, `@referee`, `@typo_check`, `@explain`,
   `@writeup`, `@summarize`, `@explore`, `@python_lab`, `@sanity_check`.
-  Hover over the chip above the text box to read what the skill does. Where effort can be chosen,
-  **Auto** means Medium. A requested Literature review uses High. Review and Typo each have
-  a single depth. The former `@detailed_review` command still starts a Review.
+  Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
+  selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
   This is for users who know the skills: each one is built for a specific goal,
   while the Assistant divides a large task into jobs the skills can handle.
   A skill forced onto a larger task can fail in unexpected ways (for example,
   `@writeup` on a whole 80-page paper). The start page therefore does not list
   the skills; it points to **About**, which does.
-- **Your folder** is shown above the text box. Click it to open another folder
-  (below `--gui-root`; by default only the workspace itself). Other open tabs
-  follow the new folder and say so. Drop files onto the
-  window to add them to the folder (`.tex .sty .cls .bib .md .txt .pdf .py`, and
-  `.png .jpg` figures for write-ups; up to 20 MB). An existing file is never
+- **Your workspace** is shown above the text box: the agent has access to the
+  files in the active workspace. Click it to select another workspace, a folder
+  below `--gui-root` (by default only the workspace itself). Other open tabs
+  follow the new workspace and say so. Drop files onto the
+  window to add them to the folder (`.tex .sty .cls .bib .md .txt .pdf`, code
+  such as `.py .jl .rs .c .cpp .r .m .js .sh`, data in `.json .yaml .toml .csv`,
+  and `.png .jpg` figures for write-ups; up to 20 MB). An existing file is never
   replaced: the new one is renamed. Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
-  are attached to your next message. Text files are best saved as UTF-8; older files in Latin-1 or
+  are attached to your next message. **Attach files** opens a menu: **From my
+  device** uploads files the same way, and **From the workspace** opens a file
+  browser on the files already in the folder, to attach some of them. **See my
+  files**, at the bottom of the folder window, opens the same browser on all your
+  folders (everything below `--gui-root`) and their text, PDF and image files,
+  with their extension, size and modification date. Both open in the open folder
+  and can go up to the others. The model reads only the open folder, so a file
+  attached from another folder is first copied into the open folder (into the
+  project's folder in a project's conversation), with the upload rules: same
+  types and size limit, an existing file is never replaced, and attaching the
+  same file again reuses its copy. The browser works like a desktop file
+  manager: double-click a folder (or press Enter) to open it, go back with **Up**,
+  Backspace or the folder path; click a file to select it, Ctrl-click (⌘ on a
+  Mac) to add or remove one, Shift-click to select a range; sort by name, size or
+  date; the search box searches every folder. Double-click a file to attach it to
+  your next message. Point at a file to show **Download** and **View file**.
+  **View file**, or a double click on a file attached above the text box or in a
+  message, opens the file viewer beside the conversation, in the notebook's
+  place (the notebook comes back when you close the file). Resize it by its left
+  edge like the notebook, up to 75% of the window, and keep writing your message
+  while you read. In a conversation answer, click a paper citation such as
+  **draft.tex:42–48** to open the source at those lines. You can edit a matching
+  workspace text file there. If the worker cited a published paper and the
+  passage can be located in a TeX manuscript used in this chat, the link
+  shows the manuscript filename and its TeX line numbers. It opens the same
+  editor as **View file**. When the source passage cannot be matched, the
+  citation opens the edition the worker read, at that edition’s lines.
+  The file viewer shows a PDF in the browser's PDF viewer, fitted to the
+  viewer's width, Markdown rendered with its mathematics, an image as is, and
+  other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
+  Julia, Rust, JavaScript, C and C++, shell, JSON, TOML and YAML. Archives and
+  other files are marked as not supported. The viewer can open and save text
+  files up to the 20 MiB per-file upload allowance. To edit Markdown or text, click in the text
+  (on a Markdown page, click the rendered text or **Edit**), type, then **Save**
+  or Ctrl+S (⌘S on a Mac). The viewer's header holds these buttons, then
+  **Download** (the file as last saved) and the close button, on one line. The file
+  keeps its encoding. If the file changed on disk after you opened it (the model
+  edited it, for example), it is not overwritten: reload it, or copy your text
+  first. Text files (code, TeX, Markdown being edited) show line numbers in the
+  margin. Closing the viewer, opening another file or leaving the conversation
+  with unsaved changes asks first. Text files are best saved as UTF-8; older files in Latin-1 or
   Windows-1252 (accents saved by an older editor) are read too, in the encoding
   their `\usepackage[…]{inputenc}` declares when they declare one. UTF-16 files
   with a byte-order mark (as some Windows editors save them) are accepted and
@@ -442,7 +509,7 @@ one with a message.
   if none is present. Changing a declaration to `utf8` also converts the saved
   bytes; characters unavailable in the requested encoding are refused before
   the file changes. Saved template copies use UTF-8, including UTF-16 originals.
-- **Learn my writing style**, below New conversation, teaches write-ups how you
+- **Learn my writing style**, at the top of **Personalization**, teaches write-ups how you
   write (see [Writing styles](#writing-styles)).
 - **Job pages** show live output, every attempt and review, sources, budgets and
   saved files. **Pause** saves at the next checkpoint and **Resume** continues with
@@ -472,20 +539,16 @@ one with a message.
 - **The sidebar footer** shows the model and its status, the theme and phone
   pairing, then four buttons:
   - **Parallel work** shows running and queued jobs, with controls to pause,
-    stop or cancel them. Set how many jobs and model requests may run at once there
-    (1–8 each; 2 and 2 by default). The values are saved and apply again after
-    a restart, unless you launch with `--gui-concurrency` or
-    `--gui-model-concurrency`. The button shows the count while work is
+    stop or cancel them. It shows the fixed capacity of ten job slots and
+    200 simultaneous model requests. The button shows the count while work is
     running, and an animated square marks active conversations in the sidebar.
     A conversation turn starts at once and takes a job place only when it
     starts its first worker: a direct answer never waits behind long jobs, and
     a turn that needs a worker waits in the queue (in order of request) for a
     place; a turn you resume goes ahead of new work. Cancelling that wait
     pauses the turn, which keeps its work.
-  - **File access** sets which kinds of files the model may open by itself in
-    this folder (switch a type off to hide it).
-  - **Personalization** saves standing chat instructions and LaTeX commands
-    across folders under the same GUI root. New chat turns and write-ups apply
+  - **Personalization** opens **Learn my writing style** and saves standing chat
+    instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply
     these preferences alongside the current request and any project notes.
   - **About** lists the skills with their `@` commands, explains which ones the
     Assistant can call itself, and warns that forcing a skill can lead to errors.
@@ -493,8 +556,12 @@ one with a message.
   once; the phone stays paired. This is plain HTTP on your network: use it only
   on a trusted network, or through an SSH tunnel or a VPN.
 
-Explicitly attached files stay available to their conversation and its fresh
-review even when that file type is hidden from general discovery. Ask the
+In a new workspace the model may list, search and read TeX and BibTeX, PDF,
+Markdown and text, code (Python, Julia, Rust, C and C++, R, MATLAB, JavaScript,
+shell) and data files. Folders with saved file-type restrictions keep those
+choices. In an older restricted folder the new code group requires explicit
+permission through `POST /api/settings`. Explicitly attached files stay
+available to their conversation and its fresh review. Ask the
 Assistant to save text from the conversation ("save this as notes.tex") and it
 shows the file and its diff for your approval; it does not replace an existing
 file unless your message names it, and it never writes because a document or web
@@ -520,10 +587,21 @@ conversation. Select a specialist to follow its work or open its result. Timing
 bars share a scale so you can see when two tasks overlapped. A dependent task
 appears as waiting until its prerequisite returns. A finished agent’s answer
 can be opened while the other agents continue. If an answer reached its output
-limit, the agent shows the failure and its partial text remains readable.
+limit, the agent shows the failure and its partial text remains readable. A
+worker that produced a document (a write-up, a summary, a literature review)
+shows **View** and its downloads in its box once it is done: **View** opens the
+document in the file viewer beside the conversation, like any file (its name on
+top, then the document alone), and the downloads are the PDF, the sources, the
+LaTeX file, the review or the BibTeX file it saved. Documents chosen in the
+notebook's **Results** (a PDF, LaTeX or BibTeX file, a review, a figure) open in
+the same viewer, which has more room than the notebook; closing it brings the
+notebook back. Answers, proofs and experiments
+are read in the notebook.
 
-- **Agents** shows what each specialist is doing. From a Literature task,
-  **Open literature review** takes you into the review itself.
+- **Agents** shows what each specialist is doing. While a literature worker is
+  searching or reading, **View review progress** opens its job page. Once it
+  saves a review, **Read literature review** opens the text beside the conversation.
+  A saved partial review can be read there too.
 - **Results** collects investigation reports, saved answers, proof attempts, reviews, experiments and
   Write-Up downloads.
 - **Findings** shows results and sources available in this conversation or project.
@@ -535,8 +613,11 @@ limit, the agent shows the failure and its partial text remains readable.
 - **Plan** lists the research question, the steps and their dependencies in
   mathematical notation. Open **Time and usage** for the resource figures.
 
-On a wide screen the notebook opens beside the conversation. Drag its divider
-or focus the divider and use the arrow keys to resize it. On a smaller screen
+On a wide screen the notebook opens beside the conversation. A file opened in
+the viewer takes its place until you close the file. Drag its divider
+or focus the divider and use the arrow keys to resize it (End widens it fully).
+It can cover up to 75% of the window; the conversation narrows to make room and
+switches to compact margins and controls. On a smaller screen
 the panel overlays the page. On a phone it fills the screen. Close it with
 Escape or its close button. The URL identifies the tab and selected item, so
 you can reload or share a link within the same authorized workspace.
@@ -549,7 +630,7 @@ a statement, or `/prove <statement>`. Other commands:
 | Command | Purpose |
 | --- | --- |
 | `/explore` | Switch to exploration chat |
-| `/check <result>` | Find or verify a reference (needs `--online`) |
+| `/check <result>` | Find or verify a reference using scholarly databases and cached sources. |
 | `/literature <topic>` | Write a literature review of a topic |
 | `/quick_review`, `/referee`, `/typo_check`, `/explain` | The review kinds (the manuscript comes from `--research-file`; `/detailed_review` is `/referee`) |
 | `/writeup <instructions>` | LaTeX write-up of `--research-file` notes in the `--template-file` style |
@@ -584,12 +665,17 @@ app and the other way round: both use the same saved files.
 | Literature check | 1–2 references, each with its evidence level | `@check` | `/check` |
 | Literature review | A survey of the requested question, with theorems in their settings, proof ideas and linked references | `@literature`, New literature review | `/literature` |
 | Quick review | Is this proof correct? Verdict and located issues | `@quick_review` | `/quick_review` |
-| Review | Referee report: referees with tools (Python, cited papers), an independent judge on every reported problem, a recommendation | `@referee`, New review | `/referee` |
+| Review | Two independent whole-manuscript readings combined into a pre-submission report | `@review`, `@referee`, New review | `/referee` |
 | Typo check | The typos and presentation problems of a manuscript, each correction checked | `@typo_check`, New review | `/typo_check` |
 | Explain | A result and its proof, a page or a section explained step by step | `@explain` | `/explain` |
 | Write-up | Your notes or results as LaTeX in your own style | `@writeup`, `@summarize`, New write-up | `/writeup` |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
 | Sanity check | An attempt to falsify a claim numerically | `@sanity_check`, automatic | `/sanity-check` |
+
+The Assistant and all workers use a sampling temperature of 1 by default, including
+on retries. To run an experiment at a different temperature, pass `--temperature`
+when starting Square Harness. Proof also accepts `--proof-verify-temperature` for
+its verifier and restores its saved settings when resumed.
 
 ### Conversation (the Assistant)
 
@@ -629,7 +715,7 @@ context; the next must hand the task to Proof. Preparation input is limited to
 16,384 tokens per call and 32,768 in total, using the backend's count or its
 labelled estimate. Larger material goes to Proof without trimming the original
 request or hypotheses. These limits apply to preparation, not Proof's context.
-The model-written brief is limited to 4,000 characters and gives the precise
+The model-written brief gives the precise
 objective, definitions, conventions and any unresolved ambiguity. It may add
 one short natural direction, clearly labelled as an unproved suggestion; it
 must not begin the proof or add a missing hypothesis.
@@ -663,8 +749,7 @@ Assistant reports the result in its own words.
 A request to prove that names no statement ("Prove the lemma.", with nothing in
 the message, its files or the conversation to say which) gets a question asking
 for the statement instead of a Proof job. When DS4 recognises a famous open
-problem (for example the Riemann hypothesis), it does not start a Medium or High
-Proof by itself: the reply says what is known about the problem, and a Proof card
+problem (for example the Riemann hypothesis), it proposes Proof for you to start: the reply says what is known about the problem, and a Proof card
 below it states the time and tokens such a run may use. Select **Start** on the
 card to run it anyway. Selecting **@prove** always starts Proof.
 
@@ -726,15 +811,15 @@ message. A name alone follows the workspace’s file-type permissions.
 Older messages show a neutral source label because they did not record how
 the file was selected.
 
-Up to six tasks can draw on Explore, Check, Literature,
-Proof and Quick review. At most two are Proof tasks. Literature review uses
-High effort. The other tasks can use up to Medium effort. Independent tasks
-can run together when the model server supports it.
+An investigation can combine Explore, Check, Literature, Proof and Quick review.
+All new tasks use High effort. Workers and the writer share the available
+output, input and working time. The plan can contain multiple Proof tasks, and
+independent tasks can run together when the model server supports it.
 Proof waits for the preceding steps listed in its plan. When the plan calls
 for a special case, the controller selects a precise statement from the evidence
 or uses the case proposed in the plan. A change in hypotheses gets its own statement and hash. Numerical
 experiments are available through Explore when the numerical sandbox is enabled.
-An online investigation that explicitly asks for prior literature includes a
+An investigation that explicitly asks for prior literature includes a
 reference check or literature review in its plan.
 
 Pause saves the investigation. If Explore has already run a numerical check,
@@ -758,9 +843,25 @@ right-hand notebook lets you read a literature review or an exploration alongsid
 the answer. If the writing allowance runs out, the completed findings and the
 latest saved answer remain available. Select **@summarize** for a separate LaTeX write-up.
 
+When a Proof solver or verifier asks for literature, it can use papers already
+read in the same investigation. It checks the relevant passages against the new
+question, including the hypotheses and quantifiers, and returns line citations
+when they answer it. For instance, a small-gap result for irrational rectangles
+can answer a question about those rectangles. Extending it to all planar domains
+requires other evidence. When the available passages leave a gap, the Proof
+keeps the relevant passages and requests a High literature review within its
+remaining allowance. Independent model calls in that review use the available
+review concurrency, including when a Proof job resumes. A verifier can ask its own question of the same paper.
+The investigation writer also receives the cited lines when composing the final answer.
+When all previously reported findings are available in full, the final writer
+works directly from the finished findings. It keeps a reviewed formula with
+its definitions and normalization and labels the proposition a refutation rejected.
+
 In the terminal, use `/investigate <question>`, `/investigations`,
 `/investigate-resume <id>`, and `/investigate-report <id>`. Terminal investigations
-run one worker at a time. Ctrl+C during work requests a pause. When a run pauses
+use the same dependency scheduler as the web app. On a batching backend,
+`--assistant-concurrency` controls how many independent workers may run together.
+Ctrl+C during work requests a pause. When a run pauses
 because the model or a worker failed, the terminal prints the cause above the
 resume command. A terminal investigation uses the
 workspace writer lock shared with the web interface.
@@ -768,7 +869,7 @@ workspace writer lock shared with the web interface.
 ### Prove
 
 Use it for a statement you want proved, with all its hypotheses. Pin the files
-it depends on: proof jobs read nothing by themselves.
+it depends on. These pins identify the workspace files the proof may use.
 
 For a delegated proof, the solver and verifier receive the same pinned source
 passages, including pages read during that turn. Earlier attempts and numerical
@@ -778,20 +879,24 @@ a candidate and its review before starting the solver.
 
 How it works: **solve → verify → repair**.
 
-1. The solver makes one full attempt, thinking first, with no tools. It explains
-   the main argument and concentrates detail
-   on the essential steps. If the statement is false, it may give a rigorous
-   counterexample.
+1. The solver may give a proof, construct a rigorous counterexample or identify
+   the precise step it could not justify. It chooses how to investigate the
+   statement. Either role can read cached papers, search scholarly sources online,
+   and run an isolated Python experiment when the
+   automatic numerical sandbox is available. Proof shares its job allowance across
+   computations. Setting a number for `sanity.max_runs` in the sandbox configuration adds an
+   explicit run count across both roles, including after resume. A straightforward proof can finish
+   in one solve and one review without using any of these tools.
 2. A fresh verifier, which has not seen the solver's reasoning, reads the whole
    written proof. It
    avoids unnecessary repeated derivation of routine steps and
    concentrates effort on delicate implications, theorem hypotheses, quantifiers,
-   domains, constant dependence and limits. It records up to five essential
+   domains, constant dependence and limits. It records the essential
    dependencies, distinguishing supplied facts, checked deductions, standard
    results and unresolved claims. A theorem name alone does not establish an
-   essential input. For the weakest nonroutine dependency, it attempts one short
-   independent check of the claim itself, such as a small example, limiting
-   regime or precise known result. Routine standard deductions are not re-proved.
+   essential input. The verifier chooses how to check the dependencies that
+   determine validity. It can inspect a cited passage itself or reproduce a
+   calculation.
    For a counterexample it first checks admissibility under all supplied
    relations, endpoints and constant quantifiers; an ambiguous hypothesis is
    flagged rather than silently reinterpreted. Acceptance requires checking the
@@ -804,7 +909,7 @@ How it works: **solve → verify → repair**.
    needed by the argument still blocks acceptance. Essential objections go
    back to the solver, which repairs the proof or argues the objection is
    mistaken. The solver receives the latest full written candidate and review.
-   Later repairs also receive a short record of earlier located objections;
+   Later repairs can also receive earlier located objections when they fit;
    these remain fallible and are marked not reassessed, rather than assumed
    resolved because a later review omits them. The solver gives a short
    mathematical reason for repairing, rebutting or retaining an objection. The new
@@ -813,8 +918,19 @@ How it works: **solve → verify → repair**.
    objection, the uncertain repaired answer becomes the export; the original
    and both reviews remain available.
 
-Every version is kept, and the first answer is never lost. Effort sets the number
-of attempts and the working time. “Response reviewed” means the verifier found
+Either role can request help with a specific reference or a broader literature
+question. Proof saves the request and continues the same attempt when the
+evidence returns. A missing reference can still leave the proof unresolved.
+The time and output spent on this work count toward the job allowance. After
+a role uses tools, Proof reserves output for writing and reviewing the answer.
+An inconclusive reference check can return to the same role with the evidence
+it obtained.
+
+Both roles can search scholarly databases directly, open a paper and inspect the
+relevant passage. A request to use only the attached manuscript also applies
+to evidence gathered during that proof.
+
+Every version is kept, and the first answer is never lost. The default is five solver attempts. You can change the attempt and time limits. “Response reviewed” means the verifier found
 no blocking mathematical issue in the selected response; any nonblocking notes
 remain visible in its review and report. The response can prove the statement or
 refute it with a counterexample; this status does not assert the statement is
@@ -834,10 +950,10 @@ does reuse saved reasoning notes, or a labelled ending excerpt when necessary.
 
 Square Harness checks a passing review in code before calling the response a
 model-reviewed proof or refutation. A response that says the target is missing,
-open or out of reach (and the review says so too), or that rests on the stated
-output of a program, is not accepted, even if the verifier raised no objection: Proof runs no code, so such
-an output was never computed. The job then stops as uncertain and says why; check a
-computation with Python Lab. A proof request with no statement at all (only
+open or out of reach and whose review agrees is recorded as uncertain. A
+claim that relies on executing code must be backed by the recorded experiment.
+The verifier still has to check what the calculation establishes. Sampling a
+range of values alone cannot prove a universal bound. A proof request with no statement at all (only
 "@prove", with no earlier message or file) is refused before any solve. When the
 Assistant prepares the task, the deliverable stays a proof or refutation of your
 statement. If an explicit or routed Proof stops without a reviewed answer, the
@@ -861,12 +977,64 @@ conversation is using: pause the conversation first.
 `.mathagent/trash/proofs/` in the workspace, named by its id and the deletion
 time; to restore it, move it back into `.mathagent/proofs/` under its id alone. A running or queued proof cannot be deleted.
 
-Paused jobs using recognized Proof policies 7, 8, 9 or 10 are upgraded to policy 11
+Paused jobs using recognized Proof policies 7 through 12 are upgraded to policy 13
 on resume. The report records the old and new policy hashes; completed calls,
 candidate versions and saved allowances are retained. Completed old jobs remain
 readable without an upgrade.
 
 ### Explore
+
+When you ask for an explanation and reading suggestions, Explore can deliver
+both together. It can check the identity and relevance of a recommended work,
+or look for a primary passage when a claim depends on its wording or hypotheses.
+You can also ask the Assistant for a separate survey or comparison of sources.
+
+Explore distinguishes the source needed to support an answer from an optional
+attribution. For example, it can explain a theorem from a modern primary paper
+while checking an older reference in the background. If the historical check
+is still unfinished at delivery, Explore can omit or qualify that attribution.
+If the original paper is inaccessible, the checker can also return the evidence
+it found and leave the optional attribution unresolved.
+If you ask where the original proves the result, the passage check is part of
+the requested answer. The checker can follow citations when it cannot find
+the passage directly. Explore waits for the result and reports the level
+of evidence it obtained.
+
+When hosted DeepSeek uses a tool, Explore returns the reasoning that led to
+that call alongside the tool result on its next tool-enabled request in the
+same task. A later user request starts from the saved conversation. Its model
+input omits the previous task’s reasoning.
+
+When the hosted service detects sustained repetition, a worker with an
+existing recovery attempt repeats the affected step with its saved evidence.
+On OpenRouter that attempt prefers a different configured provider when the
+service identified the original one. The original provider remains eligible
+if the others cannot serve the request. A single-provider configuration
+continues to use its selected provider.
+
+With `@explore`, attached text, BibTeX and extracted PDF text stay with that worker.
+When the complete set fits the model request and the remaining job allowance, Explore
+receives every file together. Larger sets are read in successive portions. The run
+saves the next source position and its findings. On resuming, it checks that the
+source still matches. The source record says which lines reached the model and gives
+the next unread line and column if it stopped. A request to locate or state one
+numbered result can finish as soon as Explore finds an exact supporting quotation
+in the source. The answer includes the quotation, its locator and reading coverage.
+Whole-document requests continue through the selected sources. The mathematical answer states which
+proofs or claims the worker actually checked.
+
+An Explore conversation can read attached documents several times independently and combine the
+readings. Start the interface with `--explore-samples N` (1–5, default 1), or set `samples` for one
+conversation through `POST /api/chats/<id>/settings`. Each reading receives the whole document and your
+request, and they run at the same time. The first complete reading appears at once as a preliminary
+answer, with a notice that the other readings are still working. One more reading then receives the
+document, your request, every finished reading and the reference checks those readings ran. It checks
+each point against the source and writes the single answer that replaces the preliminary one.
+If you pause after the preliminary answer appears, it is kept as the answer. Only the final reading can
+propose file changes; the independent readings decline them. A failed reading
+leaves the others. If the combined reading fails or stops early, the answer is one complete reading, and a
+notice says so. The saved turn keeps each reading. A combined turn starts
+again from the beginning after an interruption. It costs about N + 1 readings.
 
 Ordinary mathematical chat with read access to your folder (`.tex`, `.bib`, PDF
 text, …). **Explore** gives promising approaches early, with the first useful
@@ -917,6 +1085,12 @@ References whose requested scope is only partially supported remain labelled
 as unconfirmed leads; rejecting a lead in a later check removes its recommendation.
 A broad reference request checks relevance from indexed descriptions. Exact
 theorems, pages and hypotheses require a precise check when you ask for them.
+When a worker collects further reading, the checker sees the caller's assignment
+as well as the search topic. It can return a checked excerpt from an indexed description to explain why a book or paper is useful. The selector uses the requested number of references.
+A precise check first seeks the original work. When it can verify the requested
+passage there, it can finish that candidate immediately. Missing evidence can
+trigger a search through citing papers. Different requested places and editions
+remain separate checks.
 
 Each reference gets an evidence level:
 
@@ -932,36 +1106,51 @@ Each reference gets an evidence level:
   absence proves nothing.
 
 The code lowers any level that the passages read do not support. A chapter,
-section or theorem number the model remembers stays labelled as memory. Needs
-online search; with it off, only cached sources are used, the answer says so,
-and a work with no cached evidence is inconclusive rather than not found. A
+section or theorem number the model remembers stays labelled as memory. If sources
+are unreachable and cached records supply no evidence, the check reports an inconclusive result. A
 question about the sources of a literature review shown in the conversation
 uses that review's saved records and the full texts it cached.
 
 ### Literature review
 
-Ask the mathematical question you want to investigate. You can specify an audience, a length, or a particular setting. Literature review opens with the problem and what the sources establish. It organises the remaining results around the differences that matter for the answer, such as competing hypotheses, a counterexample or a later improvement. It explains the decisive results in detail and situates the other works on the topic in a sentence each. A focused question normally calls for 600–1,500 words. A broad survey can use 3,000–4,000. A comparison table is optional. The chat shows the review itself and offers Markdown and BibTeX downloads: **Download review (.md)** is a standalone Markdown file (title, text with numbered citations, numbered reference list with DOI and arXiv links, mathematics as `$…$`), and **BibTeX (.bib)** holds the works the text cites, in citation order, with keys such as `erdos1947theory`.
+Ask the mathematical question you want to investigate. You can specify an audience, a length, or a particular setting. Literature review opens with the problem and what the sources establish. It organises the remaining results around the differences that matter for the answer, such as competing hypotheses, a counterexample or a later improvement. It chooses the works its reader needs. A teaching question can ask for a worked example and a short reading path. A survey can ask for broader coverage or a complete catalogue. A focused question normally calls for 600–1,500 words. A broad survey can use 3,000–4,000. A comparison table is optional. The chat shows the review itself and offers Markdown and BibTeX downloads: **Download review (.md)** is a standalone Markdown file (title, text with numbered citations, numbered reference list with DOI and arXiv links, mathematics as `$…$`), and **BibTeX (.bib)** holds the works the text cites, in citation order, with keys such as `erdos1947theory`.
 
-The search uses zbMATH, arXiv, Crossref and Semantic Scholar. For a key paper available by DOI, it can use OpenAIRE to locate a deposited manuscript. It follows references from relevant works, including papers with different terminology. Search terms, claims in a supplied brief and works recalled by the model are leads to investigate. Each citation in the review points to a retrieved record. A dagger in the references identifies works for which the review used only an abstract or a bibliographic record. The other entries used passages from the paper. After them, **Further reading** lists works the plan placed in the review that the checked text does not discuss; the review makes no claim about them. A bibliography entry establishes the identity of a work but a precise theorem still depends on its hypotheses and on the passage supporting it.
+The search uses zbMATH, arXiv, Crossref and Semantic Scholar. For a key paper available by DOI, it can use OpenAIRE to locate a deposited manuscript. It follows references from relevant works, including papers with different terminology. Search terms, claims in a supplied brief and works recalled by the model are leads to investigate. Each citation in the review points to a retrieved record. A dagger in the references identifies works for which the review used only an abstract or a bibliographic record. The other entries used passages from the paper. A new outline chooses which additional works to recommend under **Further reading**. The references include all works cited in the published text. Older saved outlines can list other works assigned to the plan. A bibliography entry establishes the identity of a work but a precise theorem still depends on its hypotheses and on the passage supporting it.
 
-Every sentence of a section is checked against the available evidence. A first pass names the source sentences that carry it, and a second compares it with those passages. A checker can correct a local error or withhold a sentence it cannot support. When a check fails, the export withholds unchecked claims and keeps the underlying source material accessible. A partial result identifies gaps, including a review based entirely on abstracts, an unavailable section check or an interrupted search. Neither a completed check nor a search that returned no later paper establishes that a question is open. When the question names an object after people (a "Boulard–Carillo conjecture") that no retrieved record mentions, the review's title and first paragraph say that no work defining or studying it was found, and the works it discusses are presented as nearby literature only. With web research off, the review says that only cached sources were used; an arXiv rate limit (HTTP 429) is reported as such, with the advice to resume later. Open **Evidence** on the job page to inspect a numbered reference. Each entry links to the paper or registry and shows the saved source passage with its line range, the source-record abstract excerpt, or a bibliographic record. Papers already read appear there while the review runs.
+Every sentence of a section is checked against the available evidence. A first pass names the source sentences that carry it, and a second compares it with those passages. A checker can correct a local error or withhold a sentence it cannot support. When the proof of an attribution comes from a later paper, the citation can identify both the original work and the account that was read. When a check fails, the export withholds unchecked claims and keeps the underlying source material accessible. A partial result identifies gaps, including a review based entirely on abstracts, an unavailable section check or an interrupted search. Neither a completed check nor a search that returned no later paper establishes that a question is open. When the question names an object after people (a "Boulard–Carillo conjecture") that no retrieved record mentions, the review's title and first paragraph say that no work defining or studying it was found, and the works it discusses are presented as nearby literature only. When the request excludes online research, the review identifies the cached sources it used; an arXiv rate limit (HTTP 429) is reported as such, with the advice to resume later. Open **Evidence** on the job page to inspect a numbered reference. Each entry links to the paper or registry and shows the saved source passage with its line range, the source-record abstract excerpt, or a bibliographic record. Papers already read appear there while the review runs.
 
 When a model stream stops during screening, the review keeps finished classifications, continues with other candidates, and can retry the affected candidates in smaller groups. A request that the provider accepts without starting to answer is submitted again after 25 seconds, on every key. If the provider repeatedly fails, the review pauses. Before final selection, the Markdown and BibTeX downloads identify provisional references from the retrieved registry records. The token meter shows how much output the provider reported and how much of the allowance is held for calls with unknown usage.
 
-A requested Literature review uses High workflow effort, whether you ask the
-Assistant, select `@literature`, use the standalone form or run
-`/literature` in the terminal. The review can make up to 165 public source
-requests, screen up to 500 candidates and plan full-text reading for up to
-14 papers. The outline can add up to three papers it relies on. The review
-reuses papers already cached in the workspace. A focused question may need
-fewer sources. Local-model profiles normally allow 20 minutes.
-Hosted DS4 uses the workflow time allowance described above. Explicit resource
-limits and the remaining budget of a conversation can stop a review earlier.
-Resuming a saved review keeps its original search breadth and remaining budget.
+When a later review needs the same arXiv paper, it can reuse the exact revision
+already read in this workspace. If the registry identifies a new revision, the
+worker reads and stores it separately, so the earlier review's citations still
+open the passages it used. While arXiv spaces its downloads, the worker can
+read articles from other sites and process papers already in the workspace.
+
+New Literature reviews use High effort in the Assistant, the standalone form,
+the terminal and the companion survey beside a Referee report. The companion
+searches using its public question. It receives no manuscript attachments.
+The review screens the candidates it collects for the question and ranks
+relevant works. For a narrative survey it reads the directly relevant works
+and related primary results first. When a topic in the plan lacks a primary
+passage, it tries another ranked source. It seeks the full text of the works
+the outline uses, including sources assigned to a brief comparison.
+A systematic request can ask for full-text assessment of every selected work.
+When draft material is withheld, the status gives the number of sections
+whose checks finished and the number of draft units withheld, when recorded.
+An operator can set a source-request or evidence allowance. With the defaults,
+source access continues until the workflow deadline, cancellation or another
+configured budget stops it. Local profiles normally allow 20 minutes. Hosted
+DS4 uses the workflow allowance described above. Saved reviews keep their
+original search breadth and budget.
 The job report shows the time spent at each step, including waits between
 requests to arXiv.
 
 ### When the model provider is busy
+
+A hosted DeepSeek response can repeat a passage while the connection stays active. Square Harness stops a generation when its answer or reasoning shows sustained repetition, including a series of repeated labels or checks that cycles through the same text. It also stops a stream that produces a long uninterrupted run of whitespace. Proof retains the candidate and completed checks. It makes a fresh attempt at the affected step. A second repetition leaves the job available to resume. For a precise citation check, the first call proposes bibliographic details. The reference worker then checks the publication and the cited result against source evidence.
+
+A repeated sequence can span several pages. Square Harness compares the actual intervening passages, including their mathematical values. This lets a verifier continue working through different cases that use the same wording. A model that paraphrases an earlier argument can still escape detection.
 
 With the hosted model (DS4 on DeepInfra), every mode and every key handles provider
 failures the same way. DeepInfra sometimes refuses calls for minutes at a time because
@@ -1000,132 +1189,33 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   It needs a proof: statements or formulas without one are not judged (use
   `@sanity_check` to test a formula). Independent verifier passes read it
   through different lenses: line by line, adversarially, the results it uses.
-  Effort sets the number of passes: 1, 2 or 3. From Medium up, each alleged error
-  is re-checked by a fresh call. The verdict is *no issue found*, *issues found* or
+  When an attached proof is written in prose, the checker can locate its
+  statement and argument by line before running the same verification passes.
+  A new Proof Check uses the High profile. Its verifier passes examine distinct
+  aspects of the proof, and a fresh call rechecks each alleged error. The verdict is *no issue found*, *issues found* or
   *uncertain*; *uncertain* always names the step that was not settled. Each issue
   quotes the exact proof lines and comes with a suggested repair. The proof itself
   is never rewritten. When the proof is in an attached file and the model has a
   large context (DS4), every pass also sees the whole file, so definitions and
   standing assumptions made elsewhere are in force.
-- **Review** (`@referee`): a referee report on the whole paper, verdict first.
-  It has one depth and no effort to choose. With DS4 (the whole paper fits the
-  model's context), a **lead referee** and up to **five co-referees** work at the
-  same time, each reading the whole paper and deciding itself what to check. The
-  lead does what only a referee of the whole paper can do: it tries to break each
-  main statement (degenerate parameters, low dimension, boundary cases, a known
-  result it would contradict, with Python where a computation decides), checks
-  the numerics and examples against the hypotheses of the results they
-  illustrate, the claims of the abstract, introduction and remarks against what
-  the paper proves and what the cited works say, and the constants and
-  conventions across sections, and the paper's own citations: every place where
-  it invokes one of its results ("by Lemma 2.4", a `\ref` or `\eqref` to a
-  result) is listed by code, and each use is checked on two points, whether the
-  cited result states exactly what is used there and whether its hypotheses
-  hold there (a label that points nowhere, at another kind of result, or a
-  circular use is flagged; "Lemma 3.3" written out counts only when no citation
-  of another work governs its sentence, and a doubtful one is shown as such);
-  the uses inside the proofs the focused readers read go to those readers, who
-  check them first, the uses in a co-referee's group to that co-referee, and the
-  rest (introduction, remarks, numerics, every flagged or doubtful use) to the
-  lead; a problem reported at a use counts as its check. Each
-  co-referee checks the proofs of one group
-  (the main results' proofs, then the others by position in the paper) and
-  reports anything else it notices. Beside them, from the start, **focused
-  readers** read the proofs of the main results and of what they use (up to
-  twelve proofs, a long one in parts) line by line, one reasoning call each,
-  without seeing what the referees report. A reading cut at its output limit
-  keeps the problems it had written, or writes its answer from its notes in one
-  short call; its proof is then not counted as checked, and a reading that gave
-  nothing is named under "What could not be checked". A co-referee that finishes early is
-  asked once for a second look at the step of its group the main results depend
-  on most, and a referee that stops without finishing is asked once to go on. They
-  have tools: they read and search the manuscript, **run Python** in the sandbox
-  to recompute a constant or test a counterexample, and find and read cited
-  papers to check a theorem's hypotheses (with online search on; a search query
-  that copies eight words of your manuscript is refused, so its text is never
-  sent to a search engine). Each problem is reported as soon as it is found, with
-  its lines and an exact quote that the code checks, and every result of a
-  referee's group must get a status (no error found, issue, not checked) before
-  it can finish. A referee's first two rounds are short, so it starts with its
-  tools instead of thinking for minutes; a referee can take back a report of
-  its own that turns out not to be a problem. Every reported problem then goes
-  to an **independent judge**,
-  which sees the paper and the report but not the referee's reasoning, checks it
-  (with Python or the cited paper when the claim rests on them, and always with
-  tools for an error reported on a main result or on what a main result uses)
-  and decides: confirmed, refuted or undecided, with its effect (the statement
-  is false, the proof fails, a gap an expert can fill, an imprecision, a
-  misprint). When another referee checked the same result and found no error,
-  the judge sees both sides. The judge is there to keep false alarms out, never
-  to make a real finding smaller: a gap whose repair needs a fact the paper
-  neither proves nor cites (a density, regularity up to the boundary or the
-  initial time, a limit, a uniform bound, a new lemma) is a failed proof, and a
-  reported error the judge rates lower stays an error unless the judge writes
-  the complete repair and it needs nothing new (then it is filed as a gap, with
-  the judge's argument shown). Meanwhile the code compiles the TeX source (a
-  figure that is not attached becomes a box) and checks the bibliography. The
-  referees are asked to finish after about 11 minutes; the report is written
-  from what was found and judged by 20 minutes at the latest. If the model
-  provider refuses the calls (an expired credential or no credit), the review
-  stops at once and the report is written from what was recorded.
+- **Review** (`@review` or `@referee`) reads a whole manuscript. Attach the paper in an
+  Assistant conversation and say “review that paper”, or choose Review from the
+  form. You can specify a focus such as “check the proof of Theorem 1.4”.
+  Two readers independently read the same manuscript with your question in view.
+  The first finished reading appears as a preliminary answer. When both are
+  ready, a final reader checks their findings against the manuscript, including
+  points that only one reader raised. It also receives the citation checks they
+  completed. The final report replaces the preliminary answer. You can reopen
+  it in the Notebook, download it, or ask about a particular finding. If the
+  job pauses, the completed reading stays available and Resume continues from
+  its saved progress.
+  Earlier saved reviews resume with the workflow that created them.
 
-  The report has, in order: the verdict (a recommendation that follows the
-  judged findings by rule: a confirmed error, or an error on the main results
-  that nobody settled, means a major revision; then one line per such error and
-  a short paragraph written after the judge from the judged findings only; the
-  code checks that it names every confirmed error and never calls a main result
-  free of error against its status, and writes the paragraph itself otherwise),
-  the main results with their status, computed by the code through the
-  dependencies between the results (an error in its own proof, a result it uses
-  with a confirmed error, an unsettled error, not fully checked, or no error
-  found only when its proof and everything it uses were checked), how they were checked and the
-  counterexamples tried, the errors (location, quote, the problem in at most four
-  sentences, the fix, the results affected, how it was verified), gaps and
-  imprecisions, questions to the authors (problems the judge could not decide,
-  a rejection that two referees or an unrepeated computation dispute, and
-  problems not judged, with the reason), formula misprints and wrong references
-  by section, compilation and bibliography, what was verified by computation (a
-  checklist, with the experiment ids, which `python -m mathagent.numerics show`
-  opens) and what could not be checked, text replacements, and last, one line
-  each, the problems a referee raised and the judge rejected, so that a wrong
-  rejection can be caught. Whenever a referee and the judge disagree the report
-  says so. An unfinished review (a referee stopped, problems not judged) and an
-  error on the main results that nobody settled, and a main result not fully
-  checked, make the recommendation provisional; the verdict then says what was not checked. It is rewritten as
-  the review goes on. Language typos are left to the typo check, which you can start at the
-  same time on the same file.
+  To ask for a separate survey, say “review that paper and compare its results
+  with the literature” in the conversation. With online search enabled, the
+  Assistant then adds a comparison based on the literature review's sources.
+  For an ordinary review, the agent can look up individual citations as needed.
 
-  The referees and judges run at once (up to the model-request limit in Settings:
-  set it to 16 for reviews with DS4), also when the review is started in a
-  conversation. If the allowance runs short, the referees and readers stop first,
-  so that every reported problem is still judged. A review of a 3,000-line paper took about 14 minutes in a test.
-
-  When the whole paper does not fit the model's context (a small local model),
-  the review checks the proofs one by one instead, as described under "How it
-  works" below.
-
-  The referees can check works the manuscript cites. A separate literature search places its results in context.
-  In a conversation, the Assistant starts **two jobs at once** when you ask for a
-  review: the review, and a literature review at its lowest breadth, each with its
-  own card and page. The question of that literature review is written by the
-  Assistant from the title, abstract and introduction of your manuscript, in
-  public mathematical words; no manuscript text is pasted into it, and the
-  manuscript is not handed to the search. When both have returned, the answer is
-  the review's report as it is, followed by **Position in the literature**: for
-  each main result, the closest earlier result the literature review found, what
-  differs, and whether that changes the recommendation. This part is written
-  only from the literature review's checked text and verified records; the
-  references are printed by the code, a work with exactly your manuscript's
-  title and one of its authors is labelled as the manuscript itself (your own
-  preprint), and a work whose authors are all among yours (all but one for three
-  or more authors) as a work of the manuscript's authors; neither counts as
-  prior work. If the literature review
-  failed or did not finish, the answer says that the position is missing; none
-  is written from memory. With online search off, or when your request excludes
-  it ("without searching online"), the review starts alone and the answer says
-  why there is no position. The literature review shares the provider's
-  throughput with the review, so the two together take longer than the review
-  alone. A review started from the New review form or the terminal runs alone.
 - **Typo check** (`@typo_check`): the typos and presentation problems of a
   manuscript, and nothing else. The paper is proofread in parts of about 220
   lines (each call with the whole paper in view) for typos, misprinted formulas,
@@ -1135,54 +1225,6 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   proof is checked and there is no recommendation. About 16 calls and 2.5
   minutes with DS4 for a 3,000-line paper.
 
-  How the Review works without the whole paper in context. The code maps the paper: its statements and proofs (theorem
-  numbers come from your `.sty` and, when present, the `.aux` file), proofs that
-  run over a whole section ("Proof of Theorem 1", "In this section we prove
-  Theorem 1.2"), and which result uses which. A first call writes the overview,
-  names the main results (those proved only in an appendix stay main) and locates
-  the proofs the map missed. Then, first of all, the **statement** of each main
-  result (four at most) is attacked by a reasoning call that sees the whole
-  paper: degenerate parameters, low dimension, boundary cases, a known result the
-  statement would contradict, the simplest example the hypotheses allow. A
-  counterexample counts only when it is explicit and checked against every
-  hypothesis; it then becomes a finding that the statement is false, which gets a
-  second opinion like any other. A statement that fails only in an edge case is
-  reported under the main-results table. All the calls run in one pool, the main results
-  and what they use first: a check of each
-  proof (a long proof line by line in parts, with the whole paper in view), and
-  reads across the paper for inconsistent constants or conventions, claims never
-  established and cited results applied outside their hypotheses. Each check
-  reports every problem with its effect: the statement is false, the proof fails,
-  a gap an expert can fill, an imprecision, or a misprint. As soon as a proof's
-  checks are done, each of its findings gets a **second opinion**: a defence of the
-  paper, then an independent judge. A finding said to make a statement false or a
-  proof fail always goes to the judge, even when the defence gives way (the
-  defence answers at once; the judge reasons); other findings go to the judge when
-  the defence holds the paper right or makes the finding less serious. The
-  judge's verdict is final. Minor findings that got no second opinion are checked against the paper, twenty
-  per call: a finding the paper does not support leaves the report, and so does a
-  finding whose quoted words are not in the paper (the scope at the end of the
-  report counts both; the saved job keeps them).
-
-  The report is **rewritten after every call**: within minutes it shows the
-  overview, the first findings and the main-results table (with, for each main
-  result, what the search for a counterexample gave), then a first prose
-  report once the main results are checked and judged, and the final report at
-  the end. It has a summary, the status of each main result (checked with no
-  issue, affected by a comment and where it comes from, open, or not checked), an
-  assessment, numbered major and minor comments (assembled by the code from the
-  findings: the prose cannot add, drop or renumber one; the same problem found
-  twice is one comment), questions to the authors, a
-  recommendation and a confidential note to the editor. A major comment upheld
-  after a defence of the paper rules out "accept" and "minor revision"; the
-  recommendation is provisional while a main result rests on an unchecked proof or
-  an open point. With a small local context the paper is read in parts and each
-  check sees one proof with the statements and equations it cites (what that
-  reading notices about the writing is listed in the report); the sweeps
-  across the paper need a large context (DS4). On DS4 a review of a
-  3,000-line paper makes several dozen calls, each reading the whole paper; how
-  long it takes depends on how many run at once (the model-request limit in
-  Settings, up to 16; with DS4, set it to 16 for reviews).
 - **Explain**: one result and its proof, or a page, a section or a short text,
   for a mathematician from another field: what it says, the idea, a walk through
   the proof or the passage (every line of a short one), the standard facts used,
@@ -1194,17 +1236,13 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   file or message of the conversation holds the proof ("explain the proof of
   Brouwer's fixed point theorem"), the explanation comes from Explore instead.
 
-Saved reviews stay readable whatever their age. A review saved before the
-referees and the judge existed resumes with its own pipeline. Resuming one saved at Low effort
-continues it as a typo check; one saved at Medium or High, or before the review
-and the detailed review became one, continues as the review (it no longer reads
-for typos, and keeps the remarks it had).
+You can read earlier reports and resume unfinished reviews with their saved
+pipeline and allowance. The earlier Detailed Review name still opens Review.
 
 To discuss a completed report, select `@referee` again and explain which comments
 you dispute. When the target is unambiguous, the follow-up reuses the reviewed
 manuscript and keeps the original report. It addresses the contested comments
-rather than silently replacing the earlier review; each answer is headed with the
-comment's number in the saved report. Ask explicitly for a full new
+and refers back to the original report. Ask explicitly for a full new
 review to reread the whole paper. New attachments take precedence; when the target
 is ambiguous, the interface asks which manuscript to use. Review also asks when several manuscripts are attached and your message names
 none of them. Explain asked for a section the document does not have lists the
@@ -1221,6 +1259,10 @@ results you have checked. What the request asks for beyond the material (an
 introduction, exercises, solutions, exam questions) is written in sections of
 its own, and any new mathematics in them is marked as generated: a document
 that contains some is a draft until it has been checked.
+
+Write-up and Summarize can justify a requested specialization from the supplied
+hypotheses. Their mathematical fidelity check examines the derivation and
+keeps a draft warning when a step needs another hypothesis or remains unproved.
 
 To convert a finished review, ask “Write it in a LaTeX document please” directly
 after the review in the same conversation. You can also ask this after a written
@@ -1411,8 +1453,7 @@ How it works:
    more than 5pt into the margin. Numbers in the mathematics that your material
    does not contain are listed in the report as points to look at; they never
    block. These are heuristics, not a proofreading.
-6. Then the document is reviewed, as Proof reviews a proof, unless the effort
-   is Low. A fresh check compares it with your material and request: a result,
+6. Then the document is reviewed, as Proof reviews a proof. A fresh check compares it with your material and request: a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
    wrong, a requirement not met. A style check reads it section by section
@@ -1429,7 +1470,7 @@ How it works:
    made for you: it is put to you with both versions. Generated mathematics (an
    exercise, a solution, exam questions) is corrected when the check finds it
    wrong, and checked again; once a check has passed over it, it no longer
-   counts as unchecked. Up to three rounds, each with its own focus: first
+   counts as unchecked. The three kinds of checks are run in order as the job allows: first
    fidelity and the required parts, then how the whole reads, then the
    sentences. Every finding is kept with what became of it (fixed, set aside,
    for you, its passage gone) and is not raised again. The writer answers each
@@ -1619,21 +1660,16 @@ conversation. Install the sandbox once (see the install guide).
   run. It can ask for up to 300 s, 16 GB and 4 CPUs, and you approve each such
   request: the approval shows the new limits, the run's stated purpose and the
   start of its code.
-  Code that does not compile is reported at once without starting a container
-  or using a run.
+  A syntax error costs no run. Selected and routed Python Lab jobs can keep running useful experiments within the job budget. Set `lab.max_runs` to a positive integer for an explicit run allowance.
 - **Sanity check** tries to falsify a claim with cheap experiments: small cases,
   boundaries, random sampling, minimising the margin. When the sandbox is
-  installed and the model context is at least 32,768 tokens, it is offered
-  automatically in Explore and the Assistant (5 s, 2 GB, 1 CPU, 3 runs
+  installed and the call has room for its tools, it is offered automatically in Explore and the Assistant (5 s, 2 GB, 1 CPU, 3 runs
   per turn; `--no-numerical-checks` turns this off). The result is exactly one of *exact
   counterexample*, *numerically verified candidate*, *no counterexample detected*
   or *inconclusive*. Passing tests never count as a proof.
-  For an explicit **@sanity_check**, a run without a classification is recorded as *unclassified*.
-- **The Review** binds the sanity-check skill with its own policy, *review*:
-  30 s, 2 GB and 1 CPU a run; 20 runs for the lead referee, 8 for each
-  co-referee and 3 for each judge of one review; two runs at a time; no
-  escalation. `--no-numerical-checks` turns it off too: the referees then compute
-  by hand and the report says that no computation was run.
+  Selecting **@sanity_check** allows further useful experiments within the job budget. Set `sanity.explicit_max_runs` for an explicit run allowance. A selected check without a classification is recorded as *unclassified*.
+- **Review** can use the same automatic sandbox computations as Explore.
+  Saved v4 reviews use their original per-referee limits when resumed.
 
 A run stopped at its time or memory limit keeps what it printed and the files it
 saved before it stopped. Its record keeps the error, the limits, why it stopped
@@ -1641,8 +1677,11 @@ and how long it ran. At most two sandbox containers run at once
 (`--python-concurrency`, 1–8); further runs wait their turn.
 
 Change the limits with `--python-limits limits.json`. Values are bounded by
-built-in maxima: for automatic checks 30 s, 4 GB, 2 CPUs and 10 runs; for anything
-600 s, 32 GB and 4 CPUs.
+built-in resource maxima. Automatic checks allow up to 30 s, 4 GB and 2 CPUs per
+script. Set `sanity.max_runs` to `null` for unlimited automatic runs, or to
+an integer from 1 to 10 for a finite allowance. Omitting the field keeps the
+three-run default for ordinary chat. Saved Proof jobs retain explicit allowances.
+The overall per-script maxima are 600 s, 32 GB and 4 CPUs.
 
 ```json
 {"sanity": {"limits": {"timeout_seconds": 5, "memory_mb": 2048}, "max_runs": 3},
@@ -1651,14 +1690,14 @@ built-in maxima: for automatic checks 30 s, 4 GB, 2 CPUs and 10 runs; for anythi
 
 The experiment record identifies a selected skill as `explicit`, a requested Python Lab run started by the Assistant as `routed`, and an automatic check as `automatic`.
 
-Each run is saved under `.mathagent/experiments/<id>/` (the oldest are pruned
-beyond 200 runs or 256 MB; a run whose record is damaged is left in place).
+Each run is saved under `.mathagent/experiments/<id>/`. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
+The model can page through a record using `read_experiment` and the returned `next_offset`. A structured `RESULT` that fits the per-run output allowance is returned in full. A larger one shares the available artifact bytes with plots and files. If the value exceeds both allowances, the record says so and the experiment can return it in separate runs.
 Manage runs with `python -m mathagent.numerics list`,
 `show <id>`, `rerun <id>` (same code, seed, parameters and limits) and `clean`
 (remove stopped containers and those left by a server that is no longer
 running; a live run of another interface is never touched), adding
 `--workspace <folder>` to `list`, `show` and `rerun`. `--no-python-sandbox`
-disables the sandbox entirely. The sandbox image is labelled with a digest of
+disables the sandbox entirely. The full numerical-result format requires image `square-harness/python-numerics:3`. The sandbox image is labelled with a digest of
 its build files; after an update that changes them, the harness asks you to
 rebuild it with `python -m mathagent.numerics build`.
 
@@ -1706,25 +1745,17 @@ declaration, and so do the sandbox limits: the text of a skill cannot raise them
 
 ### Effort
 
-The following table describes the original local-model profiles, including
-Qwen. The hosted DS4 profile uses the generation and workflow allowances
-described above for Proof and the other modes.
+High is the workflow profile for all new jobs, whether you start one in the
+interface, in the terminal or through the Assistant. In Proof it allows five
+solver attempts by default. On a local model the general High time allowance
+is 30 minutes. Whole-manuscript Review and Typo check allow up to an hour by
+default. Each mode uses its own working method. You can set numeric limits for a
+particular job or launch. The model context still limits each request, and
+research tools respect any explicit request and source-character budgets.
 
-| Effort | Attempts / rounds | Working time | Retrieval requests |
-| --- | ---: | ---: | ---: |
-| Low | 1 | 1 min | 20 |
-| Medium | 3 | 15 min | 50 |
-| High | 5 | 30 min | 80 |
-
-Each skill translates the level into its own terms. For a proof, it is the number
-of attempts. For a quick review, the number of verifier passes. A review and a
-typo check have no effort to choose: the review always runs with the allowance
-of High, the typo check with that of Low, and a review gets twice the working
-time on a local model. There
-is no fixed token allowance for the original profiles unless one was supplied
-explicitly, but every model call is still limited by the model's context. A
-paused job resumes with what is left; it never gets a new allowance silently.
-Older saved Extra high and Poincaré jobs remain readable and retain their saved allowances.
+Resuming a saved job preserves its recorded numeric allowances, including historical
+Low, Medium, Extra high and Poincaré jobs. The **Resume with more budget** action
+records any explicit increase.
 
 ## Your data
 
@@ -1738,12 +1769,11 @@ Everything is saved in your folder under `.mathagent/`:
 | `chats/` | Conversations and saved Assistant checkpoints |
 | `investigations/` | Investigation statements, task records and final reports, removed with their owning conversation |
 | `answers/` | Delegated chat-worker answers, removed with their owning conversation |
-| `index/experiments/` | Compact experiment records retained when older sandbox artifacts are pruned |
+| `index/experiments/` | Experiment records retained when older sandbox artifacts are pruned |
 | `experiments/` | Sandbox runs |
 | `literature/` | Cache of downloaded sources |
 
-Each folder keeps its file-access choices in its own
-`.mathagent/gui-settings.json`. The web app's access token is in the
+The web app's access token is in the
 `.mathagent/` folder of `--gui-root` (the workspace by default). Git ignores
 `.mathagent/`, but a backup or a copied folder still contains your unpublished
 work.
@@ -1753,14 +1783,13 @@ What leaves your computer:
 - **Search requests**: short public queries to arXiv, Semantic Scholar, zbMATH,
   Crossref, OpenCitations and Open Library (book metadata); downloads of open-access papers; web pages you ask
   the Assistant to open; and, only with a `BRAVE_SEARCH_API_KEY`, general web
-  search. In the web app this is on unless you launch with `--offline`; the
-  reading-list and review form can also turn it off for one job. Turning it off
-  in a conversation also applies to that conversation's running jobs: they make
-  no further web request and finish from cached sources. In the terminal
-  it is off unless you launch with `--online`. Proofs and write-ups never search.
-- **Your prompts and files**, only if you choose a model server on another
-  machine with `--online`. A model on a cluster reached through an SSH tunnel
-  counts as local.
+  search. In both the web app and terminal, research workers can consult online
+  sources or reuse papers already cached in the workspace. Source-only tasks
+  such as a typo check or a write-up use their supplied material.
+- **Prompts and selected file contents** go to the model server you configure.
+  Use `--allow-remote-model` to authorize a non-loopback endpoint.
+  A model reached through an SSH tunnel receives its inputs on the
+  remote machine even though the harness connects to a local address.
 
 Nothing else leaves your computer. The web app listens on `127.0.0.1` only by
 default. Each request needs the token, and the interface loads nothing from the

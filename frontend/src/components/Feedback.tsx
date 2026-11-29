@@ -40,7 +40,7 @@ function FeedbackDialog({ chatId, chatTitle, onClose }: { chatId: string | null;
   const [category, setCategory] = useState<FeedbackCategory>('bug')
   const [description, setDescription] = useState('')
   const [images, setImages] = useState<Image[]>([])
-  const [includeTrace, setIncludeTrace] = useState(false)
+  const [includeTrace, setIncludeTrace] = useState(Boolean(chatId))
   const [preview, setPreview] = useState<FeedbackPreview | null>(null)
   const [busy, setBusy] = useState<'images' | 'capture' | 'preview' | 'download' | 'send' | null>(null)
   const [result, setResult] = useState<FeedbackResult | null>(null)

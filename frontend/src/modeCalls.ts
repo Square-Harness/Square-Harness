@@ -3,7 +3,6 @@
 
 import type { RouteMode } from './api'
 import type { Cover } from './components/Glyph'
-import type { EffortLevel } from './effort'
 
 /** The cover a mode call is drawn with: the Proof Check, the Review, the Typo check and Explain each have their own mark. */
 export const coverOf = (mode: RouteMode): Cover =>
@@ -14,7 +13,7 @@ export const MODE_CALLS: { mode: RouteMode; label: string; summary: string }[] =
   { mode: 'check', label: 'Literature Check', summary: 'Find or verify a reference for a known result.' },
   { mode: 'literature', label: 'Literature', summary: 'Survey a mathematical question through its main results, methods and sources.' },
   { mode: 'quick_review', label: 'Proof Check', summary: 'Check whether a given proof is correct: verdict and located issues.' },
-  { mode: 'referee', label: 'Review', summary: 'Referee a manuscript: every proof checked, second opinions, a recommendation.' },
+  { mode: 'referee', label: 'Review', summary: 'Review the statements and proofs of an attached manuscript.' },
   { mode: 'typo_check', label: 'Typo', summary: 'List the typos and presentation problems of a manuscript, each correction checked.' },
   { mode: 'explain', label: 'Explain', summary: 'Explain a result and its proof precisely, step by step.' },
   { mode: 'writeup', label: 'Write-Up', summary: 'Write up results from this conversation, or an attached draft, as a .tex file in your style. Alone, it summarizes.' },
@@ -33,10 +32,12 @@ export const modeOptions = (query: string) => {
 }
 export type ModeCall = { mode: RouteMode; start: number; end: number }
 export type ModeQuery = { start: number; end: number; query: string }
+/** The manuscript Review retains its engine identifier in saved conversations. */
+export const callName = (mode: string) => mode === 'referee' ? 'review' : mode
 const word = (char: string) => /[\p{L}\p{N}_@.+/\-]/u.test(char)
 
 export function validCall(text: string, call: ModeCall | null): call is ModeCall {
-  return !!call && text.slice(call.start, call.end) === '@' + call.mode
+  return !!call && [call.mode, callName(call.mode)].includes(text.slice(call.start + 1, call.end)) && text[call.start] === '@'
     && (!call.start || !word(text[call.start - 1]))
     && (call.end === text.length || !word(text[call.end]))
 }
@@ -45,9 +46,10 @@ export function validCall(text: string, call: ModeCall | null): call is ModeCall
 export function typedCall(text: string, atEnd = false): ModeCall | null {
   for (const match of text.matchAll(/@([a-z_]+)/g)) {
     const start = match.index!, end = start + match[0].length
-    if (!MODE_CALLS.some((item) => item.mode === match[1]) || (start && word(text[start - 1]))) continue
+    const selected = MODE_CALLS.find(item => item.mode === match[1] || callName(item.mode) === match[1])
+    if (!selected || (start && word(text[start - 1]))) continue
     if (end < text.length ? !/\s/.test(text[end]) : !atEnd) continue
-    return { mode: match[1] as RouteMode, start, end }
+    return { mode: selected.mode, start, end }
   }
   return null
 }
@@ -75,9 +77,8 @@ export function updateCall(before: string, after: string, call: ModeCall | null)
   return validCall(after, next) ? next : null
 }
 
-export function callPayload(text: string, call: ModeCall | null, effort?: EffortLevel) {
+export function callPayload(text: string, call: ModeCall | null) {
   if (!validCall(text, call)) return undefined
-  const level = call.mode === 'literature' ? 'high' : effort
   // DOM selections use UTF-16 offsets; the server indexes Unicode code points.
-  return { mode: call.mode, start: Array.from(text.slice(0, call.start)).length, ...(level ? { effort: level } : {}) }
+  return { mode: call.mode, start: Array.from(text.slice(0, call.start)).length, effort: 'high' as const }
 }

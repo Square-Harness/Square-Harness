@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, ProxyHandler
 
+from . import images
 from .agent import AgentError, Ollama, _NoModelRedirects
 from .jsonutil import loads_strict
 
@@ -42,6 +43,21 @@ class TokenBudgetError(AgentError):
         self.requested_cap = requested_cap
         super().__init__('Model server reported completion_tokens above the requested output cap '
                          f'({self.stats["eval_count"]} > {requested_cap})')
+
+
+class RepetitionLoop(AgentError):
+    """Local stop before delivery of a complete response or any executable tool calls."""
+
+    category = 'repetition'
+
+    def __init__(self, channel, stream_progress=None, stats=None, *, kind='exact', provider=None):
+        self.channel = channel
+        self.kind = kind
+        self.provider = provider
+        self.stream_progress = dict(stream_progress or {})
+        self.stats = dict(stats or {})
+        label = 'reasoning' if channel == 'thinking' else 'answer'
+        super().__init__(f'The model repeated a passage in its {label}. This generation was stopped.')
 
 
 class ToolCallError(AgentError):
@@ -205,8 +221,8 @@ class OpenAICompatible:
         self._token_count_cache = {}
         self.opener = build_opener(ProxyHandler({}), _NoModelRedirects())
 
-    def request(self, endpoint, data=None):
-        return self._request_url(self.base_url + endpoint, data)
+    def request(self, endpoint, data=None, **options):
+        return self._request_url(self.base_url + endpoint, data, **options)
 
     def _request_url(self, url, data=None, *, optional=False):
         request = Request(url,
@@ -287,8 +303,8 @@ class OpenAICompatible:
         self._token_count_cache[key] = (count, getattr(self, 'observed_context_tokens', None))
 
     def _payload(self, payload):
-        if getattr(self, 'image_refs', None) and getattr(self, 'profile', None) != 'deepinfra':
-            raise AgentError('Native image input is supported only by the DeepInfra DS4.1 Flash 1017 profile')
+        if getattr(self, 'image_refs', None) and not images.supported(getattr(self, 'profile', None), payload.get('model')):
+            raise AgentError(images.UNSUPPORTED)
         options = payload.get('options', {})
         data = {'model': payload['model'], 'messages': _messages(payload['messages']),
                 'stream': True, 'stream_options': {'include_usage': True},
@@ -325,6 +341,7 @@ class OpenAICompatible:
     # Seconds without model output, once a stream has started, before the call is ended. None for
     # local servers, whose scheduler may hold a started request for a long time; set by hosted profiles.
     stall_seconds = None
+    detect_repetition = False
 
     @staticmethod
     def _sse(response, deadline=None):
@@ -361,19 +378,31 @@ class OpenAICompatible:
     def _first_model_output(self):
         """Transport hook for an observer monitoring a silent, accepted stream."""
 
+    def _generation_observer(self, data):
+        """A per-response metadata observer, when the service identifies its upstream."""
+        return None
+
     def _stream_deadline(self):
         return time.monotonic() + self.timeout
 
-    def _stream(self, data, output_char_limit=None, start_seconds=None):
+    def _stream(self, data, output_char_limit=None, start_seconds=None, *, before_send=None, on_usage=None):
         calls, finish, usage = {}, None, None
         accepted, output_started, final_usage = False, False, None
+        observe, receipt, observed_provider = None, None, None
         progress = {'content_chars': 0, 'thinking_chars': 0, 'tool_chars': 0}
+        detectors = {}
+        if self.detect_repetition:
+            from .repetition import RepetitionDetector
+            detectors = {field: RepetitionDetector() for field in ('content', 'thinking')}
         generated_chars = 0
         requested_cap = data.get('max_completion_tokens', data.get('max_tokens', float('inf')))
         deadline = self._stream_deadline()
+        # The hosted tester ledger checks each HTTP send and charges each accepted response exactly once.
+        request_options = {'before_send': before_send} if before_send is not None else {}
         try:
-            with self.request('/chat/completions', data) as response:
+            with self.request('/chat/completions', data, **request_options) as response:
                 accepted = True
+                observe = self._generation_observer(data)
                 output = {'started': False, 'last': None}
                 lines = response if start_seconds is None else _started(response, start_seconds, output)
                 if self.stall_seconds:
@@ -384,8 +413,7 @@ class OpenAICompatible:
                             raise AgentError('Model stream ended without finish reason and token usage')
                         complete_calls, ids = [], set()
                         raw_calls = [calls[index] for index in sorted(calls)]
-                        stats = {'done_reason': finish, 'eval_count': usage['completion_tokens'],
-                                 'prompt_eval_count': usage['prompt_tokens']}
+                        stats = {'done_reason': finish, **usage}
                         # A capped tool request can end inside JSON arguments.
                         # Preserve the length result/usage for controller recovery,
                         # but never expose unfinished calls to a tool executor.
@@ -404,13 +432,27 @@ class OpenAICompatible:
                         if finish == 'tool_calls' and not complete_calls:
                             raise AgentError('Model finished with tool_calls but supplied no calls')
                         event = {'message': {'tool_calls': complete_calls} if complete_calls else {},
-                                 'done': True, 'done_reason': finish,
-                                 'eval_count': usage['completion_tokens'], 'prompt_eval_count': usage['prompt_tokens']}
+                                 'done': True, **stats}
+                        if observe is not None:
+                            receipt = observe(None)
+                            observe = None
+                        if receipt is not None:
+                            event['generation'] = receipt
+                        if on_usage is not None:
+                            warning = on_usage(usage, progress)
+                            on_usage = None
+                            if warning:
+                                event['accounting_warning'] = warning
                         yield event
                         return
                     chunk = json.loads(raw)
                     if not isinstance(chunk, dict):
                         raise AgentError('Malformed SSE model event')
+                    if observe is not None:
+                        receipt = observe(chunk)
+                        if receipt is not None:
+                            observed_provider = receipt.get('provider')
+                            observe = None
                     # A tool ID or an unfinished function fragment is model output
                     # even if no complete tool call has reached the caller. Inspect
                     # co-located deltas before an error in that same frame.
@@ -424,21 +466,23 @@ class OpenAICompatible:
                                 self._first_model_output()
                             break
                     current = chunk.get('usage')
+                    reported = None
                     if current is not None:
                         if not isinstance(current, dict) or any(type(current.get(key)) is not int or current[key] < 0 for key in ('prompt_tokens', 'completion_tokens')):
                             if 'error' in chunk:
                                 raise ProviderStreamError(chunk['error'])
                             raise AgentError('Missing or invalid token usage in model stream')
-                        if current['completion_tokens'] > requested_cap:
-                            raise TokenBudgetError({'eval_count': current['completion_tokens'],
-                                                    'prompt_eval_count': current['prompt_tokens']},
-                                                   requested_cap)
-                        usage = current
+                        reported = {'eval_count': current['completion_tokens'], 'prompt_eval_count': current['prompt_tokens']}
+                        cost = current.get('cost')
+                        if type(cost) in (int, float) and math.isfinite(cost) and cost >= 0:
+                            reported['cost_usd'] = cost
+                        if reported['eval_count'] > requested_cap:
+                            final_usage = reported
+                            raise TokenBudgetError(reported, requested_cap)
+                        usage = reported
                     choices = chunk.get('choices', [])
                     if not isinstance(choices, list) or len(choices) > 1:
                         raise AgentError('Expected one streamed completion choice')
-                    reported = ({'eval_count': current['completion_tokens'], 'prompt_eval_count': current['prompt_tokens']}
-                                if current is not None else None)
                     if 'error' in chunk:
                         # An error can accompany the provider's empty-choice usage
                         # trailer or an explicit terminal choice. A prior partial
@@ -454,7 +498,13 @@ class OpenAICompatible:
                         delta = choice.get('delta') or {}
                         if not isinstance(delta, dict):
                             raise AgentError('Malformed streamed completion delta')
-                        if finish is not None and delta:
+                        # A provider that repeats an empty finish frame to carry the usage (OpenRouter) is accepted
+                        # only when the class says so; any output after the finish is still refused.
+                        repeat = (getattr(self, 'tolerate_repeated_finish', False) and finish is not None
+                                  and not any(delta.get(key) for key in
+                                              ('content', 'reasoning', 'reasoning_content', 'tool_calls', 'function_call'))
+                                  and choice.get('finish_reason') in (None, finish))
+                        if finish is not None and delta and not repeat:
                             final_usage = None
                             raise AgentError('Model output received after finish reason')
                         message = {}
@@ -490,21 +540,37 @@ class OpenAICompatible:
                                         if output_char_limit is not None and generated_chars > output_char_limit:
                                             raise AgentError('Proof preparation exceeded its short tool-argument allowance')
                                     container[key] += value
-                        if message:
-                            yield {'message': message, 'done': False}
                         reason = choice.get('finish_reason')
                         if reason is not None:
                             if reason == 'error':
                                 if reported:
                                     final_usage = reported
                                 raise ProviderStreamError(choice.get('error') or {})
-                            if finish is not None or reason not in {'stop', 'length', 'tool_calls'}:
+                            if (reason not in {'stop', 'length', 'tool_calls'}
+                                    or finish is not None and not (repeat and reason == finish)):
                                 raise AgentError(f'Unsupported or repeated model finish reason: {reason}')
                             finish = reason
-                    if finish is not None and reported:
+                        if finish is not None and reported:
+                            final_usage = reported
+                        # Tool arguments can legitimately contain large repeated datasets. Keep their
+                        # fragments private until the whole call finishes, even if a text channel loops.
+                        for channel, value in message.items():
+                            if channel in detectors and detectors[channel].feed(value):
+                                if observe is not None:
+                                    observed_provider = (observe(None) or {}).get('provider')
+                                    observe = None
+                                raise RepetitionLoop(channel, progress, final_usage, kind=detectors[channel].kind,
+                                                     provider=observed_provider)
+                        if message:
+                            event = {'message': message, 'done': False}
+                            if receipt is not None:
+                                event['generation'] = receipt
+                                receipt = None
+                            yield event
+                    if not choices and finish is not None and reported:
                         final_usage = reported
             error = AgentError('Model stream ended before [DONE]; partial output is incomplete')
-        except (ToolCallError, TokenBudgetError):
+        except (ToolCallError, TokenBudgetError, RepetitionLoop):
             raise
         except KeyboardInterrupt:
             if final_usage:
@@ -520,6 +586,12 @@ class OpenAICompatible:
             error = AgentError(f'Malformed or interrupted model stream: {exc}')
             category = 'interrupted' if isinstance(exc, (OSError, HTTPException)) else 'protocol'
             raise self._stream_failure(error, category, progress, final_usage, output_started) from None
+        finally:
+            if accepted and on_usage is not None:
+                # Includes early close, local guards, model errors and cancellation before a usage trailer.
+                on_usage(final_usage, progress)
+            if observe is not None:
+                observe(None)
         raise self._stream_failure(error, 'interrupted', progress, final_usage, output_started)
 
 

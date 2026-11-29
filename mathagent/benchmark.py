@@ -19,10 +19,11 @@ import threading
 
 from .agent import Agent, AgentError
 from .backends import create_client, TokenBudgetError, openai_thinking_budget_policy
-from .api_profiles import create_profile_client
+from .api_profiles import create_profile_client, profile_class
 from .deepinfra import (BASE_URL as DEEPINFRA_URL, MODEL as DEEPINFRA_MODEL,
                         CONTEXT_TOKENS as DEEPINFRA_CONTEXT, MAX_OUTPUT_TOKENS as DEEPINFRA_OUTPUT)
-from .model_limits import DEFAULTS as DS4_DEFAULTS
+from .ledger import MAX_FILE_BYTES
+from .model_limits import DEFAULTS as DS4_DEFAULTS, DEFAULT_TEMPERATURE, HOSTED_DS4
 from .proof import ProofRunner, ProofContext, check_context
 from .proof_policy import COMMON_INSTRUCTION, initial_request
 from .tools import Workspace
@@ -44,15 +45,17 @@ def _json(path, value):
 def load_manifest(filename):
     """Allowlisted schema deliberately has no answer, solution, or grading field."""
     filename = Path(filename).resolve(strict=True)
+    if filename.stat().st_size > MAX_FILE_BYTES:
+        raise ValueError('Benchmark manifest exceeds the record storage allowance')
     value = json.loads(filename.read_text(encoding='utf-8'))
     if (not isinstance(value, dict) or set(value) - {'version', 'name', 'problems'}
             or type(value.get('version')) is not int or value['version'] != 1
-            or not isinstance(value.get('problems'), list) or not value['problems']
-            or len(value['problems']) > 1000):
+            or not isinstance(value.get('problems'), list) or not value['problems']):
         raise ValueError('Expected version 1 manifest with a nonempty problems list and no answer fields')
     if 'name' in value and not isinstance(value['name'], str):
         raise ValueError('Manifest name must be text')
     problems, ids, paths = [], set(), set()
+    total_bytes = 0
     for item in value['problems']:
         if not isinstance(item, dict) or set(item) - {'id', 'statement', 'sha256'}:
             raise ValueError('Problem fields are id, statement, and optional sha256 only')
@@ -67,11 +70,14 @@ def load_manifest(filename):
         path = (filename.parent / path).resolve(strict=True)
         if not path.is_relative_to(filename.parent) or path in paths or not path.is_file():
             raise ValueError('Statement paths must be unique files contained in the manifest directory')
-        if path.suffix.lower() not in {'.md', '.txt', '.tex'} or path.stat().st_size > 240000:
-            raise ValueError('Statements must be UTF-8 md/txt/tex files up to 240000 bytes')
+        total_bytes += path.stat().st_size
+        if total_bytes > MAX_FILE_BYTES:
+            raise ValueError('Benchmark statements exceed the corpus storage allowance')
+        if path.suffix.lower() not in {'.md', '.txt', '.tex'}:
+            raise ValueError('Statements must be UTF-8 md/txt/tex files')
         content = path.read_text(encoding='utf-8')
-        if not content.strip() or '\x00' in content or len(content) > 59000:
-            raise ValueError('Statement must be nonempty text, at most 59000 characters')
+        if not content.strip() or '\x00' in content:
+            raise ValueError('Statement must be nonempty text without NUL characters')
         digest = hashlib.sha256(content.encode()).hexdigest()
         if 'sha256' in item and item['sha256'] != digest:
             raise ValueError(f'Statement checksum mismatch: {identifier}')
@@ -88,8 +94,8 @@ def parser():
     p.add_argument('--output', type=Path)
     p.add_argument('--init-smoke', type=Path, help='Create an external dataset with two synthetic toy statements')
     p.add_argument('--backend', choices=('openai', 'ollama', 'llamacpp'), default='openai')
-    p.add_argument('--api-profile', choices=('default', 'deepinfra'), default='default')
-    p.add_argument('--allow-remote-model', action='store_true', help='Explicitly allow hosted DeepInfra inference')
+    p.add_argument('--api-profile', choices=('default', *sorted(HOSTED_DS4)), default='default')
+    p.add_argument('--allow-remote-model', action='store_true', help='Explicitly allow hosted inference (deepinfra, openrouter)')
     p.add_argument('--host', default='http://127.0.0.1:8000')
     p.add_argument('--model', default='square-qwen')
     p.add_argument('--model-revision', default='unrecorded', help='Immutable weights revision for provenance')
@@ -108,7 +114,7 @@ def parser():
     p.add_argument('--rounds', type=int, default=3, help='Maximum proof attempts, including the initial solve')
     p.add_argument('--replicates', type=int, default=1)
     p.add_argument('--seed', type=int, default=20260927)
-    p.add_argument('--temperature', type=float, default=0.6)
+    p.add_argument('--temperature', type=float, default=DEFAULT_TEMPERATURE)
     p.add_argument('--top-p', type=float, default=0.95)
     p.add_argument('--seconds', type=float, default=1800, help='Wall-time guard per job')
     p.add_argument('--raw-seconds', type=float, default=None, help='Optional different time guard for raw-single')
@@ -135,16 +141,19 @@ def backend_settings(args):
     profile = getattr(args, 'api_profile', 'default')
     settings = {'api_profile': profile, 'backend': args.backend,
                 'host': args.host.rstrip('/'), 'model': args.model}
-    if profile == 'deepinfra':
+    if profile in HOSTED_DS4:
         effort = os.environ.get('SH_DEEPINFRA_REASONING_EFFORT', 'high')
-        tier = os.environ.get('SH_DEEPINFRA_SERVICE_TIER', 'standard')
+        tier = os.environ.get('SH_DEEPINFRA_SERVICE_TIER', 'standard') if profile == 'deepinfra' else 'standard'
         if effort not in {'none', 'low', 'high', 'max'}:
             raise ValueError('DeepSeek reasoning effort must be none, low, high or max')
         if tier not in {'standard', 'priority'}:
             raise ValueError('DeepInfra service tier must be standard or priority')
         settings.update(reasoning_effort=effort, service_tier=tier)
         if openai_thinking_budget_policy():
-            raise ValueError('DeepInfra does not support vLLM thinking-budget fractions')
+            raise ValueError('Hosted DS4 profiles do not support vLLM thinking-budget fractions')
+        if profile == 'openrouter':
+            from .openrouter import routing
+            settings['provider_routing'] = routing()
     return settings
 
 
@@ -154,14 +163,14 @@ def preflight(args):
     host = urlparse(args.host)
     if host.scheme not in {'http', 'https'} or not host.hostname or host.username is not None or host.query or host.fragment:
         raise ValueError('Host must be an http(s) URL without credentials, query or fragment')
-    if getattr(args, 'api_profile', 'default') == 'deepinfra':
+    if getattr(args, 'api_profile', 'default') in HOSTED_DS4:
         if args.backend != 'openai' or not args.allow_remote_model:
-            raise ValueError('DeepInfra requires --backend openai and explicit --allow-remote-model')
+            raise ValueError('Hosted DS4 profiles require --backend openai and explicit --allow-remote-model')
         if args.model != DEEPINFRA_MODEL:
             raise ValueError('Use the pinned DeepSeek V4.1 Flash 1017 model for this profile')
         if args.ctx > DEEPINFRA_CONTEXT or max(args.predict, args.verify_tokens,
                 args.repair_tokens or args.predict) > DEEPINFRA_OUTPUT:
-            raise ValueError('DeepInfra supports at most 1048576 context and 384000 output tokens per call')
+            raise ValueError('Hosted DS4 supports at most 1048576 context and 384000 output tokens per call')
     data = load_manifest(args.manifest)
     output = args.output.resolve()
     if output.exists():
@@ -221,7 +230,7 @@ def preflight(args):
             'common_instruction': COMMON_INSTRUCTION, 'code_sha256': code, 'checkout': checkout,
             'provenance_warning': ((
                 'Hosted model ID is recorded, but immutable weights/serving revisions are provider-managed and not independently verified.'
-                if serving['api_profile'] == 'deepinfra' else
+                if serving['api_profile'] in HOSTED_DS4 else
                 'Checkpoint/server provenance is incomplete; suitable for software smoke tests only.')
                 if 'unrecorded' in {args.model_revision, args.server_image, args.dtype} else None),
             'output': str(output), 'jobs': len(data['problems']) * args.replicates * len(args.arms),
@@ -392,7 +401,7 @@ def _proof(agent, goal, path, args):
         max_seconds=args.seconds, source_files=(), max_predict=args.predict,
         verify_tokens=args.verify_tokens, min_solve_tokens=args.min_solve_tokens,
         verify_temperature=args.verify_temperature, repair_tokens=args.repair_tokens,
-        initial_min_solve_tokens=args.predict)
+        initial_min_solve_tokens=args.predict, fixed_call_budgets=True)
     usage, states = _proof_usage(agent.workspace.root)
     answer_path = path / 'answer.md'
     answer_path.write_text(result['answer'], encoding='utf-8')
@@ -601,13 +610,12 @@ def main(argv=None):
     p = parser()
     args = p.parse_args(argv)
     try:
-        if args.api_profile == 'deepinfra':
+        if args.api_profile in HOSTED_DS4:
             arguments = sys.argv[1:] if argv is None else argv
             explicit = {value.split('=', 1)[0] for value in arguments if value.startswith('--')}
-            defaults = {'host': DEEPINFRA_URL, 'model': DEEPINFRA_MODEL,
+            defaults = {'host': profile_class(args.api_profile).default_base_url(), 'model': DEEPINFRA_MODEL,
                         'ctx': DS4_DEFAULTS['ctx'], 'predict': DS4_DEFAULTS['proof_solve_tokens'],
                         'verify_tokens': DS4_DEFAULTS['proof_verify_tokens'],
-                        'temperature': DS4_DEFAULTS['temperature'],
                         'request_timeout': DS4_DEFAULTS['proof_call_seconds']}
             for name, value in defaults.items():
                 if '--' + name.replace('_', '-') not in explicit:

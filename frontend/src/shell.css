@@ -53,8 +53,12 @@
 .history-mark { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 7px; color: #fff; font: 21px/1 var(--font-math); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.16); }
 .history-mark svg { display: block; }
 .side-hide { margin-right: -6px; width: 32px; height: 32px; color: var(--text-3); }
-.side-style { justify-content: flex-start; gap: 9px; padding: 0 9px; font-weight: 400; color: var(--text-2); background: transparent; border-color: var(--line); }
-.side-style:hover { color: var(--text); border-color: var(--line-strong); background: var(--hover); }
+/* Personalization's way to the Writing Styles page, above the standing instructions. */
+.field.personal-style { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 14px; }
+.personal-style .btn { gap: 9px; padding: 0 12px 0 6px; font-weight: 400; color: var(--text-2); }
+.personal-style .history-mark { width: 24px; height: 24px; border-radius: 5px; font-size: 17px; }
+.personal-style .btn:hover { color: var(--text); background: var(--hover); }
+.personal-style .field-hint { margin: 0; }
 .side-kind { flex: none; padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 4px; font-size: 11px; font-weight: 700; color: var(--text-3); }
 .side-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 12px; }
 .side-empty { margin: 0; padding: 6px 8px 10px; font-size: 13.5px; line-height: 1.45; }
@@ -130,14 +134,15 @@
 .model-dot { width: 10px; height: 10px; border-radius: 2px; flex: none; }
 .model-ok { background: var(--green); }
 .model-bad { background: var(--red); }
-/* Four labelled cells, ruled like the grid. */
+/* Three labelled cells, ruled like the grid: Parallel work across, Personalization and About below. */
 .side-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 9px; background: var(--paper-2); overflow: hidden; }
 .side-menu-item {
   display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 34px; padding: 0 9px; border: 0; background: none;
   color: var(--text-2); font: inherit; font-size: 12.5px; text-align: left; text-decoration: none; cursor: pointer;
 }
-.side-menu-item:nth-child(even) { border-left: 1px solid var(--line); }
-.side-menu-item:nth-child(n + 3) { border-top: 1px solid var(--line); }
+.side-menu-item:first-child { grid-column: 1 / -1; }
+.side-menu-item:nth-child(3) { border-left: 1px solid var(--line); }
+.side-menu-item:nth-child(n + 2) { border-top: 1px solid var(--line); }
 .side-menu-item:hover { background: var(--hover); color: var(--text); }
 .side-menu-item[aria-current='page'] { background: var(--ink-soft); color: var(--ink); font-weight: 700; }
 .side-menu-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -210,12 +215,14 @@
 .draft-backup { padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
 .picker-project-hint { margin: 4px 8px 8px; }
 
-.main > .feedback-open { position: absolute; top: 6px; right: 16px; z-index: 10; display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--text-3); font: inherit; font-size: 12.5px; cursor: pointer; }
-.main > .feedback-open:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
-.feedback-open:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.page-actions { position: absolute; top: 6px; right: 16px; z-index: 10; display: flex; gap: 6px; }
+.page-actions > button { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--text-3); font: inherit; font-size: 12.5px; cursor: pointer; }
+.page-actions > button:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
+.page-actions > button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .feedback-dialog .field { margin-bottom: 16px; }
 .feedback-dialog > form > p:first-child { margin-top: 0; }
 .feedback-dialog textarea { min-height: 120px; resize: vertical; }
+.share-link-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; font-size: 14px; }
 .feedback-images { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .feedback-images figure { position: relative; min-width: 0; margin: 0 0 12px; padding: 5px; border: 1px solid var(--line); border-radius: 7px; background: var(--sheet); }
 .feedback-images img { display: block; width: 100%; height: 115px; object-fit: contain; border-radius: 4px; }
@@ -273,7 +280,10 @@
 }
 
 @media (max-width: 760px) {
-  .main > .feedback-open { top: calc(6px + env(safe-area-inset-top)); right: 10px; min-height: 36px; }
+  .page-actions { top: calc(6px + env(safe-area-inset-top)); right: 10px; }
+  .page-actions > button { min-height: 36px; }
+  .main:has(.share-open) .feedback-open span { display: none; }
+  .main:has(.share-open) .topbar { padding-right: 134px; }
   .nav {
     display: flex; position: fixed; z-index: 50; inset: 0 auto 0 0; max-width: 100vw;
     transform: translateX(-104%); transition: transform 0.22s ease; box-shadow: var(--shadow-lg);
@@ -435,16 +445,6 @@
   .modal-mark { width: 26px; height: 26px; border-radius: 6px; }
   .modal-head h2 { font-size: 20px; }
 }
-
-/* Cells on squared paper: a small whole number. */
-.cells { display: flex; width: 100%; max-width: 280px; border: 1px solid var(--line-strong); border-radius: 7px; overflow: hidden; background: var(--sheet); }
-.cell { flex: 1 1 0; min-width: 0; height: 34px; padding: 0; border: 0; border-left: 1px solid var(--line); background: none; color: var(--text-3); font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer; }
-.cell:first-child { border-left: 0; }
-.cell:hover { background: var(--hover); color: var(--text); }
-.cell-on { background: var(--ink-soft-strong); color: var(--text); border-left-color: transparent; }
-.cell-on:hover { background: var(--ink-soft-strong); }
-.cell-current, .cell-current:hover { background: var(--ink); color: var(--on-ink); }
-.cell:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 .error-note { margin: 8px 0; color: var(--red); font-size: 14px; }
 .warning-note { margin: 10px 0; padding: 8px 12px; font-size: 14px; background: var(--ochre-soft); border-left: 2px solid var(--ochre); border-radius: 0 6px 6px 0; }
@@ -616,3 +616,109 @@ select {
 .job-navigation .btn { gap: 8px; }
 .job-navigation .back-link { min-height: 40px; padding: 0 12px; font-size: 16.5px; }
 @media (max-width: 760px) { .job-navigation { padding: 4px 10px; } }
+
+/* Workspace files: the explorer ("See my files", "Attach from the workspace") and the composer's attach menu. */
+.folder-actions { justify-content: flex-start; }
+.ws-file-explorer { display: grid; gap: 8px; }
+.ws-file-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ws-file-up { display: inline-grid; transform: rotate(90deg); }
+.ws-file-crumbs { flex: 1 1 260px; min-width: 0; margin: 0; }
+.ws-file-crumbs .crumb[aria-current="page"] { background: var(--ink-soft); }
+.ws-file-search { flex: 0 1 230px; min-width: 160px; }
+.ws-file-home { flex: none; }
+.ws-file-note { margin: 0; }
+.ws-open-pill { border-color: var(--ink); color: var(--ink); }
+.ws-file-head { display: flex; align-items: center; gap: 10px; padding: 0 12px 0 40px; }
+.ws-file-head button { padding: 2px 0; border: 0; background: none; color: var(--text-3); font: 700 12px var(--font-ui); text-align: left; cursor: pointer; }
+.ws-file-head button:hover { color: var(--ink); }
+.ws-file-head button:first-child { flex: 1; }
+.ws-file-head .ws-file-col-size { width: 78px; text-align: right; }
+.ws-file-head .ws-file-col-date { width: 92px; margin-right: 26px; text-align: right; }
+.ws-file-list { height: min(52vh, 460px); overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); }
+.ws-file-list > .ws-file-empty { margin: 0; padding: 14px 12px; }
+.ws-file-row { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--line); font-size: 14px; cursor: default; user-select: none; }
+.ws-file-row:first-child { border-top: 0; }
+.ws-file-row > svg { flex: none; color: var(--text-3); }
+.ws-file-row:hover { background: var(--hover); }
+.ws-file-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.ws-folder-row > svg { color: var(--ink); }
+.ws-folder-row .ws-file-name { font-weight: 700; }
+.ws-folder-active { background: var(--hover); }
+.ws-folder-go { display: inline-grid; flex: none; width: 16px; color: var(--text-3); }
+.ws-file-row-selected, .ws-file-row-selected:hover { background: var(--ink-soft); box-shadow: inset 3px 0 0 var(--ink); }
+.ws-file-row-selected > svg { color: var(--ink); }
+/* A file that cannot be chosen here stays faded, but its Download and View buttons do not. */
+.ws-file-row-unavailable > :not(.ws-file-view) { opacity: 0.55; }
+.ws-file-row-unavailable:hover { background: none; }
+.ws-file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ws-file-where { display: block; margin-top: 1px; font-size: 12px; color: var(--text-3); text-align: left; }
+.ws-file-ext { flex: none; padding: 1px 7px; border-radius: 5px; background: var(--ink-soft); color: var(--ink); font: 12px var(--font-mono); }
+.ws-file-ext-pdf { background: var(--red-soft); color: var(--red); }
+.ws-file-ext-image { background: var(--green-soft); color: var(--green-text); }
+.ws-file-size { flex: none; width: 78px; text-align: right; color: var(--text-3); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ws-file-date { flex: none; width: 92px; text-align: right; color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
+.ws-file-status { min-height: 1.5em; margin: 0; overflow-wrap: anywhere; }
+.attach-menu { position: relative; }
+.attach-chevron { display: inline-grid; margin-left: 2px; transform: rotate(90deg); }
+.attach-menu-list { position: absolute; z-index: 20; left: 0; bottom: calc(100% + 6px); min-width: 270px; padding: 5px;
+  background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow-sm), 0 8px 24px rgba(30, 34, 51, 0.12); }
+.attach-menu-item { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px;
+  background: none; color: var(--text); text-align: left; font: inherit; font-size: 14px; cursor: pointer; }
+.attach-menu-item > svg { flex: none; margin-top: 2px; color: var(--ink); }
+.attach-menu-item:hover, .attach-menu-item:focus-visible { background: var(--hover); outline: none; }
+.attach-menu-item > span { display: grid; gap: 2px; }
+.attach-menu-hint { color: var(--text-3); font-size: 12.5px; }
+@media (max-width: 560px) {
+  .ws-file-date, .ws-file-head .ws-file-col-date { display: none; }
+  .ws-file-head { padding-left: 38px; }
+  .ws-file-search { flex: 1 1 100%; }
+  .attach-menu-list { min-width: min(270px, calc(100vw - 32px)); }
+}
+
+/* "View file" on a file row of the explorer: shown on hover or keyboard focus. */
+.ws-file-view { flex: none; gap: 5px; min-height: 26px; padding: 0 8px; visibility: hidden; }
+.ws-file-row:hover .ws-file-view, .ws-file-row:focus-within .ws-file-view, .ws-file-row-selected .ws-file-view { visibility: visible; }
+.chip-viewable { cursor: default; user-select: none; }
+.chip-viewable:hover { border-color: var(--ink); }
+
+/* The file viewer (#/file?path=…): a PDF, an image, rendered Markdown, or text to edit. */
+.file-view { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 16px 28px 24px; box-sizing: border-box; }
+/* Save ends the bar, on the right edge of the file, below the Back bar and the Feedback button. */
+.file-view-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.file-view-head > svg { flex: none; color: var(--ink); }
+.file-view-title { flex: 1; min-width: 0; }
+.file-view-title h1 { margin: 0; font: 600 19px/1.3 var(--font-text); overflow-wrap: anywhere; }
+.file-view-title p { margin: 2px 0 0; }
+.file-view-state { min-width: 96px; text-align: right; }
+.file-view-frame { flex: 1 1 0; width: 100%; min-height: 320px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.file-view-image { flex: 1; display: grid; place-items: start center; }
+.file-view-image img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.file-view-editor { flex: 1 1 0; width: 100%; min-height: 240px; box-sizing: border-box; padding: 14px 16px; resize: none;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); color: var(--text); font: 13.5px/1.6 var(--font-mono); tab-size: 4; }
+.file-view-editor:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
+.file-view-markdown { max-width: var(--measure); padding: 12px 16px; border: 1px solid transparent; border-radius: 8px; cursor: text; }
+.file-view-markdown:hover { border-color: var(--line); background: var(--sheet); }
+.file-view-markdown:focus-visible { outline: 2px solid var(--focus); }
+.file-view-note { margin: 24px 0; }
+.job-source-workspace { flex: 1; min-height: 0; min-width: 0; display: flex; }
+.job-source-workspace > .job { min-width: 0; }
+@media (min-width: 1200px) {
+  .job-source-workspace:has(.file-panel) > .job { grid-template-columns: minmax(0, 1fr); }
+  .job-source-workspace:has(.file-panel) .job-aside { display: none; }
+}
+/* The viewer beside a conversation (a .work-panel): one header line (name, tools, Download, Close), then the file. */
+.file-panel .file-view { padding: 10px 16px 16px; }
+.file-panel-head h2, .file-panel-head .notebook-head-status { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-panel-head { gap: 8px; }
+.file-panel-head > .btn { flex: none; }
+a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
+.file-panel-dragging { user-select: none; }
+/* A document an agent produced, in the viewer: read like a Markdown file. */
+.result-document { max-width: var(--measure); padding: 4px 4px 12px; }
+.file-panel-dragging iframe { pointer-events: none; }
+@media (max-width: 1199px) { .work-panel.file-panel { width: min(760px, 92vw); } }
+@media (max-width: 760px) { .work-panel.file-panel { width: 100%; } }
+@media (max-width: 560px) {
+  .file-view { padding: 14px 16px; }
+  .ws-file-view { display: none; }
+}

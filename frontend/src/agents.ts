@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem } from './api'
+import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, TranscriptItem } from './api'
 import { proofLook, researchLook, type Variant } from './components/Square'
-import { conversationAnswers, researchModeName } from './outputs'
+import { conversationAnswers, literatureReviewLink, literatureReviewState, researchModeName } from './outputs'
 import { href } from './router'
 import { VERDICTS } from './review'
 import { PHASES, workProgressText } from './workProgress'
@@ -25,15 +25,19 @@ const summaryStages: Record<string, string> = {
 export type AgentLane = Agent & {
   step: string
   stateLabel: string
+  hasPreliminary: boolean
   notebook: { url: string; label: string } | null
   result: { label: string; variant: Variant; outputId: string | null }
+  /** The document a write-up, summary or literature review produced (its card's downloads), once saved. */
+  documents: { job: string; outputs: NonNullable<TranscriptItem['outputs']> } | null
 }
 
 /** The durable child identity survives card creation, resume and chat reload. */
 export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research: ResearchListItem[] = []): AgentLane[] {
   const oldAnswers = conversationAnswers(chat)
   return (chat.agents || []).map(agent => {
-    const item = agent.card_index == null ? undefined : chat.transcript[agent.card_index]
+    const item = agent.card_index == null ? chat.transcript.find(card => card.role === 'route' && card.child_id === agent.id)
+      : chat.transcript[agent.card_index]
     const proof = proofs.find(p => p.id === agent.job_id)
     const job = research.find(j => j.id === agent.job_id)
     const status = agent.status
@@ -63,15 +67,19 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : status === 'running' ? phase || latest || 'Starting work' : workNotice(agent.outcome || '')
     const cardOutput = agent.card_index != null && (item?.outputs || oldAnswers.has(agent.card_index))
     const nativeOutput = agent.job_id && (agent.mode === 'check' || proof || job) ? agent.job_id : null
-    const outputId = agent.answer_id || nativeOutput || (cardOutput ? 'card-' + agent.card_index : null)
+    let outputId = agent.answer_id || nativeOutput || (cardOutput ? 'card-' + agent.card_index : null)
     // A missing legacy job stays in the activity view. Only link to a native notebook that exists.
     const book = proof ? 'prove' : job?.kind
-    const notebook = book && agent.job_id ? {
-      url: book === 'literature' ? href(chat.mode, chat.id, null, null, { tab: 'outputs', selected: agent.job_id })
-        : href(book, agent.job_id, null, chat.id),
-      label: book === 'literature' ? 'Read literature review' : 'Open ' + skillName(agent.mode).toLowerCase(),
-    } : null
-    return { ...agent, step, notebook, stateLabel: look.label, result: { ...look, outputId } }
+    const review = agent.mode === 'literature' ? literatureReviewState(job, item?.outputs) : null
+    if (review && !review.readable) outputId = review.outputs.bib && agent.job_id ? agent.job_id + ':bib' : null
+    const notebook = !book || !agent.job_id ? null : review
+      ? literatureReviewLink(chat.mode, chat.id, agent.job_id, review.readable)
+      : { url: href(book, agent.job_id, null, chat.id), label: 'Open ' + skillName(agent.mode).toLowerCase() }
+    const documentJob = agent.job_id || item?.job_id
+    const outputs = review?.outputs || job?.outputs || item?.outputs
+    const documents = documentJob && outputs ? { job: documentJob, outputs } : null
+    return { ...agent, step, notebook, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
+      result: { ...look, outputId }, documents }
   })
 }
 

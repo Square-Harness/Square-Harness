@@ -2,6 +2,259 @@
 
 ## Unreleased
 
+- The Assistant routes source-dependent mathematical explanations to Explore.
+  Explore can finish an answer while an optional citation is still being
+  checked. Checks requested by the user or needed for the answer still return
+  their evidence before delivery. Precise reference checks reuse citation
+  searches when differently described leads resolve to the same work and
+  requested place. When Explore can support the answer independently, a precise
+  check can leave an incidental attribution unresolved after checking the
+  original. When the request calls for that attribution, the checker can follow
+  citations if it cannot read the original passage. A conflicting search
+  suggestion cannot replace the authors in a quoted byline. A source identifier
+  or URL the user supplied keeps the full citation search available when
+  Explore checks that source.
+
+- On a multi-account host, the Python sandbox now uses the configured shared
+  slots for its first availability check as well as for calculations. Starting
+  Explore on several cold accounts can no longer start a calibration container
+  for every account at once. A warmed backend reuses its calibration.
+
+- Hosted chats can publish a read-only link to their conversation, notebook
+  and files. Readers can open the link without an account. Owners can update
+  the shared copy at the same URL or revoke it. Shared pages pair each user message
+  with the reply and present notebook results alongside expandable numerical
+  experiments with figures, output and Python code.
+- Parallel work shows the same fixed limits for everyone, with ten slots for
+  conversations running workers or standalone jobs and 200 simultaneous model
+  requests. Running and queued work can still be managed from the dialog.
+- Feedback opens with the current conversation’s trace selected. Clear the
+  checkbox to send the report without it.
+- Explore can read an attached document several times in parallel and combine the
+  readings into one checked answer (`--explore-samples`, or a conversation's `samples`
+  setting). The first complete reading appears at once as a preliminary answer while
+  the others work; the combination reuses their reference checks. The saved turn keeps
+  every reading.
+- Whole-paper Review now starts two independent readings of the same manuscript.
+  The first finished reading appears as a preliminary answer. A further reading
+  checks their findings against the manuscript, reuses completed citation checks
+  and writes the report for the conversation, Notebook and download. Previously
+  saved reviews keep their original workflow when resumed.
+- Explore can submit independent calculations and reference lookups while
+  working on other passages, then use their results when needed. Submitted checks queue when the service is busy.
+- The default assistant, Explore, and evidence-gathering instructions apply across mathematics. The user’s question, selected sources and any explicit preferences supply the research setting.
+
+- Precise reference checks can finish a candidate from the original passage
+  before following citation chains. Duplicate leads share work while distinct
+  requested places and editions retain their own checks. A nested reading-list
+  lookup uses the caller's assignment when selecting references. A delegated
+  bibliography Check receives its selected file and records the registry
+  lookups for each entry.
+- Literature plans its further reading around the requested audience and breadth.
+  New selective reviews read representative primary sources before outlining,
+  then fetch additional works the outline uses for results or comparisons.
+  Source checking can identify both the named original paper and the secondary
+  account used to support an attribution. Citation verification asks whether
+  omitting a hypothesis or quantifier broadens the published claim.
+- Literature called by Proof inherits review concurrency. Terminal
+  investigations can run independent workers concurrently, and Explain can
+  verify independent source segments together within the available budget.
+- Quick Review can locate an attached proof written in prose and check it in
+  the context of the manuscript.
+- Investigate composes its settled answer from the finished evidence when all
+  the earlier findings are available. Write-up and Summarize check requested
+  deductions against the supplied premises. Saved v4 Reviews record why they selected
+  the section-by-section reader.
+
+- Explore can check a reading recommendation or verify a precise claim. The
+  Assistant keeps supporting research with the answer it serves.
+- Narrative literature reviews prioritize primary sources, fill gaps in
+  coverage and retrieve additional papers chosen by the outline. Systematic
+  full-text assessments can still read the entire selection. The reader can
+  overlap requests across batches. Citation checks retain distinct results
+  cited from the same paper, and partial reviews report how many sections
+  were checked and how much draft material was withheld.
+- Literature reviews reuse previously read arXiv revisions, match article
+  titles in larger batches, and overlap paced arXiv downloads with reading
+  from publishers, repositories and the workspace cache.
+- Literature review links in the conversation and Notebook open the worker's
+  progress page until it saves a review. Saved reviews, including partial
+  ones, open in the document viewer and appear in Results.
+
+- An operator can set `sanity.max_runs` to `null` for unlimited automatic Python calculations. Per-script resources and concurrent sandbox slots remain independently configurable.
+
+- OpenRouter now tries Cohere first, followed by DeepInfra, Crusoe, Parasail and CoreWeave. On eight loop-prone citation questions at production sampling, Cohere and DeepInfra had zero repeated-text failures in 30 served calls and the other providers had eight in 48. Two of the DeepInfra calls separately ran away in whitespace. Hosted workers now detect sustained whitespace and repeated labels or templates whose intervening text keeps cycling. In the saved benchmark and smoke runs the new checks caught four previously missed text loops and four whitespace runaways.
+
+- Hosted DeepSeek streams can now detect a repeating sequence spanning many pages of reasoning. The check preserves distinct mathematical arguments that reuse a heading or proof structure. The hosted service records the generation ID and upstream provider reported by OpenRouter so operators can trace interrupted requests.
+
+- Hosted DeepSeek Explore now receives its earlier reasoning alongside completed tool calls when it continues the same task. A subsequent user request starts with the existing conversation history.
+
+- When an OpenRouter response is stopped for confirmed repetition, its existing recovery attempt prefers another configured provider. A saved Proof retains that preference across a pause.
+
+- Investigate Proof solvers and verifiers can answer a literature request from
+  cited passages in papers already read during the plan, including when they
+  phrase the question differently. A request that needs more evidence carries
+  relevant passages into a High literature review.
+
+- Precise citation lookup now asks for candidate bibliographic details before the source-verification step. Hosted DeepSeek streams recognize sustained repetition in an answer or its reasoning. An interrupted Proof verifier can retry against the same saved candidate, and incomplete generated tool calls are discarded.
+
+- Cut the Python suite from 194 tests to 16 covering core workflows, access to
+  private data, hosted accounting and sandbox isolation. Removed the other cases
+  and their unused fixtures.
+
+- The Assistant and all workers now use temperature 1 by default, including routing,
+  retries, and final answers. `--temperature` applies throughout a run. Proof retains
+  its separate verifier override and restores saved sampling settings on resume.
+
+- Paper citations in conversation answers now show the document name and line
+  range. When a published passage matches a TeX manuscript used in the chat,
+  the link shows the filename and its source lines and opens the manuscript
+  for editing. Other citations open the saved passage beside the conversation.
+
+- Restored image attachments and screenshot paste for DS4.1 Flash 1017 on
+  OpenRouter. The chat and workers send the original images through the
+  configured provider route, including when a follow-up refers to an earlier
+  attachment.
+
+- Scholarly search is available in the terminal, web app and nested workers.
+  The old offline launcher option and per-job switches have been retired.
+  Existing workspaces can search online when reopened. Users can still specify
+  which sources a mathematical task may use.
+- The Proof solver and verifier can consult papers, use the automatic numerical
+  sandbox and request a focused reference check or a literature review during
+  an attempt. Both roles see their remaining resources after using tools.
+  Python experiments share the Proof job budget, with an optional operator
+  run count. Proof reserves output for writing and independent review, and can continue
+  with partial evidence when a reference check exhausts its own allowance.
+  Pre-upgrade proofs retain their tool-free protocol and saved allowances.
+
+- Text files in the viewer (code, TeX, BibTeX, Markdown being edited) show line
+  numbers in a margin; a wrapped line keeps one number. Texts over 400,000
+  characters stay plain, without colours or numbers.
+- The notebook and the viewer can be widened to 75% of the window (was 65%).
+
+- Documents open in the file viewer beside the conversation, not inside the
+  notebook: **View** in a worker's box, **Read literature review**, and the
+  PDF, LaTeX, BibTeX, review and figure results of the notebook's **Results**
+  (`?result=<id>` in the conversation's address, `ResultPanel`). They open like
+  any file: the file name on top (`theta-scheme.pdf`, `review.md`,
+  `references.bib`), then the document alone, a PDF fitted to the width, LaTeX
+  and BibTeX coloured, a review rendered with its citations; the request and
+  the buttons stay in the notebook and the worker's box. Closing the viewer
+  brings the notebook back. Answers, proofs and experiments are still read in
+  the notebook.
+- The viewer's header is one line: the name and facts, Edit or Preview and
+  Save for a text file (the save state joins the facts), then Download and
+  Close. The row of buttons above the file is gone, so the document keeps the
+  height.
+
+- Project instructions apply only to chats assigned to that project and their
+  workers. An unassigned chat no longer discovers another project's notebook
+  while looking through the workspace. Asking about a named notebook quotes
+  its contents for that turn.
+
+- A write-up whose text uses `\C` (or another command the harness redefines) no
+  longer fails to compile: the preamble wrote `\renewcommand{\C}{\mathbb{C}}`,
+  and `\C` exists only with a Cyrillic font encoding, so LaTeX stopped with
+  "Command \C undefined" before the text. No repair could fix it, because the
+  preamble is rebuilt from the same definitions. Every `\renewcommand` the
+  write-up puts in a preamble (standard notation, the model's definitions, the
+  request's and the saved style's) is now preceded by an empty
+  `\providecommand`, so it holds whether or not the command exists.
+
+- The numerical sandbox image is now version 3. It preserves long arrays and other structured results within the configured byte allowance. Builds serving numerical work need the new image.
+- Explore now receives the selected source files together when they fit. For larger
+  requests it pages through the assigned text, saves findings and source positions,
+  checks the source identities on resume and reports exactly what remained unread.
+- New jobs use High. Proof, Investigation and their writers fit their calls to the
+  available job and model budgets. Saved explicit allowances remain meaningful on
+  resume. Independent proof verification and the tester's settled-spend cutoff remain
+  in force.
+- Bibliography checks process the supplied entries. Referee readers are planned for
+  every mapped proof. Source readers report continuation positions, including within
+  long lines. Reviews, outlines and style profiles retain the requested items across
+  the older list boundaries. The GUI and the Assistant can pass larger file selections,
+  tool batches and prior-work indexes without dropping the tail.
+
+- View and edit workspace files. In the file browser, a double click on a file
+  attaches it to the next message (copied into the open folder first when it
+  comes from another folder), and **View file**, shown when the pointer is over
+  a file, opens it in the file viewer beside the conversation; a double click on
+  an attached file does the same. The viewer takes the notebook's place (the
+  notebook returns when it closes), resizes like it up to 75% of the window, and
+  leaves the message box usable, so that one can write while reading
+  (`?file=` in the conversation's address; on a page without a conversation,
+  `#/file?path=` with a way back). The viewer shows a PDF in the browser's
+  viewer fitted to its width, Markdown rendered with its mathematics, images,
+  other text files as text, and says when a file is not supported or too large
+  (over the 20 MiB upload allowance for text). Markdown and text files are edited
+  in place: click, type, then **Save** or Ctrl+S. The file keeps its encoding and
+  permissions; a file that changed on disk since it was opened is not
+  overwritten. Text files are coloured as in VS Code's Light+ and Dark+ themes
+  (LaTeX Workshop's scopes for TeX): TeX, BibTeX, Python, Julia, Rust,
+  JavaScript, C/C++, shell, JSON, TOML and YAML. **Download**, next to **View
+  file** and in the viewer, saves a file as it is on disk. Closing the viewer,
+  opening another file, opening the notebook or following a link asks first when
+  changes are unsaved. `GET /api/files/view`,
+  `GET /api/files/raw` (PDFs and images; any listed file with `download=1`) and
+  `PUT /api/files/save` (UTF-8 text) and `POST /api/files/save` (JSON) use the SHA-256
+  the viewer read and return HTTP 409 on a change.
+- A finished write-up, summary or literature review shows **View** and its
+  downloads (PDF, sources, LaTeX, review, BibTeX) in its box in the
+  conversation, as its card did before the notebook: **View** opens the document
+  in the notebook's Results. The card's buttons are one component,
+  `JobDownloads`, used by both.
+- The folder window is now **Select a workspace**, and says that the agent has
+  access to the files in the active workspace. Each folder shows how many files
+  it holds, of any type (was: its TeX, PDF and Python files); `GET /api/folders`
+  gives `files` as a number.
+- **Learn my writing style** moved from the sidebar to the top of
+  **Personalization**, above the standing instructions.
+- The File access control was removed from the sidebar. New workspaces include a
+  `code` group for Julia, Rust, C/C++, R, MATLAB, JavaScript, shell and
+  `.ini`/`.cfg` files. These can be browsed, uploaded and attached.
+  Existing workspaces keep saved file-type permissions. In folders with older
+  restrictions, the new group starts disabled. `GET/POST /api/settings` and
+  the `read` field of `/api/status` remain available.
+- The notebook can be widened to 75% of the window (was 600 px). The
+  conversation narrows to make room; below 620 px it uses compact margins and
+  composer controls, and below 420 px the Send button shows only its arrow.
+
+- Assistant checkpoints record the provider and endpoint. Resuming on another
+  provider leaves the turn available on its original endpoint, including turns
+  with images. Older turns can confirm their destination when it is unknown.
+- The tester ledger checks the balance again before retrying a refused request.
+  Finished and interrupted streams use the reported cost when available. Earlier
+  installations keep their ledger and charged amounts when switching providers
+  or reverting the application.
+
+- The hosted model provider is a setting: `--api-profile openrouter` (or `scripts/start-deepinfra.py --provider
+  openrouter`) serves the same DeepSeek V4.1 Flash 1017 through OpenRouter, `--api-profile deepinfra` (the default)
+  through DeepInfra as before. OpenRouter routes each call among a fixed list of providers that keep no data
+  (Crusoe, Cohere, CoreWeave, DeepInfra, Parasail by default; `SH_OPENROUTER_PROVIDERS`), so a busy provider is
+  replaced by the next one; every request asks for zero data retention, no data collection, 8-bit (fp8) serving,
+  the standard tier and a price cap, and turns OpenRouter's context compression off. Its key is saved by
+  `scripts/setup-openrouter.py`. Everything built for DeepInfra (busy waits, retries, silent-start detection, the
+  tester ledger) applies to both; DeepInfra's requests are unchanged.
+
+- The tester allowance no longer reserves anything before a call. A tester can run any number of calls at once
+  while the allowance is not spent; a new call is refused only once it is, and calls already running finish (so a
+  tester can end a few cents above the allowance). Each call is charged when it ends: on OpenRouter the price
+  OpenRouter reports, on DeepInfra its tokens at the configured rates. A ledger from the earlier design keeps its
+  charged amounts; reservations that crashed calls left open are released. OpenRouter's price cap no longer
+  drops to the ledger rates under a tester ledger, so testers use the same providers as everyone else. The
+  account menu shows used and remaining amounts (no "Reserved" line).
+
+- One review may run 64 calls at once on a hosted provider, within the pool
+  shared by all conversations.
+
+- OpenRouter fixes: an error inside a stream is waited out only when its code or error type says the provider is
+  busy (a request every provider rejects is no longer resent five times); a 402 is waited out only when OpenRouter
+  says it is the in-flight budget; routing refusals (404) name the routing rules. Work paused on one provider stays
+  paused, not failed, when an Assistant conversation is resumed on the other; it resumes once that provider is
+  selected again. `setup-openrouter.py` refuses to read the key without a hidden prompt and always saves it with
+  mode 600; the launcher checks the key file and `SH_OPENROUTER_PROVIDERS` before starting.
+
 - DeepInfra overloads no longer stop a conversation after a minute, and are no longer silent.
   DeepInfra's "Model busy" refusal (about a third of calls on 26 November 2026, whatever the
   request size, reasoning or service tier) is waited out for up to five minutes per call, and
@@ -12,6 +265,48 @@
   is sent again too. Refusals no longer use up the four replacements kept for silent starts
   and broken streams; a plain HTTP 500 keeps its four counted retries. A notice shown while a
   call waits no longer hides the live answer that follows.
+
+- See and reuse the workspace's files. **See my files**, at the bottom of the
+  folder window, opens a file browser on every folder below the interface root,
+  starting in the open folder: subfolders and text, PDF and image files, with
+  their extension, size and modification date.
+  It works like a desktop file manager (double-click a folder to open it, Up,
+  Backspace or the folder path to go back, Ctrl/⌘-click and Shift-click to select
+  several files, sorting, a search across every folder). Opening a file on a
+  double click is not decided yet: `FileExplorer` takes an `onOpen` callback for
+  it. **Attach files** is now a menu: **From my device** uploads as before, and
+  **From the workspace** attaches files already uploaded, for example in an
+  earlier conversation, to the next message. The model still reads only the
+  open folder: a file attached from another folder is copied into it first (or
+  into the project's folder), with the upload rules, and attaching it again
+  reuses that copy (`POST /api/files/copy`). `GET /api/files/browse?path=` lists
+  one folder below the interface root, and `GET /api/files?scope=root` lists
+  every folder's files for the search.
+
+- The planners see the workspace's files. The routing step and the main agent
+  get an overview of the open folder (path, kind, size, date, and a title or a
+  PDF's first line), files uploaded in earlier conversations included. The
+  routing step may search or read a few files before deciding (2 rounds of 3,
+  short excerpts) and assign any listed file to a task; the main agent is told
+  what it found. In a routed turn the main agent may use the file tools only to
+  find the files of tasks it still has to delegate (8 calls), never while
+  workers run: given them throughout, it redid a quick review's reading itself
+  (110 reads). A question about the user's own files goes to Explore or a
+  direct answer, never to a literature review. A review, explanation or
+  write-up may take a file the user did not name once the planners identified
+  it in the turn.
+
+- The workspace tools return results sized to the model's context instead of a
+  fixed 6,000 characters and 200 lines (a limit set for the earlier local
+  model): a `read_file` excerpt, a `list_files` page, `search_text` matches and
+  a `read_index` excerpt may hold 3% of the context, at about 3 characters a
+  token, and never less than 6,000 characters. A 65k-token model keeps 6,000
+  characters; DS4 gets about 94,000, so a 79-page paper takes three reads
+  instead of about forty. Without `end_line`, `read_file` reads as far as that
+  budget allows; `list_files` pages hold up to 1,000 names. Conversation titles
+  keep their own limits.
+
+
 - Hosted Explore and other DeepInfra workflows now retry the provider's
   `engine_overloaded` response. If the model stays busy, Explore pauses and
   **Resume** restarts its unfinished worker with the remaining budget.
@@ -320,7 +615,6 @@
 - @sanity_check: the verdict (exact counterexample, numerically verified candidate, no counterexample detected, inconclusive, or unclassified when no run reported one) is derived by code from the runs and stated first, with a note that numerical runs do not prove a claim; the model's discussion below it is kept as written.
 - `--allow-python` now also offers `run_python` in the Assistant, with the same per-call approval; the tool result no longer claims the output was capped when it was not; the startup line is flushed.
 - Folder and upload API: clean messages instead of OS errors with server paths, 409 for an existing folder, control characters and hidden names (`node_modules`, `build`, …) refused for new folders, over-long upload names shortened, 404 for an unknown project on upload; `POST /api/chats/<id>/project` needs an explicit `project_id` (null removes).
-- Concurrency set under Parallel work is saved and applies after a restart unless the launch flag is given explicitly.
 - Pausing during a literature lookup stops at once: rate-limit waits, waits for another job's turn at a host and open HTTP requests observe the pause (previously up to ~15 s).
 - Workers no longer comment on the absence of a conflict between the delegated task and the original request.
 - User-requested Literature reviews always use High workflow effort. Previously the
@@ -723,8 +1017,8 @@
   back; conversations show their project. The footer shows the model's status
   and four labelled buttons (Parallel work, File access, Personalization,
   About). Every dialog is a small notebook page with its mark in the margin and
-  its actions on the bottom edge; limits in Parallel work are chosen on a row
-  of cells. Explain has its own cover, a lightbulb, distinct from Review.
+  its actions on the bottom edge. Explain has its own cover, a lightbulb,
+  distinct from Review.
 - Put job controls in Parallel work and keep animated running indicators in the
   sidebar. Add an About page for skills and update their notebook colors.
 - Add standing chat instructions and LaTeX macros under Personalization. Save

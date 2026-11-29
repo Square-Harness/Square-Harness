@@ -19,7 +19,7 @@ step 1.
   team's tested setup (Qwen 3.8 27B with 4-bit weights and speculative
   decoding), with fallbacks.
 - **Plan C, API trial only:** the harness and web app run on this computer, and
-  DeepInfra serves DeepSeek V4.1 Flash 1017. Use only when the user explicitly
+  OpenRouter or DeepInfra serves DeepSeek V4.1 Flash 1017. Use only when the user explicitly
   agrees to send model prompts and selected source text to the provider. No
   GPU, SSH tunnel or Cloudflare account is needed for this local interface test.
   Follow the hosted-API section below after installing the harness.
@@ -41,9 +41,8 @@ step 1.
   and in `<gui-root>/.mathagent/gui-token` (the workspace when `--gui-root` is not
   given). Give the address to the user, but never commit it, paste it into an
   issue, or copy it anywhere else.
-- **Never pass `--online` together with a remote `--host`** unless the user agrees
-  to send their prompts and files to that machine. With an SSH tunnel, `--online`
-  is not needed for the model.
+- Use `--allow-remote-model` with a remote `--host` only when the user agrees
+  to send their prompts and files to that machine. An SSH tunnel uses a loopback host.
 - **Don't guess around a failed check.** When a check fails, use the fallback
   given here, or the matching entry in [Troubleshooting](#troubleshooting).
   Report anything you could not fix.
@@ -76,7 +75,7 @@ shadows the system's. Use Python by absolute path (for example
 
 Decide (ask the user only what you cannot tell):
 
-1. **Plan.** Choose C if the user requested the hosted DeepInfra API. Otherwise
+1. **Plan.** Choose C if the user requested OpenRouter or DeepInfra. Otherwise
    choose B if the user mentioned a cluster, Slurm, SSH or a remote GPU.
    Choose A otherwise. In Plan A, on Linux with an NVIDIA GPU of 24 GB or more,
    ask whether the user wants HyperQwen
@@ -138,12 +137,40 @@ then add the same identity to the gateway's `tenants` mapping and Access email
 allowlist. An operator's one-email helper may automate these steps; it is
 deployment-specific, not part of Cloudflare email-code authentication.
 
-The authenticated gateway endpoint `GET /api/account` returns only the verified
-email and the configured application's same-origin Access logout URL. It never
+The authenticated gateway endpoint `GET /api/account` returns the verified
+email, the configured application's same-origin Access logout URL and, when
+enabled, the sharing capability. It never
 returns a JWT, provider key or workspace token. The frontend uses this optional
 endpoint for its account menu; ordinary local backends answer an empty object
 and keep the local interface. A public presentation website and a protected app subdomain can
 share a domain while only the app is routed through this gateway.
+
+**Optional public conversation links.** Deploy the matching tenant backend,
+built frontend and both gateway modules (`deployment/tester_gateway.py` and
+`deployment/share_store.py`). Add these three fields to the private gateway
+JSON, using the actual absolute directories on the VM:
+
+```json
+{
+  "share_host": "share.example.org",
+  "share_store": "/var/lib/square-harness/shares",
+  "share_static": "/opt/square-harness/mathagent/gui/static"
+}
+```
+
+Give the gateway a private persistent directory for `share_store` (owner
+gateway, mode 0700), outside every workspace and the static directory. Include
+its SQLite database in backups using SQLite's backup facility. An individual
+publication supports up to 128 MiB, including a conversation and notebook of
+up to 32 MiB and at most 2,048 files. An oversize update leaves the previous
+publication available. Point
+`share_static` at the release's built GUI assets. Route the separate public
+hostname through the tunnel to the same loopback gateway, preserving the
+original Host header. The app hostname keeps its Access application. The
+sharing hostname must be reachable without Access login and have caching
+disabled. Restart the gateway with the updated configuration, share a test
+conversation, then verify in a signed-out browser that its files open and that
+revocation withdraws both the page content and the file URLs.
 
 For a capped Standard-service tester, configure `SH_DEEPINFRA_QUOTA_FILE` as an
 absolute file outside served workspaces, inside a tenant-owned mode-0700 directory.
@@ -154,21 +181,25 @@ These settings are immutable for an existing ledger. Pair this with a separately
 model-restricted provider credential; reuse credentials and ledgers on restart.
 Priority is refused for a quota-enabled instance. An exhausted allowance is an
 operational stop and does not authorize another allowance automatically.
-The ledger records zero usage when DeepInfra returns HTTP 429 or 5xx before opening
-a generation stream. If an accepted stream fails, a valid final usage record
-settles the reservation. A failed stream with unknown usage is charged a
-conservative estimate (its whole input, every streamed character plus 256 output
-tokens) instead of keeping its reservation. Provider failures are retried for
-tester keys as for personal keys; each replacement needs a fresh reservation
-within the same tester allowance.
-The job and chat meters list these amounts separately from reported output.
+Nothing is reserved: a call is admitted while the amount charged is below the
+allowance, so parallel calls are never held back, and each call is charged when it
+ends (OpenRouter's reported price, or the reported tokens at the configured rates).
+Calls running when the allowance is reached finish, so a tester can end slightly
+above it. The ledger records nothing when the provider returns HTTP 429 or 5xx
+before opening a generation stream. A failed stream with unknown usage is charged
+an estimate (its whole input, every streamed character plus 256 output tokens).
+Provider failures are retried for tester keys as for personal keys; each
+replacement is admitted again under the same rule.
 
 For a $2 pilot cap, set `SH_DEEPINFRA_QUOTA_USD=2` explicitly in each new tester's
 service configuration. Keep exceptions in private operator configuration. Changing
 this variable alone does not update an existing ledger: an approved cap change
 requires an administrative migration of that same ledger and matching service
-settings, preserving all charged and reserved amounts. Never replace a ledger
+settings, preserving all charged amounts. Never replace a ledger
 or mint a new credential to simulate a cap increase.
+
+Set `sanity.max_runs` to `null` in the file passed to `--python-limits` to allow
+unlimited automatic Python runs. Each script uses the configured resource limits.
 
 To bound heavy simulations across accounts, create a trusted shared directory
 with mode 0750, owned by root and a dedicated numerical group. Pre-create
@@ -221,8 +252,7 @@ HTTP loopback prefix ending in `/api/feedback`; these links work only in the
 paired local browser.
 
 The isolated API launcher accepts `--workspace` for a separate acceptance
-workspace and `--online` to enable literature tools. Without `--online` it keeps
-its previous locked-offline behavior. If the private
+workspace. Scholarly search is online. If the private
 `.local/feedback/slack-webhook` file exists, the launcher uses it for feedback
 unless `SH_FEEDBACK_WEBHOOK_FILE` was explicitly configured. For direct file
 delivery it similarly loads `.local/feedback/slack-bot-token` and the channel ID
@@ -238,7 +268,7 @@ and preserve a private backup of workspaces, image caches and configuration,
 plus a consistent SQLite backup of each quota database. Use an idle window or
 explicitly pause affected work before
 restarting a backend. An in-flight generation can be interrupted by a restart;
-its unfinished output may be lost and its unreported-usage reservation retained.
+its unfinished output and any usage the provider has yet to report may be lost.
 Do not automatically replay a request to hide that interruption.
 
 For a Git-backed installation, inspect local changes and the incoming release
@@ -312,7 +342,32 @@ If this fails with `ModuleNotFoundError: mathagent`, run the harness as
 `PYTHONPATH=$REPO .venv/bin/python -m mathagent` from the repository instead.
 Every command below accepts that form in place of `.venv/bin/square-harness`.
 
-## Plan C: DeepInfra API with a local interface
+## Plan C: Hosted DS4 with a local interface
+
+Choose the provider that will receive the model requests. Each provider uses its own key.
+Both profiles run the Assistant and its workers at temperature 1 by default.
+
+### OpenRouter
+
+The hosted DeepSeek profiles check incoming streams for sustained repetitive prose locally. This uses the existing client process and requires no additional service or credential.
+
+Save the OpenRouter key at the hidden prompt, then start the interface:
+
+```bash
+python3 scripts/setup-openrouter.py
+python3 scripts/start-deepinfra.py --profile ds4 --provider openrouter
+```
+
+The key stays in the private, mode-0600 file `.local/openrouter/credential`.
+The launcher opens a paired browser window with online scholarly search.
+For hosted services, use `--backend openai --api-profile openrouter --allow-remote-model`
+and set `OPENROUTER_API_KEY_FILE` to the backend account's private key file outside its workspace.
+Keep each tester's existing quota path, budget and rates when changing providers.
+Existing launch commands can omit `--gui-concurrency` and
+`--gui-model-concurrency`. The GUI uses ten job slots and 200 model-request
+slots even when an older service passes these flags.
+
+### DeepInfra
 
 Create an account at https://deepinfra.com/login, then create a named key at
 https://deepinfra.com/dash/keys. The setup helper defaults to the key name
@@ -334,12 +389,12 @@ inside private directories. Use `--key-name NAME` if the dashboard key has a
 different name. An existing credential prevents minting another allowance.
 `--replace` explicitly creates a new allowance; it does not revoke the old JWT.
 The provider's spending limit is distinct from workflow token limits; ongoing
-requests may settle after admission. Changing parallel work does not mint a
-new credential or increase its existing spending allowance.
+requests may settle after admission.
 
-Native image input needs this pinned **DS4.1 Flash 1017** DeepInfra profile;
-there is no extra dependency or vision service to install. Keep the private
-`.mathagent/images` cache when moving or backing up a workspace, alongside its
+Both the DeepInfra and OpenRouter profiles accept native images with the pinned
+**DS4.1 Flash 1017** model. Image input uses the configured provider and needs
+no additional service or dependency. Keep the private `.mathagent/images`
+cache when moving or backing up a workspace, alongside its
 saved job state. The GUI uses authenticated same-origin thumbnail requests.
 PNG, JPEG and static WebP are accepted, with eight images per conversation/job,
 8 MiB per image and 24 MiB combined, at most 8,192 pixels per side and 32
@@ -355,9 +410,9 @@ python3 scripts/start-deepinfra.py --profile ds4
 
 This opens the local GUI on port 8780, uses the private workspace
 `.local/deepinfra/workspace`, keeps web research off and selects the DS4
-budgets. It allows five active jobs, five simultaneous model requests across
-all jobs, and up to five independent workers within one Assistant turn.
-Those workers share the global five-request capacity. A Proof run still
+budgets. Both hosted profiles allow ten active jobs and share a pool of up to
+200 model requests. A standard manuscript Review can use 64 of those slots.
+An Assistant turn can coordinate five independent workers. A Proof run still
 solves and reviews in sequence. Logs and the PID stay under
 `.local/deepinfra/`. The browser receives
 the local GUI session token, never the DeepInfra key. Existing workspaces and
@@ -383,8 +438,9 @@ python3 scripts/start-deepinfra.py --profile qwen
 The Qwen GUI opens on port 8781 by default and uses the existing local
 OpenAI-compatible server at
 `http://127.0.0.1:18020`, model `qwen3.8-27b`, and its previous 65,536-token
-context and Proof rules, with one active job, one model request and one
-Assistant worker at a time. Start the model server and SSH tunnel first, as in
+context and Proof rules, with one worker at a time per Assistant turn. The GUI
+uses the same ten job slots and 200 model-request slots as the hosted profiles.
+Start the model server and SSH tunnel first, as in
 Plan B; selecting this profile does not allocate a GPU or create a tunnel.
 Its isolated workspace, log and PID live under `.local/qwen-test/`; it does
 not need or send a DeepInfra credential. Only one GUI can occupy a port.
@@ -396,7 +452,7 @@ file, then use:
 
 ```bash
 python -m mathagent --gui --backend openai --api-profile deepinfra \
-  --allow-remote-model --offline --workspace WORKSPACE
+  --allow-remote-model --workspace WORKSPACE
 ```
 
 Here `--api-profile deepinfra` selects the DS4 transport and budget profile.
@@ -409,7 +465,8 @@ model settings from B4. Selecting a different profile never rewrites saved
 jobs or grants them new allowances on resume.
 
 DS4 uses 384,000 output tokens as the ceiling for substantive calls across its
-modes. Low, Medium and High allow 1, 3 and 5 solver passes in Proof. The total output allowance
+modes. All new jobs use High effort. Proof defaults to five solver passes,
+and operators can set `--proof-rounds` explicitly. The total output allowance
 includes one possible review-format retry per pass. See the budget table in
 [guide.md](guide.md). The common per-call time guard defaults to three hours;
 use `--proof-call-seconds SECONDS` for an explicit value in either the DS4
@@ -417,7 +474,9 @@ launcher or a manual launch.
 The workflow time allowance is derived from the permitted calls instead of the
 old short effort-specific deadline. Explicit token and time flags remain hard
 limits; they may stop a job before its maximum pass count. The scoped API key's
-spending allowance is separate and remains unchanged by selecting an effort.
+spending allowance is independent of workflow settings. Proof workers can search scholarly sources online directly and during delegated reference checks. Automatic Proof calculations use the same
+optional numerical sandbox as Explore. Both roles can still work by hand when
+the sandbox is unavailable.
 
 The profile pins `deepseek-ai/DeepSeek-V4.1-Flash-1017` at
 `https://api.deepinfra.com/v1/openai`. It uses ordinary streamed Chat
@@ -655,8 +714,7 @@ this computer                                        GPU node
 square-harness --gui ── 127.0.0.1:18020 ══ssh══▶ 127.0.0.1:18020  model server (vLLM or Ollama)
 ```
 
-Because the tunnel ends on `127.0.0.1`, the harness keeps its default offline
-mode for the model.
+The tunnel exposes a loopback model endpoint. Scholarly searches use the configured public sources.
 
 ### B1. Inspect the GPU machine
 
@@ -889,7 +947,7 @@ Install the parts the user chose in step 1:
 
 - **Python sandbox** (`@python_lab`, `@sanity_check`): requires Docker (Docker
   Engine on Linux, Docker Desktop on macOS). From the repository, run
-  `.venv/bin/python -m mathagent.numerics build`, then
+  `.venv/bin/python -m mathagent.numerics build` (builds the required version 3 image and leaves an installed version 2 available for older checkouts), then
   `.venv/bin/python -m mathagent.numerics doctor`; the doctor must report the
   image and a successful test run. Without Docker, the harness works and these
   two skills explain what is missing. Snap-packaged Docker makes `doctor` report
@@ -910,9 +968,7 @@ Tell the user:
 1. the `Open:` address (in `$REPO/.local/gui.log`), and that it contains a
    secret token. The token stays the same across restarts; deleting
    `<gui-root>/.mathagent/gui-token` revokes it;
-2. that the web app searches scholarly sources online by default (short public
-   queries, never their files), and that launching with `--offline` turns this
-   off;
+2. that workers search scholarly sources online with public queries and respect source restrictions in the user's request;
 3. how to stop it gracefully:
    - find the PID with `pgrep -af "$REPO/.venv/bin/square-harness --gui"` and
      check that the command line is the one you started;
@@ -938,7 +994,7 @@ Tell the user:
 
 | Symptom | Fix |
 | --- | --- |
-| `Offline mode requires a localhost/loopback model --host` | The model must be reached through `127.0.0.1` (a tunnel). Use `--online` only with the user's consent to send data to that host. |
+| `A remote model host requires --allow-remote-model` | Use a loopback tunnel or pass `--allow-remote-model` with the user's consent to send data to that host. |
 | `The complete request needs N input tokens … leaves 0 output tokens` | Raise `--ctx` (16384 at least with Ollama, whose token count is a conservative byte estimate). |
 | `Use ctx >= 2048, 128 <= predict < ctx - 1024 …` | Lower `--predict`, or raise `--ctx`. |
 | `--gui-root must be a folder that contains the --workspace folder` / no such directory | `mkdir -p` the workspace; make `--gui-root` a parent of it. |

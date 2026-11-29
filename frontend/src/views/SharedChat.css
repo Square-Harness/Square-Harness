@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+.shared-page {
+  height: 100%; overflow: auto; padding: 0 clamp(12px, 4vw, 56px) 44px;
+}
+.shared-brand, .shared-sheet { max-width: 900px; margin-inline: auto; }
+.shared-brand {
+  display: flex; align-items: center; gap: 10px; padding: 22px 0;
+  font: 700 19px/1.15 var(--font-text); color: var(--text);
+}
+.shared-sheet {
+  position: relative; padding: clamp(24px, 5vw, 56px) clamp(18px, 6vw, 80px);
+  min-height: 45vh; background: var(--sheet); border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+}
+.shared-sheet::before {
+  position: absolute; content: ''; inset: 0 auto 0 clamp(6px, 2vw, 27px);
+  border-left: 1px solid var(--margin); pointer-events: none;
+}
+.shared-heading p {
+  margin: 0 0 8px; color: var(--text-2); font-size: 14px;
+}
+.shared-heading h1 {
+  margin: 0; overflow-wrap: anywhere;
+  font: 700 clamp(28px, 4vw, 40px)/1.18 var(--font-text);
+}
+.shared-sections {
+  display: flex; flex-wrap: wrap; margin: 24px 0 0; border-bottom: 1px solid var(--line);
+}
+.shared-sections a {
+  display: inline-flex; align-items: center; gap: 6px; margin-right: 16px;
+  padding: 9px 2px; color: var(--text-2); text-decoration: none; border-bottom: 2px solid transparent;
+}
+.shared-sections a[aria-current] { border-bottom-color: var(--ink); color: var(--ink-strong); font-weight: 700; }
+.shared-sections a:hover { color: var(--ink); }
+.shared-message, .shared-group { padding: 24px 0; }
+.shared-message.shared-user {
+  margin-top: 22px; padding: 14px 18px; border-inline-start: 3px solid var(--ink);
+  background: var(--ink-soft); border-radius: 0 6px 6px 0;
+}
+.shared-message.shared-user .prose > :last-child { margin-bottom: 0; }
+.shared-message.shared-user .prose > :first-child { margin-top: 0; }
+.shared-message + .shared-review { border-top: 1px solid var(--line); }
+.shared-message header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 10px; }
+.shared-message time { color: var(--text-3); font-size: 13px; }
+.shared-message h2 { margin: 0; color: var(--ink-strong); font: 700 15px/1.4 var(--font-ui); }
+.shared-group h2, .shared-file-section aside h2 { margin: 0 0 12px; font: 700 22px/1.25 var(--font-text); }
+.shared-group + .shared-group { padding-top: 0; }
+.shared-result { border: 1px solid var(--line); border-radius: 6px; }
+.shared-result + .shared-result { margin-top: 7px; }
+.shared-result > summary {
+  display: grid; grid-template-columns: 25px minmax(0, 1fr) 16px; align-items: center; gap: 10px;
+  padding: 10px 12px; cursor: pointer; border-radius: inherit;
+  font: 700 16px/1.35 var(--font-text); overflow-wrap: anywhere; list-style: none;
+}
+.shared-result > summary::-webkit-details-marker { display: none; }
+.shared-result > summary:hover, .shared-result > summary:focus-visible { background: var(--hover); }
+.shared-result > summary > svg { color: var(--text-2); }
+.shared-result[open] > summary { background: var(--ink-soft); }
+.shared-result[open] > summary > svg { transform: rotate(90deg); }
+.shared-result-body { padding: 4px clamp(10px, 2vw, 18px) 12px; }
+.shared-result-body pre { max-width: 100%; overflow: auto; }
+.shared-run-output, .shared-code pre {
+  margin: 10px 0; padding: 12px; background: var(--paper); border: 1px solid var(--line);
+  border-radius: 4px; font: 14px/1.5 var(--font-mono); tab-size: 4; max-height: 60vh;
+}
+.shared-run-status { color: var(--text-2); }
+.shared-code > summary { padding: 8px 0; color: var(--ink-strong); cursor: pointer; font-weight: 600; }
+.shared-empty { margin: 24px 0; color: var(--text-2); }
+.shared-files { padding: 0; margin: 12px 0 0; list-style: none; }
+.shared-files li { border-bottom: 1px solid var(--line); }
+.shared-file-row, .shared-filename { display: flex; align-items: center; gap: 10px; }
+.shared-filename {
+  flex: 1; min-width: 0; padding: 12px 0; font: inherit; text-align: start;
+  color: inherit; background: none; border: 0; text-decoration: none;
+}
+button.shared-filename, a.shared-filename { color: var(--ink); cursor: pointer; }
+button.shared-filename:hover span, a.shared-filename:hover span { text-decoration: underline; }
+.shared-filename span { overflow-wrap: anywhere; }
+.shared-filename svg { flex-shrink: 0; }
+.shared-download { display: inline-flex; padding: 8px; border-radius: 4px; }
+.shared-download:hover { background: var(--hover); }
+.shared-file-row small { color: var(--text-2); white-space: nowrap; }
+.shared-text-preview { margin-bottom: 12px; }
+.shared-text-preview pre {
+  overflow: auto; max-height: 64vh; padding: 12px; margin: 0; white-space: pre-wrap;
+  overflow-wrap: anywhere; tab-size: 4; background: var(--paper); border: 1px solid var(--line);
+  font: 14px/1.55 var(--font-mono);
+}
+.shared-text-preview p { font-size: 14px; color: var(--text-2); }
+.shared-sheet .prose img, .shared-files img { display: block; max-width: 100%; max-height: 65vh; object-fit: contain; }
+.shared-files img { margin: 0 0 12px; }
+.shared-file-section aside { margin-top: 22px; }
+.shared-file-section aside ul { padding-left: 1.2em; }
+
+@media (max-width: 480px) {
+  .shared-page { padding-inline: 8px; }
+  .shared-brand { padding: 14px 6px; }
+  .shared-sections a { margin-right: 8px; }
+}

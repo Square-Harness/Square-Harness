@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from 'react'
 import {
   api, ApiError, onUnauthorized,
-  type ChatListItem, type Concurrency, type ProofListItem, type ResearchListItem,
+  type ChatListItem, type ProofListItem, type ResearchListItem,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
 } from './api'
 import { reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
@@ -37,13 +37,12 @@ type ServerEvent =
   | { type: 'task'; seq: number; task: TaskSummary }
   | ({ type: 'activity'; seq: number; task: string; job: string; id: string | null } & Activity)
   | { type: 'approval'; seq: number; state: 'pending' | 'approved' | 'denied'; approval: Approval | { id: string; task: string } }
-  | { type: 'chat'; seq: number; chat: string; task: string; kind: 'start' | 'delta' | 'end' | 'tool' | 'result' | 'notice' | 'experiment' | 'progress'; thinking?: string; text?: string; item?: TranscriptItem }
+  | { type: 'chat'; seq: number; chat: string; task: string; kind: 'start' | 'delta' | 'end' | 'discard' | 'tool' | 'result' | 'notice' | 'experiment' | 'progress'; thinking?: string; text?: string; item?: TranscriptItem }
   | { type: 'chat_saved'; seq: number; chat: string }
   | { type: 'chat_deleted'; seq: number; chat: string }
   | { type: 'job'; seq: number; job: 'proof' | 'research'; id: string; status: string; phase: string | null }
   | ({ type: 'stream'; seq: number; job: 'proof' | 'research'; id: string; role: string } & StreamChunk)
   | { type: 'queue'; seq: number; queue: TaskSummary[] }
-  | { type: 'concurrency'; seq: number; concurrency: Concurrency }
   | { type: 'routing'; seq: number; chat: string; state: 'running' | 'done' }
   | { type: 'workspace'; seq: number; path: string }
   | { type: 'files'; seq: number; path: string }
@@ -247,7 +246,7 @@ const ownBuild = typeof document === 'undefined' ? ''
 
 function handle(event: ServerEvent) {
   // A task event (such as a new job's ID) may be newer than the snapshot being fetched.
-  if (buffered && ['chat', 'chat_deleted', 'activity', 'approval', 'task', 'queue', 'concurrency', 'routing'].includes(event.type)) {
+  if (buffered && ['chat', 'chat_deleted', 'activity', 'approval', 'task', 'queue', 'routing'].includes(event.type)) {
     buffered.push(event)
     return
   }
@@ -318,9 +317,6 @@ function handle(event: ServerEvent) {
       break
     case 'stream':
       streamListeners.get(`${event.job}:${event.id}:${event.file}`)?.forEach((listener) => listener(event))
-      break
-    case 'concurrency':
-      set((s) => ({ snapshot: { ...s.snapshot, seq: Math.max(s.snapshot.seq, event.seq), concurrency: event.concurrency }, status: s.status ? { ...s.status, concurrency: event.concurrency } : null }))
       break
     case 'queue':
       set((s) => ({ snapshot: { ...s.snapshot, seq: Math.max(s.snapshot.seq, event.seq), queue: event.queue } }))
