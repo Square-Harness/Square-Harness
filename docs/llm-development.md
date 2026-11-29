@@ -1510,8 +1510,9 @@ raised them. Source paging uses `source_tasks.explore_sources`. The combination
 prompt and citation handoff are shared with `explore_samples.py`. Direct Explore
 retains its configurable sample count.
 
-The saved Review records its readings and shows the first complete one as a
-preliminary answer while the work continues. The final report is the document
+The saved Review records its readings and shows the first complete one while the
+work continues. Chat and the Review report render the preliminary notice above
+that reading, outside the report Markdown. The final report is the document
 used for the Notebook and download. A partial result keeps the first reading
 labeled as preliminary. Resume reuses completed readings and the pinned source
 snapshot. Dispatch uses the saved pipeline.
@@ -1519,7 +1520,13 @@ snapshot. Dispatch uses the saved pipeline.
 For a new Review without a local source, the plan phase resolves a single
 paper URL from the original user request through `LiteratureTools.open_manuscript`.
 Use the scoped library so retrieval shares the job's network policy, request
-counter and deadline. An arXiv link uses the existing edition-aware reader.
+counter and deadline. For arXiv, check the source cache locally. Apply the
+ordinary freshness rule to unversioned links when online. Network retrieval
+starts with the HTML article body and falls back to the PDF for the same edition.
+Assemble TeX inputs with the archive reader and keep bibliography and macro
+files alongside the main document. HTML snapshots exclude arXiv's navigation
+and feedback form. Give the assembled or cleaned text its own document ID so
+existing citations keep their original line numbers.
 A publisher page can supply a marked article body or advertise its PDF.
 Store the source URL, document ID, hashes, extracted text and available PDF
 page boundaries with the job before either reader starts. Resume and review

@@ -192,8 +192,8 @@ export function Report({ data, flagged, issues, onCite }: { data: ResearchDetail
             </div>
           )}
           {data.coverage && <p className="caveat">{coverageText(data.coverage)}</p>}
-          <Markdown className="report-text" onCite={onCite} flagged={flagged}>{report}</Markdown>
           {data.preliminary && <p role="status" className="notice">{data.preliminary}</p>}
+          <Markdown className="report-text" onCite={onCite} flagged={flagged}>{report}</Markdown>
         </>
       ) : (
         <p className="empty-note">No draft yet. {readings ? (data.running ? 'The readers are examining the manuscript.' : '') : data.running

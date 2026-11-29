@@ -11,8 +11,12 @@
   before.
 
 - Manuscript Review now opens a paper link supplied in chat or the Review form.
-  Both readers and the final reviewer use the saved article text. If the full
-  text is inaccessible, Review explains what prevented it from opening the paper.
+  For arXiv links, Review uses a matching cached TeX source when available.
+  Otherwise it opens the HTML article body, then the PDF if needed.
+  Uploaded TeX files and source bundles can also be reviewed directly.
+  Both readers and the final reviewer use the same saved manuscript.
+- The preliminary-answer notice now appears between the Review worker and the
+  first reader's report. The final report replaces the preliminary reading.
 
 - The message box has a **Reasoning** setting for hosted DeepSeek. Send and
   Queue record the displayed level (Low, High or Max) for the turn, including
