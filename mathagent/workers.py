@@ -1043,8 +1043,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)  # write_document carries a whole file
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
-    note = agent.run(goal + revisions.instructions(target, working.count('\n') + 1, draft.check_note), emit,
-                     fresh=True, recover_empty_tool_answer=True)
+    note = agent.run(goal + revisions.instructions(target, working.count('\n') + 1, draft.check_note)
+                     + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True, recover_empty_tool_answer=True)
     if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
         reason = agent.last_stop_reason or 'the worker stopped before it finished'
         return ({'status': 'incomplete', 'job_id': None, 'warnings': [reason],
@@ -1104,6 +1104,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     try:
         revisions.replace_file(path, after, record['before_sha'])
     except FileExistsError:
+        revisions.discard(root, host.chat_id, record['id'])  # never written: not a version of the file
         with state_lock:
             child.pop('revision', None)
             save()

@@ -556,6 +556,32 @@ def records(root, chat_id):
     return sorted(found, key=lambda record: record.get('created', ''))
 
 
+def discard(root, chat_id, rev_id):
+    """Forget a version whose file was never written (its save was refused)."""
+    folder = _folder(root, chat_id, rev_id)
+    if folder.exists():
+        _directory(folder)
+        shutil.rmtree(folder)
+
+
+def earlier_changes(root, chat_id, path, limit=8000):
+    """This conversation's earlier changes to a file, newest last, for the worker that changes it again: with them
+    it can undo or redo one exactly. '' when there is none."""
+    parts = []
+    for record in [r for r in records(root, chat_id) if r['path'] == path and r.get('kind') == 'revise'][-3:]:
+        name = Path(path).name
+        before = decode_text(blob(root, chat_id, record['id'], 'before') or b'', name)[0].replace('\r\n', '\n')
+        after = decode_text(blob(root, chat_id, record['id'], 'after') or b'', name)[0].replace('\r\n', '\n')
+        head = (f"Change of {record.get('created', '')[:16].replace('T', ' ')} UTC, asked as: {record.get('request', '')}"
+                + (' (the user reverted it afterwards)' if record.get('reverted') else ''))
+        parts.append(head + '\n' + unified(before, after, name, limit=max(500, limit // 3)))
+    if not parts:
+        return ''
+    return ('\n\nEARLIER CHANGES TO THIS FILE IN THIS CONVERSATION (oldest first; - the version before a change, + after '
+            'it). Use them when the objective is to undo, redo or adjust one of them; the file may have changed since:\n'
+            + '\n\n'.join(parts))
+
+
 def delete_chat(root, chat_id):
     """Forget the earlier versions of a deleted conversation's files; the files keep their latest version."""
     base = _folder(root, chat_id)

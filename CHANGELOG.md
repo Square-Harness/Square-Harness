@@ -15,7 +15,12 @@
   the PDF) back, right after the turn only. The versions before and after, and the version of each file a Document
   worker creates, are kept in the conversation's private storage (`.mathagent/revisions/`) and deleted with it; the
   folder only holds the latest version. With them the Assistant has a `file_changes` tool, and a line per file in
-  its instructions, to see what the user changed in such a file since its worker wrote it.
+  its instructions, to see what the user changed in such a file since its worker wrote it, and a later revision of
+  the file is given its earlier changes (to undo or redo one in words). A request to correct a file ("fix the typos
+  in notes.md") is a revision, a list of its typos stays a Typo check, and "check, then fix if needed" plans the
+  revision after the check. When several files are versions of one document (notes.md and notes-old.md,
+  report.tex and report-2.tex), a reference to it means its newest version unless the request is about the
+  earlier state; the file listing the planners read now gives each file's time of day as well as its date.
 
 - A Document worker (`@document`, mode `document`): any document the user asks for that is not a mathematical
   write-up (a report or list of remarks, a draft, a plan, notes, long code, data) is written in full by a worker

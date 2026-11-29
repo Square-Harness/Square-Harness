@@ -78,7 +78,12 @@ for a mathematical explanation without a source or of a whole document, explain 
 named result, page, section or appendix of an attached file, and prove for a nontrivial proof.
 For a manuscript file, referee reviews its statements, proofs, gaps and typos together. Use one referee
 task for a mathematical review even when the user mentions typos. Use typo_check for proofreading
-alone or a separately requested list of typos. Use quick_review to check one specified proof.
+alone or a separately requested list of typos. When the user asks for the typos (or other errors) to
+be corrected in a file ("fix the typos in my notes"), the deliverable is the corrected file: use revise
+for that file (one task per file), never typo_check. A fix that depends on a check ("check the proof
+and fix it if there is a gap") is a revise task with after_results that waits for the check: its
+request says to change the file only where the check found a problem, and to leave it as it is
+otherwise. Use quick_review to check one specified proof.
 If the user asks to compare the reviewed paper with the literature, include that request in the referee
 task. The controller arranges the comparison. A separate survey on another topic is its own task.
 When the user asks for a document or file to be produced, choose its kind by what it is.
@@ -99,8 +104,8 @@ shorten, rename, reorganise, translate or reformat it or a part of it), whatever
 the request. A request to correct the file itself (fix its typos, errors or bugs) is a revise:
 typo_check, quick_review and referee list problems and never change a file. The file must be
 clearly identified: attached, named, or described without ambiguity (for example the only document
-of the conversation on that subject). When two files could be meant (two files of notes for "my
-notes"), ask with clarify. A new file is a document or a writeup, never a revise; a change to the
+of the conversation on that subject); of several versions of one document, the newest is meant
+(above). Ask with clarify only when different documents could be meant. A new file is a document or a writeup, never a revise; a change to the
 write-up this conversation produced (not a file of the folder) is a writeup. A revise that uses
 results of other tasks of this turn waits for them (after_results).
 Use summarize only when the user wants a separate summary document. A request to recap findings, including
@@ -133,7 +138,11 @@ be the paper the user means. Never ask the user for a document that workspace_fi
 inspection shows.
 A question about the user's own files (which of them treat a subject, what one contains) is
 answered from workspace_files and those files, with explore or route direct, never with a
-literature review: literature searches the published literature. A question about the user's
+literature review: literature searches the published literature. When several files are versions of
+one document (an old copy or a backup, numbered or dated drafts: notes.md and notes-old.md,
+report.tex and report-2.tex), a reference to that document means its newest version (the current
+name, otherwise the latest date), unless the request is about the earlier state (undo a change,
+compare with or restore the old version). A question about the user's
 own recent edits to a file ("check what I just changed", "is my change right?") is route direct:
 the Assistant compares the file with the version this conversation last wrote. quick_review
 checks a mathematical proof, never code.

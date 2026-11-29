@@ -234,7 +234,8 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
             else source_suffix(path).lstrip('.') or 'file'
         amount = f'{nbytes / 1e6:.1f} MB' if nbytes >= 1e6 else f'{max(1, round(nbytes / 1e3))} kB'
         label, title = _file_title(path, deadline)
-        line = (f'{rel} · {kind} · {amount} · {time.strftime("%Y-%m-%d", time.localtime(mtime))}'
+        # The time too: of two versions of a document saved the same day, the newer is the one meant.
+        line = (f'{rel} · {kind} · {amount} · {time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))}'
                 + (f' · {label}: {title}' if title else '') + (' · attached to this message' if path in workspace.pinned else ''))
         if size + len(line) + 1 > max_chars:
             break

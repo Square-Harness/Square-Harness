@@ -1679,9 +1679,13 @@ Its box in the conversation, and the notebook's **Results**, have **View**
 Changes a file of your folder when you ask for a change to it: fix a bug,
 rename a variable, complete or shorten a section, make a proof more detailed,
 reorganise notes, translate a passage. Attach the file, name it, or describe it
-clearly enough that only one file fits ("the notes you wrote on stability");
-when two files could be meant, the Assistant asks which one. Any text format
-can be revised: code, LaTeX, data and settings, Markdown and plain text.
+clearly enough that only one file fits ("the notes you wrote on stability").
+When several files are versions of one document (`notes.md` and
+`notes-old.md`, `report.tex` and `report-2.tex`), "my notes" means the newest
+version, unless you ask about the earlier state (undo a change, go back to the
+old version); the Assistant asks which file only when different documents could
+be meant. Any text format can be revised: code, LaTeX, data and settings,
+Markdown and plain text.
 
 The worker edits a working copy of the file and changes only what you asked
 for; the rest of the file is kept as it is, with its encoding and line endings.
@@ -1708,7 +1712,14 @@ LaTeX file). It is offered right after the turn that made them, while you have
 not sent another message: in **View changes**, or in the box itself for a note.
 If you edited the file since, reverting asks first, since your edits would go
 too. The changes stay viewable in the conversation and in the notebook's
-**Results** afterwards.
+**Results** afterwards. Later, ask for it in words ("undo your change to the
+notes"): the worker is given this conversation's earlier changes to the file
+and undoes or redoes one exactly, as a new revision.
+
+"Fix the typos in notes.md" corrects the file (a revision); "check" or "list
+the typos" gives the Typo check's list without changing anything. "Check the
+proof of Lemma 3 and fix it if there is a gap" runs the check first, then a
+revision that changes the file only where the check found a problem.
 
 The conversation keeps the version before and after each change, and the
 version of each file a Document worker created, in its private storage

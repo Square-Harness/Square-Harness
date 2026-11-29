@@ -69,7 +69,9 @@ NAMING = ('Refer to runs, worker results and earlier records by what they comput
 REVISE_TARGET = ('CONTROLLER: the user selected @revise but the controller could not tell which file to change. Identify '
                  'the one file of the folder the message asks to change (it may be described rather than named, or be a '
                  'file this conversation produced) and delegate revise with that target and every requested change in '
-                 'the request. If no file, or more than one, could be meant, ask the user which file instead.')
+                 'the request. Of several versions of one document (an old copy, numbered drafts), the newest is meant '
+                 'unless the message is about the earlier state. If no file, or different documents, could be meant, '
+                 'ask the user which file instead.')
 
 PROOF_PREPARATION = """
 You are the main mathematical assistant preparing one task for a Proof child.
