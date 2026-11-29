@@ -87,8 +87,8 @@ export function FirstReading({ job }: { job: string }) {
   return <div className="entry message message-model">
     <span className="in-margin speaker speaker-model mode-referee"><Glyph mode="referee" /></span>
     <div className="message-body">
-      <Markdown className="answer" mathProse>{data.draft}</Markdown>
       <p className="notice" role="status">{data.preliminary}</p>
+      <Markdown className="answer" mathProse>{data.draft}</Markdown>
     </div>
   </div>
 }

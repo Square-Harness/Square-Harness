@@ -459,6 +459,44 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
     return {'text': '\n'.join(out), 'line_map': runs, 'members': used, 'missing': missing}
 
 
+def assemble_source_manuscript(metadata, lines, *, deadline, cancelled):
+    """Select a complete TeX paper from the verified cached source bundle and inline its inputs."""
+    members = {}
+    for member in metadata.get('source_files', ()):
+        _check(deadline, cancelled)
+        if member.get('included'):
+            text = '\n'.join(lines[member['start_line'] - 1:member['end_line']])
+            if _digest(text) != member['text_sha256']:
+                raise SourceArchiveError('The cached source member does not match its digest')
+            members[member['path']] = text
+    main, other = main_document(members)
+    if not main:
+        # Some authors use plain TeX rather than LaTeX. Its top-level document ends with \bye.
+        plain = [path for path, text in members.items() if PurePosixPath(path).suffix.lower() in TEX_SUFFIXES
+                 and re.search(r'\\bye\b', '\n'.join(_uncommented(line) for line in text.splitlines()))]
+        if len(plain) != 1:
+            raise SourceArchiveError('No unique main TeX document in the source bundle')
+        main = plain[0]
+    assembled = assemble_tex(members, main, deadline=deadline, cancelled=cancelled)
+    if assembled['missing'] or set(other).difference(assembled['members']):
+        raise SourceArchiveError('The source bundle does not identify one complete paper')
+    body = '\n'.join(_uncommented(line) for line in assembled['text'].splitlines())
+    if r'\begin{document}' in body:
+        body, end, _ = body.partition(r'\begin{document}')[2].partition(r'\end{document}')
+        if not end:
+            raise SourceArchiveError('The TeX manuscript has no end of document')
+    if not re.sub(r'\\[a-zA-Z@]+|[\W_]', '', body):
+        raise SourceArchiveError('The TeX manuscript has an empty body')
+    support = []
+    for member in metadata['source_files']:
+        path = member['path']
+        if path in members and path not in assembled['members']:
+            support.append({'path': path, 'content': members[path], 'sha256': member['text_sha256'],
+                            'member_sha256': member['sha256'], 'start_line': member['start_line'],
+                            'end_line': member['end_line']})
+    return {'main': main, 'text': assembled['text'], 'line_map': assembled['line_map'], 'support': support}
+
+
 def unique_tex_root(candidates, sources):
     """Recognize an unambiguous included project among otherwise ambiguous manuscript attachments."""
     if not candidates or any(s.get('source_archive') or PurePosixPath(s['path']).suffix.lower() not in TEX_SUFFIXES

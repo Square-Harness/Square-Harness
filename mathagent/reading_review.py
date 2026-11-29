@@ -21,7 +21,7 @@ from .proof_tools import outbound_terms
 from .model_limits import substantive_output
 from .refcheck import nested_checker
 from .referee import MeteredClient, _public_words, copies_manuscript
-from .research import ResearchBudget, ResearchRunner
+from .research import ResearchBudget, ResearchRunner, _job_directory, _read_state
 from .review import READINGS_PIPELINE, PaperReviewRunner, ReviewBase
 from .source_tasks import explore_sources, scoped_literature
 from .tools import Workspace
@@ -148,6 +148,20 @@ class ReadingReviewRunner(PaperReviewRunner):
         base = self.agent
         return min(substantive_output(base, base.predict), getattr(base, 'document_output_cap', None) or base.ctx)
 
+    def _extra_sources(self):
+        sources = super()._extra_sources()
+        reference = getattr(self, '_review_reference', None)
+        if reference and sources[0].get('representation') == 'tex' and sources[0].get('source_archive'):
+            # Reload the prior job's verified bytes. The chat need only copy the primary manuscript.
+            job = reference['job_id']
+            old = _read_state(_job_directory(self.agent.workspace.root, job), job)['sources']
+            if not old or old[0] != sources[0]:
+                raise WorkerInputError('The previous review manuscript snapshot has changed.', code='needs_source')
+            main = sources[0]
+            sources.extend(member for member in old[1:] if member.get('source_archive') == main['source_archive']
+                           and member.get('archive_sha256') == main['archive_sha256'])
+        return sources
+
     def _extra_state(self):
         state = ReviewBase._extra_state(self)
         state.update(level='high', experiments=[], tool_rounds=self.agent.max_rounds,
@@ -178,7 +192,7 @@ class ReadingReviewRunner(PaperReviewRunner):
             goal = reference['query']
         return super()._inferred_sources(without_web_links(goal))
 
-    def _linked_manuscript(self):
+    def _linked_manuscripts(self):
         # Only the human can select a remote manuscript. A delegated goal may paraphrase the request.
         reference = self.state.get('reference_context')
         urls = review_paper_urls(reference['query'] if reference else self.state['goal'])
@@ -203,16 +217,40 @@ class ReadingReviewRunner(PaperReviewRunner):
         name = metadata['document_id']
         if canonical.startswith(('arxiv:', 'arxiv-source:')):
             name = canonical.replace(':', '-').replace('/', '-')
-        extension = '.pdf' if metadata['original_file'].endswith('.pdf') else '.txt'
-        return {'id': 'M1', 'path': name + extension, 'content': content,
-                'sha256': hashlib.sha256(content.encode()).hexdigest(), 'document_id': metadata['document_id'],
-                'requested_url': urls[0], 'source_url': metadata['source_url'], 'original_sha256': metadata['sha256'],
-                'pages': metadata.get('pdf_page_starts', [])}
+        original = metadata['original_file']
+        if metadata.get('source_main'):
+            representation, extension = 'tex', '.tex'
+        elif original.endswith('.html'):
+            representation, extension = 'html', '.html.txt' if canonical.startswith('arxiv:') else '.txt'
+        elif original.endswith('.pdf'):
+            representation, extension = 'pdf', '.pdf'
+        else:
+            representation, extension = 'text', '.txt'
+        primary = {'id': 'M1', 'path': name + extension, 'content': content,
+                   'sha256': hashlib.sha256(content.encode()).hexdigest(), 'document_id': metadata['document_id'],
+                   'requested_url': urls[0], 'source_url': metadata['source_url'], 'original_sha256': metadata['sha256'],
+                   'representation': representation, 'extractor': metadata.get('extractor', ''),
+                   'pages': metadata.get('pdf_page_starts', [])}
+        sources = [primary]
+        if representation == 'tex':
+            primary['source_main'] = metadata['source_main']
+            if metadata['source_format'] in ('tar', 'tar.gz'):
+                archive = name + '.' + metadata['source_format']
+                primary.update(path=archive + '::' + metadata['source_main'], source_archive=archive,
+                               archive_sha256=metadata['sha256'], line_map=metadata['line_map'])
+                for member in metadata['support']:
+                    sources.append({'id': f'M{len(sources) + 1}', 'path': archive + '::' + member['path'],
+                                    'source_archive': archive, 'archive_sha256': metadata['sha256'],
+                                    'content': member['content'], 'sha256': member['sha256'],
+                                    'member_sha256': member['member_sha256'],
+                                    'original_document_id': metadata['original_document_id'],
+                                    'original_lines': [member['start_line'], member['end_line']]})
+        return sources
 
     def _step(self, phase):
         if phase == 'plan':
             if not self.state['sources']:
-                self.state['sources'] = [self._linked_manuscript()]
+                self.state['sources'] = self._linked_manuscripts()
             self._assemble_archives()
             if len(self.state['sources']) > 1:
                 self._select_pinned_source()
