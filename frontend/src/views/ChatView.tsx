@@ -36,7 +36,7 @@ import { getState, refreshLists, setProjectFilter, useApp, useTick } from '../st
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
-import { AgentGroup, FirstReading, WaitingForResults } from '../components/AgentGroup'
+import { AgentGroup, FirstReading, ReviewOffer, WaitingForResults } from '../components/AgentGroup'
 import { JobDownloads } from '../components/JobDownloads'
 import { AttachMenu } from '../components/FileExplorer'
 
@@ -713,6 +713,8 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused }: { steps: St
           ))}
           {item.content && (item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
             : <Markdown className={final ? 'answer' : 'interim'}>{item.content}</Markdown>)}
+          {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
+            .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
           </div>}

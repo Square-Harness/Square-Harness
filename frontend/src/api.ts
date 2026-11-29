@@ -411,6 +411,8 @@ export type ResearchListItem = {
   /** Literature jobs can have a readable draft that predates downloadable files. */
   has_review?: boolean
   has_preliminary?: boolean
+  /** A delivered write-up asks whether its review should run: 'offered' until the author answers. */
+  review_offer?: 'pending' | 'offered' | 'accepted' | 'declined' | null
   outputs?: TranscriptItem['outputs']
 }
 
@@ -520,6 +522,7 @@ export type ResearchDetail = {
   outputs?: { tex?: string; pdf?: string | boolean; download?: string; source?: string; body?: string; review?: string; bib?: string }
   // Write-ups: the controller's gate, the outline's needs and the review rounds.
   readiness?: 'ready' | 'draft' | null
+  review_offer?: 'pending' | 'offered' | 'accepted' | 'declined' | null
   gates?: { gate: string; message: string }[]
   needs?: { type: string; what: string; concerns: string[]; blocking: boolean }[]
   reviews?: { round: number; issues: { severity: string }[]; dropped: number; complete: boolean }[]
@@ -874,6 +877,7 @@ export const api = {
   researchTexUrl: (id: string) => `/api/research/${id}/tex`,
   researchSourceUrl: (id: string) => `/api/research/${id}/source`,
   researchBodyUrl: (id: string) => `/api/research/${id}/body`,
+  writeupReview: (id: string, action: 'run' | 'skip') => post<{ task: TaskSummary | null; id: string }>(`/api/research/${id}/review-offer`, { action }),
   writeupNeeds: (id: string, action: 'waive' | 'stop') => post<{ task: TaskSummary | null; id: string }>(`/api/research/${id}/needs`, { action }),
   researchReviewDownloadUrl: (id: string) => `/api/research/${id}/review?download=1`,
   researchBibDownloadUrl: (id: string) => `/api/research/${id}/bib?download=1`,

@@ -450,6 +450,8 @@ def list_research(root, active=None):
             outputs = state.get('outputs') or {}
             # Older reading lists saved the review in the draft without publishing separate files.
             job.update(has_review=bool(outputs.get('review') or (state.get('draft') or '').strip()), outputs=outputs)
+        elif state['kind'] == 'writeup':
+            job.update(review_offer=state.get('review_offer'))
         elif state.get('pipeline') == READINGS_PIPELINE:
             job.update(has_preliminary=bool(running and state.get('preliminary') and state.get('draft')),
                        outputs=state.get('outputs') or {})
@@ -497,7 +499,7 @@ def research_detail(root, job_id, active=None):
         **({key: s.get(key) for key in ('outline', 'sections', 'document', 'section_lines', 'compile',
                                         'outputs', 'macros', 'theorems', 'output_name', 'style', 'scoped', 'deliver',
                                         'title', 'style_checked', 'readiness', 'gates', 'checks', 'needs', 'document_kind',
-                                        'reviews', 'review_round', 'conversion_source')}
+                                        'reviews', 'review_round', 'conversion_source', 'review_offer')}
            if s['kind'] == 'writeup' else {}),
         # Candidates without their texts: the page shows each version's round, score and readiness.
         **({'candidates': [{key: c.get(key) for key in ('round', 'score', 'readiness', 'compile_ok')} | {'selected': c.get('id') == s.get('selected')}

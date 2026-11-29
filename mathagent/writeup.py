@@ -604,7 +604,7 @@ _STATE_DEFAULTS = {'macros': [], 'theorems': [], 'definitions': [], 'style': Non
                    'readiness': None, 'checks': [], 'gates': [], 'outline': None, 'document_kind': None, 'needs': [],
                    'guidelines': [], 'candidates': [], 'reviews': [], 'review_round': 0, 'revisions': 0, 'selected': None,
                    'review_progress': None, 'revision': None, 'needs_input': False, 'needs_waived': False,
-                   'abstract': ''}
+                   'abstract': '', 'review_offer': None}
 
 # Sentences that only announce the text (rule P9): signals for the style reviewer, not findings.
 _OPENER = re.compile(r"\b(?:We (?:begin|start) (?:with|by)|We now (?:turn|recall|state|prove|give|present)|In this (?:section|paper|note)"
@@ -2835,8 +2835,10 @@ class WriteupRunner(ResearchRunner):
 
     def start(self, goal, *, template_files=(), template_texts=(), notes='', output='', source_files=(),
               conversation='', variant=None, scoped=False, deliver='folder', style_choice=None, attached_files=None,
-              explain_templates=False, experiment_ids=(), reference_records=(), previous_markdown=None, waive_needs=False, **budgets):
+              explain_templates=False, experiment_ids=(), reference_records=(), previous_markdown=None, waive_needs=False, ask_review=False, **budgets):
         self._waive_needs = bool(waive_needs)
+        # ask_review: deliver the compiled document first and let the author decide whether the review runs.
+        self._ask_review = bool(ask_review) and variant is None
         self.previous_markdown = previous_markdown
         # Direct callers select their own files. Chat callers also know which selected files came from
         # human attachments. Keep that distinction before images.capture separates the visual sources.
@@ -2918,6 +2920,28 @@ class WriteupRunner(ResearchRunner):
             else:
                 runner.state.update(needs_input=False, status='partial',
                                     stop_reason='Stopped: the material lacks what the write-up needs.')
+            runner.state['updated_at'] = _now()
+            runner.state['progress'] = runner._progress()
+            _atomic_write(runner.directory / 'state.json', _bytes(json.dumps(runner.state, ensure_ascii=False, indent=2)))
+
+    @classmethod
+    def decide_review(cls, root, job_id, action):
+        """The author's answer to the review offered with a delivered write-up: 'run' (the job reopens at its check:
+        the review, its revisions and the selection, then a new export) or 'skip' (the document stays as delivered)."""
+        if action not in ('run', 'skip'):
+            raise ValueError('Answer with run or skip')
+        runner = cls.__new__(cls)
+        runner.directory = _job_directory(root, job_id)
+        with runner._lock():
+            runner.state = _read_state(runner.directory, job_id)
+            if (runner.state.get('kind') != 'writeup' or runner.state.get('status') not in ('partial', 'complete')
+                    or runner.state.get('review_offer') != 'offered'):
+                raise ValueError('This write-up is not offering a review')
+            if action == 'run':
+                runner.state.update(review_offer='accepted', status='paused', phase='check', readiness=None, selected=None,
+                                    stop_reason='Reviewing the document.')
+            else:
+                runner.state['review_offer'] = 'declined'
             runner.state['updated_at'] = _now()
             runner.state['progress'] = runner._progress()
             _atomic_write(runner.directory / 'state.json', _bytes(json.dumps(runner.state, ensure_ascii=False, indent=2)))
@@ -3070,7 +3094,7 @@ class WriteupRunner(ResearchRunner):
                 'needs': [], 'guidelines': [], 'candidates': [], 'reviews': [], 'review_round': 0, 'revisions': 0, 'selected': None,
                 'review_progress': None, 'revision': None, 'needs_input': False,
                 'needs_waived': getattr(self, '_waive_needs', False), 'ledger': [], 'focus_done': [], 'layers': {},
-                'abstract': ''}
+                'abstract': '', 'review_offer': 'pending' if getattr(self, '_ask_review', False) else None}
 
     def _call_cap(self, role, requested):
         if role in ('plan', 'skeleton'):
@@ -5762,7 +5786,7 @@ class WriteupRunner(ResearchRunner):
         elif self._should_revise(digest):
             self.state['phase'] = 'revise'
         elif (self.state.get('review_round', 0) < min(3, self._rounds()) and (self.state.get('compile') or {}).get('ok')
-              and self._affordable()):
+              and self._affordable() and not self._review_held()):
             # Nothing to revise from this round's findings: the next round reads the same text with its own focus.
             self.state['review_round'] = self.state.get('review_round', 0) + 1
         else:
@@ -6148,11 +6172,16 @@ class WriteupRunner(ResearchRunner):
     def _review_of(self, digest):
         return next((r for r in reversed(self.state.get('reviews') or []) if r['candidate'] == digest), None)
 
+    def _review_held(self):
+        """The review waits for the author's answer (or was declined): the document is delivered with the source
+        checker's findings alone, and no review or revision call is made."""
+        return self.state.get('review_offer') in ('pending', 'offered', 'declined')
+
     def _review_due(self, digest):
         """A review is due once per round on a text that compiles: round r looks at what its focus covers, and the
         round after the last revision only closes the ledger."""
         return (bool((self.state.get('compile') or {}).get('ok')) and self._rounds() > 0
-                and self.state.get('selected') is None
+                and self.state.get('selected') is None and not self._review_held()
                 and self.state.get('review_round', 0) not in (self.state.get('focus_done') or []))
 
     def _focus(self):
@@ -7568,6 +7597,11 @@ class WriteupRunner(ResearchRunner):
         ready = self.state.get('readiness') == 'ready'
         self.state['status'] = 'complete' if ready else 'partial'
         gates = self.state.get('gates') or []
+        if self.state.get('review_offer') == 'pending':
+            # Offered only for a document a review could read: compiled, with text, and with a round allowed.
+            offered = bool((self.state.get('compile') or {}).get('ok') and not self.state.get('conversion_source')
+                           and has_text(self.state.get('body') or '') and self._rounds() > 0)
+            self.state['review_offer'] = 'offered' if offered else None
         if self.state.get('conversion_source'):
             outcome = ('The PDF compiled successfully.' if ready else
                        ' '.join(g['message'][:1].upper() + g['message'][1:].rstrip('.') + '.' for g in gates))
@@ -7578,6 +7612,9 @@ class WriteupRunner(ResearchRunner):
         self.state['stop_reason'] = ('Ready: written, compiled and checked; read it before using it.' if ready else
                                      'Draft: ' + '; '.join(g['message'] for g in gates) + '.' if gates else
                                      'Draft: see the checks for what still needs you.')
+        if self.state.get('review_offer') in ('offered', 'declined'):
+            self.state['stop_reason'] = (('Written and compiled' if ready else self.state['stop_reason'].rstrip('.'))
+                                         + '; its mathematical content was not reviewed.')
 
     def _compiled_references(self):
         """Read old compile checkpoints without changing their stored documents."""
@@ -7699,6 +7736,8 @@ class WriteupRunner(ResearchRunner):
             location = ('Download the files from the write-up card.' if outputs.get('download')
                         else f'Saved the LaTeX source as `{name}`.')
             return (s.get('stop_reason') or 'Converted the Markdown file to LaTeX.') + ' ' + location
+        if s.get('review_offer') == 'offered':
+            return self._offer_message()
         todo = len(todo_comments(s.get('body') or ''))
         body_note = (f'; it still holds {todo} TODO comment{"s" if todo > 1 else ""}, so it is a draft too' if todo else '')
         if outputs.get('download'):
@@ -7750,6 +7789,28 @@ class WriteupRunner(ResearchRunner):
         if unmet:
             # Said first: the request was not done as asked, and what was produced instead.
             parts.insert(0, 'Not done as asked: ' + unmet + '.')
+        return ' '.join(parts)
+
+    def _offer_message(self):
+        """What a document delivered before its review tells the Assistant: done, what is left to settle, and the
+        question. The Assistant writes the reply from it, in the user's language; this text is only its fallback.
+        The files are on the card and the details in the report; nothing else is said."""
+        s = self.state
+        parts = ['Your document is done.']
+        if unmet := self._unmet_request():
+            parts.insert(0, 'Not done as asked: ' + unmet + '.')
+        todos = [_clip(' '.join(t.split()), 200).rstrip('.') for t in todo_comments(s.get('body') or '') if t.strip()]
+        if len(todos) == 1:
+            parts.append(f'There is one TODO: {todos[0]}.')
+        elif todos:
+            shown = '; '.join(f'({n}) {t}' for n, t in enumerate(todos[:3], 1))
+            parts.append(f'There are {len(todos)} TODOs: {shown}' + (f'; and {len(todos) - 3} more' if len(todos) > 3 else '') + '.')
+        # The gates the TODOs and the review do not already cover (references, the source checker, the layout).
+        other = [g['message'] for g in s.get('gates') or []
+                 if 'TODO comment' not in g['message'] and 'generated mathematics' not in g['message']]
+        if other:
+            parts.append('Also to settle: ' + '; '.join(other) + '.')
+        parts.append('Would you like to run a verification of the mathematical content of the write-up?')
         return ' '.join(parts)
 
     def _premise_note(self):

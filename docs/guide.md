@@ -1477,7 +1477,18 @@ How it works:
    more than 5pt into the margin. Numbers in the mathematics that your material
    does not contain are listed in the report as points to look at; they never
    block. These are heuristics, not a proofreading.
-6. Then the document is reviewed, as Proof reviews a proof. A fresh check compares it with your material and request: a result,
+6. Then the document is reviewed, as Proof reviews a proof. From a conversation
+   or the New write-up form, this review runs only if you ask for it: the
+   document is delivered as soon as it compiles and the checker has read it,
+   the Assistant says in a few sentences that it is done and what is left to
+   settle, and asks whether to verify its mathematical content. **Yes, verify
+   it** under that reply (or **Yes** on the write-up's page) reopens the job
+   for the review, with time and output tokens of its own on top of what the
+   writing was given, and delivers the reviewed version; **No** leaves the
+   document as it is. Until then its page says **Written, not reviewed**, and
+   generated mathematics, which only the review checks, keeps it a draft. A
+   summary, the terminal and `POST /api/writeup` without `ask_review` run the
+   review directly. A fresh check compares it with your material and request: a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
    wrong, a requirement not met. A style check reads it section by section

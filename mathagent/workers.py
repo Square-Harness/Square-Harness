@@ -734,7 +734,7 @@ def run_worker(host, parent, budget, action, child, save):
                     # request itself left out), in place of the raw history (which would fill the context twice).
                     kwargs.update(host.writeup_inputs(parent.state, previous_markdown, kwargs['source_files']),
                                   previous_markdown=previous_markdown, variant='summary' if mode == 'summarize' else None,
-                                  scoped=True, deliver='download')
+                                  scoped=True, deliver='download', ask_review=mode == 'writeup')
                 if mode not in ('writeup', 'summarize'):
                     kwargs['reference_context'] = {key: value for key, value in context.items()
                                                    if key != 'review_reference'}
@@ -778,6 +778,8 @@ def run_worker(host, parent, budget, action, child, save):
             if mode in ('writeup', 'summarize') and runner.state:
                 # What a write-up lacks goes back to the main agent (status needs_input: nothing was written).
                 result['kind'] = runner.state.get('document_kind')
+                if runner.state.get('review_offer') == 'offered':
+                    result['review_offer'] = 'offered'  # its ready message asks the author: it is the reply as written
                 result['needs'] = [{key: need[key] for key in ('type', 'what', 'concerns')}
                                    for need in runner.state.get('needs') or [] if need.get('blocking')]
             if result_error:

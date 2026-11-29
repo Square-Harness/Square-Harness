@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A Write-up started from a conversation or the New write-up form delivers its
+  document as soon as it compiles, then asks whether to verify its mathematical
+  content. The Assistant's reply is a few sentences in your language: the
+  document is done, what is left to settle, and the question. **Yes, verify it**
+  and **No** sit under that reply and on the write-up's page. Yes runs the
+  review, its revisions and a new export, with time and output tokens of its
+  own; No leaves the document as delivered. Summaries, the terminal and
+  `POST /api/writeup` without `ask_review` review as before.
+- The Assistant no longer shows a tool call written as text as its final
+  answer: the markup is dropped and, when nothing is left, the answer is
+  retried once. After a write-up it does not reprint the document.
+
 - The sanity check and Summarize are no longer skills to call. `@sanity_check`,
   `/sanity-check` and `@summarize` are removed from the `@` menu, typed calls,
   the About page and `/help`. The sanity check remains the short Python check
