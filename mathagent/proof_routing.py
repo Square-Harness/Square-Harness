@@ -21,7 +21,7 @@ from .jsonutil import loads_single
 from .documents import valid_format
 from .router import DELIVERABLE_SCOPE, JOB_MODES
 from .refcheck import standalone_reference_request, precise_reference_request
-from .source_tasks import _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
+from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
 
 POLICY_VERSION = 14
@@ -78,9 +78,11 @@ for a mathematical explanation without a source or of a whole document, explain 
 named result, page, section or appendix of an attached file, and prove for a nontrivial proof.
 For a manuscript file, referee reviews its statements, proofs, gaps and typos together. Use one referee
 task for a mathematical review even when the user mentions typos. Use typo_check for proofreading
-alone or a separately requested list of typos. When the user asks for the typos (or other errors) to
-be corrected in a file ("fix the typos in my notes"), the deliverable is the corrected file: use revise
-for that file (one task per file), never typo_check. A fix that depends on a check ("check the proof
+alone or a separately requested list of typos. When the user asks for the typos to be corrected in a
+file ("fix the typos in my notes"), the deliverable is the corrected file, found by the typo check: for
+each file, a typo_check task, and a revise task with after_results that applies the corrections the
+check confirmed and nothing else. Other errors to correct (a bug, a wrong formula) are a revise alone.
+A fix that depends on a check ("check the proof
 and fix it if there is a gap") is a revise task with after_results that waits for the check: its
 request says to change the file only where the check found a problem, and to leave it as it is
 otherwise. Use quick_review to check one specified proof.
@@ -492,6 +494,15 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
     for source in reading:
         if not any(a['mode'] == source['mode'] and set(source['files']) <= set(a['files']) for a, _ in validated):
             validated.append((source, False))
+    for index, (assignment, waits) in enumerate(list(validated)):
+        # Typos to correct in a file are found by the typo check, which finds and verifies them far better than
+        # the revising model reading alone: the revision waits for it and applies what it confirmed.
+        if (assignment['mode'] == 'revise' and _TYPOS.search(_instruction_text(assignment['request']))
+                and not any(a['mode'] == 'typo_check' and assignment['target'] in a['files'] for a, _ in validated)):
+            validated.append(({'mode': 'typo_check', 'files': [assignment['target']],
+                               'request': f"List the typos of {assignment['target']}, each correction checked."}, False))
+            validated[index] = ({**assignment, 'request': assignment['request'].rstrip() + ' Apply the corrections '
+                                 'that the typo check of this file confirmed, and nothing else.'}, True)
     other_work = any(not waits and a['mode'] not in ('writeup', 'summarize', 'document') for a, waits in validated)
     assignments, later = [], []
     for assignment, waits in validated:

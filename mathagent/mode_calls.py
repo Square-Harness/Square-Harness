@@ -73,6 +73,11 @@ REVISE_TARGET = ('CONTROLLER: the user selected @revise but the controller could
                  'unless the message is about the earlier state. If no file, or different documents, could be meant, '
                  'ask the user which file instead.')
 
+REVISE_TYPOS = ('CONTROLLER: the user selected @revise to correct typos. Typos are found by the typo check, which finds '
+                'and verifies them far better than reading: first delegate typo_check on the file (unless it has '
+                'returned already), then delegate revise of that file with the corrections it confirmed in the '
+                'request, to be applied and nothing else.')
+
 PROOF_PREPARATION = """
 You are the main mathematical assistant preparing one task for a Proof child.
 Prepare the task for the Proof child now, using the normal delegate tool.
@@ -621,8 +626,13 @@ class ModeOrchestrator(Orchestrator):
         if self.state.get('open_problem_suggestion'):
             return super()._payload([], instruction=OPEN_PROBLEM_NOTE)
         payload = self._mode_payload(tools)
-        if self.state.get('revise_target_open') and not self.state['children'] and 'messages' in payload:
-            payload['messages'].append({'role': 'user', 'content': REVISE_TARGET})
+        revising = any(c['action']['mode'] == 'revise' for c in self.state['children'])
+        if 'messages' in payload and not revising:
+            # Until the revision is delegated: which file (if the message does not name one), and typos first.
+            notes = ([REVISE_TARGET] if self.state.get('revise_target_open') else []) + (
+                [REVISE_TYPOS] if self.state.get('revise_typos') else [])
+            if notes:
+                payload['messages'].append({'role': 'user', 'content': ' '.join(notes)})
         fan = self.state.get('review_fanout')
         if fan and 'messages' in payload and any(c['action']['mode'] in REVIEW_MODES and c['status'] == 'complete'
                                                  and (c.get('result') or {}).get('answer') for c in self.state['children']):
@@ -838,11 +848,16 @@ class ModeOrchestrator(Orchestrator):
                       'reason': 'User explicitly selected @' + self.required_mode + '.'}
             if self.required_mode == 'revise':
                 from .revisions import named_target
+                from .source_tasks import _TYPOS
                 workspace = getattr(self.agent, 'workspace', None)
                 target = named_target(query, files, workspace) if workspace is not None else None
-                if target is None:
+                typos = bool(_TYPOS.search(_instruction_text(query)))
+                if target is None or typos:
                     # The file is described rather than named, or several fit: the main agent identifies it, or asks.
-                    self.state.update(required_mode='revise', required_effort=action['effort'], revise_target_open=True)
+                    # Typos to fix are first found and checked by the typo check, then applied.
+                    self.state.update(required_mode='revise', required_effort=action['effort'],
+                                      **({'revise_target_open': True} if target is None else {}),
+                                      **({'revise_typos': target or True} if typos else {}))
                     return
                 action['target'] = target
         elif compile_job:

@@ -16,9 +16,11 @@
   worker creates, are kept in the conversation's private storage (`.mathagent/revisions/`) and deleted with it; the
   folder only holds the latest version. With them the Assistant has a `file_changes` tool, and a line per file in
   its instructions, to see what the user changed in such a file since its worker wrote it, and a later revision of
-  the file is given its earlier changes (to undo or redo one in words). A request to correct a file ("fix the typos
-  in notes.md") is a revision, a list of its typos stays a Typo check, and "check, then fix if needed" plans the
-  revision after the check. When several files are versions of one document (notes.md and notes-old.md,
+  the file is given its earlier changes (to undo or redo one in words). A request to correct a file is a revision;
+  to fix typos ("fix the typos in notes.md"), the Typo check finds and checks them first and the revision applies
+  what it confirmed (planned by the routing step, enforced for its revise tasks, and asked of the Assistant for an
+  explicit @revise); a list of typos stays a Typo check, and "check, then fix if needed" plans the revision after
+  the check. When several files are versions of one document (notes.md and notes-old.md,
   report.tex and report-2.tex), a reference to it means its newest version unless the request is about the
   earlier state; the file listing the planners read now gives each file's time of day as well as its date.
 

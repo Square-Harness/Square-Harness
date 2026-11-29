@@ -1716,8 +1716,10 @@ too. The changes stay viewable in the conversation and in the notebook's
 notes"): the worker is given this conversation's earlier changes to the file
 and undoes or redoes one exactly, as a new revision.
 
-"Fix the typos in notes.md" corrects the file (a revision); "check" or "list
-the typos" gives the Typo check's list without changing anything. "Check the
+"Fix the typos in notes.md" corrects the file: the Typo check finds the typos
+and checks each correction first, then a revision applies the corrections it
+confirmed and nothing else. "Check" or "list the typos" gives the Typo check's
+list without changing anything. "Check the
 proof of Lemma 3 and fix it if there is a gap" runs the check first, then a
 revision that changes the file only where the check found a problem.
 

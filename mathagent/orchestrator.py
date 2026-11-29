@@ -116,7 +116,8 @@ complete, shorten, rename, reorganise, translate or reformat it or a part of it)
 target to that one file, by its path in the folder, and give in the request every change to make, in
 full (with the content to add, from your findings and this turn's results). A request to correct
 the file itself (fix its typos, errors or bugs) is a revise; typo_check, quick_review and referee only
-list problems. The user must have identified the file: attached it, named it, or described it without
+list problems. Typos to fix are found by typo_check, far better than by reading: delegate typo_check on
+the file first, then revise with the corrections it confirmed (and nothing else) in the request. The user must have identified the file: attached it, named it, or described it without
 ambiguity (for example the only document of this conversation on that subject). When several files are
 versions of one document (an old copy or a backup, numbered or dated drafts: notes.md and notes-old.md,
 report.tex and report-2.tex), a reference to it means its newest version (the current name, otherwise
