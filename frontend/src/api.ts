@@ -548,9 +548,23 @@ export type ChatListItem = {
   match?: string
 }
 
+/** A row of a revision's diff: an unchanged line, a removed or an added one (with its changed words as character
+ * ranges), or a run of unchanged lines folded into one row (with the lines while they fit, to unfold them). */
+export type DiffRow = { type: 'context' | 'del' | 'add'; old: number | null; new: number | null; text: string; spans?: [number, number][] }
+  | { type: 'skip'; old: number; new: number; count: number; lines?: string[] }
+/** A file a Revise worker changed: `current` says where the file stands now (still as the revision left it, changed
+ * since, back to the version before, or gone). */
+export type Revision = {
+  id: string; path: string; format: string; created: string; request: string; summary: string | null
+  added: number; removed: number; reverted: string | null; pdf: string | null; diff: boolean
+  current: 'after' | 'changed' | 'before' | 'missing'; rows?: DiffRow[]; truncated?: boolean
+}
+/** The revert refusal's words when the file changed after the revision. */
+export const REVISION_CHANGED = 'changed since these changes were made'
+
 export type ToolCall = { id?: string; function: { name: string; arguments: Record<string, unknown> | string } }
 
-export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize' | 'document'
+export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize' | 'document' | 'revise'
   | 'python_lab' | 'sanity_check'
 
 export type TranscriptItem = AgentOrigin & {
@@ -579,8 +593,11 @@ export type TranscriptItem = AgentOrigin & {
   status?: 'proposed' | 'starting' | 'queued' | 'started' | 'done' | 'failed' | 'cancelled' | 'stopped' | 'dismissed'
   job_id?: string
   answer_id?: string
-  /** A Document's `document` (and `pdf`, for LaTeX) are paths relative to the open folder; a write-up's `pdf` is a flag. */
-  outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string }
+  /** A Document's or a Revision's `document` (and `pdf`, for LaTeX) are paths relative to the open folder; a write-up's
+   * `pdf` is a flag. A Revision also names its kept versions (`revision`), whether its changes are shown line by line
+   * (`diff`), how many lines it added and removed, and when the user reverted it. */
+  outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string
+    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string }
   task?: string
   error?: string | null
   missing?: string[]
@@ -865,6 +882,10 @@ export const api = {
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
   savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/answers/${answer}`),
+  revision: (chat: string, revision: string) => get<Revision>(`/api/chats/${chat}/revisions/${revision}`),
+  /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. */
+  revertRevision: (chat: string, revision: string, force = false) =>
+    post<{ id: string; path: string; reverted: string }>(`/api/chats/${chat}/revisions/${revision}/revert`, { force }),
   stopInvestigation: (id: string, expectedId?: string) => post<{ status: string; answer: string }>(
     `/api/chats/${id}/investigation/stop`, expectedId ? { investigation_id: expectedId } : {}),
   resumeAssistant: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/assistant/resume`),

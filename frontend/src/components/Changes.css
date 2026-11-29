@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* The changes a Revise worker made to a file, as a code review shows them: the list of changes, then the diff with
+   the numbers of each line before and after, removed lines in red, added lines in green, changed words marked. */
+.changes-view { display: flex; flex-direction: column; gap: 14px; }
+.changes-state { margin: 0; padding: 8px 12px; border-radius: 6px; background: var(--ochre-soft); color: var(--text); font-size: 14px; }
+.changes-summary { padding: 4px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); }
+.changes-summary ul { padding-inline-start: 20px; }
+.changes-added { color: var(--green-text); font-weight: 600; }
+.changes-removed { color: var(--red); font-weight: 600; }
+
+.diff-scroll { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); }
+.diff-table {
+  width: 100%; border-collapse: collapse; color: var(--text);
+  font: 13px/1.55 var(--font-mono); font-variant-ligatures: none; tab-size: 4;
+}
+.diff-number {
+  width: 1%; min-width: 3.4em; padding: 0 8px; vertical-align: top; text-align: right; white-space: nowrap;
+  color: var(--text-3); border-inline-end: 1px solid var(--line); user-select: none;
+}
+.diff-text { padding: 0 12px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-sign { display: inline-block; width: 1.8em; text-align: center; color: var(--text-3); user-select: none; }
+.diff-add { background: var(--green-soft); }
+.diff-del { background: var(--red-soft); }
+.diff-add .diff-number, .diff-add .diff-sign { color: var(--green-text); }
+.diff-del .diff-number, .diff-del .diff-sign { color: var(--red); }
+.diff-add .diff-number { background: color-mix(in srgb, var(--green) 12%, transparent); }
+.diff-del .diff-number { background: color-mix(in srgb, var(--red) 10%, transparent); }
+.diff-word { color: inherit; border-radius: 2px; }
+.diff-add .diff-word { background: color-mix(in srgb, var(--green) 30%, transparent); }
+.diff-del .diff-word { background: color-mix(in srgb, var(--red) 26%, transparent); }
+.diff-fold td { padding: 3px 12px; background: var(--ink-soft); font: 12.5px/1.5 var(--font-ui); }
+.diff-fold .link-btn { font: inherit; }
+
+.revision-reverted { align-self: center; }

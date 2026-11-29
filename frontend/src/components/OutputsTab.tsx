@@ -47,7 +47,7 @@ function ResultMark({ mode }: { mode: string }) {
 /** Documents (a PDF, LaTeX, BibTeX, a review, a figure) open in the viewer beside the conversation, where the
  * notebook's header does not take their room; answers, proofs and experiments are read in the notebook. */
 export const isDocument = (output: WorkOutput) =>
-  ['pdf', 'tex', 'body', 'bib', 'file'].includes(output.kind) || (output.kind === 'report' && output.mode !== 'prove')
+  ['pdf', 'tex', 'body', 'bib', 'file', 'changes'].includes(output.kind) || (output.kind === 'report' && output.mode !== 'prove')
 
 /** Everything the agents of a conversation produced; `loaded` once the saved index has answered (or failed). */
 export function useChatOutputs(chat: Chat, selected: string | null) {
@@ -433,5 +433,7 @@ function OutputPreview({ output, chat }: { output: WorkOutput; chat: string }) {
     {output.kind === 'source' && <p className="muted">Download the ZIP to inspect the source files.</p>}
     {output.kind === 'document' && output.path && <div className="work-tab-actions">
       <DocumentActions outputs={{ document: output.path, ...(output.pdfPath && { pdf: output.pdfPath }) }} /></div>}
+    {output.kind === 'changes' && <div className="work-tab-actions">
+      <button type="button" className="btn btn-small" onClick={() => openResult(output.id)}>View changes</button></div>}
   </section>
 }

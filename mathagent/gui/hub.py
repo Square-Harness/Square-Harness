@@ -52,14 +52,14 @@ from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner
 from ..worker_errors import WorkerInputError
-from .. import bibcheck, briefs, images
+from .. import bibcheck, briefs, images, revisions
 from . import effort, personalization, projects, store
 from .inference import MAX_CAPACITY, InferencePool
 from .store import one_line
 
 TASK_SLOTS = 10
 RUNNING = ('starting', 'running', 'pausing')
-LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'style': 'Writing style', 'check': 'Literature check',
+LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'style': 'Writing style', 'check': 'Literature check',
           'quick_review': 'Proof check', 'explain': 'Review · explanation', 'typo_check': 'Typo'}
 LABELS['detailed_review'] = 'Review'  # the former detailed review is the review
 VARIANT_LABELS = {'review': 'Review', 'journal': 'Review', 'typos': LABELS['typo_check'], 'quick': LABELS['quick_review'],
@@ -1084,21 +1084,27 @@ class Hub:
         seq, value = self.bus.snapshot(read)
         return {'seq': seq, **value}
 
+    def _chat_tasks(self, chat_id, chat):
+        """The tasks that belong to a conversation (call with self._lock), and whether one is running or queued."""
+        route_tasks = {item.get('task') for item in chat['transcript']
+                       if item.get('role') == 'route' and item.get('task')}
+        tasks = (list(self._tasks.values()) + ([self.task] if self.task else []) + list(self.queue)
+                 + list(self.followups.values()))
+        def belongs(task):
+            return (getattr(task, 'origin_chat', None) == chat_id
+                    or (task.kind == 'chat' and task.target == chat_id)
+                    or (task.live or {}).get('chat') == chat_id or task.id in route_tasks)
+        busy = chat_id in self.routing or any(belongs(task) and (
+            task.state in RUNNING + ('queued',)
+            or (task.thread is not None and task.thread.is_alive())) for task in tasks)
+        return belongs, busy
+
     def delete_chat(self, chat_id):
         """Delete one idle conversation after excluding every possible writer."""
         with self._lock:
             chat = store.load_chat(self.root, chat_id)
-            route_tasks = {item.get('task') for item in chat['transcript']
-                           if item.get('role') == 'route' and item.get('task')}
-            tasks = (list(self._tasks.values()) + ([self.task] if self.task else []) + list(self.queue)
-                     + list(self.followups.values()))
-            def belongs(task):
-                return (getattr(task, 'origin_chat', None) == chat_id
-                        or (task.kind == 'chat' and task.target == chat_id)
-                        or (task.live or {}).get('chat') == chat_id or task.id in route_tasks)
-            if chat_id in self.routing or any(belongs(task) and (
-                    task.state in RUNNING + ('queued',)
-                    or (task.thread is not None and task.thread.is_alive())) for task in tasks):
+            belongs, busy = self._chat_tasks(chat_id, chat)
+            if busy:
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
             store.delete_chat(self.root, chat_id)
             for item in chat['transcript']:
@@ -1227,6 +1233,26 @@ class Hub:
                     selected.append(path.relative_to(self.root).as_posix())
                     break
         return list(dict.fromkeys(selected))
+
+    def revert_revision(self, chat_id, revision_id, force=False):
+        """Put back a file as it was before a Revise worker changed it, right after the turn that changed it: the
+        conversation is idle and has no later message. `force` also discards changes made to the file since."""
+        with self._lock:
+            chat = store.load_chat(self.root, chat_id)
+            if self._chat_tasks(chat_id, chat)[1]:
+                raise Busy('Wait until the assistant has finished before reverting these changes.')
+            index = next((i for i, item in enumerate(chat['transcript']) if item.get('role') == 'route'
+                          and (item.get('outputs') or {}).get('revision') == revision_id), None)
+            if index is None:
+                raise store.NotFound('Unknown revision')
+            if any(item.get('role') == 'user' for item in chat['transcript'][index + 1:]):
+                raise ValueError('These changes can only be reverted right after the turn that made them.')
+            record = revisions.revert(self.root, chat_id, revision_id, force=bool(force))
+            store.update_item(self.root, chat_id, index,
+                              outputs={**chat['transcript'][index]['outputs'], 'reverted': record['reverted']})
+        self.bus.publish('chat_saved', chat=chat_id)
+        self.bus.publish('files', path=record['path'])
+        return {'id': revision_id, 'path': record['path'], 'reverted': record['reverted']}
 
     def check_files(self, files, pdf=True, image_refs=()):
         """Workspace-relative files that exist; used before pinning them."""
@@ -2118,6 +2144,7 @@ class Hub:
                 check_assistant_transport(previous['transport'], destination)
             main.review_reference = review_reference
             main.scope_chat_id = chat_id
+            main.file_versions = revisions.Versions(root, chat_id)  # the files its workers wrote (file_changes)
             main.index_view = (previous.get('index_view') if previous is not None else
                                briefs.freeze_view(root, fresh, workspace=getattr(self.args, 'terminal_investigation', False)))
             if main.index_view and (project_snapshot or main.index_view.get('entries') or main.index_view.get('pages')):
@@ -2408,8 +2435,8 @@ class Hub:
             raise store.NotFound('Unknown suggestion')
         if chat['transcript'][index].get('status') not in ('proposed', 'failed', 'cancelled'):
             raise ValueError('This suggestion has already started')
-        if mode not in JOB_MODES or mode == 'document':  # a document is written for the Assistant, from its results
-            raise ValueError('Choose one of these modes: ' + ', '.join(m for m in JOB_MODES if m != 'document'))
+        if mode not in JOB_MODES or mode in ('document', 'revise'):  # written for the Assistant, from its results
+            raise ValueError('Choose one of these modes: ' + ', '.join(m for m in JOB_MODES if m not in ('document', 'revise')))
         if not isinstance(request, str) or not request.strip():
             raise ValueError('The request cannot be empty')
         files = self.check_files(list(files))

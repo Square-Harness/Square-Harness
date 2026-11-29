@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A Revise worker (`@revise`, mode `revise`) changes a file of the folder that the user names, attaches or
+  describes without ambiguity (the routing step and the Assistant ask when two files could be meant). The
+  delegation names the file in a new `target` field of `delegate` and of the routing step's tasks. The worker edits
+  a working copy with its own tools (read, search, exact replacement, whole rewrite, check); the controller saves it
+  in place, in the file's encoding and line endings, and only if nobody changed the file meanwhile. Python is parsed,
+  JSON read and a LaTeX document compiled with the files beside it; when the changes break a check that passed
+  before, the worker fixes them (two rounds at most), and a compiled `.tex` gets its PDF beside it. Every change is
+  then listed from the diff of the two versions, and that list is the reply when the turn did nothing else. Code,
+  LaTeX and data files have **View changes**: the diff in the viewer, line by line with line numbers and the changed
+  words marked, as in a code review; notes (Markdown, plain text) have the list alone. **Revert** puts the file (and
+  the PDF) back, right after the turn only. The versions before and after, and the version of each file a Document
+  worker creates, are kept in the conversation's private storage (`.mathagent/revisions/`) and deleted with it; the
+  folder only holds the latest version. With them the Assistant has a `file_changes` tool, and a line per file in
+  its instructions, to see what the user changed in such a file since its worker wrote it.
+
 - A Document worker (`@document`, mode `document`): any document the user asks for that is not a mathematical
   write-up (a report or list of remarks, a draft, a plan, notes, long code, data) is written in full by a worker
   and saved as a new file in the folder (where uploads go), named after its title; an existing file is never

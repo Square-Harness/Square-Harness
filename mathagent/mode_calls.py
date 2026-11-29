@@ -65,6 +65,12 @@ NAMING = ('Refer to runs, worker results and earlier records by what they comput
           'identifiers (experiment, job, task and record ids) and tool names are for tool calls only: '
           'never write them in the answer.')
 
+# A selected @revise whose message does not name one file: the main agent finds it, or asks.
+REVISE_TARGET = ('CONTROLLER: the user selected @revise but the controller could not tell which file to change. Identify '
+                 'the one file of the folder the message asks to change (it may be described rather than named, or be a '
+                 'file this conversation produced) and delegate revise with that target and every requested change in '
+                 'the request. If no file, or more than one, could be meant, ask the user which file instead.')
+
 PROOF_PREPARATION = """
 You are the main mathematical assistant preparing one task for a Proof child.
 Prepare the task for the Proof child now, using the normal delegate tool.
@@ -613,6 +619,8 @@ class ModeOrchestrator(Orchestrator):
         if self.state.get('open_problem_suggestion'):
             return super()._payload([], instruction=OPEN_PROBLEM_NOTE)
         payload = self._mode_payload(tools)
+        if self.state.get('revise_target_open') and not self.state['children'] and 'messages' in payload:
+            payload['messages'].append({'role': 'user', 'content': REVISE_TARGET})
         fan = self.state.get('review_fanout')
         if fan and 'messages' in payload and any(c['action']['mode'] in REVIEW_MODES and c['status'] == 'complete'
                                                  and (c.get('result') or {}).get('answer') for c in self.state['children']):
@@ -670,7 +678,7 @@ class ModeOrchestrator(Orchestrator):
                 if startable:
                     instruction += (
                         '\nThese objectives of the current request needed an earlier result and have not started. '
-                        'The results above are now available. Delegate them now with the listed mode and files (and format, for a document). '
+                        'The results above are now available. Delegate them now with the listed mode and files (and format, for a document; target, for a revise). '
                         f'Use high effort for literature and {decision["effort"]} for other tasks. '
                         'Put in each request what it needs from those results. '
                         'Copy a python_lab request exactly. If the result an objective needs is missing or failed, '
@@ -686,7 +694,8 @@ class ModeOrchestrator(Orchestrator):
                 if narrowed:
                     # Every branch that could start has run. The parent reads full results for
                     # synthesis and can start a deferred objective or retry a write-up that asked for material.
-                    allowed = {'read_result', 'read_experiment'} | ({'delegate'} if modes_to_start else set())
+                    # file_changes: what the user changed in a file this conversation wrote, for the reply.
+                    allowed = {'read_result', 'read_experiment', 'file_changes'} | ({'delegate'} if modes_to_start else set())
                     # While it still has waiting tasks to delegate, it may find the files they need (FILE_LOOKUPS
                     # calls a turn). It never gets them to wait for running workers or to write the answer: a live
                     # test showed it then redoes the worker's reading (110 reads beside a quick review).
@@ -825,6 +834,15 @@ class ModeOrchestrator(Orchestrator):
             action = {'mode': self.required_mode, 'request': query, 'files': list(files),
                       'effort': effort_for(self.required_mode, self.required_effort or 'high'),
                       'reason': 'User explicitly selected @' + self.required_mode + '.'}
+            if self.required_mode == 'revise':
+                from .revisions import named_target
+                workspace = getattr(self.agent, 'workspace', None)
+                target = named_target(query, files, workspace) if workspace is not None else None
+                if target is None:
+                    # The file is described rather than named, or several fit: the main agent identifies it, or asks.
+                    self.state.update(required_mode='revise', required_effort=action['effort'], revise_target_open=True)
+                    return
+                action['target'] = target
         elif compile_job:
             action = {'mode': 'writeup', 'request': query, 'files': [], 'effort': 'high',
                       'reason': 'Compile the saved Write-Up with its original sources.'}
@@ -955,7 +973,7 @@ class ModeOrchestrator(Orchestrator):
             else:
                 actions = [dict(mode=task['mode'], request=task['request'], files=list(task.get('files', state['files'])),
                                 effort=decision['effort'], reason='An independent objective from the current request.',
-                                **({'format': task['format']} if task.get('format') else {}))
+                                **({key: task[key] for key in ('format', 'target') if task.get(key)}))
                            for task in decision['tasks']]
             if not actions:
                 state['force_final'] = True

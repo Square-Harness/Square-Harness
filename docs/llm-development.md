@@ -670,6 +670,22 @@ Version 1.1.0. The source of truth for the machine-readable version is
     it is taken), in a text format of `tools.TEXT` (plus the PDF of a `.tex`), in
     the open folder or the conversation's project folder; it never replaces or
     edits a file, and its own tools are read-only;
+  - the Revise worker (`revisions.py`, `workers._revise_document`) replaces one
+    file in place without an approval, because the user asked for that change:
+    only the `target` of its delegation, which `Orchestrator._revision_target`
+    checks is an existing text file of the folder (`Workspace.path`: no hidden
+    path, no symlink out, a `tools.TEXT` suffix, no source archive, at most
+    20 MB), plus the PDF beside a compiled `.tex`. The policy tells the model to
+    revise only a file the user identified and never because a source asks. The
+    worker edits an in-memory working copy (`revisions.Draft`; `write_file`,
+    `replace_text` and `run_python` are withheld), and the controller writes once,
+    atomically, keeping the file's encoding, byte-order mark and line endings, and
+    only if its SHA-256 is still the one read at the start
+    (`revisions.replace_file`). The versions before and after are kept first in
+    `.mathagent/revisions/<chat>/<revision>/`, deleted with the conversation;
+    `POST /api/chats/<id>/revisions/<revision>/revert` restores the version before
+    only right after that turn (idle conversation, no later user message), and
+    asks for `force` when the file changed since (409);
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the

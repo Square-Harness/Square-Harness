@@ -36,6 +36,7 @@ SCHEMA = {
                 'mode': {'type': 'string', 'enum': [*JOB_MODES, 'python_lab', 'clarify']},
                 'request': {'type': 'string'},
                 'format': {'type': 'string'},
+                'target': {'type': 'string'},
                 'files': {'type': 'array', 'items': {'type': 'string'}},
                 'authorization': {'type': 'string'},
                 'after_results': {'type': 'boolean'}},
@@ -92,6 +93,16 @@ a document its format in "format": md for a document made of many separate point
 extension for code, csv or json for data, tex when the user asks for LaTeX or a typeset
 document. Both write from the results of the conversation, so they wait (after_results) for the
 tasks whose results they state or use. A question to answer needs no document.
+Use revise when the user asks to modify an existing file of the folder (fix, edit, complete,
+shorten, rename, reorganise, translate or reformat it or a part of it), whatever its format: set
+"target" to that file, by its path as listed in the folder, and put the whole requested change in
+the request. A request to correct the file itself (fix its typos, errors or bugs) is a revise:
+typo_check, quick_review and referee list problems and never change a file. The file must be
+clearly identified: attached, named, or described without ambiguity (for example the only document
+of the conversation on that subject). When two files could be meant (two files of notes for "my
+notes"), ask with clarify. A new file is a document or a writeup, never a revise; a change to the
+write-up this conversation produced (not a file of the folder) is a writeup. A revise that uses
+results of other tasks of this turn waits for them (after_results).
 Use summarize only when the user wants a separate summary document. A request to recap findings, including
 what is already known in the current conversation or project, asks for a chat reply. Use direct for the
 recap alone. With other independent work, let the parent recap the saved findings alongside those results.
@@ -122,7 +133,10 @@ be the paper the user means. Never ask the user for a document that workspace_fi
 inspection shows.
 A question about the user's own files (which of them treat a subject, what one contains) is
 answered from workspace_files and those files, with explore or route direct, never with a
-literature review: literature searches the published literature.
+literature review: literature searches the published literature. A question about the user's
+own recent edits to a file ("check what I just changed", "is my change right?") is route direct:
+the Assistant compares the file with the version this conversation last wrote. quick_review
+checks a mathematical proof, never code.
 A request to explain or summarize a whole attached PDF calls for explore with that file, even if its
 title, subject and contents are unknown. Explain handles one named result and its proof, or one named
 page, section, appendix or short passage of a file (give it in the request, e.g. "page 4"); summarize
@@ -440,6 +454,15 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
         assignment = {key: task[key].strip() for key in ('mode', 'request')}
         if task['mode'] == 'document' and valid_format(task.get('format')):
             assignment['format'] = valid_format(task['format'])
+        if task['mode'] == 'revise':
+            # The one file to modify: named by the decision, or the only file the task or the message gives.
+            target = task.get('target') if task.get('target') in allowed else refs[0] if len(refs) == 1 else (
+                files[0] if len(files) == 1 else None)
+            if target is None:
+                incomplete = True
+                continue
+            assignment['target'] = target
+            refs = list(dict.fromkeys([target, *refs]))
         if task['mode'] == 'python_lab':
             assignment['authorization'] = phrase
             if not verbatim:

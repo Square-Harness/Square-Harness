@@ -14,7 +14,7 @@ import re
 from .model_limits import DEFAULT_TEMPERATURE, output_limit
 
 JOB_MODES = ('prove', 'explore', 'check', 'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain',
-             'writeup', 'summarize', 'document')
+             'writeup', 'summarize', 'document', 'revise')
 # detailed_review is the former name of the review: still accepted (saved chats, explicit calls), never offered.
 OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review')
 # Old clients and saved jobs can still name the previous levels. New work uses High.
@@ -44,6 +44,9 @@ TASK_SCHEMA = {
         # Only for document: the file's format, as an extension (md, tex, py, csv...).
         'format': {'type': 'string', 'description': 'document only: the format of the file, as an extension '
                                                     '(md, tex, py, csv...). Omit it for other modes.'},
+        # Only for revise: the one existing file of the folder to modify.
+        'target': {'type': 'string', 'description': 'revise only: the one file of the folder to modify, by its path '
+                                                    'as listed in the folder. Omit it for other modes.'},
     },
 }
 
@@ -93,6 +96,9 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.
 - document: any other document the user asks to have written as a file (a report of many points, remarks, a
   draft, a plan, code, data), in the format that suits it; a .tex file is compiled.
+- revise: modify an existing file of the folder that the user names or attaches (fix its typos, errors or bugs,
+  edit, complete, rename, reformat, translate part of it); the change is saved in place and listed, and a .tex
+  file is compiled. typo_check and quick_review only list problems.
 A question (why, what, how, is it true that) is answered with explore. A request for a
 reference or citation to a known result is a check, not a literature review. A given proof to verify is
 a quick_review; a whole manuscript to referee, or all of its proofs to check, is a referee report. Choose prove,

@@ -44,7 +44,7 @@ from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
-from .. import images
+from .. import images, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, store
 from .hub import Busy, Hub
@@ -662,6 +662,20 @@ def chat_check_report(h, body, id, job_id):
 @route('GET', '/api/chats/' + UUID + '/answers/' + UUID.replace('P<id>', 'P<answer_id>'))
 def chat_answer(h, body, id, answer_id):
     return store.saved_chat_answer(h.server.hub.root, id, answer_id)
+
+
+@route('GET', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>'))
+def chat_revision(h, body, id, revision):
+    """A file a Revise worker changed: its list of changes, the diff, and where the file stands now."""
+    store.load_chat(h.server.hub.root, id)  # the conversation exists; its versions are in its own folder
+    return revisions.view(h.server.hub.root, id, revision)
+
+
+@route('POST', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>') + '/revert')
+def chat_revision_revert(h, body, id, revision):
+    """Put the file back as it was before the revision, right after its turn; refused (409) if the file changed
+    since, unless force is true."""
+    return h.server.hub.revert_revision(id, revision, force=body.get('force') is True)
 
 
 @route('GET', '/api/chats/' + UUID)

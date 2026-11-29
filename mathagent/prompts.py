@@ -78,6 +78,8 @@ MODES = {
     "writeup": "Write up the supplied notes as clean LaTeX in the user's template style, faithful to the sources; mark unclear points with TODO comments.",
     "document": ("Write the document the user asked for, in full, as the complete content of one file in the requested "
                  "format (documents.instructions gives the rules); read the files you need first."),
+    "revise": ("Make the requested changes to the one file you are given, in your working copy of it, and nothing else "
+               "(revisions.instructions gives the rules); read what you change first."),
     "python_lab": "Carry out the computation the user requested in the Python sandbox (python-lab skill); report results, errors and the experiment id.",
     "sanity_check": "Try to falsify the stated claim with cheap numerical experiments (numerical-sanity-check skill); numerical agreement is not proof.",
 }

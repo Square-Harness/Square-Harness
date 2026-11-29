@@ -442,7 +442,7 @@ one with a message.
   it starts when the current turn ends, and **Cancel** removes it.
 - **Call a skill yourself** by typing `@` in the text box: `@prove`, `@check`,
   `@literature`, `@quick_review`, `@referee`, `@typo_check`, `@explain`,
-  `@writeup`, `@summarize`, `@document`, `@explore`, `@python_lab`, `@sanity_check`.
+  `@writeup`, `@summarize`, `@document`, `@revise`, `@explore`, `@python_lab`, `@sanity_check`.
   Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
   selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
   This is for users who know the skills: each one is built for a specific goal,
@@ -565,7 +565,8 @@ available to their conversation and its fresh review. Ask the
 Assistant to save text from the conversation ("save this as notes.tex") and it
 shows the file and its diff for your approval; it does not replace an existing
 file unless your message names it, and it never writes because a document or web
-page asks. To compose a document, ask for a write-up. When approving
+page asks. To compose a document, ask for a write-up or a document; to change a
+file, ask for the change (see **Revise**). When approving
 a file edit, SH refuses the write if the file changed since the displayed diff.
 Chat mathematics and sidebar previews use supported macros from your requests,
 attachments, Personalization, selected writing style and an unambiguous saved
@@ -592,7 +593,8 @@ worker that produced a document (a write-up, a summary, a literature review)
 shows **View** and its downloads in its box once it is done: **View** opens the
 document in the file viewer beside the conversation, like any file (its name on
 top, then the document alone), and the downloads are the PDF, the sources, the
-LaTeX file, the review or the BibTeX file it saved. Documents chosen in the
+LaTeX file, the review or the BibTeX file it saved; a worker that revised a
+file also has **View changes** (see **Revise**). Documents chosen in the
 notebook's **Results** (a PDF, LaTeX or BibTeX file, a review, a figure) open in
 the same viewer, which has more room than the notebook; closing it brings the
 notebook back. Answers, proofs and experiments
@@ -670,6 +672,7 @@ app and the other way round: both use the same saved files.
 | Explain | A result and its proof, a page or a section explained step by step | `@explain` | `/explain` |
 | Write-up | Your notes or results as LaTeX in your own style | `@writeup`, `@summarize`, New write-up | `/writeup` |
 | Document | Any other document you ask for, saved as a file in your folder: notes, a report of many points, remarks, code, data (LaTeX is compiled) | `@document`, automatic | web app only |
+| Revise | A change you ask for to a file of your folder, saved in place, with every change listed (LaTeX is compiled) and a revert right after | `@revise`, automatic | web app only |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
 | Sanity check | An attempt to falsify a claim numerically | `@sanity_check`, automatic | `/sanity-check` |
 
@@ -1670,6 +1673,50 @@ project's conversation, otherwise the open folder). It is always a new file:
 an existing file is never replaced (a name already taken gets `-2`, `-3`...).
 Its box in the conversation, and the notebook's **Results**, have **View**
 (the file viewer) and **Download**.
+
+### Revise
+
+Changes a file of your folder when you ask for a change to it: fix a bug,
+rename a variable, complete or shorten a section, make a proof more detailed,
+reorganise notes, translate a passage. Attach the file, name it, or describe it
+clearly enough that only one file fits ("the notes you wrote on stability");
+when two files could be meant, the Assistant asks which one. Any text format
+can be revised: code, LaTeX, data and settings, Markdown and plain text.
+
+The worker edits a working copy of the file and changes only what you asked
+for; the rest of the file is kept as it is, with its encoding and line endings.
+When it finishes, the file is saved in place and the reply lists every change,
+written from the actual difference between the two versions. Nothing is saved
+if the worker does not finish, or if the file changes on disk while it works.
+
+- **Code, LaTeX and data** (every format except Markdown and plain text): the
+  box has **View changes**, which opens the changes in the viewer beside the
+  conversation as in a code review: the list of changes, then each changed line
+  with its number before and after, removed lines in red, added lines in green,
+  the changed words marked, and unchanged lines folded (**Show N unchanged
+  lines** unfolds them). Python is parsed and JSON is read after the changes. A
+  LaTeX document is compiled with the files beside it (`\input` files,
+  packages, bibliography, figures) and its PDF is saved beside it; if the
+  changes broke a check that passed before, the worker fixes the errors (at
+  most two rounds). A file that did not compile or parse before is not repaired
+  unless you ask.
+- **Notes** (Markdown and plain text): the changes are listed in words, with no
+  line-by-line view.
+
+**Revert** puts the file back as it was before the changes (and the PDF of a
+LaTeX file). It is offered right after the turn that made them, while you have
+not sent another message: in **View changes**, or in the box itself for a note.
+If you edited the file since, reverting asks first, since your edits would go
+too. The changes stay viewable in the conversation and in the notebook's
+**Results** afterwards.
+
+The conversation keeps the version before and after each change, and the
+version of each file a Document worker created, in its private storage
+(`.mathagent/revisions/`): the folder and the file explorer only ever show the
+latest version, and deleting the conversation deletes the earlier versions (the
+files keep their latest one). The Assistant uses them to see what you changed
+in such a file since its worker wrote it: ask "check what I just changed in
+solver.py" and it compares the file with its own last version.
 
 ### Python Lab and Sanity check
 

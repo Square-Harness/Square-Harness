@@ -7,12 +7,23 @@ import { closeFile } from '../router'
 import { ViewerPanel, ViewerHead } from '../views/FileView'
 import { MathMacrosProvider } from './Markdown'
 import { PendingReview, ResultDocument, useChatOutputs } from './OutputsTab'
+import { ChangesPanel } from './Changes'
 
 /**
  * A document an agent produced (a write-up's PDF or LaTeX, a review, a BibTeX file, a figure), opened in the file
  * viewer beside the conversation like any other file: its file name on top, then the document alone.
  */
 export function ResultPanel({ chat, id }: { chat: Chat; id: string }) {
+  if (id.startsWith('changes:')) {
+    // The changes a Revise worker made: read from the conversation's own versions, not from its results' index.
+    const revision = id.slice('changes:'.length)
+    const card = chat.transcript.findIndex(item => item.role === 'route' && item.outputs?.revision === revision)
+    return <ChangesPanel key={revision} chat={chat} revision={revision} card={card < 0 ? null : card} />
+  }
+  return <ResultView chat={chat} id={id} />
+}
+
+function ResultView({ chat, id }: { chat: Chat; id: string }) {
   const { outputs, pendingReview, loaded, error } = useChatOutputs(chat, id)
   const output = outputs.find(item => item.id === id || item.aliases.includes(id))
   const name = output?.fileName || output?.name || (pendingReview ? 'Literature review' : 'Document')
