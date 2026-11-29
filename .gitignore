@@ -25,3 +25,6 @@ frontend/node_modules/
 /workspace/
 
 /desktop/src-tauri/target
+/desktop/.cache/
+/desktop/src-tauri/resources/python/
+/desktop/src-tauri/resources/helper/
