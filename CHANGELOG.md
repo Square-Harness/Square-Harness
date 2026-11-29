@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The sanity check is no longer offered as a skill to call: it is gone from the
+  `@` menu, the About page and `/help`. It remains the short Python check that
+  Explore, Proof and Review run themselves, and the guide now describes it that
+  way beside Python Lab. `@sanity_check` and `/sanity-check` typed in full still
+  work, and saved conversations open as before.
+
 - The Assistant routes source-dependent mathematical explanations to Explore.
   Explore can finish an answer while an optional citation is still being
   checked. Checks requested by the user or needed for the answer still return

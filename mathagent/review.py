@@ -1215,7 +1215,7 @@ class ReviewBase(ResearchRunner):
         raise WorkerInputError(
             'Nothing to check: no proof was found' + (f' (the source states {", ".join(stated)} without proof)' if stated else '') +
             '. Quick review checks proofs; it did not judge whether the statements or formulas themselves are true. '
-            'Paste the statement with its proof, use @sanity_check to try to falsify a formula numerically, '
+            'Paste the statement with its proof, ask Explore (@explore) to test a formula numerically, '
             'or @prove to look for a proof.', code='no_proof', details={'checked': False})
 
     def _one_result_only(self, candidates, source):

@@ -704,6 +704,17 @@ Version 1.1.0. The source of truth for the machine-readable version is
     request: there the routing model's judgment is the remaining barrier;
   - the Assistant cannot start `sanity_check`, nor `python_lab` outside the
     case above;
+  - `numerical-sanity-check` is the shared Python check of the other skills, not
+    a skill offered to the user. Explore and Proof engines get it from
+    `Hub._engine` (`PythonSandbox.automatic_session`), new Reviews from
+    `ReadingReviewRunner._numerics`, and a Proof job keeps it for the whole job
+    (`NumericsSession.for_proof`). Proof workers get `execute_python` and
+    `read_experiment` with a short description (`proof_tools.ProofDesk.schemas`),
+    not the skill text; the other callers receive the skill's core rules in the
+    tool description (`NumericsSession.schemas`). The user mode `sanity_check`
+    (`@sanity_check`, `/sanity-check`) still works but is hidden: `hidden` in
+    `frontend/src/modeCalls.ts` keeps it out of the `@` menu and the About page,
+    and `/help` does not list it. Keep it out of user-facing lists and messages;
   - workers cannot start workers.
 - Queries sent online use short public topic words, never manuscript text.
 - **Sandbox isolation** (`numerics/executor.py`), for every run:

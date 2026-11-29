@@ -125,7 +125,6 @@ HELP = '''Commands
   /explain [result + proof]           Precise step-by-step explanation of a result and its proof
   /writeup [instructions]             LaTeX write-up of --research-file notes in the --template-file style
   /python-lab [request or code]       Run Python computations and plots in the Docker sandbox
-  /sanity-check [claim]               Try to falsify a claim with cheap numerical experiments
   /experiments                       List saved sandbox experiments
   /investigate <question>              Plan and run a bounded multi-mode investigation
   /investigations                     List saved investigations
@@ -159,6 +158,7 @@ Reports save automatically in .mathagent/research/; --output exports Markdown.
 '''
 
 
+# /sanity-check is no longer listed in /help: Explore, Proof and /review run the check themselves. It still works.
 COMMAND_ALIASES = {'/python-lab': 'python_lab', '/sanity-check': 'sanity_check',
                    '/numerical-sanity-check': 'sanity_check'}
 
@@ -230,7 +230,7 @@ def parser():
     p.add_argument('--allow-python', action='store_true', help='Offer unsandboxed Python with per-call approval')
     sandbox = p.add_argument_group('Python sandbox (Docker; see docs/guide.md)')
     sandbox.add_argument('--no-numerical-checks', action='store_true',
-                         help='Do not offer automatic numerical sanity checks in chat (/python-lab and /sanity-check remain)')
+                         help='Do not offer automatic numerical sanity checks in chat (/python-lab remains)')
     sandbox.add_argument('--no-python-sandbox', action='store_true',
                          help='Disable the Docker Python sandbox entirely (python-lab and numerical checks)')
     sandbox.add_argument('--python-image', metavar='TAG', help=f'Sandbox image (default: {IMAGE})')
@@ -620,7 +620,7 @@ def main():
                     for name in ('check', 'literature', 'review', 'typo-check', 'review-quick', 'explain', 'writeup'):
                         ui.say(f'{name}: {Path(__file__).parent / "skills" / name / "SKILL.md"}')
                     for skill in skill_catalog.catalog():
-                        how = '/python-lab only' if skill.invocation == 'explicit' else 'automatic in Explore, Proof and /review, or /sanity-check'
+                        how = '/python-lab only' if skill.invocation == 'explicit' else 'automatic in Explore, Proof and /review'
                         ui.say(f'{skill.name} ({how}): {Path(__file__).parent / "skills" / skill.name / "SKILL.md"}')
                 elif command == '/experiments':
                     from .numerics.artifacts import ExperimentStore

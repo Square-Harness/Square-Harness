@@ -8,7 +8,7 @@ import type { Cover } from './components/Glyph'
 export const coverOf = (mode: RouteMode): Cover =>
   mode === 'quick_review' ? 'proof_check' : mode === 'typo_check' ? 'typo' : mode === 'detailed_review' ? 'referee'
     : mode === 'summarize' ? 'writeup' : mode
-export const MODE_CALLS: { mode: RouteMode; label: string; summary: string }[] = [
+export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidden?: true }[] = [
   { mode: 'prove', label: 'Prove', summary: 'Prove a statement, review the proof, and repair objections.' },
   { mode: 'check', label: 'Literature Check', summary: 'Find or verify a reference for a known result.' },
   { mode: 'literature', label: 'Literature', summary: 'Survey a mathematical question through its main results, methods and sources.' },
@@ -22,13 +22,17 @@ export const MODE_CALLS: { mode: RouteMode; label: string; summary: string }[] =
   { mode: 'explore', label: 'Explore', summary: 'Explore approaches, with heuristics labelled.' },
   // User-only: the Assistant cannot start these itself.
   { mode: 'python_lab', label: 'Python Lab', summary: 'Run Python in an isolated sandbox: computations, simulations and plots.' },
-  { mode: 'sanity_check', label: 'Sanity Check', summary: 'Try to falsify a claim with quick numerical experiments.' },
+  // Not listed: the sanity check is the short Python check that Explore, Proof and Review run themselves.
+  // Its name typed in full still starts a dedicated check, and saved conversations keep its label.
+  { mode: 'sanity_check', label: 'Sanity Check', summary: 'Try to falsify a claim with quick numerical experiments.', hidden: true },
 ]
+/** The skills offered in the @ menu and listed on the About page. */
+export const LISTED_CALLS = MODE_CALLS.filter((item) => !item.hidden)
 /** Exact names and id prefixes take precedence over words inside a label. */
 export const modeOptions = (query: string) => {
   const score = (item: typeof MODE_CALLS[number]) => item.mode === query || item.label.toLowerCase() === query ? 0
     : item.mode.startsWith(query) ? 1 : item.label.toLowerCase().split(/\s+/).some((word) => word.startsWith(query)) ? 2 : 3
-  return MODE_CALLS.filter((item) => score(item) < 3).sort((a, b) => score(a) - score(b))
+  return LISTED_CALLS.filter((item) => score(item) < 3).sort((a, b) => score(a) - score(b))
 }
 export type ModeCall = { mode: RouteMode; start: number; end: number }
 export type ModeQuery = { start: number; end: number; query: string }

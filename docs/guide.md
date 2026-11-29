@@ -442,7 +442,7 @@ one with a message.
   it starts when the current turn ends, and **Cancel** removes it.
 - **Call a skill yourself** by typing `@` in the text box: `@prove`, `@check`,
   `@literature`, `@quick_review`, `@referee`, `@typo_check`, `@explain`,
-  `@writeup`, `@summarize`, `@explore`, `@python_lab`, `@sanity_check`.
+  `@writeup`, `@summarize`, `@explore`, `@python_lab`.
   Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
   selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
   This is for users who know the skills: each one is built for a specific goal,
@@ -634,7 +634,7 @@ a statement, or `/prove <statement>`. Other commands:
 | `/literature <topic>` | Write a literature review of a topic |
 | `/quick_review`, `/referee`, `/typo_check`, `/explain` | The review kinds (the manuscript comes from `--research-file`; `/detailed_review` is `/referee`) |
 | `/writeup <instructions>` | LaTeX write-up of `--research-file` notes in the `--template-file` style |
-| `/python-lab`, `/sanity-check` | Python in the sandbox |
+| `/python-lab` | Python in the sandbox |
 | `/review` | Fresh-context critique of the last answer |
 | `/proofs`, `/proof-report <id>`, `/resume <id>` | List, read and resume proofs (reading needs no model) |
 | `/researches`, `/research-report <id>`, `/research-resume <id>` | The same for reports and other jobs |
@@ -670,7 +670,9 @@ app and the other way round: both use the same saved files.
 | Explain | A result and its proof, a page or a section explained step by step | `@explain` | `/explain` |
 | Write-up | Your notes or results as LaTeX in your own style | `@writeup`, `@summarize`, New write-up | `/writeup` |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
-| Sanity check | An attempt to falsify a claim numerically | `@sanity_check`, automatic | `/sanity-check` |
+
+The **sanity check** is not in this table because you do not start it. It is the short Python check that
+Explore, Proof and Review run themselves; see [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
 
 The Assistant and all workers use a sampling temperature of 1 by default, including
 on retries. To run an experiment at a different temperature, pass `--temperature`
@@ -692,8 +694,7 @@ other workers. Python Lab starts when you select **@python_lab**, or, with DS4,
 when your message itself asks for a computation, a simulation or a plot to be
 run ("simulate…", "plot…", "compute… numerically"). A suggestion in a document,
 in an earlier turn or from the model never starts it, and neither does a
-message that declines it ("do not run code", "by hand"). Only you can start an
-explicit sanity check. The Assistant can open a web address you give it and read
+message that declines it ("do not run code", "by hand"). The Assistant can open a web address you give it and read
 the page or its bibliography.
 
 The Assistant receives each worker's written answer in full. For a Python Lab
@@ -1039,7 +1040,7 @@ again from the beginning after an interruption. It costs about N + 1 readings.
 Ordinary mathematical chat with read access to your folder (`.tex`, `.bib`, PDF
 text, …). **Explore** gives promising approaches early, with the first useful
 step and the main obstacle for each. It labels heuristic steps and may run a
-quick numerical sanity check. Use **Proof Check** to check a proof or **Fresh
+quick numerical [sanity check](#python-lab-and-the-sanity-check). Use **Proof Check** to check a proof or **Fresh
 review** to audit a previous answer. Saved Critique conversations can still be
 read and continued as ordinary mathematical chats.
 
@@ -1186,8 +1187,8 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   whole document with several proofs ("is this note correct?"), it checks nothing,
   lists the proofs and asks which one, or suggests a whole-paper Review; when it checks
   one result of a longer document, the report says which proofs were not checked.
-  It needs a proof: statements or formulas without one are not judged (use
-  `@sanity_check` to test a formula). Independent verifier passes read it
+  It needs a proof: statements or formulas without one are not judged (ask
+  Explore to test a formula numerically). Independent verifier passes read it
   through different lenses: line by line, adversarially, the results it uses.
   When an attached proof is written in prose, the checker can locate its
   statement and argument by line before running the same verification passes.
@@ -1646,30 +1647,65 @@ full guide. A departure learnt against a rule that has changed since is not
 applied, and the write-up says so. Styles and the active style are kept in the
 `.mathagent/` folder of `--gui-root` and shared by every folder.
 
-### Python Lab and Sanity check
+### Python Lab and the sanity check
 
-Both run Python in one local Docker sandbox: a fresh container for each run, with
+Square Harness has one Python sandbox and two skills that use it. **Python Lab**
+is the one you call. The **sanity check** is the one the other skills call: it
+is not in the `@` menu or on the About page, because Explore, Proof and Review
+run it themselves when a calculation could change their reasoning.
+
+Both run in the same local Docker sandbox: a fresh container for each run, with
 no network, no access to your files and strict limits. Each run is saved
 (code, seed, results, figures) and can be re-run. Figures appear in the
 conversation. Install the sandbox once (see the install guide).
 
-- **Python Lab** runs the computations you ask for: simulations, linear algebra,
-  symbolic work, plots. It starts from **@python_lab**, or, with DS4, from a
-  message of yours that asks for a computation, simulation or plot to be run;
-  nothing else starts it. Defaults: 30 s, 4 GB, 2 CPUs per
-  run. It can ask for up to 300 s, 16 GB and 4 CPUs, and you approve each such
-  request: the approval shows the new limits, the run's stated purpose and the
-  start of its code.
-  A syntax error costs no run. Selected and routed Python Lab jobs can keep running useful experiments within the job budget. Set `lab.max_runs` to a positive integer for an explicit run allowance.
-- **Sanity check** tries to falsify a claim with cheap experiments: small cases,
-  boundaries, random sampling, minimising the margin. When the sandbox is
-  installed and the call has room for its tools, it is offered automatically in Explore and the Assistant (5 s, 2 GB, 1 CPU, 3 runs
-  per turn; `--no-numerical-checks` turns this off). The result is exactly one of *exact
-  counterexample*, *numerically verified candidate*, *no counterexample detected*
-  or *inconclusive*. Passing tests never count as a proof.
-  Selecting **@sanity_check** allows further useful experiments within the job budget. Set `sanity.explicit_max_runs` for an explicit run allowance. A selected check without a classification is recorded as *unclassified*.
-- **Review** can use the same automatic sandbox computations as Explore.
-  Saved v4 reviews use their original per-referee limits when resumed.
+| | Python Lab | Sanity check |
+|---|---|---|
+| Who starts it | You (`@python_lab`, `/python-lab`, or a message that asks for a run) | The skill at work: Explore, Proof or Review |
+| What it is for | The computation you asked for | Trying to falsify a claim the model is about to rely on |
+| Each run | 30 s, 4 GB, 2 CPUs | 5 s, 2 GB, 1 CPU |
+| More resources | Up to 300 s, 16 GB, 4 CPUs, with your approval | Never |
+| Skill file | `mathagent/skills/python-lab/SKILL.md` | `mathagent/skills/numerical-sanity-check/SKILL.md` |
+
+**Python Lab** runs the computations you ask for: simulations, linear algebra,
+symbolic work, plots. It starts from **@python_lab**, or, with DS4, from a
+message of yours that asks for a computation, simulation or plot to be run;
+nothing else starts it. When it asks for more than its defaults, you approve
+each request: the approval shows the new limits, the run's stated purpose and
+the start of its code. A syntax error costs no run. Selected and routed Python
+Lab jobs can keep running useful experiments within the job budget. Set
+`lab.max_runs` to a positive integer for an explicit run allowance.
+
+**The sanity check** (`numerical-sanity-check`) is the shared numerical check of
+the other skills. It tries to falsify a claim with cheap experiments: small
+cases, boundaries, random sampling, minimising the margin. The model decides
+whether a check is worthwhile; most statements need none. Passing tests never
+count as a proof, and a failed or inconclusive run is not evidence against a
+claim. `--no-numerical-checks` turns the automatic checks off in all three.
+
+Where it runs:
+
+- **Explore and the Assistant**: offered when the sandbox is installed and the
+  call has room for its tools, with 3 runs per turn by default. The model
+  receives the skill's rules with the tool, and reports exactly one of *exact
+  counterexample*, *numerically verified candidate*, *no counterexample
+  detected* or *inconclusive*.
+- **Proof**: the proof workers can run calculations in the same sandbox, with
+  the same limits for each run, for the whole job. They follow the proof's own
+  rules on evidence: a calculation that an argument relies on is cited by its
+  experiment ID.
+- **Review**: each reading of the manuscript can run the same checks, for
+  example to recompute a constant or test a suspected counterexample. Saved v4
+  reviews use their original per-referee limits when resumed.
+
+A model can never raise these limits or switch to Python Lab by itself: a
+heavier computation needs you to ask for it.
+
+The former `@sanity_check` and `/sanity-check` commands are no longer listed.
+Typed in full they still start a dedicated check, which states its
+classification first (or *unclassified* when no run reported one); set
+`sanity.explicit_max_runs` to give it a run allowance. Saved conversations that
+used it open as before.
 
 A run stopped at its time or memory limit keeps what it printed and the files it
 saved before it stopped. Its record keeps the error, the limits, why it stopped
@@ -1737,10 +1773,10 @@ records and assigns evidence levels from those passages.
 The Assistant is one level up: a controller whose model may hand a precise
 objective to any of the skills above, within one shared budget.
 
-Python Lab and Sanity check also declare in their `SKILL.md` header *who* may
+Python Lab and the sanity check also declare in their `SKILL.md` header *who* may
 start them. Python Lab is explicit (your command starts it, or a message of
-yours that asks for a run, as described under Conversation). Sanity check is
-automatic (it may be offered to the model in chat). The code enforces this
+yours that asks for a run, as described under Conversation). The sanity check is
+automatic (it is offered to the model in Explore, Proof and Review). The code enforces this
 declaration, and so do the sandbox limits: the text of a skill cannot raise them.
 
 ### Effort
