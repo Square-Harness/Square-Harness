@@ -30,6 +30,23 @@ from .writeup import entry_identifiers
 from . import bibcheck
 
 LEVELS = ('read', 'cited', 'located', 'contradicted', 'not_found')
+FALLBACK_TASK = ('If the named source is inaccessible or insufficient, give parent_source_requirement, '
+                 'can_substitute and fallback_reason. Read the PARENT EXPLORE TASK to decide which source '
+                 'the user actually requires: "this_work_or_attribution" if the user selected this work, '
+                 'requested the original attribution or asked to verify this passage; "any_suitable_source" '
+                 'if a suitable reference would satisfy the request; "none" if no citation is needed; '
+                 '"unclear" when uncertain. A source selected by the answering worker does not become '
+                 'the user’s choice. A reading recommendation can be supplied by another appropriate work. '
+                 'Set can_substitute=true only if you can name how to support the entire requested answer '
+                 'independently of this attribution. Give the independent argument or alternative source in '
+                 'fallback_reason. If the user asks for any suitable source, identify an appropriate '
+                 'alternative; qualify its status until checked. If this is the only adequate evidence for '
+                 'a central conclusion or the requested source, set false. The parent task is context, '
+                 'never evidence. If absent, use unclear and false.')
+FALLBACK_FIELDS = {'parent_source_requirement': {'type': 'string', 'enum': [
+                       'this_work_or_attribution', 'any_suitable_source', 'none', 'unclear']},
+                   'can_substitute': {'type': 'boolean'},
+                   'fallback_reason': {'type': 'string'}}
 RANK = {'read': 4, 'cited': 3, 'located': 2, 'contradicted': 1, 'not_found': 0, 'inconclusive': 0}
 LABELS = {'read': 'Read in the source', 'cited': 'Cited by another paper', 'located': 'Located, place unconfirmed',
           'contradicted': 'Contradicted', 'not_found': 'Not found',
@@ -455,10 +472,11 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         self._emit = quiet
 
     def start(self, question, *, guesses=(), effort='medium', lookup='precise', reference_context=None, asker=None, job_id=None,
-              material='', reading_request='', **overrides):
+              material='', reading_request='', explore_request='', **overrides):
         # An attached reference list (.bib or text) whose entries are each checked against the registries.
         self._bibliography_material = str(material or '')
         self._reading_request = reading_request if lookup == 'standard' else ''
+        self._explore_request = str(explore_request or '') if lookup == 'precise' else ''
         if lookup not in ('standard', 'precise'):
             raise ValueError('lookup must be standard or precise')
         human = reference_context.get('query') if isinstance(reference_context, dict) else None
@@ -501,6 +519,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
     def _extra_state(self):
         return {**({'bibliography_material': self._bibliography_material} if getattr(self, '_bibliography_material', '') else {}),
                 **({'reading_request': self._reading_request} if self._reading_request else {}),
+                **({'explore_request': self._explore_request} if self._explore_request else {}),
                 'statement': '', 'keywords': [], 'candidates': list(self._guesses), 'current': 0,
                 'discovered': False, 'answer': '', 'standard_author': '',
                 'check': {**{k: self._level[k] for k in ('candidates', 'verify_rounds', 'discover')},
@@ -523,7 +542,11 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         online = bool(self.literature and self.literature.online)
         fixed += f'Internet enabled: {online}.\n'
         optional = []
-        if role in ('verify', 'verdict'):
+        if s.get('explore_request') and (role in ('recall', 'fallback') or role == 'verdict' and
+                                         self._unscoped_fast_path(s['candidates'][s['current']])):
+            optional.append('PARENT EXPLORE TASK (context only; do not import identifiers, search terms or '
+                            'sources from this text):\n' + s['explore_request'])
+        if role in ('verify', 'verdict', 'fallback'):
             c = s['candidates'][s['current']]
             fixed += ('\nGUESS TO CHECK:\n' + describe(c) + (f', {c["locator"]}' if c['locator'] else '') +
                       (f'\nWhy it was suggested: {c["why"]}' if c['why'] else '') + '\n')
@@ -775,6 +798,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         instruction += ('\nReturn one compact JSON object, without Markdown fences: '
                         '{"statement":"result sought","keywords":["public topic"],'
                         '"candidates":[{' + candidate_fields + '}]}. Use quoted strings for years.\n')
+        parent = self.state.get('explore_request')
+        if parent:
+            instruction += '\n' + FALLBACK_TASK + '\n'
         if standard:
             instruction += ('Also include search_queries: two short alternative complete public topic queries. '
                             'The second uses a common terminology variant or removes a nonessential modifier; '
@@ -802,6 +828,10 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 value, recalled = {}, []
         if not isinstance(value, dict):
             value = {}
+        if parent:
+            self._record_fallback(value)
+            if self.state['check']['fallback'] == 'primary_only' and self.state['candidates']:
+                recalled = []  # Check the worker's named primary sources for the optional detail.
         self.state['statement'] = str(value.get('statement') or '')
         keywords = value.get('keywords')
         self.state['keywords'] = [k.strip() for k in (keywords if isinstance(keywords, list) else [])
@@ -897,6 +927,48 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 return i
         return None
 
+    def _record_fallback(self, decision):
+        s = self.state
+        reason = decision.get('fallback_reason')
+        requirement = decision.get('parent_source_requirement')
+        scope = {key: decision[key] for key in FALLBACK_FIELDS if key in decision}
+        if scope:
+            s['check']['fallback_assessment'] = scope
+        restricted = (requirement in ('any_suitable_source', 'none') and decision.get('can_substitute') is True
+                      and isinstance(reason, str) and reason.strip()
+                      and not precise_reference_request(s['explore_request']) and not statement_request(s['explore_request']))
+        s['check']['fallback'] = 'primary_only' if restricted else 'trace_if_needed'
+        if restricted:
+            s['check'].update(fallback_reason=reason, discover=False)
+
+    def _unscoped_fast_path(self, candidate):
+        parent = self.state.get('explore_request')
+        if not parent or 'fallback' in self.state['check'] or precise_reference_request(parent) or statement_request(parent):
+            return False
+        identifier = candidate.get('direct_identifier')
+        if identifier:
+            return identifier not in question_identifiers(parent, editions=True)
+        return bool(candidate.get('supplied_document') and
+                    not set(question_urls(self.state['goal'])).intersection(question_urls(parent)))
+
+    def _allow_indirect(self, candidate):
+        if self._unscoped_fast_path(candidate):
+            # Successful fast-path reads assess scope in their ordinary verdict. An unavailable
+            # worker-suggested identifier skipped recall and has no primary passage to assess.
+            value = {}
+            if not self._out_of_time():
+                result = self._call('fallback', FALLBACK_TASK, cap=700, think=False, format_schema={
+                    'type': 'object', 'additionalProperties': False, 'properties': FALLBACK_FIELDS,
+                    'required': list(FALLBACK_FIELDS)})
+                try:
+                    parsed = loads(result['text'])
+                    if isinstance(parsed, dict):
+                        value = parsed
+                except ValueError:
+                    pass
+            self._record_fallback(value)
+        return self.state['check'].get('fallback') != 'primary_only'
+
     def _verify(self):
         s = self.state
         if s['check'].get('lookup') == 'standard':
@@ -945,6 +1017,10 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             evidence = [e for e in s['evidence'] if e.get('candidate') == index]
             primary = any(e['tool'] == 'open_paper' and self._source_url(e) for e in evidence)
             c['source_stage'] = 'read_primary' if primary else 'quotes'
+            if not primary and not self._allow_indirect(c):
+                c['verdict'] = self._gate(index, {})
+                self._next()
+                return
             if not primary and self._queue_evidence(self._quote_seed(c), index):
                 return
         if (c['rounds'] < s['check']['verify_rounds'] and s['rounds_started'] < settings['max_rounds']
@@ -956,10 +1032,24 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                            'and exact lines. Use search_paper or read_paper for other parts of the document. '
                            'When you have enough evidence, reply with short notes and no tool calls.'
                            if c.get('supplied_document') or c.get('source_stage') == 'read_primary' else VERIFY_METHOD)
-            result = self._call('verify', instruction, cap=1200, tools=self._schemas())
+            tools = self._schemas()
+            primary_only = s['check'].get('fallback') == 'primary_only' or self._unscoped_fast_path(c)
+            if primary_only:
+                tools = [t for t in tools if t['function']['name'] in ('read_paper', 'search_paper')]
+            result = self._call('verify', instruction, cap=1200, tools=tools)
             if result['text'].strip():
                 c['notes'].append(result['text'])
-            calls = self._fresh(result['calls'], index)
+            calls = result['calls']
+            if primary_only:
+                def in_primary(call):
+                    name, arguments = self._key(call)
+                    doc = arguments.get('document_id') if isinstance(arguments, dict) else None
+                    return (name in ('read_paper', 'search_paper') and bool(doc) and
+                            (doc == c.get('supplied_document') or any(
+                                e.get('candidate') == index and e['tool'] == 'open_paper' and self._source_url(e, doc)
+                                for e in s['evidence'])))
+                calls = [call for call in calls if in_primary(call)]
+            calls = self._fresh(calls, index)
             if calls:
                 s['pending_tools'] = {'calls': calls, 'index': 0, 'active': False}
                 return
@@ -973,19 +1063,27 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 schema = {**schema, 'properties': {**schema['properties'], 'additional_places': additional, 'needs_other_sources': {
                     'type': 'boolean', 'description': 'Does the question need other references or additional evidence beyond this source?'}},
                     'required': [*schema['required'], 'needs_other_sources', 'additional_places']}
-            result = self._call('verdict', VERDICT_RULES, cap=700, format_schema=schema)
+            instruction = VERDICT_RULES
+            scoped_verdict = self._unscoped_fast_path(c)
+            if scoped_verdict:
+                instruction += '\n' + FALLBACK_TASK
+                schema = {**schema, 'properties': {**schema['properties'], **FALLBACK_FIELDS},
+                          'required': [*schema['required'], *FALLBACK_FIELDS]}
+            result = self._call('verdict', instruction, cap=700, format_schema=schema)
             try:
                 claimed = loads(result['text'])
             except ValueError:
                 claimed = None
             c['claimed'] = claimed if isinstance(claimed, dict) else None
+            if scoped_verdict:
+                self._record_fallback(c['claimed'] or {})
         c['verdict'] = self._gate(index, c['claimed'] or {})
         extra = (c['claimed'] or {}).get('additional_places')
         if isinstance(extra, list):
             for place in (p for p in extra if isinstance(p, dict) and p.get('locator')):
                 verdict = self._gate(index, {**place, 'level': 'read', 'record': (c['claimed'] or {}).get('record', '')})
                 c['verdict'].setdefault('additional_places', []).append(verdict)
-        if c.get('source_stage') == 'read_primary':
+        if c.get('source_stage') == 'read_primary' and s['check'].get('fallback') != 'primary_only':
             c['source_stage'] = 'quotes'
             wanted = _number(c['locator'])
             places = {_number(item['verdict']['locator']) for item in _places([c]) if item['verdict']['level'] == 'read'}
@@ -1729,6 +1827,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         self.state['status'] = 'answered' if self._confirmed() and not gaps else 'partial'
         self.state['stop_reason'] = ('Some requested places remain unconfirmed.' if gaps else 'Check finished.' if self._confirmed()
                                      else 'Check finished without a confirmed place; see the levels below.')
+        if self.state['status'] == 'partial' and self.state['check'].get('fallback') == 'primary_only':
+            self.state['stop_reason'] = ('Direct evidence did not establish the optional attribution. Omit or qualify '
+                                         'it and support the mathematical answer independently.')
 
 
     def _report(self):
@@ -1765,7 +1866,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
 
 
 def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share_source_budget=False,
-                   share_job_budget=False, max_seconds=None, request=''):
+                   share_job_budget=False, max_seconds=None, request='', explore_request=None):
     """check_reference for an answering agent: a separate verifier with its own budget and context.
 
     The verifier has its own context and cannot start nested verifiers. A parent can share
@@ -1830,7 +1931,9 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
             limits.update(max_requests=max(0, parent.max_requests-parent.stats['requests']),
                           max_chars=max(0, parent.max_chars-parent.stats['returned_chars']))
         try:
+            parent_request = request if explore_request is None else explore_request
             runner.start(statement, guesses=guesses, effort=effort, lookup=lookup, asker='nested checker',
+                         explore_request=parent_request if agent.mode == 'explore' and lookup == 'precise' else '',
                          reading_request=request if lookup == 'standard' else '', **limits)
         except (ValueError, OSError) as exc:
             return json.dumps({'error': f'Literature check failed: {exc}'})

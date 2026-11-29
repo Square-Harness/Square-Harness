@@ -7,7 +7,10 @@
   checked. Checks requested by the user or needed for the answer still return
   their evidence before delivery. Precise reference checks reuse citation
   searches when differently described leads resolve to the same work and
-  requested place.
+  requested place. When Explore can support the answer independently, a precise
+  check can leave an incidental attribution unresolved after checking the
+  original. When the request calls for that attribution, the checker can follow
+  citations if it cannot read the original passage.
 
 - Hosted chats can publish a read-only link to their conversation, notebook
   and files. Readers can open the link without an account. Owners can update

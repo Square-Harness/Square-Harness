@@ -271,7 +271,7 @@ class ReadingReviewRunner(PaperReviewRunner):
         if library and library.online:
             inner = copy.copy(reader)
             inner.client = ReadingClient(self, 'reference', key)
-            workspace.checker = nested_checker(inner, display, share_source_budget=True, share_job_budget=True,
+            workspace.checker = nested_checker(inner, display, share_source_budget=True, share_job_budget=True, explore_request='',
                                                request=(s.get('reference_context') or {}).get('query') or s['goal'])
         path = self.directory / 'artifacts' / (key + '-pages.json')
         saved = json.loads(_read(path)) if path.exists() else None

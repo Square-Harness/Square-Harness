@@ -993,9 +993,12 @@ Explore distinguishes the source needed to support an answer from an optional
 attribution. For example, it can explain a theorem from a modern primary paper
 while checking an older reference in the background. If the historical check
 is still unfinished at delivery, Explore can omit or qualify that attribution.
+If the original paper is inaccessible, the checker can also return the evidence
+it found and leave the optional attribution unresolved.
 If you ask where the original proves the result, the passage check is part of
-the requested answer. Explore waits for the result and reports the level of
-evidence it obtained.
+the requested answer. The checker can follow citations when it cannot find
+the passage directly. Explore waits for the result and reports the level
+of evidence it obtained.
 
 When hosted DeepSeek uses a tool, Explore returns the reasoning that led to
 that call alongside the tool result on its next tool-enabled request in the

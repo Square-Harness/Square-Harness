@@ -49,6 +49,14 @@ optional check. Keep these decisions independent when changing the tool loop.
 For precise checks, reuse an earlier citation search only when the records
 establish the same work and the evidence fits the current obligation. The
 original passages and the limits of their verification travel with the result.
+During recall for a precise nested Explore check, the original user request
+helps decide whether the answer depends on pursuing an indirect citation.
+An incidental attribution may finish with primary evidence only. An explicit
+request for verification, a claim essential to the answer, or uncertainty about
+its role keeps the usual citation search. When the worker supplies a DOI, the
+checker first tries the original. It can assess the need for further sources
+in its verdict, or just before tracing citations if the original did not open.
+A catalogue record still establishes only bibliographic identity.
 
 Pass the runtime review concurrency into Literature when Proof starts it,
 including direct, resumed, and delegated jobs. Keep a parent-owned or finite
