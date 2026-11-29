@@ -6,6 +6,16 @@
   Both readers and the final reviewer use the saved article text. If the full
   text is inaccessible, Review explains what prevented it from opening the paper.
 
+- The message box has a **Reasoning** setting for hosted DeepSeek. Send and
+  Queue record the displayed level (Low, High or Max) for the turn, including
+  its later workers and resumed work. The selection also becomes the default
+  for new work. Projects have their own toolbar icon and the attachment
+  control stays visible on narrow screens.
+
+- Files dropped, pasted or picked from a device in the message box stay
+  private to the draft until Send or Queue succeeds. Preview and removal work before sending.
+  The workspace receives only the files attached to the accepted message.
+
 - The Assistant routes source-dependent mathematical explanations to Explore.
   Explore can finish an answer while an optional citation is still being
   checked. Checks requested by the user or needed for the answer still return

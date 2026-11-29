@@ -194,7 +194,9 @@ def project_delete(h, body, id):
 @route('GET', '/api/projects/' + UUID + '/files')
 def project_files(h, body, id):
     try:
-        return projects.list_files(h.server.hub.root, id)
+        hub = h.server.hub
+        with hub.uploads.publication:
+            return projects.list_files(hub.root, id)
     except FileNotFoundError:
         raise store.NotFound('Unknown project') from None
 
@@ -274,6 +276,7 @@ def status(h, body):
            'image_support': hub.image_support(),
            'allow_python': bool(args.allow_python), 'lan': not h.server.loopback,
            'concurrency': hub.limits(),
+           'thinking': hub.thinking if api_profile in HOSTED_DS4 else None,
            'defaults': {'ctx': args.ctx, 'predict': args.predict, 'think': not args.no_think,
                         'api_profile': api_profile,
                         'budget_profile': PROFILE if api_profile in HOSTED_DS4 else 'default',
@@ -300,6 +303,14 @@ def status(h, body):
         # Only an authenticated device can read the pairing addresses.
         out['pair_urls'] = [url + '/?' + urlencode({'token': h.server.token}) for url in h.server.urls]
     return out
+
+
+@route('POST', '/api/thinking')
+def thinking_save(h, body):
+    hub = h.server.hub
+    if getattr(hub.args, 'api_profile', 'default') not in HOSTED_DS4:
+        raise ValueError('Thinking levels apply to the hosted DeepSeek model only')
+    return {'thinking': hub.set_thinking(body.get('level'))}
 
 
 @route('POST', '/api/login', auth=False)
@@ -392,7 +403,8 @@ def files(h, body):
     # explorer's search), relative to the interface root.
     hub = h.server.hub
     everywhere = (h.query.get('scope') or [''])[0] == 'root'
-    records = store.list_files(hub.base if everywhere else hub.root)
+    with hub.uploads.publication:
+        records = store.list_files(hub.base if everywhere else hub.root)
     return {'files': records, 'truncated': False}
 
 
@@ -400,7 +412,9 @@ def files(h, body):
 def files_browse(h, body):
     # One folder at or below the interface root (paths relative to it), as the folder browser can open:
     # the explorer starts in the open folder and can go up to the root.
-    return store.browse_files(h.server.hub.base, (h.query.get('path') or [''])[0])
+    hub = h.server.hub
+    with hub.uploads.publication:
+        return store.browse_files(hub.base, (h.query.get('path') or [''])[0])
 
 
 @route('POST', '/api/images/preview')
@@ -408,12 +422,16 @@ def image_preview(h, body):
     paths = _files(body, 'files')
     if any(not images.is_image(path) for path in paths):
         raise ValueError('Image previews accept only PNG, JPEG or WebP files')
-    return {'images': images.snapshot(h.server.hub.root, paths)}
+    hub = h.server.hub
+    with hub.uploads.publication:
+        return {'images': images.snapshot(hub.root, paths)}
 
 
 @route('GET', r'/api/images/(?P<sha>[a-f0-9]{64})')
 def image_snapshot(h, body, sha):
-    data, mime = images.read(h.server.hub.root, sha)
+    hub = h.server.hub
+    with hub.uploads.publication:
+        data, mime = images.read(hub.root, sha)
     h.send_bytes(200, data, mime, [('Cache-Control', 'private, no-store'),
                                   ('Content-Disposition', 'inline')])
     return Streamed
@@ -732,15 +750,18 @@ def chat_settings(h, body, id):
 
 @route('POST', '/api/chats/' + UUID + '/messages')
 def chat_message(h, body, id):
-    return {'task': h.server.hub.chat(id, _text(body, 'content'), files=_files(body, 'files'),
-                                     queue=bool(_flag(body, 'queue'))).summary()}
+    task = h.server.hub.chat(id, _text(body, 'content'), files=_files(body, 'files'),
+                             queue=bool(_flag(body, 'queue')), reasoning_effort=body.get('reasoning_effort'),
+                             upload_ids=_files(body, 'upload_ids'))
+    return {'task': task.summary()}
 
 
 @route('POST', '/api/chats/' + UUID + '/route')
 def chat_route(h, body, id):
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
     task = h.server.hub.route(id, content, _files(body, 'files'), required_mode=mode,
-                              required_effort=(body.get('mode_call') or {}).get('effort'), queue=bool(_flag(body, 'queue')))
+                              required_effort=(body.get('mode_call') or {}).get('effort'), queue=bool(_flag(body, 'queue')),
+                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'))
     # A follow-up queued behind the running turn has state 'queued'; cancel it with /api/queue/<task>/cancel.
     return {'ok': True, 'task': task.summary()}
 
@@ -853,6 +874,14 @@ def upload(h, body):
     name = (h.query.get('name') or [''])[0]
     root = h.server.hub.root
     project_id = (h.query.get('project_id') or [''])[0]
+    if (h.query.get('pending') or [''])[0] == '1':
+        try:
+            staged = h.server.hub.uploads.stage(root, project_id, name, body)
+        except FileNotFoundError:
+            raise store.NotFound('Unknown project') from None
+        if encoding := store.upload_encoding(body):
+            staged['note'] = f'Read as {encoding} text (the file starts with a byte-order mark); it is kept unchanged.'
+        return staged
     try:
         folder = projects.read_project(root, project_id)['folder'] if project_id else ''
     except FileNotFoundError:
@@ -874,10 +903,36 @@ def upload(h, body):
     return result
 
 
+@route('POST', '/api/files/discard')
+def upload_discard(h, body):
+    h.server.hub.uploads.discard(_files(body, 'upload_ids'))
+    return {'ok': True}
+
+
+@route('POST', '/api/files/pending/renew')
+def renew_uploads(h, body):
+    hub = h.server.hub
+    hub.uploads.renew(_files(body, 'upload_ids'), hub.root)
+    return {'ok': True}
+
+
+@route('GET', '/api/files/pending/' + UUID)
+def preview_upload(h, body, id):
+    hub = h.server.hub
+    data, mime, name = hub.uploads.preview(id, hub.root)
+    download = mime == 'application/octet-stream'
+    disposition = f"{'attachment' if download else 'inline'}; filename*=UTF-8''{quote(name)}"
+    h.send_bytes(200, data, mime, [('Content-Disposition', disposition), ('Cache-Control', 'no-store')],
+                 csp=download, frame=not download)
+    return Streamed
+
+
 @route('GET', '/api/files/view')
 def files_view(h, body):
     """A file for the viewer (path relative to the interface root): its kind, and the text of a text file."""
-    return store.view_file(h.server.hub.base, (h.query.get('path') or [''])[0])
+    hub = h.server.hub
+    with hub.uploads.publication:
+        return store.view_file(hub.base, (h.query.get('path') or [''])[0])
 
 
 @route('GET', '/api/documents/(?P<id>' + DOC_ID.pattern + ')')
@@ -898,7 +953,9 @@ def files_raw(h, body):
     """A PDF or an image for the browser to display, framed only by this interface; with download=1, any file
     the file explorer lists, as a download."""
     download = (h.query.get('download') or [''])[0] == '1'
-    data, content_type, name = store.raw_file(h.server.hub.base, (h.query.get('path') or [''])[0], download)
+    hub = h.server.hub
+    with hub.uploads.publication:
+        data, content_type, name = store.raw_file(hub.base, (h.query.get('path') or [''])[0], download)
     safe = re.sub(r'[^A-Za-z0-9._ -]', '_', name)[:120] or 'file'
     disposition = f"{'attachment' if download else 'inline'}; filename=\"{safe}\"; filename*=UTF-8''{quote(name)}"
     h.send_bytes(200, data, content_type, [('Content-Disposition', disposition), ('Cache-Control', 'no-store')],

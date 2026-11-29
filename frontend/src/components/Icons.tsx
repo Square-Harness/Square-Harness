@@ -58,6 +58,8 @@ export const ExternalIcon = (p: IconProps) => <Icon {...p}><path d="M14 4h6v6M20
 // A panel with its edge: the side a panel slides to (left list, right overview).
 export const PanelLeftIcon = (p: IconProps) => <Icon {...p}><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M9.5 4.5v15" /><path d="M16 10l-2 2 2 2" /></Icon>
 export const PanelRightIcon = (p: IconProps) => <Icon {...p}><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M14.5 4.5v15" /><path d="M8 10l2 2-2 2" /></Icon>
+/** A ring binder, spine and rings at the left: a project, as distinct from the workspace folder. */
+export const ProjectIcon = (p: IconProps) => <Icon {...p}><rect x="4" y="3.5" width="16" height="17" rx="2" /><path d="M8.5 3.5v17" /><path d="M12 8.5h4.5M12 12h4.5" /></Icon>
 export const FolderIcon = (p: IconProps) => <Icon {...p}><path d="M3.5 7.5v10.5a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5V9.5A1.5 1.5 0 0 0 19 8h-7L10 5.5H5A1.5 1.5 0 0 0 3.5 7z" /></Icon>
 // Three squares: more actions, in the notebook's own marks.
 export const MoreIcon = (p: IconProps) => <Icon {...p}><rect x="4.4" y="10.9" width="2.2" height="2.2" rx="0.4" fill="currentColor" /><rect x="10.9" y="10.9" width="2.2" height="2.2" rx="0.4" fill="currentColor" /><rect x="17.4" y="10.9" width="2.2" height="2.2" rx="0.4" fill="currentColor" /></Icon>

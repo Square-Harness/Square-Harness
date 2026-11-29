@@ -89,7 +89,16 @@ export type FeedbackImage = { name: string; mime: string; data: string }
 export type FeedbackConfig = { enabled: boolean; delivery_configured: boolean; delivery_mode?: 'slack_files' | 'webhook' | 'saved'; max_images: number; max_image_bytes: number }
 export type FeedbackPreview = { files: { name: string; size: number }[]; size: number; omissions?: { name: string; reason: string }[]; scope?: string; redacted?: boolean }
 export type FeedbackResult = { id: string; status: 'delivered' | 'saved'; delivery_error?: string; archive_url: string }
+export type FileUpload = { path: string; upload_id?: string; size?: number; image?: ImageRef; note?: string }
 export type ImageRef = { sha256: string; mime: string; name: string; width: number; height: number; bytes: number }
+
+export type ThinkingLevel = 'low' | 'high' | 'max'
+type ChatSubmission = {
+  content: string
+  files: string[]
+  upload_ids: string[]
+  reasoning_effort?: ThinkingLevel | 'none'
+}
 
 export type Status = {
   version: string
@@ -106,6 +115,8 @@ export type Status = {
   lan: boolean
   defaults: Defaults
   concurrency?: Concurrency
+  /** DS4 default reasoning effort for new work; null on backends without effort levels. */
+  thinking?: ThinkingLevel | 'none' | null
   tester_allowance?: TesterAllowance | null
   ollama: { reachable: boolean; models: string[]; error?: string }
   pair_urls?: string[]
@@ -757,6 +768,7 @@ export type StartResult = { task: TaskSummary; id: string | null }
 
 export const api = {
   status: () => get<Status>('/api/status'),
+  setThinking: (level: ThinkingLevel) => post<{ thinking: ThinkingLevel }>('/api/thinking', { level }),
   account: async (): Promise<Account | null> => {
     try {
       const account = await get<Account>('/api/account')
@@ -821,10 +833,11 @@ export const api = {
   openFolder: (path: string) => post<{ workspace: string }>('/api/workspace', { path }),
   personalization: () => get<Personalization>('/api/personalization'),
   savePersonalization: (value: Personalization) => post<Personalization>('/api/personalization', value),
-  upload: async (file: File, project_id?: string | null) => {
+  /** `pending`: dropped on a message box, so the file stays only once that message is sent. */
+  upload: async (file: File, project_id?: string | null, pending = false) => {
     let response: Response
     try {
-      response = await fetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : ''), {
+      response = await fetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
       })
     } catch {
@@ -835,8 +848,18 @@ export const api = {
       if (response.status === 401) authListeners.forEach((listener) => listener())
       throw new ApiError(response.status, data.error || response.statusText)
     }
-    return data as { path: string; size?: number; image?: ImageRef; note?: string }
+    return data as FileUpload
   },
+  /** Release private draft bytes. An accepted send has already consumed its upload IDs. */
+  discardUploads: (upload_ids: string[]) => {
+    if (!upload_ids.length) return
+    void fetch('/api/files/discard', { method: 'POST', credentials: 'same-origin', keepalive: true,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ upload_ids }) }).catch(() => {})
+  },
+  renewUploads: (upload_ids: string[]) => {
+    if (upload_ids.length) void post('/api/files/pending/renew', { upload_ids }).catch(() => {})
+  },
+  pendingUploadUrl: (id: string) => '/api/files/pending/' + encodeURIComponent(id),
   templates: () => get<{ templates: Template[] }>('/api/templates'),
   startWriteup: (body: Record<string, unknown>) => post<StartResult>('/api/writeup', body),
   styles: () => get<{ styles: StyleProfile[]; choice: StyleChoice }>('/api/styles'),
@@ -858,8 +881,8 @@ export const api = {
   reviewMarkdownUrl: (id: string) => `/api/research/${id}/download.md`,
   reviewBibtexUrl: (id: string) => `/api/research/${id}/download.bib`,
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
-  route: (id: string, content: string, files: string[], mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, queue = false) =>
-    post<{ ok: boolean; task?: TaskSummary }>(`/api/chats/${id}/route`, { content, files, mode_call, ...(queue ? { queue: true } : {}) }),
+  route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, queue = false) =>
+    post<{ ok: boolean; task?: TaskSummary }>(`/api/chats/${id}/route`, { ...message, mode_call, queue }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
@@ -885,7 +908,8 @@ export const api = {
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),
   createChat: (mode: string, think?: boolean, project_id: string | null = null) => post<Chat>('/api/chats', { mode, think, project_id }),
   chatSettings: (id: string, settings: { think: boolean }) => post<Chat>(`/api/chats/${id}/settings`, settings),
-  send: (id: string, content: string, files: string[] = []) => post<{ task: TaskSummary }>(`/api/chats/${id}/messages`, { content, files, queue: true }),
+  send: (id: string, message: ChatSubmission) =>
+    post<{ task: TaskSummary }>(`/api/chats/${id}/messages`, { ...message, queue: true }),
   review: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/review`, { queue: true }),
   feedbackConfig: () => get<FeedbackConfig>('/api/feedback/config'),
   previewFeedbackTrace: (chat_id: string) => post<FeedbackPreview>('/api/feedback/preview', { chat_id }),

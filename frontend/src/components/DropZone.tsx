@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
+import { api, type FileUpload } from '../api'
 import { beginUpload, dropTarget, useUploadsPending } from '../drop'
 import { useApp } from '../store'
 import { displayPath } from '../format'
@@ -10,7 +10,7 @@ import { IMAGE_SUFFIXES, isImagePath } from './ImageAttachments'
 
 type Toast = { id: number; text: string; error?: boolean }
 
-/** Drag files anywhere over the work pane: they are saved in the workspace. */
+/** Drag files anywhere over the work pane: they are saved in the workspace (a message's, once it is sent). */
 export function DropZone() {
   const { status, projects } = useApp()
   const [over, setOver] = useState(false)
@@ -56,22 +56,25 @@ export function DropZone() {
       if (!files.length) return
       const finish = beginUpload(target)
       const attach = target?.handler
-      const saved: string[] = []
+      const saved: FileUpload[] = []
       try {
         for (const file of files) {
           try {
             if ((isImagePath(file.name) || file.type.startsWith('image/')) && !imageSupport.current) throw new Error('This model cannot read images. Use a vision-capable model or attach text instead.')
-            const result = await api.upload(file, target?.project_id)
-            saved.push(result.path)
+            const result = await api.upload(file, target?.project_id, !!target?.staged)
+            if (target?.staged && !result.upload_id) throw new Error('The server did not return a draft attachment.')
+            saved.push(result)
             const original = target?.project_id ? `projects/${target.project_id}/${file.name}` : file.name
-            toast((result.path === original ? `Added ${displayPath(result.path)}` : `Added ${file.name} as ${displayPath(result.path)} (a file with that name exists)`)
+            const verb = target?.staged ? 'Attached' : 'Added'
+            toast((result.path === original ? `${verb} ${displayPath(result.path)}` : `${verb} ${file.name} as ${displayPath(result.path)} (a file with that name exists)`)
               + (result.note ? `. ${result.note}` : ''))
           } catch (reason) {
             toast(`${file.name}: ${(reason as Error).message}`, true)
           }
         }
         // Navigation during an upload must not attach old files to the new composer.
-        if (saved.length && target === dropTarget()) attach?.(saved)
+        if (saved.length && target === dropTarget()) attach?.(saved.map(item => item.path), saved)
+        else if (target?.staged) api.discardUploads(saved.flatMap(item => item.upload_id ? [item.upload_id] : []))  // its message box is gone: nothing will send them
       } finally { finish() }
     }
     const drop = (event: DragEvent) => {
@@ -136,8 +139,8 @@ export function DropZone() {
       {over && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-card">
-            <p className="drop-title">Drop to add to {folder}</p>
-            <p className="drop-hint">{target ? target.label : 'Files are saved in the folder; nothing is replaced.'}{project ? ` · ${project.name}` : ''}</p>
+            <p className="drop-title">{target?.staged ? 'Drop to attach' : `Drop to add to ${folder}`}</p>
+            <p className="drop-hint">{target?.staged ? `Saved in ${folder} when you send the message` : target ? target.label : 'Files are saved in the folder; nothing is replaced.'}{project ? ` · ${project.name}` : ''}</p>
             <p className="drop-types">.tex .sty .cls .bib .tar.gz .md .txt .pdf · code (.py .jl .rs .c .cpp .r .m …) · .json .yaml .toml .csv{status?.image_support ? ' · PNG JPEG WebP' : ''}</p>
           </div>
         </div>

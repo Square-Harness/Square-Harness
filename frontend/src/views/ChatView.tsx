@@ -12,6 +12,7 @@ import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
 import { ProjectSelector } from '../components/Projects'
+import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
@@ -41,8 +42,8 @@ import { AttachMenu } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
 
-/** An unsent message kept when its conversation is deleted (here or in another tab). */
-let rescued: { draft: string; attachments: string[] } | null = null
+/** Carry a draft across the new conversation's first Send, or when its chat is deleted. */
+let carriedDraft: { destination: string | null; draft: string; attachments: string[]; staged: Map<string, string> } | null = null
 
 const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] }> = {
   free: {
@@ -120,14 +121,51 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   useEffect(() => { setLingering(null) }, [data])
   const live = current || lingering
   const routing = work.routing
-  const [kept] = useState(() => id ? null : rescued)
-  useEffect(() => { if (kept) rescued = null }, [kept])
+  const [kept] = useState(() => carriedDraft?.destination === id ? carriedDraft : null)
+  useEffect(() => { if (kept === carriedDraft) carriedDraft = null }, [kept])
   // An unsent message is kept for this conversation while the tab stays open (drafts.ts).
   const [draft, setDraft] = useState(() => kept?.draft || loadDraft(id))
   useEffect(() => { saveDraft(id, draft) }, [id, draft])
   const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
-  const [deletedNotice, setDeletedNotice] = useState(!!kept)
+  // Proposed names are display labels. Draft bytes can only be read or discarded by upload ID.
+  const staged = useRef(new Map(kept?.staged))
+  const inFlight = useRef(new Set<string>())
+  const departed = useRef(false)
+  const discardStaged = (paths: Iterable<string> = staged.current.keys()) => {
+    const ids: string[] = []
+    for (const path of paths) {
+      const upload = staged.current.get(path)
+      if (upload && !inFlight.current.has(upload)) {
+        staged.current.delete(path)
+        ids.push(upload)
+      }
+    }
+    api.discardUploads(ids)
+  }
+  const detach = (path: string) => {
+    setAttachments((items) => items.filter((item) => item !== path))
+    discardStaged([path])
+  }
+  const leaving = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    departed.current = false
+    window.clearTimeout(leaving.current)  // a development double mount is not a departure
+    const closing = () => { departed.current = true; discardStaged() }
+    const pageHide = (event: PageTransitionEvent) => { if (!event.persisted) closing() }
+    const renew = () => api.renewUploads([...staged.current.values()])
+    const visible = () => { if (document.visibilityState === 'visible') renew() }
+    const timer = window.setInterval(renew, 3600_000)
+    window.addEventListener('pagehide', pageHide)
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      window.removeEventListener('pagehide', pageHide)
+      document.removeEventListener('visibilitychange', visible)
+      window.clearInterval(timer)
+      leaving.current = window.setTimeout(closing, 0)
+    }
+  }, [])
+  const [deletedNotice, setDeletedNotice] = useState(kept?.destination === null)
   const defaultProject = app.projects?.some((project) => project.id === app.projectFilter) ? app.projectFilter : null
   const [newProject, setNewProject] = useState<string | null>(defaultProject)
   const [projectOverride, setProjectOverride] = useState<string | null | undefined>(undefined)
@@ -144,7 +182,8 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   useEffect(() => {
     const deleted = (event: Event) => {
       if ((event as CustomEvent<string>).detail !== id) return
-      rescued = { draft, attachments }
+      carriedDraft = { destination: null, draft, attachments, staged: new Map(staged.current) }
+      staged.current.clear()  // they travel with the unsent message
       saveDraft(id, '')
       setProjectFilter(currentProject || 'all')
     }
@@ -157,6 +196,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
       if ((draft.trim() || attachments.length) && !window.confirm('Start a new conversation in this project? Your unsent message and attachments will be cleared.')) {
         event.preventDefault(); return
       }
+      discardStaged()
       setDraft(''); setAttachments([]); setSelectedCall(null); setSendError(''); createdChat.current = null
     }
     window.addEventListener('square-new-project-chat', prepare)
@@ -198,8 +238,20 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
     return () => window.removeEventListener('square-attach-paths', attach)
   }, [])
 
-  const uploading = useDropTarget('Attached to your next message', (paths) => setAttachments((items) => [...new Set([...items, ...paths])]),
-    currentProject)
+  const uploading = useDropTarget('Attached to your next message', (paths, uploads) => {
+    for (const upload of uploads) if (upload.upload_id) staged.current.set(upload.path, upload.upload_id)
+    setAttachments((items) => [...new Set([...items, ...paths])])
+  }, currentProject, true)
+  const [openedChat, setOpenedChat] = useState<string | null>(null)
+  useEffect(() => {
+    if (!openedChat || uploading) return
+    // A drop can finish during the first Send. Keep that selection for the next message in the new chat.
+    if (attachments.length || draft) {
+      carriedDraft = { destination: openedChat, draft, attachments, staged: new Map(staged.current) }
+      staged.current.clear()
+    }
+    go(mode, openedChat, undefined, undefined, parse(window.location.hash).viewer)
+  }, [openedChat, uploading, attachments, draft, mode])
   useEffect(() => { if (data) setThink(data.settings.think) }, [data?.id])
 
   // Follow new output while the reader is at the bottom; never yank them back up.
@@ -217,6 +269,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
   const canQueue = free && !!id && (!!work.active || work.routing) && !work.queued
   const send = async (text?: string) => {
+    const reasoning = app.pendingThinking ?? app.status?.thinking ?? undefined
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
     if (hasImages) {
@@ -234,25 +287,35 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
     // A new message while the Assistant is paused sets that turn aside (the server says so in the conversation).
     const queue = canQueue
     if (!content.trim() || pausedInvestigation || sending || resuming || projectSaving || uploading || (work.blocked && !queue) || (hasImages && !app.status?.image_support)) return
+    const submitted = new Set(attachments)
+    const uploads = attachments.flatMap(path => {
+      const upload = staged.current.get(path)
+      return upload ? [upload] : []
+    })
+    inFlight.current = new Set(uploads)
     setSending(true)
     setSendError('')
     setBusyError(false)
     try {
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject)).id; createdChat.current = chatId }
-      if (free) await api.route(chatId, content, attachments, modeCall, queue)
-      else await api.send(chatId, content, attachments)
+      const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: reasoning }
+      if (free) await api.route(chatId, message, modeCall, queue)
+      else await api.send(chatId, message)
       if (text === undefined) rememberMessage(content)
       saveDraft(id, '')  // at once: a first message leaves this view before the draft effect runs
       setDraft('')
       setSelectedCall(null)
-      setAttachments([])
+      for (const path of submitted) staged.current.delete(path)
+      setAttachments(items => items.filter(path => !submitted.has(path)))
       pinned.current = true
-      if (!id) go(mode, chatId, undefined, undefined, parse(window.location.hash).viewer)  // an open file stays open
+      if (!id) setOpenedChat(chatId)
     } catch (reason) {
       setSendError((reason as Error).message)
       setBusyError(reason instanceof ApiError && reason.status === 409)
     } finally {
+      inFlight.current.clear()
+      if (departed.current) discardStaged()
       setSending(false)
     }
   }
@@ -370,28 +433,32 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
+        <div className="composer-box">
+        <div className="composer-top-row">
         <div className="composer-top">
           <WorkspaceSwitch />
           <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
-          <AttachMenu label={'Attach files' + (app.status?.image_support ? ' or images' : '')} disabled={sending || projectSaving || (work.blocked && !canQueue)}
+          <AttachMenu label="Attach files" disabled={sending || projectSaving || (work.blocked && !canQueue)}
             attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
             startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
           {attachments.filter((path) => !isImagePath(path)).map((path) => (
-            <AttachedChip key={path} path={path} size={14}>
-              <button type="button" className="chip-remove" aria-label={`Remove ${displayPath(path)}`}
-                onClick={() => setAttachments((items) => items.filter((item) => item !== path))}><CloseIcon size={13} /></button>
+            <AttachedChip key={path} path={path} size={14} upload={staged.current.get(path)}>
+              <button type="button" className="chip-remove" disabled={sending} aria-label={`Remove ${displayPath(path)}`}
+                onClick={() => detach(path)}><CloseIcon size={13} /></button>
             </AttachedChip>
           ))}
         </div>
-        <PinnedImages paths={attachments} onRemove={(path) => setAttachments((items) => items.filter((item) => item !== path))} />
+        {app.status?.thinking && <ReasoningMenu level={app.status.thinking} />}
+        </div>
+        <PinnedImages paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
-        <div className="composer-box">
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={free ? 'Describe what you want to do; drop files here to attach them…'
               : mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
+          <div className="composer-actions">
           {ours && canQueue && (draft.trim() || hasImages) && (
             <button type="submit" className="btn btn-primary composer-send" disabled={sending || !!uploading || (hasImages && !app.status?.image_support)}
               title="Send this message after the current turn finishes">
@@ -418,6 +485,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
               <SendIcon size={16} /> <span className="composer-send-label">{uploading ? 'Uploading…' : canQueue ? 'Queue' : 'Send'}</span>
             </button>
           )}
+          </div>
         </div>
         <div className="composer-bar">
           {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
@@ -909,15 +977,16 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
 }
 
 /** An attached file (path relative to the open folder): a double click opens it in the viewer, beside the conversation. */
-function AttachedChip({ path, size = 13, children }: { path: string; size?: number; children?: ReactNode }) {
+function AttachedChip({ path, size = 13, upload, children }: { path: string; size?: number; upload?: string; children?: ReactNode }) {
   const { status } = useApp()
   const route = useRoute()
   const fromRoot = (status?.workspace_path ? status.workspace_path + '/' : '') + path
+  const preview = upload ? api.pendingUploadUrl(upload) : viewHref(route, fromRoot)
   return (
     <span className={'chip chip-viewable' + (children ? '' : ' chip-static')} title={`${path} (double-click to view)`}
-      onDoubleClick={() => openFile(fromRoot)}>
+      onDoubleClick={() => { if (upload) window.open(preview, '_blank', 'noopener,noreferrer'); else openFile(fromRoot) }}>
       <FileIcon size={size} /><span>{displayPath(path)}</span>
-      <a className="sr-only" href={viewHref(route, fromRoot)}>View {displayPath(path)}</a>
+      <a className="sr-only" href={preview} target={upload ? '_blank' : undefined} rel={upload ? 'noopener noreferrer' : undefined}>View {displayPath(path)}</a>
       {children}
     </span>
   )

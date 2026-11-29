@@ -16,7 +16,7 @@ import { PersonalizationSettings } from './Personalization'
 import { FolderBrowser } from './FolderBrowser'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { Glyph } from './Glyph'
-import { AutoIcon, ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoonIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, SunIcon, TrashIcon } from './Icons'
+import { AutoIcon, ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoonIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, ProjectIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, SunIcon, TrashIcon } from './Icons'
 import { clearDrafts } from '../drafts'
 import { proofLook, researchLook, reviewStatusLook, Square } from './Square'
 import { VARIANT_NAMES, VERDICTS } from '../review'
@@ -286,7 +286,7 @@ function ChatSideList({ route, app }: { route: Route; app: AppState }) {
                 <span className="side-meta">
                   {chat.kind !== 'free' && <span className="side-kind" title="A conversation from an earlier version">{MODES[chat.kind].label}</span>}
                   {work.queued && <span>Queued</span>}
-                  {projectName(chat.project_id) && <span className="side-project" title={`Project: ${projectName(chat.project_id)}`}><FolderIcon size={12} /><span>{projectName(chat.project_id)}</span></span>}
+                  {projectName(chat.project_id) && <span className="side-project" title={`Project: ${projectName(chat.project_id)}`}><ProjectIcon size={12} /><span>{projectName(chat.project_id)}</span></span>}
                   {!(searching && chat.match) && <span className="side-preview">{/^\s*(?:##\s*)?Investigation report\b/i.test(chat.preview || '') ? 'Investigation report' : chat.preview ? <Inline mathProse limit={80}>{chat.preview}</Inline> : 'No answer yet'}</span>}
                   <span className="side-time">{ago(chat.updated_at)}</span>
                 </span>

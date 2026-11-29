@@ -1203,7 +1203,7 @@ def save_direct_reading(root, chat_id, record):
 @_locked_chat
 def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=None, *, files=(), attached_files=(), user_content=None,
                 project_snapshot=None, image_refs=(), job_id=None, source_coverage=None, display_answer=None,
-                readings=None):
+                readings=None, reasoning_effort=None):
     """Save a completed turn: exact model context plus an append-only transcript."""
     chat = load_chat(root, chat_id)
     start = max(i for i, m in enumerate(history) if m.get('role') == 'user')
@@ -1220,6 +1220,8 @@ def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=Non
         if message['role'] == 'user':
             item['files'] = list(files)
             item['attached_files'] = list(attached_files)
+            if reasoning_effort is not None:
+                item['reasoning_effort'] = reasoning_effort
             if image_refs:
                 item['images'] = [dict(ref) for ref in image_refs]
             if project_snapshot is not None:
@@ -1294,9 +1296,13 @@ def record_discarded(root, chat_id, content, reason, *, files=(), attached_files
 
 
 @_locked_chat
-def append_items(root, chat_id, items):
+def append_items(root, chat_id, items, *, images=None, assistant_state=None):
     """Append display items (Default mode messages and route cards); returns the first index."""
     chat = load_chat(root, chat_id)
+    if images is not None:
+        chat['images'] = [dict(ref) for ref in images]
+    if assistant_state is not None:
+        _set_assistant(chat, assistant_state)
     index = len(chat['transcript'])
     chat['transcript'].extend(items)
     if not chat['title']:
@@ -1403,11 +1409,15 @@ def usage_total(chat, budget):
 def save_assistant(root, chat_id, state):
     """Checkpoint the parent and its child identities in the same atomic chat file."""
     chat = load_chat(root, chat_id)
+    _set_assistant(chat, state)
+    _save_chat(root, chat)
+
+
+def _set_assistant(chat, state):
     _archive_experiments(chat, state)
     _archive_turn_record(chat, state)
     agent_views.archive_turn(chat, state)
     chat['assistant_state'] = state
-    _save_chat(root, chat)
 
 
 @_locked_chat
@@ -1709,9 +1719,8 @@ def upload_encoding(data):
     return ''
 
 
-def save_upload(workspace, name, data):
-    """Save a dropped file in the workspace; never replaces an existing file."""
-    workspace = Path(workspace).resolve(strict=True)
+def upload_name(name, data):
+    """Validate the upload and return its workspace-safe filename."""
     base = re.sub(r'[^\w.\- ()+]', '_', str(name).replace('\\', '/').split('/')[-1]).strip()
     archive = is_source_archive(base)
     suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else Path(base).suffix.lower()
@@ -1734,15 +1743,39 @@ def save_upload(workspace, name, data):
         except ValueError:
             raise ValueError('That file is not text: it starts as UTF-16 but does not decode. Save it as UTF-8 '
                              'text and drop it again') from None
-    stem, number = base[:-len(suffix)] if archive else Path(base).stem, 2
     if len(base.encode()) > 200:  # File systems limit a name to 255 bytes; keep room for a "-N" suffix.
-        stem = stem.encode()[:200 - len(suffix.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
+        stem = base[:-len(suffix)].encode()[:200 - len(suffix.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
         base = stem + suffix
-    target = workspace / base
+    return base
+
+
+def upload_names(base):
+    """Offer collision-free alternatives consistently for staged and immediate uploads."""
+    suffix = ''.join(Path(base).suffixes[-2:]) if base.lower().endswith('.tar.gz') else Path(base).suffix
+    stem = base[:-len(suffix)]
+    yield base
+    number = 2
+    while True:
+        yield f'{stem}-{number}{suffix}'
+        number += 1
+
+
+def save_upload(workspace, name, data):
+    """Save a dropped file in the workspace; never replaces an existing file."""
+    return publish_upload(workspace, upload_name(name, data), data)[0]
+
+
+def publish_upload(workspace, base, data, *, exact=False):
+    """Atomically install validated bytes under the first available name."""
+    workspace = Path(workspace).resolve(strict=True)
+    names = upload_names(base)
+    target = workspace / next(names)
     fd, temporary = tempfile.mkstemp(prefix='.upload-', dir=workspace)
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(data)
+            stream.flush()
+            identity = os.fstat(stream.fileno())
         while True:
             try:
                 os.link(temporary, target)  # link() never replaces an existing name
@@ -1754,17 +1787,36 @@ def save_upload(workspace, name, data):
                     try:
                         exclusive = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                     except FileExistsError:
-                        target = workspace / f'{stem}-{number}{suffix}'
-                        number += 1
+                        if exact:
+                            raise
+                        target = workspace / next(names)
                         continue
                     with os.fdopen(exclusive, 'wb') as stream:
-                        stream.write(data)
+                        try:
+                            stream.write(data)
+                            stream.flush()
+                            identity = os.fstat(stream.fileno())
+                        except BaseException:
+                            unlink_upload(target, os.fstat(stream.fileno()))
+                            raise
                     break
-                target = workspace / f'{stem}-{number}{suffix}'
-                number += 1
+                if exact:
+                    raise
+                target = workspace / next(names)
     finally:
         os.unlink(temporary)
-    return target.name
+    return target.name, identity
+
+
+def unlink_upload(path, identity):
+    """Roll back our own publication only while its inode and contents are unchanged."""
+    try:
+        current = path.lstat()
+        if (os.path.samestat(current, identity) and current.st_size == identity.st_size
+                and current.st_mtime_ns == identity.st_mtime_ns):
+            path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 # -- the file viewer and editor -------------------------------------------------------------------------

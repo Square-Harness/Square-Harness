@@ -4,6 +4,8 @@
 """Task-local native images, frozen as private content-addressed workspace snapshots."""
 import base64
 import copy
+from contextlib import contextmanager
+import threading
 import hashlib
 import os
 from pathlib import Path
@@ -216,7 +218,55 @@ def _cache(root):
     return root / '.mathagent' / 'images'
 
 
+def describe(name, data):
+    """Validate image bytes and describe them without creating a snapshot."""
+    if not 0 < len(data) <= MAX_IMAGE_BYTES:
+        _fail('Each image must be nonempty and at most 8 MiB')
+    mime, width, height = _format(data)
+    if mime != _SUFFIXES.get(Path(name).suffix.lower()):
+        _fail('Image content does not match its filename type')
+    return {'sha256': hashlib.sha256(data).hexdigest(), 'mime': mime, 'name': name,
+            'width': width, 'height': height, 'bytes': len(data)}
+
+
+def inspect_file(root, path):
+    root = _root(root)
+    name = _name(root, path)
+    return describe(name, _read(root, name))
+
+
+_snapshot_lock = threading.RLock()
+_snapshot_journal = threading.local()
+
+
+@contextmanager
+def snapshot_transaction():
+    """Keep new image cache entries only if admission succeeds. Concurrent snapshotters wait."""
+    with _snapshot_lock:
+        created = {}
+        _snapshot_journal.created = created
+        try:
+            yield
+        except BaseException:
+            for path, identity in created.items():
+                try:
+                    current = path.lstat()
+                    if (os.path.samestat(current, identity) and current.st_size == identity.st_size
+                            and current.st_mtime_ns == identity.st_mtime_ns):
+                        path.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
+        finally:
+            del _snapshot_journal.created
+
+
 def snapshot(root, paths):
+    with _snapshot_lock:
+        return _snapshot(root, paths)
+
+
+def _snapshot(root, paths):
     root = _root(root)
     if not isinstance(paths, (list, tuple)) or len(paths) > MAX_IMAGES:
         _fail('Attach at most eight images to one task')
@@ -226,13 +276,11 @@ def snapshot(root, paths):
         if not is_image(name):
             _fail('Images need a PNG, JPEG or WebP filename')
         data = _read(root, name)
-        mime, width, height = _format(data)
-        if mime != _SUFFIXES[Path(name).suffix.lower()]:
-            _fail('Image content does not match its filename type')
+        ref = describe(name, data)
+        mime, digest = ref['mime'], ref['sha256']
         total += len(data)
         if total > MAX_TOTAL_BYTES:
             _fail('Attached images exceed the 24 MiB total limit')
-        digest = hashlib.sha256(data).hexdigest()
         directory = _cache(root)
         fd, temporary = tempfile.mkstemp(prefix='.snapshot-', dir=directory)
         try:
@@ -241,7 +289,11 @@ def snapshot(root, paths):
                 stream.flush()
                 os.fsync(stream.fileno())
             try:
-                os.link(temporary, directory / (digest + _EXTENSIONS[mime]))
+                destination = directory / (digest + _EXTENSIONS[mime])
+                os.link(temporary, destination)
+                created = getattr(_snapshot_journal, 'created', None)
+                if created is not None:
+                    created[destination] = os.stat(temporary)
             except FileExistsError:
                 pass  # Existing content is revalidated below; it is never replaced.
         finally:
@@ -251,7 +303,6 @@ def snapshot(root, paths):
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
-        ref = {'sha256': digest, 'mime': mime, 'name': name, 'width': width, 'height': height, 'bytes': len(data)}
         validate(root, ref)
         if ref not in refs:
             refs.append(ref)
