@@ -84,6 +84,8 @@ def main():
     runtime.mkdir(parents=True, exist_ok=True)
     workspace = options.workspace.expanduser().resolve() if options.workspace else runtime / 'workspace'
     workspace.mkdir(parents=True, exist_ok=True)
+    # The desktop launcher (desktop/src-tauri/src/harness.rs) starts DS4 on DeepInfra with the
+    # same arguments and removes the same variables: keep the two in sync.
     environment = os.environ.copy()
     environment['PYTHONPATH'] = str(ROOT)
     for name in ('DEEPINFRA_API_KEY', 'DEEPINFRA_API_KEY_FILE', 'DEEPINFRA_ALLOW_LOOPBACK', 'SH_DEEPINFRA_SERVICE_TIER',

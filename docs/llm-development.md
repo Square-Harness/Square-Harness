@@ -989,6 +989,7 @@ documented together when releasing these features.
 | | `gui/inference.py`, `gui/store.py`, `gui/watch.py`, `gui/effort.py` | Fair model-request admission; read-only job views, chats, settings, uploads, templates; watching `.mathagent/`; effort budgets |
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
 | Benchmarks | `benchmark.py`, `lemmabench.py`, `scripts/`, `deployment/` | See [Benchmarks](#benchmarks) |
+| Desktop app (in progress) | `desktop/build-backend.sh`, `desktop/src-tauri/`, `desktop/pages/` | Tauri launcher for macOS and Linux. The script bundles a pinned python-build-standalone with the package installed. The launcher runs `python3.12 -I -B -u -m mathagent --gui` with the same arguments and scrubbed variables as `scripts/start-deepinfra.py` (keep them in sync), drains its output into a private, token-redacted log, stops orphaned harnesses, pauses work on close or SIGTERM, and keeps the WebView on the harness origin: external links open in the browser, same-origin windows stay in the app. The bundled `desktop/pages/` are the only pages with IPC |
 
 ### How a skill runs
 

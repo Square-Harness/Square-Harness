@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Work in progress on a desktop app for macOS and Linux (`desktop/`). It bundles its own
+  Python, so users need no installation step. It starts the web interface in its own window
+  and pauses running work when it is closed. It is not packaged or released yet.
+
 - The Assistant routes source-dependent mathematical explanations to Explore.
   Explore can finish an answer while an optional citation is still being
   checked. Checks requested by the user or needed for the answer still return

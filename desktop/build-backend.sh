@@ -50,7 +50,7 @@ fi
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 tar -xzf "$cache/$archive" -C "$staging"
-py="$staging/python/bin/python3"
+py="$staging/python/bin/python3.12"
 
 echo "Installing Square Harness into the portable Python"
 "$py" -I -m pip install --quiet --no-compile --no-cache-dir --disable-pip-version-check \
@@ -67,8 +67,10 @@ rm -rf "$lib/test" "$lib/idlelib" "$lib/tkinter" "$lib/turtledemo" "$lib/ensurep
 # with otool -L / ldd); the shared library only serves embedding, which the app never does.
 rm -f "$staging"/python/lib/libpython3*
 # Keep only the interpreter in bin/: console scripts carry this build machine's interpreter
-# path in their shebang, and the *-config scripts are for building extensions.
-find "$staging/python/bin" -mindepth 1 \! \( -name python -o -name python3 -o -name python3.12 \) -exec rm -f {} +
+# path in their shebang, the *-config scripts are for building extensions, and the python and
+# python3 symlinks would be copied as full duplicates when Tauri bundles resources. The app
+# runs bin/python3.12 directly.
+find "$staging/python/bin" -mindepth 1 \! -name python3.12 -exec rm -f {} +
 rm -rf "$staging/python/share"
 find "$staging/python" -name __pycache__ -type d -prune -exec rm -rf {} +
 
@@ -92,5 +94,6 @@ mkdir -p "$resources"
 mv "$staging/python" "$out"
 mkdir -p "$resources/helper"
 cp "$repo/scripts/setup-deepinfra.py" "$resources/helper/setup-deepinfra.py"
+cp "$desktop"/helper/*.py "$resources/helper/" 2>/dev/null || true
 
 echo "Portable Python ready: $out ($(du -sh "$out" | cut -f1))"

@@ -1,0 +1,43 @@
+:root {
+  --paper: #f6f7fb; --sheet: #ffffff; --line: #d6dae9; --text: #1e2233; --muted: #5a6078;
+  --ink: #2f3eb5; --ink-strong: #232f93; --on-ink: #ffffff; --red: #c62c3a; --amber: #8a5a00;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #1a2033; --sheet: #20273d; --line: #2d3552; --text: #e6e8f2; --muted: #a3a9c2;
+          --ink: #97a4ff; --ink-strong: #b7c0ff; --on-ink: #10142a; --red: #ff8a93; --amber: #f0c060; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  background: var(--paper); color: var(--text);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Ubuntu, Cantarell, sans-serif;
+  display: flex; justify-content: center; padding: 48px 16px;
+}
+.sheet { width: 100%; max-width: 620px; background: var(--sheet); border: 1px solid var(--line);
+         border-radius: 12px; padding: 28px 32px; }
+.brand { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.brand h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 18px; margin: 16px 0 8px; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.error { color: var(--red); font-weight: 600; }
+.warning { color: var(--amber); }
+.field { display: flex; align-items: center; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+.field code { flex: 1 1 240px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+              overflow-wrap: anywhere; font-size: 13px; }
+.actions { display: flex; gap: 8px; margin-top: 20px; flex-wrap: wrap; }
+button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line);
+         background: var(--sheet); color: var(--text); cursor: pointer; }
+button:hover { border-color: var(--ink); }
+button.primary { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+button.primary:hover { background: var(--ink-strong); }
+button:disabled { opacity: .6; cursor: default; }
+details { margin: 12px 0; }
+summary { cursor: pointer; color: var(--ink); }
+pre { max-height: 260px; overflow: auto; font-size: 12px; background: var(--paper); padding: 10px;
+      border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.spinner { width: 28px; height: 28px; margin-top: 16px; border-radius: 50%;
+           border: 3px solid var(--line); border-top-color: var(--ink); animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }

@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"","local":true,"windows":["main"],"permissions":["core:default"]}}
+{"default":{"identifier":"default","description":"Bundled launcher pages only. The harness interface on 127.0.0.1 is a remote origin and gets no IPC.","local":true,"windows":["main"],"permissions":["core:default"]}}

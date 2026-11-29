@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Square Harness</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <main class="sheet">
+    <header class="brand"><img src="icon.svg" alt="" width="40" height="40"><h1>Square Harness</h1></header>
+
+    <section data-view="starting" hidden>
+      <div class="spinner" aria-hidden="true"></div>
+      <h2>Starting…</h2>
+      <p class="muted">Opening your workspace. The first start after an install can take a little longer.</p>
+    </section>
+
+    <section data-view="pausing" hidden>
+      <div class="spinner" aria-hidden="true"></div>
+      <h2>Pausing running work…</h2>
+      <p class="muted">Running jobs are saved at their checkpoint so you can resume them later. This takes up to half a minute.</p>
+    </section>
+
+    <section data-view="crashed" hidden>
+      <h2>Square Harness stopped</h2>
+      <p id="failure" class="error"></p>
+      <p class="muted">Your saved work is safe. You can start again, or look at the log to see what happened.</p>
+      <details><summary>Last log lines</summary><pre id="log-tail"></pre></details>
+      <div class="actions">
+        <button id="restart" class="primary">Start again</button>
+        <button id="crash-log">Show log</button>
+        <button id="crash-setup">Settings</button>
+      </div>
+    </section>
+
+    <section data-view="setup" hidden>
+      <h2>Your workspace</h2>
+      <p class="muted">Square Harness keeps your conversations, proofs and reports in one folder on this computer.</p>
+      <div class="field">
+        <code id="workspace"></code>
+        <button id="choose-folder">Choose…</button>
+      </div>
+      <p id="folder-warning" class="warning" hidden></p>
+      <details>
+        <summary>Advanced: custom CA certificate</summary>
+        <p class="muted">Only if your university or company network inspects secure connections with its own certificate. Choose the PEM file your IT department provides.</p>
+        <div class="field">
+          <code id="ca-file">Default (bundled certificates)</code>
+          <button id="choose-ca">Choose…</button>
+          <button id="clear-ca" hidden>Use default</button>
+        </div>
+      </details>
+      <div class="actions">
+        <button id="setup-continue" class="primary">Continue</button>
+      </div>
+    </section>
+
+    <section data-view="access" hidden>
+      <h2>Model access</h2>
+      <p id="access-status"></p>
+      <p class="muted">Square Harness uses the DeepSeek model through DeepInfra. Your prompts and the sources you attach are sent to DeepInfra; web research also contacts arXiv, zbMATH and similar sources, and can be switched off per job.</p>
+      <div class="actions">
+        <button id="open-work" class="primary">Open my work</button>
+        <button id="access-setup">Change folder</button>
+      </div>
+      <p class="muted small" id="open-work-note"></p>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

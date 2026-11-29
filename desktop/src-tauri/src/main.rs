@@ -1,145 +1,384 @@
-// Step 0 spike: load a hand-started `--gui` server and log how the WebView handles
-// links, new windows and downloads. Not the final launcher.
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//! Square Harness desktop launcher: starts the bundled harness and shows its interface.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod harness;
+mod logfile;
+mod settings;
+mod shellpath;
+mod webview;
+
+use harness::{Event, Harness, Launch};
+use serde_json::{json, Value};
+use settings::{Access, Paths, Settings};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
-use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder, Wry};
-use url::{Origin, Url};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WindowEvent, Wry};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_opener::OpenerExt;
+use webview::{launcher_page, main_window, HarnessOrigin};
 
-const AUTOTEST: &str = r#"
-(async () => {
-  const wait = (ms) => new Promise(r => setTimeout(r, ms));
-  const click = (href, attrs) => { const a = document.createElement('a'); a.href = href;
-    Object.entries(attrs).forEach(([k, v]) => a.setAttribute(k, v)); document.body.appendChild(a); a.click(); a.remove(); };
-  const blob = new Blob(['spike blob'], { type: 'text/plain' });
-  click(URL.createObjectURL(blob), { download: 'spike-blob.txt' }); await wait(1500);
-  click('/api/status', { download: 'spike-status.json' }); await wait(1500);
-  click('data:text/plain,spike-data', { download: 'spike-data.txt' }); await wait(1500);
-  click('https://example.com/?case=blank', { target: '_blank', rel: 'noopener noreferrer nofollow' }); await wait(1000);
-  click('/api/status?case=same-origin-blank', { target: '_blank', rel: 'noopener' }); await wait(2500);
-  window.open('https://example.org/?case=window-open'); await wait(1000);
-  location.href = 'https://example.net/?case=top-level';
-})();
-"#;
+const RELEASES: &str = "https://github.com/Square-Harness/Square-Harness/releases";
 
-// Real-click test: three large targets at fixed positions, clicked by xdotool on Linux.
-const OVERLAY: &str = r#"
-(() => {
-  const box = document.createElement('div');
-  box.style.cssText = 'position:fixed;left:0;top:0;width:300px;z-index:99999;background:#fff';
-  const make = (tag, text, top, setup) => { const e = document.createElement(tag); e.textContent = text;
-    e.style.cssText = `display:block;position:fixed;left:0;top:${top}px;width:300px;height:80px;background:#fd0;font-size:20px`;
-    setup(e); box.appendChild(e); };
-  make('a', '1 external blank', 0, a => { a.href = 'https://example.com/?case=real-blank'; a.target = '_blank'; a.rel = 'noopener noreferrer nofollow'; });
-  make('a', '2 same-origin blank', 100, a => { a.href = '/api/status?case=real-same-origin'; a.target = '_blank'; a.rel = 'noopener'; });
-  make('button', '3 window.open', 200, b => { b.onclick = () => window.open('https://example.org/?case=real-window-open'); });
-  document.body.appendChild(box);
-})();
-"#;
+/// Logout, shutdown or `kill` stop the app like Cmd+Q: running work pauses first.
+pub const TERMINATION_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 
-#[derive(Clone)]
-struct Policy {
-    origin: Origin,
-    downloads: PathBuf,
-    autotest: bool,
-    counter: Arc<AtomicUsize>,
+fn termination_set() -> libc::sigset_t {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for signal in TERMINATION_SIGNALS {
+            libc::sigaddset(&mut set, signal);
+        }
+        set
+    }
 }
 
-fn window<'a>(app: &'a AppHandle<Wry>, label: &str, url: Url, policy: Policy, main: bool) -> WebviewWindowBuilder<'a, Wry, AppHandle<Wry>> {
-    let nav = policy.clone();
-    let win = policy.clone();
-    let dl = policy.clone();
-    let load = policy.clone();
+/// Block the termination signals in every thread (call before any thread starts), so that only
+/// the thread in `wait_for_termination` receives them.
+fn block_termination_signals() {
+    let set = termination_set();
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) };
+}
+
+fn wait_for_termination(app: AppHandle<Wry>) {
+    std::thread::spawn(move || loop {
+        let set = termination_set();
+        let mut signal: libc::c_int = 0;
+        if unsafe { libc::sigwait(&set, &mut signal) } == 0 {
+            quit(&app);
+        }
+    });
+}
+
+struct Launcher {
+    paths: Paths,
+    harness: Arc<Harness>,
+    origin: HarnessOrigin,
+    path_env: OnceLock<String>,
+    /// Why the last start or session ended, shown on the error page.
+    failure: Mutex<Option<String>>,
+    /// Set once quitting has begun, so a second close or Cmd+Q does not start it again.
+    quitting: AtomicBool,
+    /// Set when the harness has been stopped for quitting, so the final exit is allowed.
+    stopped_for_exit: AtomicBool,
+}
+
+impl Launcher {
+    fn path_env(&self) -> String {
+        self.path_env.get_or_init(shellpath::resolve).clone()
+    }
+
+    fn ssl_cert_file(&self, settings: &Settings) -> Option<PathBuf> {
+        if let Some(file) = &settings.ca_file {
+            return Some(file.clone());
+        }
+        let inherited = std::env::var_os("SSL_CERT_FILE").is_some() || std::env::var_os("SSL_CERT_DIR").is_some();
+        let certifi = self.paths.certifi();
+        (!inherited && certifi.is_file()).then_some(certifi)
+    }
+}
+
+fn show(app: &AppHandle<Wry>, view: &str) {
+    if let Some(window) = main_window(app) {
+        let _ = window.navigate(launcher_page(view));
+    }
+}
+
+/// Start the harness on the saved workspace and show its interface when it is ready.
+fn start_harness(app: &AppHandle<Wry>) {
+    let launcher = app.state::<Launcher>();
+    let settings = Settings::load(&launcher.paths);
+    let workspace = settings.workspace_or_default();
+    *launcher.failure.lock().unwrap() = None;
+    *launcher.origin.write().unwrap() = None;
+    show(app, "starting");
+    let launch = Launch { workspace, path_env: launcher.path_env(), ssl_cert_file: launcher.ssl_cert_file(&settings) };
     let handle = app.clone();
-    let ran = Arc::new(AtomicBool::new(false));
-    let name = label.to_string();
-    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-        .title("Square Harness (spike)")
-        .inner_size(1000.0, 700.0)
-        .on_navigation(move |url| {
-            let allow = url.origin() == nav.origin || matches!(url.scheme(), "blob" | "about");
-            eprintln!("SPIKE navigation {} -> {}", redact(url), if allow { "allow" } else { "deny (would open in browser)" });
-            allow
-        })
-        .on_new_window(move |url, features| {
-            if url.origin() != win.origin {
-                eprintln!("SPIKE new-window {} -> deny (would open in browser)", redact(&url));
-                return NewWindowResponse::Deny;
-            }
-            let label = format!("child{}", win.counter.fetch_add(1, Ordering::SeqCst));
-            let builder = window(&handle, &label, url.clone(), win.clone(), false);
-            #[cfg(target_os = "macos")]
-            let builder = builder.with_webview_configuration(features.opener().target_configuration.clone());
-            #[cfg(target_os = "linux")]
-            let builder = builder.with_related_view(features.opener().webview.clone());
-            match builder.build() {
-                Ok(child) => {
-                    eprintln!("SPIKE new-window same-origin {} -> created {}", redact(&url), label);
-                    NewWindowResponse::Create { window: child }
-                }
-                Err(e) => {
-                    eprintln!("SPIKE new-window same-origin {} -> create failed: {e}", redact(&url));
-                    NewWindowResponse::Deny
+    let notify: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |event| {
+        let launcher = handle.state::<Launcher>();
+        if launcher.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        match event {
+            Event::Ready(url) => {
+                *launcher.origin.write().unwrap() = Some(url.origin());
+                if let Some(window) = main_window(&handle) {
+                    let _ = window.navigate(url);
                 }
             }
-        })
-        .on_download(move |_webview, event| {
-            match event {
-                DownloadEvent::Requested { url, destination } => {
-                    let file = destination.file_name().map(|n| n.to_owned()).unwrap_or_else(|| "download".into());
-                    *destination = dl.downloads.join(file);
-                    eprintln!("SPIKE download requested {} -> {:?}", redact(&url), destination.file_name());
-                }
-                DownloadEvent::Finished { url, success, .. } => {
-                    eprintln!("SPIKE download finished {} success={}", redact(&url), success);
-                }
-                _ => {}
-            }
-            true
-        })
-        .on_page_load(move |w, payload| {
-            eprintln!("SPIKE [{}] page-load {:?} {}", name, payload.event(), redact(payload.url()));
-            if payload.event() != PageLoadEvent::Finished || ran.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            if main && load.autotest {
-                let w = w.clone();
-                let script = if std::env::var("SH_SPIKE_OVERLAY").is_ok() { OVERLAY } else { AUTOTEST };
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
-                    let _ = w.eval(script);
+            Event::Exited { code } => {
+                *launcher.failure.lock().unwrap() = Some(match code {
+                    Some(code) => format!("The harness stopped unexpectedly (exit code {code})."),
+                    None => "The harness stopped unexpectedly.".into(),
                 });
-            } else if !main {
-                let tag = name.clone();
-                let _ = w.eval_with_callback("document.body.innerText.slice(0, 70)", move |text| {
-                    eprintln!("SPIKE [{}] content {}", tag, text);
-                });
+                *launcher.origin.write().unwrap() = None;
+                show(&handle, "crashed");
             }
-        })
+            Event::Failed(message) => {
+                *launcher.failure.lock().unwrap() = Some(message);
+                *launcher.origin.write().unwrap() = None;
+                show(&handle, "crashed");
+            }
+        }
+    });
+    launcher.harness.start(launch, notify);
+}
+
+/// Pause running work, stop the harness, then show a launcher page. Runs in the background.
+fn stop_then_show(app: &AppHandle<Wry>, view: &'static str) {
+    let launcher = app.state::<Launcher>();
+    if !launcher.harness.is_running() {
+        show(app, view);
+        return;
+    }
+    show(app, "pausing");
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let launcher = handle.state::<Launcher>();
+        launcher.harness.stop();
+        *launcher.origin.write().unwrap() = None;
+        show(&handle, view);
+    });
+}
+
+fn quit(app: &AppHandle<Wry>) {
+    let launcher = app.state::<Launcher>();
+    if launcher.quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if !launcher.harness.is_running() {
+        launcher.stopped_for_exit.store(true, Ordering::SeqCst);
+        app.exit(0);
+        return;
+    }
+    show(app, "pausing");
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let launcher = handle.state::<Launcher>();
+        launcher.harness.stop();
+        launcher.stopped_for_exit.store(true, Ordering::SeqCst);
+        handle.exit(0);
+    });
+}
+
+// ---- Commands for the bundled launcher pages (the harness origin has no IPC) ----
+
+#[tauri::command]
+fn launcher_state(launcher: State<Launcher>) -> Value {
+    let settings = Settings::load(&launcher.paths);
+    let workspace = settings.workspace_or_default();
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "workspace": workspace,
+        "workspace_chosen": settings.workspace.is_some(),
+        "folder_warning": settings::folder_warning(&workspace),
+        "ca_file": settings.ca_file,
+        "access": settings.access(&launcher.paths),
+        "token": settings.token,
+        "bundled_model": settings::BUNDLED_MODEL,
+        "running": launcher.harness.is_running(),
+        "failure": *launcher.failure.lock().unwrap(),
+        "log_tail": launcher.harness.log.tail(),
+    })
+}
+
+#[tauri::command]
+async fn choose_folder(app: AppHandle<Wry>) -> Option<Value> {
+    let launcher = app.state::<Launcher>();
+    let mut settings = Settings::load(&launcher.paths);
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Choose the folder for your Square Harness work")
+        .set_directory(settings.workspace_or_default().parent().unwrap_or(&settings::home()))
+        .blocking_pick_folder()?;
+    let path = picked.into_path().ok()?;
+    settings.workspace = Some(path.clone());
+    settings.save(&launcher.paths).ok()?;
+    Some(json!({ "workspace": path, "folder_warning": settings::folder_warning(&path) }))
+}
+
+#[tauri::command]
+async fn choose_ca_file(app: AppHandle<Wry>, clear: bool) -> Result<Option<PathBuf>, String> {
+    let launcher = app.state::<Launcher>();
+    let mut settings = Settings::load(&launcher.paths);
+    settings.ca_file = if clear {
+        None
+    } else {
+        let picked = app.dialog().file().set_title("Choose a CA certificate file (PEM)").blocking_pick_file();
+        match picked.and_then(|p| p.into_path().ok()) {
+            Some(path) => Some(path),
+            None => return Ok(settings.ca_file),
+        }
+    };
+    settings.save(&launcher.paths).map_err(|e| e.to_string())?;
+    Ok(settings.ca_file)
+}
+
+#[tauri::command]
+fn start(app: AppHandle<Wry>) -> Result<(), String> {
+    let launcher = app.state::<Launcher>();
+    let mut settings = Settings::load(&launcher.paths);
+    if settings.workspace.is_none() {
+        settings.workspace = Some(Settings::default_workspace());
+        settings.save(&launcher.paths).map_err(|e| format!("Cannot save the settings: {e}"))?;
+    }
+    start_harness(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn show_log(app: AppHandle<Wry>) -> Result<(), String> {
+    let launcher = app.state::<Launcher>();
+    let path = launcher.harness.log.path().clone();
+    if !path.is_file() {
+        return Err("No log has been written yet.".into());
+    }
+    app.opener().reveal_item_in_dir(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_link(app: AppHandle<Wry>, url: String) -> Result<(), String> {
+    let parsed = url::Url::parse(&url).map_err(|e| e.to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Only https links can be opened.".into());
+    }
+    app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle<Wry>) {
+    quit(&app);
+}
+
+// ---- Menu ----
+
+fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::default(app)?;
+    let workspace = SubmenuBuilder::new(app, "Workspace")
+        .item(&MenuItemBuilder::with_id("change_folder", "Change Folder…").build(app)?)
+        .item(&MenuItemBuilder::with_id("renew", "Renew API Access…").build(app)?)
+        .item(&MenuItemBuilder::with_id("forget", "Forget API Access").build(app)?)
+        .item(&PredefinedMenuItem::separator(app)?)
+        .item(&MenuItemBuilder::with_id("show_log", "Show Log").build(app)?)
+        .item(&MenuItemBuilder::with_id("releases", "Releases and Updates").build(app)?)
+        .build()?;
+    menu.append(&workspace)?;
+    Ok(menu)
+}
+
+fn on_menu(app: &AppHandle<Wry>, id: &str) {
+    match id {
+        "change_folder" => stop_then_show(app, "setup"),
+        "renew" => stop_then_show(app, "access"),
+        "forget" => {
+            let launcher = app.state::<Launcher>();
+            let _ = std::fs::remove_file(launcher.paths.credential());
+            let mut settings = Settings::load(&launcher.paths);
+            settings.token = None;
+            let _ = settings.save(&launcher.paths);
+            app.dialog()
+                .message("The saved API access was deleted from this computer. To cancel the token itself, delete or rotate the key in your DeepInfra dashboard.")
+                .kind(MessageDialogKind::Info)
+                .title("API access forgotten")
+                .show(|_| {});
+            stop_then_show(app, "setup");
+        }
+        "show_log" => {
+            let _ = show_log(app.clone());
+        }
+        "releases" => {
+            let _ = app.opener().open_url(RELEASES, None::<&str>);
+        }
+        _ => {}
+    }
 }
 
 fn main() {
-    let target = Url::parse(&std::env::var("SH_SPIKE_URL").expect("set SH_SPIKE_URL")).expect("valid URL");
-    let policy = Policy {
-        origin: target.origin(),
-        downloads: PathBuf::from(std::env::var("SH_SPIKE_DOWNLOADS").expect("set SH_SPIKE_DOWNLOADS")),
-        autotest: std::env::var("SH_SPIKE_AUTOTEST").is_ok(),
-        counter: Arc::new(AtomicUsize::new(0)),
-    };
+    block_termination_signals();
     tauri::Builder::default()
-        .setup(move |app| {
-            window(app.handle(), "main", target.clone(), policy.clone(), true).build()?;
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = main_window(app) {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let data = app.path().app_data_dir()?;
+            settings::private_dir(&data)?;
+            let resources = app.path().resource_dir()?;
+            let paths = Paths { data, python: resources.join("python"), helper: resources.join("helper") };
+            let origin: HarnessOrigin = Arc::new(RwLock::new(None));
+            app.manage(Launcher {
+                harness: Arc::new(Harness::new(paths.clone())),
+                paths: paths.clone(),
+                origin: Arc::clone(&origin),
+                path_env: OnceLock::new(),
+                failure: Mutex::new(None),
+                quitting: AtomicBool::new(false),
+                stopped_for_exit: AtomicBool::new(false),
+            });
+            let handle = app.handle().clone();
+            wait_for_termination(handle.clone());
+            app.set_menu(menu(&handle)?)?;
+            app.on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
+
+            let settings = Settings::load(&paths);
+            let access = settings.access(&paths);
+            let autostart = settings.workspace.is_some() && matches!(access, Access::Ok | Access::Expiring);
+            let first = if autostart { "starting" } else if settings.workspace.is_some() { "access" } else { "setup" };
+            let window = webview::build(&handle, "main", WebviewUrl::App(format!("index.html?view={first}").into()), origin).build()?;
+            window.on_window_event({
+                let handle = handle.clone();
+                move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        quit(&handle);
+                    }
+                }
+            });
+            if autostart {
+                // Resolve PATH off the main thread: the login shell may take up to its timeout.
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    let _ = handle.state::<Launcher>().path_env();
+                    start_harness(&handle);
+                });
+            }
+            if access == Access::Expiring {
+                if let Some(token) = &settings.token {
+                    let days = token.expires_at.saturating_sub(settings::now()) / 86_400;
+                    app.dialog()
+                        .message(format!("Your DeepInfra access for Square Harness expires in {days} day(s). Renew it from Workspace → Renew API Access…"))
+                        .title("API access expires soon")
+                        .show(|_| {});
+                }
+            }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running the spike");
-}
-
-fn redact(url: &Url) -> String {
-    let mut shown = url.clone();
-    if url.query_pairs().any(|(k, _)| k == "token") {
-        shown.set_query(Some("token=[redacted]"));
-    }
-    shown.to_string()
+        .invoke_handler(tauri::generate_handler![
+            launcher_state, choose_folder, choose_ca_file, start, show_log, open_link, quit_app
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building the Square Harness launcher")
+        .run(|app, event| match event {
+            RunEvent::ExitRequested { api, code, .. } => {
+                let launcher = app.state::<Launcher>();
+                if code.is_none() && !launcher.stopped_for_exit.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                    quit(app);
+                }
+            }
+            RunEvent::Exit => {
+                // Last resort: never leave the harness running behind the app.
+                app.state::<Launcher>().harness.stop();
+            }
+            _ => {}
+        });
 }
