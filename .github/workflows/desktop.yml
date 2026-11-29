@@ -94,6 +94,9 @@ jobs:
         working-directory: desktop
         env:
           TAURI_CONFIG: ${{ steps.version.outputs.config }}
+          # Without this, the bundler skips the Finder step that lays out the disk image window
+          # (background, icon positions) whenever it detects CI.
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
         run: |
           npm ci --no-fund --no-audit
           npx tauri build --bundles ${{ matrix.bundles }} --config "$TAURI_CONFIG"

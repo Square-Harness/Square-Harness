@@ -3,7 +3,9 @@
   "productName": "Square Harness",
   "version": "1.1.0",
   "identifier": "org.squareharness.desktop",
-  "build": { "frontendDist": "../pages" },
+  "build": {
+    "frontendDist": "../pages"
+  },
   "app": {
     "withGlobalTauri": true,
     "windows": [],
@@ -13,7 +15,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg", "deb", "appimage"],
+    "targets": [
+      "app",
+      "dmg",
+      "deb",
+      "appimage"
+    ],
     "category": "Education",
     "shortDescription": "A research assistant for mathematics",
     "longDescription": "Square Harness turns a language model into a research assistant for mathematics: proofs checked by solve, verify and repair, literature checks, reviews and LaTeX write-ups. This desktop app bundles its own Python and uses the DeepSeek model through DeepInfra.",
@@ -21,7 +28,14 @@
     "copyright": "Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors",
     "license": "PolyForm-Noncommercial-1.0.0",
     "homepage": "https://github.com/Square-Harness/Square-Harness",
-    "icon": ["icons/32x32.png", "icons/64x64.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.icns"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.icns"
+    ],
     "resources": {
       "resources/python/": "python/",
       "resources/helper/": "helper/",
@@ -30,11 +44,30 @@
     "macOS": {
       "signingIdentity": "-",
       "minimumSystemVersion": "13.0",
-      "dmg": { "windowSize": { "width": 600, "height": 400 } }
+      "dmg": {
+        "background": "../dmg/background.tiff",
+        "windowSize": {
+          "width": 660,
+          "height": 400
+        },
+        "appPosition": {
+          "x": 180,
+          "y": 160
+        },
+        "applicationFolderPosition": {
+          "x": 480,
+          "y": 160
+        }
+      }
     },
     "linux": {
-      "deb": { "section": "science", "priority": "optional" },
-      "appimage": { "bundleMediaFramework": false }
+      "deb": {
+        "section": "science",
+        "priority": "optional"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
     }
   }
 }
