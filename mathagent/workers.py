@@ -1045,6 +1045,14 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
     note = agent.run(goal + revisions.instructions(target, working.count('\n') + 1, draft.check_note)
                      + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True, recover_empty_tool_answer=True)
+    missing = revisions.needs(note)
+    if missing:
+        # Content another worker produces with its own checks: nothing is written (even a partial edit); the main
+        # agent obtains it and delegates the revision again.
+        return ({'status': 'needs_input', 'job_id': None, 'warnings': [], 'needs': missing,
+                 'answer': f'The revision of {target} stopped before changing it: the change needs content that another '
+                           'worker produces with its own checks.\n' + '\n'.join(f"- {n['type']}: {n['what']}" for n in missing)},
+                f"Needs {', '.join(dict.fromkeys(n['type'] for n in missing))} first: {target} was not changed.")
     if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
         reason = agent.last_stop_reason or 'the worker stopped before it finished'
         return ({'status': 'incomplete', 'job_id': None, 'warnings': [reason],

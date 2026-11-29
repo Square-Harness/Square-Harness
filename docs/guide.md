@@ -1723,6 +1723,27 @@ list without changing anything. "Check the
 proof of Lemma 3 and fix it if there is a gap" runs the check first, then a
 revision that changes the file only where the check found a problem.
 
+More generally, the revision edits; it never takes the place of the skill that
+produces content with its own checks. When the change needs such content that
+the request, the conversation or the files do not already give, that skill runs
+first and the revision inserts its result:
+
+| The change needs | Produced first by |
+|---|---|
+| any proof the change adds: a new one, or the missing proof of a stated result | Prove (inserted only if its review found no issue) |
+| numbers, a table or a figure from a computation or a simulation | Python Lab, when your message asks for the run ("run solver.py for n = 10, 20, 40"); otherwise the Assistant asks you to run it |
+| a reference or a citation | Literature Check |
+| an account of earlier work | Literature |
+| the typos of the file | Typo check |
+| where the error is in a proof to correct, when you do not say | Proof Check |
+
+The routing step and the Assistant plan this before the revision. If they did
+not, the revision worker changes nothing and hands back what it needs; the
+Assistant obtains it and starts the revision again. Wording, structure,
+notation, formatting, translations and the expansion of a proof already in the
+file are written by the revision itself. An explicit `@revise` is prepared by
+the Assistant the same way before the revision starts.
+
 The conversation keeps the version before and after each change, and the
 version of each file a Document worker created, in its private storage
 (`.mathagent/revisions/`): the folder and the file explorer only ever show the

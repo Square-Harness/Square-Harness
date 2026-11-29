@@ -116,8 +116,18 @@ complete, shorten, rename, reorganise, translate or reformat it or a part of it)
 target to that one file, by its path in the folder, and give in the request every change to make, in
 full (with the content to add, from your findings and this turn's results). A request to correct
 the file itself (fix its typos, errors or bugs) is a revise; typo_check, quick_review and referee only
-list problems. Typos to fix are found by typo_check, far better than by reading: delegate typo_check on
-the file first, then revise with the corrections it confirmed (and nothing else) in the request. The user must have identified the file: attached it, named it, or described it without
+list problems. revise edits; it never takes the place of the worker that produces content with its own
+checks. When the change needs such content and neither the request, the conversation nor the files give
+it, obtain it first, then delegate revise with that result in the request: any proof the change adds,
+a new one or the missing proof of a stated result, from prove (insert it only if its review found no
+issue; otherwise report it and leave the file; expanding the steps of a proof already in the file is a
+revise); numbers, a table or a figure from a computation or a simulation, from the
+python_lab run the user asked for (else ask them to run one); a reference from check; an account of the
+literature from literature; the typos of a file from typo_check (revise then applies the corrections it
+confirmed and nothing else); where the error is in a proof to correct, when the user does not say, from
+quick_review. revise alone is for editorial changes (wording, structure, notation, formatting, a
+translation) and for content already given. A revise that returns status needs_input changed nothing
+and lists what it needs. The user must have identified the file: attached it, named it, or described it without
 ambiguity (for example the only document of this conversation on that subject). When several files are
 versions of one document (an old copy or a backup, numbered or dated drafts: notes.md and notes-old.md,
 report.tex and report-2.tex), a reference to it means its newest version (the current name, otherwise
@@ -284,6 +294,16 @@ WRITEUP_HAND_BACK = ('The write-up stopped before writing. Its planner listed po
                      'available material and marks remaining gaps. Report unresolved needs if further delegation '
                      'is unavailable.')
 WRITEUP_NEEDS = 'The write-up needs more material before it can be written.'
+# What a revision needs before it changes the file, and the worker that produces each kind with its own checks.
+REVISION_NEEDS = {'proof': 'prove', 'reference': 'check', 'literature': 'literature', 'typos': 'typo_check',
+                  'check': 'quick_review'}
+REVISE_HAND_BACK = ('The revision stopped before changing the file: the change needs content that another worker '
+                    'produces with its own checks (needs). Obtain each piece from its worker: proof from prove, '
+                    'reference from check, literature from literature, typos from typo_check, check (where the error '
+                    'is) from quick_review. A computation is the python_lab run the user asks for: if this turn has '
+                    'none, ask the user to run it. Information only the user has is asked of them. Then delegate '
+                    'revise again with the same target and what was obtained in the request (a proof only if its '
+                    'review found no issue). A need the conversation or the files already meet is given in that request.')
 
 
 _PROMISE = re.compile(r"(?:(?:now|next|then|first|so)\s*,?\s+)?(?:let me|let's|i will|i'll|i am going to|i'm going to|"
@@ -879,6 +899,13 @@ class Orchestrator:
                 'user can make, ask it. Otherwise delegate the same request once more, keeping its files and effort. '
                 'It writes with what there is and marks what is still missing.'}
             payload['messages'].append(waiting_notice)
+        revision = self._revision_waiting(tools)
+        if revision:
+            payload['messages'].append({'role': 'user', 'content':
+                'CONTROLLER REVISION WAITING: the revision of ' + revision['action'].get('target', 'the file') +
+                ' stopped for content it must not write itself and has not been delegated again: '
+                + '; '.join(f"{n['type']}: {n['what']}" for n in revision['result'].get('needs') or []) + '. '
+                + REVISE_HAND_BACK})
         if self.state.get('tool_call_recovery_pending'):
             payload['messages'].append({'role': 'user', 'content':
                 'CONTROLLER TOOL-CALL RECOVERY: the previous tool call contained malformed JSON '
@@ -1604,9 +1631,12 @@ class Orchestrator:
         value = result.get('result') or {}
         # A write-up that stopped for missing material goes back to the main agent once in a turn; the second time,
         # its needs are the reply (see _document_answer). What to do next is told to the model in its tool result.
-        handed_back = _needs_input(value) and self._hand_backs() < 2
+        revision_back = result.get('mode') == 'revise' and _needs_input(value)
+        handed_back = _needs_input(value) and not revision_back and self._hand_backs() < 2
         if handed_back:
             result = dict(result, next_step=WRITEUP_HAND_BACK)
+        if revision_back:
+            result = dict(result, next_step=REVISE_HAND_BACK)
         message = {'role': 'tool', 'tool_name': pending['call']['function']['name'],
                    'tool_call_id': pending['call']['id'], 'content': json.dumps(result, ensure_ascii=False)}
         self.state['messages'].append(message)
@@ -1635,7 +1665,7 @@ class Orchestrator:
             self.state['force_final'] = True
             self._warning('The selected operation cannot continue with unchanged inputs. Reporting saved findings and the concrete blocker.')
         required = self._required_worker(pending)
-        if required is not None and not handed_back:
+        if required is not None and not handed_back and not revision_back:
             # An explicit document request has one durable reading/checking plan.
             # Synthesize its saved result, including pending coverage, instead
             # of starting another whole-manuscript scan in the parent.
@@ -1878,6 +1908,18 @@ class Orchestrator:
             if function['name'] == 'delegate' and latest['action']['mode'] in function['parameters']['properties']['mode']['enum']:
                 return latest
         return None
+
+    def _revision_waiting(self, tools):
+        """The last revision of this turn, when it stopped for content another worker produces (needs) and these
+        tools can still obtain it and revise again; at most twice a turn."""
+        if not tools or self.state.get('force_final') or not self._action_room() or (
+                self.max_children is not None and len(self.state['children']) >= self.max_children):
+            return None
+        latest = next((c for c in reversed(self.state['children']) if c['action']['mode'] == 'revise'), None)
+        stopped = sum(c['action']['mode'] == 'revise' and _needs_input(c.get('result')) for c in self.state['children'])
+        if latest is None or not _needs_input(latest.get('result')) or stopped > 2:
+            return None
+        return latest if any(tool['function']['name'] == 'delegate' for tool in tools) else None
 
     def _write_up_after_lookup(self, tools):
         """Recover a single-document hand-back after its only kind of need received a reference worker."""

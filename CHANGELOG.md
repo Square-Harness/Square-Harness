@@ -20,7 +20,13 @@
   to fix typos ("fix the typos in notes.md"), the Typo check finds and checks them first and the revision applies
   what it confirmed (planned by the routing step, enforced for its revise tasks, and asked of the Assistant for an
   explicit @revise); a list of typos stays a Typo check, and "check, then fix if needed" plans the revision after
-  the check. When several files are versions of one document (notes.md and notes-old.md,
+  the check. Generally, a revision never takes the place of the worker that produces content with its own checks:
+  a proof (Prove), a computed result (Python Lab), a reference (Literature check), an account of the literature
+  (Literature), typos (Typo check), where an error is (Proof check) are obtained first and inserted by the revision
+  (planned by the routing step, and by the Assistant, which now prepares every explicit @revise instead of a seeded
+  call); a revision worker that meets such a need anyway changes nothing
+  and returns `needs_input` with its needs, and the Assistant obtains them and revises again. "Run solver.py" now
+  counts as an explicit request for a Python Lab run (a named `.py` file is a run object). When several files are versions of one document (notes.md and notes-old.md,
   report.tex and report-2.tex), a reference to it means its newest version unless the request is about the
   earlier state; the file listing the planners read now gives each file's time of day as well as its date.
 

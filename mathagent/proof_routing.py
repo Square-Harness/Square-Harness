@@ -110,6 +110,15 @@ of the conversation on that subject); of several versions of one document, the n
 (above). Ask with clarify only when different documents could be meant. A new file is a document or a writeup, never a revise; a change to the
 write-up this conversation produced (not a file of the folder) is a writeup. A revise that uses
 results of other tasks of this turn waits for them (after_results).
+A revise edits; it never takes the place of the task that produces content with its own checks. When
+the change needs such content and neither the request, the conversation nor the files give it, plan
+that task first and the revise with after_results, whose request says to insert that task's result:
+any proof the change adds, a new one or the missing proof of a stated result (prove; inserted only if
+its review found no issue; expanding the steps of a proof already in the file is a revise); numbers, a table or a figure from a computation or a simulation the user asks for (python_lab);
+a reference or a citation (check); an account of the literature (literature); the typos of the file
+(typo_check, as above); where the error is in a proof to correct, when the user does not say
+(quick_review). A revise alone is for editorial changes (wording, structure, notation, formatting, a
+translation) and for content the request, the conversation or the files give.
 Use summarize only when the user wants a separate summary document. A request to recap findings, including
 what is already known in the current conversation or project, asks for a chat reply. Use direct for the
 recap alone. With other independent work, let the parent recap the saved findings alongside those results.
@@ -242,7 +251,7 @@ steps or claiming a mathematical result was checked.
 _ENGINE = r'(?:python(?: lab)?|numpy|scipy|sympy)'
 _RUN = r'(?:run|execute|launch|lance[rsz]?|execute[rsz]?)'
 # After an explicit "run", a loose numerical object is enough.
-_RUN_OBJECT = r'(?:simul\w*|numeri\w*|monte[ -]carlo|experiment\w*|samples?|sampling|echantillon\w*|plot\w*|code|script)'
+_RUN_OBJECT = r'(?:simul\w*|numeri\w*|monte[ -]carlo|experiment\w*|samples?|sampling|echantillon\w*|plot\w*|code|script|[\w-]+\.py)'
 # These verbs name an experiment by themselves; the next ones also describe mathematics done by hand.
 _EXPERIMENT_VERB = (r"(?:(?:simulate|simule[rsz]?|plot)\b(?! (?:twist|hole|summary|device))|"
                     r"trace[rsz]? (?:(?:aussi|egalement|donc|moi|nous) )*(?:la|le|les|l['’]|une?|des|ce|cet|cette|ces)\b)")

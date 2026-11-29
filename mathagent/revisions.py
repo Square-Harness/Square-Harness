@@ -307,6 +307,17 @@ class Checker:
 
 # -- what the worker is asked, and the list of changes ------------------------------------------------------------
 
+# What a revision does not write itself: content another worker of the harness produces with its own checks.
+# A need names the kind and what exactly; the main agent obtains it from that worker, then revises again.
+NEED_KINDS = ('proof', 'computation', 'reference', 'literature', 'typos', 'check', 'user')
+_NEED = re.compile(r'^\W*NEEDS?\s+(' + '|'.join(NEED_KINDS) + r')\s*:\s*(.+?)\s*$', re.I | re.M)
+
+
+def needs(answer):
+    """The needs a Revise worker reported instead of changing the file: [{'type', 'what'}]."""
+    return [{'type': kind.lower(), 'what': what} for kind, what in _NEED.findall(answer or '')]
+
+
 def instructions(name, lines, check_note=''):
     """What the Revise worker is asked to do, appended to its goal."""
     check = (' Before you finish, call check_document (' + check_note[0].lower() + check_note[1:].rstrip('.') +
@@ -317,6 +328,15 @@ def instructions(name, lines, check_note=''):
             'Make every change the objective asks for, and nothing else: keep the rest of the file exactly as it is '
             '(wording, formatting, indentation, notation, language, line breaks), and change no other file. Read each '
             'passage before you change it; use read_file only for the other files you need.' + check +
+            ' You edit; you do not produce content that other workers of the harness produce with their own checks. '
+            'If the change needs one of these and neither the objective, the conversation nor the files give it, '
+            'change nothing and reply only with one line per missing piece, NEEDS <kind>: <exactly what is needed>: '
+            'proof (any proof the change adds: a new proof, the proof of a stated result, a missing proof; expanding '
+            'the steps of a proof already in the file is yours), computation (numbers, a table or a '
+            'figure from a computation or a simulation), reference (a citation of a work you were not given), '
+            'literature (an account of earlier work), typos (the typos of the file, to be found), check (where the '
+            'error is in a proof you are asked to correct, when it is not given), user (information only the user '
+            'has). A routine step, a definition, a rewording, a reorganisation or a translation is yours to write.'
             ' When you have finished, reply in one or two sentences: what you changed, and any part of the objective '
             'you could not do, with the reason.')
 
