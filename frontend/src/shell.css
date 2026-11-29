@@ -668,6 +668,43 @@ select {
 .attach-menu-item:hover, .attach-menu-item:focus-visible { background: var(--hover); outline: none; }
 .attach-menu-item > span { display: grid; gap: 2px; }
 .attach-menu-hint { color: var(--text-3); font-size: 12.5px; }
+/* Reasoning: a setting above Send, so it is in view when a message goes out. */
+/* The toolbar's own controls wrap or scroll on the left; the setting stays at the right of their first row. */
+.composer-box > * { grid-column: 1; }
+.composer-box > textarea { width: 100%; }
+.composer-box > .composer-actions { grid-column: 2; display: flex; gap: 10px; }
+/* The toolbar is as wide as the message box, so the setting sits on the box's top right corner. */
+.composer-top-row { display: flex; align-items: flex-start; gap: 8px; container-type: inline-size; }
+.composer-top-row > .composer-top { flex: 1; min-width: 0; }
+.reasoning-menu { flex: none; }
+.reasoning-button { color: var(--text-2); }
+.reasoning-button { gap: 5px; }
+.reasoning-button strong { color: var(--ink); }
+.reasoning-button .attach-chevron { margin-left: 0; }
+/* A tight toolbar keeps only the level, so the other controls stay on one line. */
+/* On a phone the toolbar keeps the full width, and the setting is as small as it can be so Attach stays in view. */
+@media (max-width: 760px) {
+  .composer-box > .composer-top-row { grid-column: 1 / -1; gap: 6px; }
+  .reasoning-button { padding-inline: 8px; }
+  .reasoning-button .attach-chevron { display: none; }
+}
+@container chat (max-width: 620px) {
+  .composer-box > .composer-top-row { grid-column: 1 / -1; gap: 6px; }
+  .reasoning-button { padding-inline: 8px; }
+  .reasoning-button .attach-chevron { display: none; }
+}
+@container (max-width: 470px) { .composer-top .composer-long-label { display: none; } }
+@container (max-width: 600px) {
+  .reasoning-label { display: none; }
+  .composer-top-row > .composer-top { column-gap: 8px; }
+}
+.reasoning-menu-list { left: auto; right: 0; min-width: min(300px, calc(100vw - 24px)); }
+.reasoning-menu-title { margin: 4px 10px 6px; color: var(--text-3); font-size: 12.5px; }
+.reasoning-menu-list .attach-menu-item { align-items: center; }
+.reasoning-menu-list .attach-menu-item > span:first-child { flex: 1; }
+.reasoning-menu-list .attach-menu-item:disabled { cursor: progress; }
+.reasoning-check { display: grid; width: 15px; color: var(--ink); }
+.reasoning-menu-list .error-note { margin: 6px 10px 4px; }
 @media (max-width: 560px) {
   .ws-file-date, .ws-file-head .ws-file-col-date { display: none; }
   .ws-file-head { padding-left: 38px; }

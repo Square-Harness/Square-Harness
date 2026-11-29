@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The message box has a **Reasoning** setting at its top right corner: Low,
+  High or Max for the hosted DeepSeek model. It sets the default reasoning
+  effort of work started afterwards. Steps that run without thinking, running
+  work and resumed work keep their own effort. In the same toolbar, projects
+  have their own icon, distinct from the workspace folder, and the attach
+  button reads "Attach files".
+
 - The Assistant routes source-dependent mathematical explanations to Explore.
   Explore can finish an answer while an optional citation is still being
   checked. Checks requested by the user or needed for the answer still return

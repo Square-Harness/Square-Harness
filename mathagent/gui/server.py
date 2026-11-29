@@ -274,6 +274,7 @@ def status(h, body):
            'image_support': hub.image_support(),
            'allow_python': bool(args.allow_python), 'lan': not h.server.loopback,
            'concurrency': hub.limits(),
+           'thinking': hub.thinking if api_profile in HOSTED_DS4 else None,
            'defaults': {'ctx': args.ctx, 'predict': args.predict, 'think': not args.no_think,
                         'api_profile': api_profile,
                         'budget_profile': PROFILE if api_profile in HOSTED_DS4 else 'default',
@@ -300,6 +301,14 @@ def status(h, body):
         # Only an authenticated device can read the pairing addresses.
         out['pair_urls'] = [url + '/?' + urlencode({'token': h.server.token}) for url in h.server.urls]
     return out
+
+
+@route('POST', '/api/thinking')
+def thinking_save(h, body):
+    hub = h.server.hub
+    if getattr(hub.args, 'api_profile', 'default') not in HOSTED_DS4:
+        raise ValueError('Thinking levels apply to the hosted DeepSeek model only')
+    return {'thinking': hub.set_thinking(body.get('level'))}
 
 
 @route('POST', '/api/login', auth=False)

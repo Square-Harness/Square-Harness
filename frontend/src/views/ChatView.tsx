@@ -12,6 +12,7 @@ import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
 import { ProjectSelector } from '../components/Projects'
+import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
@@ -370,10 +371,12 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
+        <div className="composer-box">
+        <div className="composer-top-row">
         <div className="composer-top">
           <WorkspaceSwitch />
           <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
-          <AttachMenu label={'Attach files' + (app.status?.image_support ? ' or images' : '')} disabled={sending || projectSaving || (work.blocked && !canQueue)}
+          <AttachMenu label="Attach files" disabled={sending || projectSaving || (work.blocked && !canQueue)}
             attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
             startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
           {attachments.filter((path) => !isImagePath(path)).map((path) => (
@@ -383,15 +386,17 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
             </AttachedChip>
           ))}
         </div>
+        {app.status?.thinking && <ReasoningMenu level={app.status.thinking} />}
+        </div>
         <PinnedImages paths={attachments} onRemove={(path) => setAttachments((items) => items.filter((item) => item !== path))} />
         {hasImages && app.status?.image_support === false && <p className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
-        <div className="composer-box">
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={free ? 'Describe what you want to do; drop files here to attach them…'
               : mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
+          <div className="composer-actions">
           {ours && canQueue && (draft.trim() || hasImages) && (
             <button type="submit" className="btn btn-primary composer-send" disabled={sending || !!uploading || (hasImages && !app.status?.image_support)}
               title="Send this message after the current turn finishes">
@@ -418,6 +423,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
               <SendIcon size={16} /> <span className="composer-send-label">{uploading ? 'Uploading…' : canQueue ? 'Queue' : 'Send'}</span>
             </button>
           )}
+          </div>
         </div>
         <div className="composer-bar">
           {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}

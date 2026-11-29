@@ -53,7 +53,7 @@ from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner
 from ..worker_errors import WorkerInputError
 from .. import bibcheck, briefs, images
-from . import effort, personalization, projects, store
+from . import effort, personalization, projects, store, thinking
 from .inference import MAX_CAPACITY, InferencePool
 from .store import one_line
 
@@ -569,6 +569,14 @@ class Hub:
         self._models = (0.0, None)
         self._titles = {}
         self._title_queue = collections.OrderedDict()
+        # DS4 default reasoning effort for new work; the interface's Thinking picker sets it.
+        self.thinking = thinking.load(self.base)
+
+    def set_thinking(self, level):
+        """Set the DS4 thinking level for work started from now on; running work keeps its own."""
+        self.thinking = thinking.save(self.base, level)
+        self.bus.publish('thinking', level=self.thinking)
+        return self.thinking
 
     # -- task lifecycle -------------------------------------------------
 
@@ -1263,6 +1271,10 @@ class Hub:
                             'deepinfra': InterruptibleDeepInfra, 'openrouter': InterruptibleOpenRouter}[profile]
         client = client_class(args.host, task.cancel, timeout=args.request_timeout,
                               pool=self.inference, owner=task.id)
+        if isinstance(client, DeepInfra):
+            # Only the default: calls without thinking or with their own effort keep it,
+            # and resumed work restores the effort it saved.
+            client.reasoning_effort = self.thinking
         if isinstance(client, DeepInfra) and task.kind != 'title':
             def update_wait(waiting):
                 with self.bus._cond:

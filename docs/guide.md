@@ -137,7 +137,10 @@ the report lists each change. A successful review ends the run early; an uncerta
 the uncertainty. Reasoning tokens count toward generated-token usage.
 
 DS4 enables thinking for the solver and verifier. Its provider reasoning effort
-defaults to High and is separate from workflow limits. Each Proof call can use up
+defaults to High and is separate from workflow limits. In the interface, the
+“Reasoning” setting above Send chooses Low, High or Max for work started
+afterwards; running and resumed work keep their effort, and steps that run
+without thinking are unchanged. Each Proof call can use up
 to three hours by default, configurable with `--proof-call-seconds`. Five
 passes allow up to 5,760,000 generated tokens and 45 hours of active work.
 Explicit numeric budgets and the provider's spending allowance can stop the job

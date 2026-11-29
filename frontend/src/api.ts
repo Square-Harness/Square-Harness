@@ -91,6 +91,8 @@ export type FeedbackPreview = { files: { name: string; size: number }[]; size: n
 export type FeedbackResult = { id: string; status: 'delivered' | 'saved'; delivery_error?: string; archive_url: string }
 export type ImageRef = { sha256: string; mime: string; name: string; width: number; height: number; bytes: number }
 
+export type ThinkingLevel = 'low' | 'high' | 'max'
+
 export type Status = {
   version: string
   instance: string
@@ -106,6 +108,8 @@ export type Status = {
   lan: boolean
   defaults: Defaults
   concurrency?: Concurrency
+  /** DS4 default reasoning effort for new work; null on backends without effort levels. */
+  thinking?: ThinkingLevel | 'none' | null
   tester_allowance?: TesterAllowance | null
   ollama: { reachable: boolean; models: string[]; error?: string }
   pair_urls?: string[]
@@ -757,6 +761,7 @@ export type StartResult = { task: TaskSummary; id: string | null }
 
 export const api = {
   status: () => get<Status>('/api/status'),
+  setThinking: (level: ThinkingLevel) => post<{ thinking: ThinkingLevel }>('/api/thinking', { level }),
   account: async (): Promise<Account | null> => {
     try {
       const account = await get<Account>('/api/account')

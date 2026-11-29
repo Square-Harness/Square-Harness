@@ -112,7 +112,7 @@
   .chat-scroll, .composer { --margin-x: 28px; --gap-x: 10px; }
   .chat-scroll .sheet-inner { padding-right: 10px; }
   .chat-scroll .prose { font-size: 16px; }
-  .composer-box { gap: 6px; }
+  .composer-box { column-gap: 6px; }
   .composer-send { padding-inline: 12px; }
   .composer-send-label { display: none; }
   .chat-scroll .agent-results li { min-width: 0; max-width: 100%; }

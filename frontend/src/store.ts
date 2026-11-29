@@ -48,6 +48,7 @@ type ServerEvent =
   | { type: 'files'; seq: number; path: string }
   | { type: 'projects'; seq: number }
   | { type: 'personalization'; seq: number }
+  | { type: 'thinking'; seq: number; level: string }
 
 const FOLDER_NOTICE = 'square-folder-notice'
 const OWN_SWITCH = 'square-own-folder-switch'
@@ -335,6 +336,9 @@ function handle(event: ServerEvent) {
       break
     case 'files':
       bump('files')
+      break
+    case 'thinking':
+      refreshStatus()
       break
     case 'projects':
       refreshLists(50)
