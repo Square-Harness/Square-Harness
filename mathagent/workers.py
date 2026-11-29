@@ -978,8 +978,9 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
     outcome = 'Saved ' + saved + '.' + (' ' + warnings[-1] if warnings else '')
     answer = (f'The document is saved as {saved} ({lines} lines). The user sees it with this result and can open it. '
-              + ' '.join(warnings) + ' Reply with a short recap of what it contains; never repeat its content. '
-              'Its outline:\n' + documents.outline(text, fmt))
+              + ' '.join(warnings) + ' Reply with a short recap of what it contains, from this outline and the '
+              'findings you already have; never repeat its content, and state no result, value or formula that '
+              'neither gives (the document has them). Its outline:\n' + documents.outline(text, fmt))
     result = {'status': 'complete', 'answer': answer, 'job_id': None, 'warnings': warnings,
               'document': outputs['document'], 'outputs': outputs}
     with state_lock:
