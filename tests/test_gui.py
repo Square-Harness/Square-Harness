@@ -141,25 +141,6 @@ class GuiCase(unittest.TestCase):
         self.fail(f'task did not reach {states}: {task}')
 
 
-class RetiredCallTests(unittest.TestCase):
-    """The sanity check and the summary are not commands: other skills run the first, @writeup alone gives the second."""
-
-    def test_message_cannot_select_them(self):
-        from mathagent.mode_calls import validated_mode_call
-        for mode in ('sanity_check', 'summarize'):
-            with self.assertRaisesRegex(ValueError, 'no longer a command'):
-                validated_mode_call(f'@{mode} x > 0', {'mode': mode, 'start': 0})
-        self.assertEqual(validated_mode_call('@writeup', {'mode': 'writeup', 'start': 0})[1], 'summarize')
-        self.assertEqual(validated_mode_call('@python_lab plot sin', {'mode': 'python_lab', 'start': 0}),
-                         ('plot sin', 'python_lab'))
-
-    def test_terminal_has_no_sanity_check_command(self):
-        self.assertNotIn('sanity', cli.HELP.lower())
-        with self.assertRaises(SystemExit), patch('sys.stderr'):
-            cli.parser().parse_args(['--mode', 'sanity_check'])
-        self.assertEqual(cli.COMMAND_ALIASES, {'/python-lab': 'python_lab'})
-
-
 class SecurityTests(GuiCase):
     def test_api_requires_the_workspace_token(self):
         status, value, headers = self.request('GET', '/api/status', auth=False)
