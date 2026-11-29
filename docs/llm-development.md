@@ -711,10 +711,15 @@ Version 1.1.0. The source of truth for the machine-readable version is
     (`NumericsSession.for_proof`). Proof workers get `execute_python` and
     `read_experiment` with a short description (`proof_tools.ProofDesk.schemas`),
     not the skill text; the other callers receive the skill's core rules in the
-    tool description (`NumericsSession.schemas`). The user mode `sanity_check`
-    (`@sanity_check`, `/sanity-check`) still works but is hidden: `hidden` in
-    `frontend/src/modeCalls.ts` keeps it out of the `@` menu and the About page,
-    and `/help` does not list it. Keep it out of user-facing lists and messages;
+    tool description (`NumericsSession.schemas`);
+  - `sanity_check` and `summarize` are worker modes the user cannot select.
+    `mode_calls.RETIRED_CALLS` refuses them in `validated_mode_call`, `hidden`
+    in `frontend/src/modeCalls.ts` keeps them out of the `@` menu, typed calls
+    and the About page, and the terminal has no command for them
+    (`cli.NOT_COMMANDS`). `summarize` is still delegated by the Assistant and
+    started by a bare `@writeup`. The `sanity_check` worker code remains only so
+    that saved turns open and resume. Keep both out of user-facing lists and
+    messages;
   - workers cannot start workers.
 - Queries sent online use short public topic words, never manuscript text.
 - **Sandbox isolation** (`numerics/executor.py`), for every run:
@@ -1860,7 +1865,7 @@ candidate by `(not compile_ok, blockers, majors, minors)`, latest on a tie) →
 `export` (the folder, or kept for download when started
 from a conversation; the body alone is exported too, as `-body.tex` and
 `document-body.tex` in the ZIP).
-`@writeup` and `@summarize` reach it through the Assistant's worker adapter
+`@writeup` and the `summarize` worker mode (a bare `@writeup`, or the Assistant's own delegation) reach it through the Assistant's worker adapter
 with the conversation as material (`store.conversation_record`). With no other
 material, notes pasted under the request are pinned as `request-notes.md`
 (`state['inline_material']`) and printed once in the writing call.
@@ -2000,7 +2005,7 @@ write-ups use). All of it is private user data and is ignored by git.
 ### Add a skill or mode
 
 Use the write-up merge (`git show --stat 7ae49b7`, the merge of Antonin's
-branch) as a worked example: it adds `@writeup`, `@summarize` and writing styles. A new
+branch) as a worked example: it adds `@writeup`, the summary mode and writing styles. A new
 mode touches, in this order:
 
 1. `mathagent/skills/<name>/SKILL.md`: working method, required output, trust

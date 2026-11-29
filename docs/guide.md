@@ -442,7 +442,7 @@ one with a message.
   it starts when the current turn ends, and **Cancel** removes it.
 - **Call a skill yourself** by typing `@` in the text box: `@prove`, `@check`,
   `@literature`, `@quick_review`, `@referee`, `@typo_check`, `@explain`,
-  `@writeup`, `@summarize`, `@explore`, `@python_lab`.
+  `@writeup`, `@explore`, `@python_lab`.
   Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
   selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
   This is for users who know the skills: each one is built for a specific goal,
@@ -668,11 +668,15 @@ app and the other way round: both use the same saved files.
 | Review | Two independent whole-manuscript readings combined into a pre-submission report | `@review`, `@referee`, New review | `/referee` |
 | Typo check | The typos and presentation problems of a manuscript, each correction checked | `@typo_check`, New review | `/typo_check` |
 | Explain | A result and its proof, a page or a section explained step by step | `@explain` | `/explain` |
-| Write-up | Your notes or results as LaTeX in your own style | `@writeup`, `@summarize`, New write-up | `/writeup` |
+| Write-up | Your notes or results as LaTeX in your own style, or a summary of the conversation | `@writeup`, New write-up | `/writeup` |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
 
-The **sanity check** is not in this table because you do not start it. It is the short Python check that
-Explore, Proof and Review run themselves; see [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
+Two skills are not in this table because you do not call them by name:
+
+- The **sanity check** is the short Python check that Explore, Proof and Review run themselves; see
+  [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
+- **Summarize** is the summary form of the Write-up. `@writeup` with nothing after it starts it, and so does
+  the Assistant when you ask for a summary document; see [Write-up](#write-up).
 
 The Assistant and all workers use a sampling temperature of 1 by default, including
 on retries. To run an experiment at a different temperature, pass `--temperature`
@@ -785,7 +789,7 @@ A Python result identifies whether the computation actually ran in the enabled
 sandbox. Asking for a short recap of project or conversation findings returns
 an answer in the chat. For a project recap the Assistant consults that project’s
 notebook and findings. You can still ask it to search the workspace.
-Select **@summarize** to create a separate document.
+For a separate document, ask for a summary document or select **@writeup** with nothing after it.
 
 You can include a reading task in the same message. For example, attach your
 lecture notes and ask for a PDE reference, a simulation, and a summary of the
@@ -842,7 +846,7 @@ answer was written without. Finished findings
 are readable immediately, including while a revision is being written. The
 right-hand notebook lets you read a literature review or an exploration alongside
 the answer. If the writing allowance runs out, the completed findings and the
-latest saved answer remain available. Select **@summarize** for a separate LaTeX write-up.
+latest saved answer remain available. Select **@writeup** with nothing after it for a separate LaTeX summary.
 
 When a Proof solver or verifier asks for literature, it can use papers already
 read in the same investigation. It checks the relevant passages against the new
@@ -1261,7 +1265,7 @@ introduction, exercises, solutions, exam questions) is written in sections of
 its own, and any new mathematics in them is marked as generated: a document
 that contains some is a draft until it has been checked.
 
-Write-up and Summarize can justify a requested specialization from the supplied
+Write-up and its summary form can justify a requested specialization from the supplied
 hypotheses. Their mathematical fidelity check examines the derivation and
 keeps a draft warning when a step needs another hypothesis or remains unproved.
 
@@ -1289,10 +1293,15 @@ Use it for:
 
 - a clean note from your notes or from a proof the Assistant found:
   `@writeup a short note with Lemma 2 and the reviewed proof, for my students`;
-- a summary of a conversation: `@summarize` (or `@writeup` with nothing after it
-  and no attachment) gives each
+- a summary of a conversation: `@writeup` with nothing after it and no
+  attachment gives each
   result's statement, recorded status, proof idea and open questions, with each
-  source's role and recorded verification status;
+  source's role and recorded verification status. This is the **Summarize**
+  skill (`mathagent/skills/summarize/SKILL.md`): the summary form of the
+  Write-up, with its own rules on what to keep and what to leave out. You do
+  not call it by name. Besides the bare `@writeup`, the Assistant starts it
+  when you ask in words for a summary document, and its card is labelled
+  *Summary*. The former `@summarize` command has been removed;
 - a missing part of a paper: attach its sections (without `\begin{document}`),
   your `.sty` and your `.bib`, and say what to write.
 
@@ -1701,11 +1710,9 @@ Where it runs:
 A model can never raise these limits or switch to Python Lab by itself: a
 heavier computation needs you to ask for it.
 
-The former `@sanity_check` and `/sanity-check` commands are no longer listed.
-Typed in full they still start a dedicated check, which states its
-classification first (or *unclassified* when no run reported one); set
-`sanity.explicit_max_runs` to give it a run allowance. Saved conversations that
-used it open as before.
+The former `@sanity_check` and `/sanity-check` commands have been removed: to
+have a claim tested, ask for it in words (in Explore, or to the Assistant).
+Saved conversations that used them open as before.
 
 A run stopped at its time or memory limit keeps what it printed and the files it
 saved before it stopped. Its record keeps the error, the limits, why it stopped

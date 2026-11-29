@@ -17,16 +17,17 @@ export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidd
   { mode: 'typo_check', label: 'Typo', summary: 'List the typos and presentation problems of a manuscript, each correction checked.' },
   { mode: 'explain', label: 'Explain', summary: 'Explain a result and its proof precisely, step by step.' },
   { mode: 'writeup', label: 'Write-Up', summary: 'Write up results from this conversation, or an attached draft, as a .tex file in your style. Alone, it summarizes.' },
-  { mode: 'summarize', label: 'Summarize', summary: 'Summarize the important results obtained so far as a .tex file.' },
+  // Not callable: a summary is @writeup with nothing after it, or a job the Assistant starts itself.
+  { mode: 'summarize', label: 'Summarize', summary: 'Summarize the important results obtained so far as a .tex file.', hidden: true },
   { mode: 'investigate', label: 'Investigate', summary: 'Make a research plan, follow several lines of work, and bring the findings together.' },
   { mode: 'explore', label: 'Explore', summary: 'Explore approaches, with heuristics labelled.' },
   // User-only: the Assistant cannot start these itself.
   { mode: 'python_lab', label: 'Python Lab', summary: 'Run Python in an isolated sandbox: computations, simulations and plots.' },
-  // Not listed: the sanity check is the short Python check that Explore, Proof and Review run themselves.
-  // Its name typed in full still starts a dedicated check, and saved conversations keep its label.
+  // Not callable: the sanity check is the short Python check that Explore, Proof and Review run themselves.
   { mode: 'sanity_check', label: 'Sanity Check', summary: 'Try to falsify a claim with quick numerical experiments.', hidden: true },
 ]
-/** The skills offered in the @ menu and listed on the About page. */
+/** The skills the user can call: offered in the @ menu, recognised when typed and listed on the About page.
+ *  A hidden entry only gives its label and mark to the cards of the Assistant's jobs and of saved conversations. */
 export const LISTED_CALLS = MODE_CALLS.filter((item) => !item.hidden)
 /** Exact names and id prefixes take precedence over words inside a label. */
 export const modeOptions = (query: string) => {
@@ -50,7 +51,7 @@ export function validCall(text: string, call: ModeCall | null): call is ModeCall
 export function typedCall(text: string, atEnd = false): ModeCall | null {
   for (const match of text.matchAll(/@([a-z_]+)/g)) {
     const start = match.index!, end = start + match[0].length
-    const selected = MODE_CALLS.find(item => item.mode === match[1] || callName(item.mode) === match[1])
+    const selected = LISTED_CALLS.find(item => item.mode === match[1] || callName(item.mode) === match[1])
     if (!selected || (start && word(text[start - 1]))) continue
     if (end < text.length ? !/\s/.test(text[end]) : !atEnd) continue
     return { mode: selected.mode, start, end }

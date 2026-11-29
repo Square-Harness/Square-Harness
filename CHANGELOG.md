@@ -2,11 +2,13 @@
 
 ## Unreleased
 
-- The sanity check is no longer offered as a skill to call: it is gone from the
-  `@` menu, the About page and `/help`. It remains the short Python check that
-  Explore, Proof and Review run themselves, and the guide now describes it that
-  way beside Python Lab. `@sanity_check` and `/sanity-check` typed in full still
-  work, and saved conversations open as before.
+- The sanity check and Summarize are no longer skills to call. `@sanity_check`,
+  `/sanity-check` and `@summarize` are removed from the `@` menu, typed calls,
+  the About page and `/help`. The sanity check remains the short Python check
+  that Explore, Proof and Review run themselves. Summarize remains the summary
+  form of the Write-up, started by `@writeup` with nothing after it or by the
+  Assistant. The guide describes both that way, and saved conversations open as
+  before.
 
 - The Assistant routes source-dependent mathematical explanations to Explore.
   Explore can finish an answer while an optional citation is still being
