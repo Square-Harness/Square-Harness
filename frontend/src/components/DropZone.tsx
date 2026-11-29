@@ -10,7 +10,7 @@ import { IMAGE_SUFFIXES, isImagePath } from './ImageAttachments'
 
 type Toast = { id: number; text: string; error?: boolean }
 
-/** Drag files anywhere over the work pane: they are saved in the workspace. */
+/** Drag files anywhere over the work pane: they are saved in the workspace (a message's, once it is sent). */
 export function DropZone() {
   const { status, projects } = useApp()
   const [over, setOver] = useState(false)
@@ -61,10 +61,11 @@ export function DropZone() {
         for (const file of files) {
           try {
             if ((isImagePath(file.name) || file.type.startsWith('image/')) && !imageSupport.current) throw new Error('This model cannot read images. Use a vision-capable model or attach text instead.')
-            const result = await api.upload(file, target?.project_id)
+            const result = await api.upload(file, target?.project_id, !!target?.staged)
             saved.push(result.path)
             const original = target?.project_id ? `projects/${target.project_id}/${file.name}` : file.name
-            toast((result.path === original ? `Added ${displayPath(result.path)}` : `Added ${file.name} as ${displayPath(result.path)} (a file with that name exists)`)
+            const verb = target?.staged ? 'Attached' : 'Added'
+            toast((result.path === original ? `${verb} ${displayPath(result.path)}` : `${verb} ${file.name} as ${displayPath(result.path)} (a file with that name exists)`)
               + (result.note ? `. ${result.note}` : ''))
           } catch (reason) {
             toast(`${file.name}: ${(reason as Error).message}`, true)
@@ -72,6 +73,7 @@ export function DropZone() {
         }
         // Navigation during an upload must not attach old files to the new composer.
         if (saved.length && target === dropTarget()) attach?.(saved)
+        else if (target?.staged) api.discardUploads(saved)  // its message box is gone: nothing will send them
       } finally { finish() }
     }
     const drop = (event: DragEvent) => {
@@ -136,8 +138,8 @@ export function DropZone() {
       {over && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-card">
-            <p className="drop-title">Drop to add to {folder}</p>
-            <p className="drop-hint">{target ? target.label : 'Files are saved in the folder; nothing is replaced.'}{project ? ` · ${project.name}` : ''}</p>
+            <p className="drop-title">{target?.staged ? 'Drop to attach' : `Drop to add to ${folder}`}</p>
+            <p className="drop-hint">{target?.staged ? `Saved in ${folder} when you send the message` : target ? target.label : 'Files are saved in the folder; nothing is replaced.'}{project ? ` · ${project.name}` : ''}</p>
             <p className="drop-types">.tex .sty .cls .bib .tar.gz .md .txt .pdf · code (.py .jl .rs .c .cpp .r .m …) · .json .yaml .toml .csv{status?.image_support ? ' · PNG JPEG WebP' : ''}</p>
           </div>
         </div>

@@ -826,10 +826,11 @@ export const api = {
   openFolder: (path: string) => post<{ workspace: string }>('/api/workspace', { path }),
   personalization: () => get<Personalization>('/api/personalization'),
   savePersonalization: (value: Personalization) => post<Personalization>('/api/personalization', value),
-  upload: async (file: File, project_id?: string | null) => {
+  /** `pending`: dropped on a message box, so the file stays only once that message is sent. */
+  upload: async (file: File, project_id?: string | null, pending = false) => {
     let response: Response
     try {
-      response = await fetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : ''), {
+      response = await fetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
       })
     } catch {
@@ -841,6 +842,12 @@ export const api = {
       throw new ApiError(response.status, data.error || response.statusText)
     }
     return data as { path: string; size?: number; image?: ImageRef; note?: string }
+  },
+  /** Delete uploads removed before their message was sent. Survives the page closing; a failure leaves the file. */
+  discardUploads: (files: string[]) => {
+    if (!files.length) return
+    void fetch('/api/files/discard', { method: 'POST', credentials: 'same-origin', keepalive: true,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ files }) }).catch(() => {})
   },
   templates: () => get<{ templates: Template[] }>('/api/templates'),
   startWriteup: (body: Record<string, unknown>) => post<StartResult>('/api/writeup', body),

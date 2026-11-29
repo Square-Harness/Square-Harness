@@ -462,7 +462,8 @@ one with a message.
   and `.png .jpg` figures for write-ups; up to 20 MB). An existing file is never
   replaced: the new one is renamed. Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
-  are attached to your next message. **Attach files** opens a menu: **From my
+  are attached to your next message and stay in the folder once you send it:
+  removing one first, or leaving without sending, deletes it again. **Attach files** opens a menu: **From my
   device** uploads files the same way, and **From the workspace** opens a file
   browser on the files already in the folder, to attach some of them. **See my
   files**, at the bottom of the folder window, opens the same browser on all your

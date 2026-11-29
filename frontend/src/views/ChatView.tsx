@@ -43,7 +43,7 @@ import { AttachMenu } from '../components/FileExplorer'
 type ChatMode = 'critic' | 'explore' | 'free'
 
 /** An unsent message kept when its conversation is deleted (here or in another tab). */
-let rescued: { draft: string; attachments: string[] } | null = null
+let rescued: { draft: string; attachments: string[]; staged: string[] } | null = null
 
 const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] }> = {
   free: {
@@ -128,6 +128,27 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   useEffect(() => { saveDraft(id, draft) }, [id, draft])
   const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
+  // Files dropped on this message box and not sent yet. They are saved at once, to be previewed and checked,
+  // but stay in the workspace only if the message is sent: removing one, or leaving without sending, deletes it.
+  const staged = useRef(new Set<string>(kept?.staged || []))
+  const discardStaged = (paths: string[] = [...staged.current]) => {
+    const own = paths.filter((path) => staged.current.delete(path))
+    api.discardUploads(own)
+  }
+  const detach = (path: string) => {
+    setAttachments((items) => items.filter((item) => item !== path))
+    discardStaged([path])
+  }
+  const leaving = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    window.clearTimeout(leaving.current)  // a development double mount is not a departure
+    const closing = () => discardStaged()
+    window.addEventListener('pagehide', closing)
+    return () => {
+      window.removeEventListener('pagehide', closing)
+      leaving.current = window.setTimeout(() => discardStaged(), 0)
+    }
+  }, [])
   const [deletedNotice, setDeletedNotice] = useState(!!kept)
   const defaultProject = app.projects?.some((project) => project.id === app.projectFilter) ? app.projectFilter : null
   const [newProject, setNewProject] = useState<string | null>(defaultProject)
@@ -145,7 +166,8 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   useEffect(() => {
     const deleted = (event: Event) => {
       if ((event as CustomEvent<string>).detail !== id) return
-      rescued = { draft, attachments }
+      rescued = { draft, attachments, staged: [...staged.current] }
+      staged.current.clear()  // they travel with the unsent message
       saveDraft(id, '')
       setProjectFilter(currentProject || 'all')
     }
@@ -158,6 +180,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
       if ((draft.trim() || attachments.length) && !window.confirm('Start a new conversation in this project? Your unsent message and attachments will be cleared.')) {
         event.preventDefault(); return
       }
+      discardStaged()
       setDraft(''); setAttachments([]); setSelectedCall(null); setSendError(''); createdChat.current = null
     }
     window.addEventListener('square-new-project-chat', prepare)
@@ -199,8 +222,10 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
     return () => window.removeEventListener('square-attach-paths', attach)
   }, [])
 
-  const uploading = useDropTarget('Attached to your next message', (paths) => setAttachments((items) => [...new Set([...items, ...paths])]),
-    currentProject)
+  const uploading = useDropTarget('Attached to your next message', (paths) => {
+    paths.forEach((path) => staged.current.add(path))
+    setAttachments((items) => [...new Set([...items, ...paths])])
+  }, currentProject, true)
   useEffect(() => { if (data) setThink(data.settings.think) }, [data?.id])
 
   // Follow new output while the reader is at the bottom; never yank them back up.
@@ -247,6 +272,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
       saveDraft(id, '')  // at once: a first message leaves this view before the draft effect runs
       setDraft('')
       setSelectedCall(null)
+      staged.current.clear()  // sent: they are workspace files now
       setAttachments([])
       pinned.current = true
       if (!id) go(mode, chatId, undefined, undefined, parse(window.location.hash).viewer)  // an open file stays open
@@ -382,13 +408,13 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
           {attachments.filter((path) => !isImagePath(path)).map((path) => (
             <AttachedChip key={path} path={path} size={14}>
               <button type="button" className="chip-remove" aria-label={`Remove ${displayPath(path)}`}
-                onClick={() => setAttachments((items) => items.filter((item) => item !== path))}><CloseIcon size={13} /></button>
+                onClick={() => detach(path)}><CloseIcon size={13} /></button>
             </AttachedChip>
           ))}
         </div>
         {app.status?.thinking && <ReasoningMenu level={app.status.thinking} />}
         </div>
-        <PinnedImages paths={attachments} onRemove={(path) => setAttachments((items) => items.filter((item) => item !== path))} />
+        <PinnedImages paths={attachments} onRemove={detach} />
         {hasImages && app.status?.image_support === false && <p className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}

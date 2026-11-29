@@ -17,6 +17,7 @@ from contextlib import contextmanager
 import copy
 from pathlib import Path
 import socket
+import stat
 import sys
 import threading
 import time
@@ -569,8 +570,48 @@ class Hub:
         self._models = (0.0, None)
         self._titles = {}
         self._title_queue = collections.OrderedDict()
+        # Files dropped on a message box and not sent yet: path -> (size, mtime, inode) as uploaded.
+        self._pending_uploads = {}
+        self._uploads_lock = threading.Lock()
         # DS4 default reasoning effort for new work; the interface's Thinking picker sets it.
         self.thinking = thinking.load(self.base)
+
+    # -- uploads attached to an unsent message ----------------------------
+    # A file dropped on a message box is saved at once, so it can be previewed and checked,
+    # but it stays in the workspace only if its message is sent. Removing it first deletes it.
+
+    def stage_upload(self, path):
+        """Remember a file this upload just created, until a turn uses it or the composer discards it."""
+        info = (self.root / path).lstat()
+        with self._uploads_lock:
+            self._pending_uploads[path] = (info.st_size, info.st_mtime_ns, info.st_ino)
+
+    def keep_uploads(self, paths):
+        """These files belong to a sent message: they are ordinary workspace files from now on."""
+        with self._uploads_lock:
+            for path in paths:
+                self._pending_uploads.pop(path, None)
+
+    def discard_uploads(self, paths):
+        """Delete uploads removed before their message was sent; anything else is left alone."""
+        discarded = []
+        for path in paths:
+            with self._uploads_lock:
+                saved = self._pending_uploads.pop(path, None)
+            if saved is None:
+                continue
+            target = self.root / path
+            try:
+                info = target.lstat()
+                # Only the very file this upload created, unchanged since: never a file edited or replaced meanwhile.
+                if stat.S_ISREG(info.st_mode) and (info.st_size, info.st_mtime_ns, info.st_ino) == saved:
+                    target.unlink()
+                    discarded.append(path)
+            except OSError:
+                continue
+        for path in discarded:
+            self.bus.publish('files', path=path)
+        return discarded
 
     def set_thinking(self, level):
         """Set the DS4 thinking level for work started from now on; running work keeps its own."""
@@ -1248,6 +1289,7 @@ class Hub:
             if not path.is_file():
                 raise ValueError(f'{name} is not a file in this folder')
             checked.append(path.relative_to(self.root).as_posix())
+        self.keep_uploads([*files, *checked])  # a turn reads them: they stay in the workspace
         return list(dict.fromkeys(checked))
 
     # -- engine construction (mirrors the terminal interface) ----------

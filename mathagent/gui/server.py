@@ -879,8 +879,17 @@ def upload(h, body):
             # Invalid image uploads must not accumulate as ordinary source files.
             (root / saved).unlink(missing_ok=True)
             raise
+    if (h.query.get('pending') or [''])[0] == '1':
+        # Dropped on a message box: kept only once that message is sent.
+        h.server.hub.stage_upload(saved)
     h.server.hub.bus.publish('files', path=saved)
     return result
+
+
+@route('POST', '/api/files/discard')
+def upload_discard(h, body):
+    """Delete uploads that were attached to a message and removed before it was sent."""
+    return {'discarded': h.server.hub.discard_uploads(_files(body, 'files'))}
 
 
 @route('GET', '/api/files/view')

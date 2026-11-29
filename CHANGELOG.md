@@ -9,6 +9,11 @@
   have their own icon, distinct from the workspace folder, and the attach
   button reads "Attach files".
 
+- A file dropped, pasted or picked from the device on the message box stays in
+  the workspace only once its message is sent. Removing the attachment first,
+  or leaving without sending, deletes it again. A file that was already in the
+  workspace, or that changed after the upload, is never deleted.
+
 - The Assistant routes source-dependent mathematical explanations to Explore.
   Explore can finish an answer while an optional citation is still being
   checked. Checks requested by the user or needed for the answer still return
