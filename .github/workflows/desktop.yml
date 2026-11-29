@@ -1,12 +1,20 @@
 name: Desktop app
 
-# Builds the desktop app (macOS .dmg, Linux .deb and .AppImage). Manual runs and pull requests
-# that touch desktop/ upload the packages as workflow artifacts for testing; a published
+# Builds the desktop app (macOS .dmg, Linux .deb and .AppImage). Manual runs, pushes and pull
+# requests that touch desktop/ upload the packages as workflow artifacts for testing; a published
 # release (prereleases included, so a browser-downloaded .dmg can be checked before a final
 # release) also attaches them to that release.
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+      # Temporary, for debugging the desktop app before it is merged; remove when merging.
+      - standalone-app-version
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
   pull_request:
     paths:
       - 'desktop/**'
