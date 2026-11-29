@@ -56,7 +56,9 @@ request for verification, a claim essential to the answer, or uncertainty about
 its role keeps the usual citation search. When the worker supplies a DOI, the
 checker first tries the original. It can assess the need for further sources
 in its verdict, or just before tracing citations if the original did not open.
-A catalogue record still establishes only bibliographic identity.
+A source identifier or URL shared by the user's request and the nested check
+keeps citation tracing available. Preserve explicit bylines when suggested
+authors disagree. A catalogue record establishes only bibliographic identity.
 
 Pass the runtime review concurrency into Literature when Proof starts it,
 including direct, resumed, and delegated jobs. Keep a parent-owned or finite
@@ -2275,6 +2277,10 @@ profiles retain their existing controller path until separately validated.
    then `git status mathagent/gui/static` shows the rebuilt files.
 3. Live check for anything touching prompts, runners, transports or the
    Assistant:
+   - For hosted Square Harness, run benchmarks and concurrent-user tests on
+     the local development Mac with the hosted settings. Give each simulated
+     account its own backend and workspace and share numerical slots as on
+     the host. Use the production VM for rollout and health checks.
    - use the deployment's model profile, online sources and ordinary workflow
      allowances for live behaviour checks. Record any explicit override and
      what it tests. A transport smoke test or an exhaustion test addresses a

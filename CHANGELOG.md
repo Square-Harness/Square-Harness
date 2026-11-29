@@ -10,7 +10,10 @@
   requested place. When Explore can support the answer independently, a precise
   check can leave an incidental attribution unresolved after checking the
   original. When the request calls for that attribution, the checker can follow
-  citations if it cannot read the original passage.
+  citations if it cannot read the original passage. A conflicting search
+  suggestion cannot replace the authors in a quoted byline. A source identifier
+  or URL the user supplied keeps the full citation search available when
+  Explore checks that source.
 
 - Hosted chats can publish a read-only link to their conversation, notebook
   and files. Readers can open the link without an account. Owners can update

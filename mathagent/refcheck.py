@@ -415,26 +415,26 @@ def cited_work(text, known=()):
     title = quoted.group(1).strip(' ,.')
     before = text[max(0, quoted.start() - 160):quoted.start(1) - 1].rstrip()
     labelled = before.endswith(':')
-    before = re.split(r'\b(?:of|in|by|from|that|par|de)\s+(?=[A-Z])|[.?!:]\s+(?=[A-Z][a-z])', before)[-1]
+    before = re.split(r'\b(?:of|in|by|from|that|par|de)\s+(?=[A-Z])|(?<!\b[A-Z])[.?!:]\s+(?=[A-Z][a-z])', before)[-1]
     names = [w for w in re.findall(r"[A-ZÀ-Ý][^\W\d_]*(?:[-'’][^\W\d_]+)*", before)
              if len(w) > 2 and w.lower() not in _NAME_STOP and not re.fullmatch(r'[A-Z]\.?', w)]
     after = text[quoted.end():quoted.end() + 160]
     year = re.search(r'(?<![\d.])(?:1[5-9]|20)\d\d(?![\d.])', after) or re.search(r'(?<![\d.])(?:1[5-9]|20)\d\d(?![\d.])', before)
     if labelled:
-        # A single field label cannot establish authorship. Prefer the
-        # independently supplied authors for this title and edition.
         authors = {tuple(c['authors']) for c in known if _fold(c['title']) == _fold(title)
-                   and not (year and c.get('year') and c['year'] != year.group())}
+                   and not (year and c.get('year') and str(c['year']) != year.group())}
         byline = before[:-1].strip()
-        named = [group for group in authors if {_fold(n) for n in _surnames(group)} & {_fold(n) for n in names}]
-        if len(named) == 1:
-            names = list(named[0])
-        elif len(authors) == 1:
-            names = list(authors.pop())
-        elif not authors and len(names) >= 2 and byline == ' '.join(names):
-            names = [byline]
+        if re.search(r'\b(?:title|titre)$', byline, re.I):
+            # A title field has no byline. Use a supplied lead only when its authorship is unambiguous.
+            names = list(next(iter(authors))) if len(authors) == 1 else []
         else:
-            names = []
+            # An explicit byline belongs to the question even when a same-title lead names someone else.
+            names = re.split(r'\s+(?:and|et|&)\s+|;\s*', byline)
+            word = r"[A-ZÀ-Ý][^\W\d_]*(?:[-.'’][^\W\d_]*)*"
+            known_surnames = {_fold(n) for group in authors for n in _surnames(group)}
+            if (not all(re.fullmatch(rf'{word}(?:\s+{word})*', name) for name in names) or
+                    len(names) == 1 and ' ' not in byline and _fold(byline) not in known_surnames):
+                names = []
     if not names:
         return None
     places = _PLACE.findall(text)
@@ -927,6 +927,15 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 return i
         return None
 
+    def _parent_requires_source(self):
+        parent, goal = self.state['explore_request'], self.state['goal']
+        def targets(text):
+            # For recognizing the user's choice, tolerate sentence punctuation and versionless restatements.
+            prose = re.sub(r'[!?]+(?=\s|$)', '', text)
+            return {*question_identifiers(prose), *question_urls(prose)}
+        return (precise_reference_request(parent) or statement_request(parent)
+                or bool(targets(parent) & targets(goal)))
+
     def _record_fallback(self, decision):
         s = self.state
         reason = decision.get('fallback_reason')
@@ -936,20 +945,16 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             s['check']['fallback_assessment'] = scope
         restricted = (requirement in ('any_suitable_source', 'none') and decision.get('can_substitute') is True
                       and isinstance(reason, str) and reason.strip()
-                      and not precise_reference_request(s['explore_request']) and not statement_request(s['explore_request']))
+                      and not self._parent_requires_source())
         s['check']['fallback'] = 'primary_only' if restricted else 'trace_if_needed'
         if restricted:
             s['check'].update(fallback_reason=reason, discover=False)
 
     def _unscoped_fast_path(self, candidate):
         parent = self.state.get('explore_request')
-        if not parent or 'fallback' in self.state['check'] or precise_reference_request(parent) or statement_request(parent):
+        if not parent or 'fallback' in self.state['check'] or self._parent_requires_source():
             return False
-        identifier = candidate.get('direct_identifier')
-        if identifier:
-            return identifier not in question_identifiers(parent, editions=True)
-        return bool(candidate.get('supplied_document') and
-                    not set(question_urls(self.state['goal'])).intersection(question_urls(parent)))
+        return bool(candidate.get('direct_identifier') or candidate.get('supplied_document'))
 
     def _allow_indirect(self, candidate):
         if self._unscoped_fast_path(candidate):
