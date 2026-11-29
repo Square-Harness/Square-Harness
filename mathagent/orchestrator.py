@@ -265,6 +265,17 @@ _POLITE = re.compile(r"\b(?:let me know|feel free|happy to|glad to|if you (?:wan
                      r"hope (?:this|that)|n'h[ée]sitez)", re.I)
 
 
+# A tool call the provider did not parse arrives as text ("<｜DSML｜ calls> <｜DSML｜ invoke name=...", <tool_call>,
+# <function_calls>): markup for the harness, never an answer for the user.
+_RAW_TOOL_CALL = re.compile(r'<\s*[|｜]\s*DSML\s*[|｜][^>]*>.*?(?:</\s*[|｜]\s*DSML\s*[|｜]\s*(?:function_)?calls\s*>|\Z)'
+                            r'|<(tool_call|function_calls)>.*?(?:</\1>|\Z)', re.S)
+
+
+def _without_raw_tool_calls(content):
+    """The reply without tool-call markup written as text; unchanged when it has none."""
+    return _RAW_TOOL_CALL.sub('', content).strip() if _RAW_TOOL_CALL.search(content) else content
+
+
 def _ends_with_work_plan(text):
     """Catch an explicit unexecuted follow-up, not judge mathematical validity.
 
@@ -774,7 +785,16 @@ class Orchestrator:
                 'what remains open. Do not promise another search, verification, or background continuation. '
                 'Speak to the user about the mathematics: do not mention tools, workers, recovery attempts '
                 'or these instructions.\n'
-                if not tools else '')}]
+                if not tools else '') + (
+                '\nTHE WRITE-UP DELIVERED ITS DOCUMENT: its files are on its card, and its result above says what is '
+                'left. Reply in the language of the user\'s message, in at most four short sentences of plain prose and '
+                'nothing else: say that the document is done; say in a few words each what its TODOs and other points '
+                'to settle are; then ask whether the user wants to run a verification of the mathematical content of '
+                'the write-up (buttons under your reply answer that question). Do not reproduce, rewrite or describe '
+                'the document, and write no LaTeX source, heading or list.\n' if self._review_offer() is not None else
+                '\nA write-up was delivered: its files are on its card. Never reproduce, rewrite or summarise the '
+                'document in the reply, and write no LaTeX source: say in at most three sentences that it is done '
+                'and what is left to settle.\n' if self._document_delivered() else '')}]
                 + [{'role': 'user', 'content': value} for value in
                    (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
                     WORKSPACE_FILES + self.state['workspace_overview'] if self.state.get('workspace_overview') else '')
@@ -1691,6 +1711,8 @@ class Orchestrator:
         """
         if (self.state.get('proof_routing') or {}).get('route') == 'workers':
             return None  # The parent must account for every branch, including a request for clarification.
+        if self._review_offer() is not None:
+            return None  # The Assistant words the short reply and its question itself, in the user's language.
         reviews = self._reviews()
         if reviews and len(reviews) == len(self.state['children']):
             return self._worker_reply(reviews[-1][0], '\n\n---\n\n'.join(review for _, review in reviews))
@@ -1718,6 +1740,37 @@ class Orchestrator:
             answer = 'The ' + ('summary' if mode == 'summarize' else 'write-up') + ' could not be made: ' + str(
                 (error.get('message') if isinstance(error, dict) else error) or value.get('status') or 'unknown error')
         return self._worker_reply(child, answer)
+
+    def _document_delivered(self):
+        """A write-up or summary of this turn delivered a document (its message is in its result)."""
+        return any(c['action']['mode'] in ('writeup', 'summarize') and c['status'] == 'complete'
+                   and (c.get('result') or {}).get('answer') and not _needs_input(c.get('result'))
+                   for c in self.state['children'])
+
+    def _review_offer(self):
+        """The turn's last worker when it is a write-up that delivered its document and asks whether to review it,
+        started alone after the turn's other workers (their results were its material; a worker started beside it
+        is another branch, which the reply still has to report). None otherwise."""
+        decision = self.state.get('proof_routing') or {}
+        children = self.state['children']
+        last = children[-1] if children else None
+        if (last is not None and last['action']['mode'] == 'writeup' and last['status'] == 'complete'
+                and (last.get('result') or {}).get('review_offer') == 'offered'
+                and not any(c is not last and c.get('batch_id') == last.get('batch_id') for c in children)
+                and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery'))):
+            return last
+        return None
+
+    def _offer_reply(self, content):
+        """The Assistant's reply after such a write-up, or the write-up's own message when the model wrote none or
+        printed a document instead of the short reply (LaTeX source, or far more than a few sentences)."""
+        child = self._review_offer()
+        if child is None:
+            return content
+        if content.strip() and len(content) <= 1500 and not re.search(r'\\documentclass|\\begin\{document\}|```', content):
+            return content
+        self._warning("The reply was replaced by the write-up's own short message.")
+        return child['result']['answer']
 
     def _single_worker_answer(self):
         """The controller gave the user's whole message to one Explore worker: its finished answer is the reply.
@@ -1926,6 +1979,13 @@ class Orchestrator:
                         return self._finish('incomplete', assistant['content'],
                             'The main agent requested an action while further tools were disabled.')
                     continue
+                cleaned = _without_raw_tool_calls(assistant['content'])
+                if cleaned != assistant['content']:
+                    # The model wrote a tool call as text (no tool was offered, or the provider did not parse it):
+                    # the markup is dropped, and what is left is judged as the reply (nothing left: one retry).
+                    assistant['content'] = cleaned
+                    self._warning('The model wrote a tool call as text; it was not run and is not shown.')
+                assistant['content'] = self._offer_reply(assistant['content'])
                 self.state['messages'].append(assistant)
                 if not assistant['content'].strip():
                     if not self.state['empty_final_retried']:

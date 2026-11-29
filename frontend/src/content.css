@@ -514,6 +514,7 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .route-effort { padding: 1px 8px; border: 1px solid var(--ink-soft-strong); border-radius: 999px; font-size: 12.5px; font-weight: 700; color: var(--ink); }
 
 .route-auto .route-actions { margin-top: 8px; gap: 8px; }
+.review-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 14px 0 6px; }
 .route-details { margin: 0; flex-basis: 100%; }
 .route-details > summary { font-size: 12.5px; }
 .route-details .route-summary { font-size: 14px; color: var(--text-2); }

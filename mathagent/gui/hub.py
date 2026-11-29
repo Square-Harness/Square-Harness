@@ -1604,7 +1604,7 @@ class Hub:
 
     def start_writeup(self, goal, *, source_files=(), template_files=(), template=None, save_template=None,
                       notes='', output='', conversation='', variant=None, scoped=False, deliver='folder', experiment_ids=(),
-                      reference_records=(), queue=False, on_update=None, **limits):
+                      reference_records=(), ask_review=False, queue=False, on_update=None, **limits):
         budgets = self._research_budgets(**limits)
         if budgets['max_requests'] is None:
             budgets['max_requests'] = 12
@@ -1633,7 +1633,8 @@ class Hub:
             return runner.start(goal, source_files=list(source_files), template_files=list(template_files),
                                 template_texts=texts, notes=notes, output=output, conversation=conversation,
                                 experiment_ids=experiment_ids, reference_records=reference_records,
-                                variant=variant, scoped=scoped, deliver=deliver, style_choice=style_choice, **budgets)
+                                variant=variant, scoped=scoped, deliver=deliver, style_choice=style_choice,
+                                ask_review=ask_review, **budgets)
         label = LABELS['summarize' if variant == 'summary' else 'writeup']
         return self._started(self._begin('research', None, label, goal, work, queue=queue, on_update=on_update))
 
@@ -1684,6 +1685,24 @@ class Hub:
         """The author's answer, on its page, to a write-up waiting for material: write it anyway, or stop it."""
         WriteupRunner.decide_needs(self.root, job_id, action)
         return self.resume_research(job_id) if action == 'waive' else None
+
+    def writeup_review(self, job_id, action):
+        """The author's answer to the review offered with a delivered write-up: run it now, or leave the document."""
+        WriteupRunner.decide_review(self.root, job_id, action)
+        if action != 'run':
+            return None
+        # The review is a second stretch of work the author asked for: it gets room of its own, at most what the
+        # writing was given (and at most 15 minutes), on top of what the writing left.
+        state = store.research_state(self.root, job_id)
+        settings = state['settings']
+        seconds = tokens = 0
+        if settings.get('max_seconds') is not None:
+            left = settings['max_seconds'] - (state.get('seconds_used') or 0)
+            seconds = max(0, min(settings['max_seconds'], 900) - max(0, left))
+        if settings.get('max_tokens') is not None:
+            used = state.get('tokens_charged') or 0
+            tokens = int(max(0, used - max(0, settings['max_tokens'] - used)))
+        return self.resume_research(job_id, additional_seconds=seconds, additional_tokens=tokens)
 
     # -- conversational modes -----------------------------------------
 

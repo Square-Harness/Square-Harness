@@ -1026,7 +1026,7 @@ def templates(h, body):
 
 
 _WRITEUP_KEYS = {'goal', 'source_files', 'files', 'template_files', 'template', 'save_template', 'notes', 'output',
-                 'rounds', 'tokens', 'input_tokens', 'seconds', 'queue'}
+                 'rounds', 'tokens', 'input_tokens', 'seconds', 'queue', 'ask_review'}
 
 
 @route('POST', '/api/writeup')
@@ -1047,7 +1047,7 @@ def writeup_start(h, body):
         template_files=_files(body, 'template_files'),
         template=template if isinstance(template, str) and template else None,
         save_template=save_as if isinstance(save_as, str) and save_as.strip() else None,
-        notes=notes, output=body.get('output') or '',
+        notes=notes, output=body.get('output') or '', ask_review=bool(_flag(body, 'ask_review')),
         rounds=_int(body, 'rounds', 1, UNLIMITED_SOURCE), tokens=_int(body, 'tokens', 1024),
         input_tokens=_int(body, 'input_tokens', 2048), seconds=_seconds(body, 'seconds'),
         queue=bool(_flag(body, 'queue')))
@@ -1175,6 +1175,15 @@ def research_needs(h, body, id):
     if action not in ('waive', 'stop'):
         raise ValueError('action must be waive or stop')
     task = h.server.hub.writeup_needs(id, action)
+    return {'task': task.summary() if task else None, 'id': id}
+
+
+@route('POST', '/api/research/' + UUID + '/review-offer')
+def research_review_offer(h, body, id):
+    action = body.get('action')
+    if action not in ('run', 'skip'):
+        raise ValueError('action must be run or skip')
+    task = h.server.hub.writeup_review(id, action)
     return {'task': task.summary() if task else None, 'id': id}
 
 
