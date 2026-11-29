@@ -266,7 +266,7 @@ class Agent:
             open_ended = self.max_rounds is None
             tools = schemas if (open_ended or round_no < self.max_rounds) and not (answer_now or forced_final) else []
             if tasks:
-                tasks.deliver(messages, final=not tools)
+                tasks.deliver(messages, final=not tools, can_revise=False)
             # A shared budget (an Assistant worker) shrinks every round's output to what is left of it.
             left = getattr(self.client, 'remaining_tokens', None)
             predict = self.predict if not isinstance(left, (int, float)) else int(min(self.predict, left))

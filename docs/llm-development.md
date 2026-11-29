@@ -41,6 +41,15 @@ requested claim still needs the usual fallback and evidence-level assessment.
 The shared worker and interactive entries use the same check. A reading-list
 request can finish with qualified catalogue records.
 
+For an Explore citation call, `lookup` selects the evidence level and
+`required_for_report` says whether delivery depends on its result. An optional
+check can supply completed evidence while the worker drafts. Waiting for a
+required result gives the worker a chance to revise its answer or promote an
+optional check. Keep these decisions independent when changing the tool loop.
+For precise checks, reuse an earlier citation search only when the records
+establish the same work and the evidence fits the current obligation. The
+original passages and the limits of their verification travel with the result.
+
 Pass the runtime review concurrency into Literature when Proof starts it,
 including direct, resumed, and delegated jobs. Keep a parent-owned or finite
 HTTP allowance ordered. Terminal investigations use the same dependency gates

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The Assistant routes source-dependent mathematical explanations to Explore.
+  Explore can finish an answer while an optional citation is still being
+  checked. Checks requested by the user or needed for the answer still return
+  their evidence before delivery. Precise reference checks reuse citation
+  searches when differently described leads resolve to the same work and
+  requested place.
+
 - Hosted chats can publish a read-only link to their conversation, notebook
   and files. Readers can open the link without an account. Owners can update
   the shared copy at the same URL or revoke it. Shared pages pair each user message

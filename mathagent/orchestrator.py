@@ -39,6 +39,10 @@ from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, Provide
 # call that offers its tool or worker mode, or when this turn already used it (Orchestrator._policy).
 POLICY = """You are the main mathematical assistant for a research mathematician.
 Answer ordinary questions and elementary proofs directly, briefly and correctly.
+When the explanation depends on published theorem statements, hypotheses, or
+current research status that the conversation has not established, delegate the
+question and its source verification to Explore unless the user requests a
+direct answer without workers.
 For example, a real square is nonnegative by the sign cases; no worker is needed.
 An immediate algebraic identity such as (a+b)^2=a^2+2ab+b^2 can also be answered directly.
 For a nontrivial lemma, theorem or requested proof search, delegate to prove before

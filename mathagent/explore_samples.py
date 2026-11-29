@@ -86,7 +86,7 @@ def _reference_checks(messages, start, limit=CHECK_CHARS):
                 by_check.setdefault(ident, claim)
             content = json.dumps({k: v for k, v in data.items() if k not in ('background_check_id', 'background_tool')},
                                  ensure_ascii=False)
-        elif message.get('tool_name') != 'check_reference' or not content:
+        elif message.get('tool_name') != 'check_reference' or not content or content.startswith('Tool error:'):
             continue
         entry_size = len(claim) + len(content)
         if size + entry_size <= limit:

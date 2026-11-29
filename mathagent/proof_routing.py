@@ -23,7 +23,7 @@ from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
 
-POLICY_VERSION = 13
+POLICY_VERSION = 14
 OUTPUT_TOKENS = MODEL_OUTPUT_TOKENS
 SCHEMA = {
     'type': 'object',
@@ -167,7 +167,11 @@ earlier answer) unchanged to a named file is not a document request: use
 route=direct; the assistant writes the file after the user approves it. Use
 writeup only when a document has to be composed.
 
-Use route=direct for ordinary questions and only VERY elementary proofs: one
+Use route=direct for ordinary questions answerable from the conversation or
+elementary reasoning. If a mathematical explanation depends on what published
+theorems establish, their hypotheses, or the status of a research problem,
+use route=workers with one explore task for the explanation and its supporting
+sources. For direct proofs use only VERY elementary arguments: one
 short algebraic identity, arithmetic, or an immediate consequence of a
 definition, requiring no substantive theorem, proof search or case analysis.
 For example, expanding (a+b)^2 by distributivity can be answered directly.
@@ -175,10 +179,9 @@ An explicit user instruction to answer raw/directly, without Proof mode or
 without workers, takes precedence and uses direct. A request to turn off web
 search does not turn off Proof mode.
 
-Use route=other for reference searches, literature lists, manuscript or proof
-reviews, explanations of an existing proof, writing/translation requests, and
-other specialist objectives that are not a request to establish a new proof.
-Those requests retain the assistant's existing specialist routing. A question
+Use route=other when the main Assistant needs to choose an action outside the
+workflows above. When a known specialist should do the work, assign it in the
+tasks array with route=workers so it actually runs. A question
 about what Proof mode does, or a mention of the word 'proof', is not itself a
 proof request.
 

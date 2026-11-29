@@ -202,6 +202,13 @@ class ExploreTasks:
                     'type': 'boolean', 'description': 'For a background check, default true: join before writing the '
                     'final answer. Set false only for optional exploration that can be dropped without compromising '
                     'the requested scope or your verdict. An explicitly requested verification is required.'}
+                if fn['name'] == 'check_reference':
+                    fn['parameters']['required'].append('required_for_report')
+                    fn['parameters']['properties']['required_for_report']['description'] = (
+                        'Would omitting or qualifying this specific citation leave the user’s request unanswered '
+                        'or a central claim unsupported? If yes, true. If another source already supports the '
+                        'claim and this citation would add only context, false. Optional checks run in the '
+                        'background and supply evidence only if finished before delivery.')
         if available:
             offered.append(schema('await_background_check', 'Wait for one submitted check when further work depends '
                                   'on it. Completed checks arrive automatically; do not poll.',
@@ -227,23 +234,36 @@ class ExploreTasks:
             if name == 'await_background_check':
                 return self.await_result(args.get('check_id'))
             if name in ELIGIBLE:
+                if name == 'check_reference' and 'required_for_report' not in args:
+                    raise ValueError('Choose required_for_report for this citation: true if needed by the user '
+                                     'or to support the answer, false if you can omit or qualify it.')
                 background = args.pop('background', False)
                 required = args.pop('required_for_report', True)
                 if not isinstance(background, bool) or not isinstance(required, bool):
                     raise ValueError('background and required_for_report must be booleans')
-                if background:
+                if background or (name == 'check_reference' and not required):
                     allowed = {s['function']['name'] for s in self.workspace.schemas()}
                     if name not in allowed:
                         raise ValueError(f'Unknown or disabled tool: {name}')
                     return self.submit(name, args, required)
+                if self.records:
+                    ident = self._check_id(name, args)
+                    if ident in self.records:
+                        if required:
+                            self.records[ident]['required_for_report'] = True
+                        return self.await_result(ident)
             with self._access(name, args):
                 return self.workspace.execute(name, args)
         except (TypeError, ValueError) as exc:
             return f'Tool error: {exc}'
 
-    def submit(self, name, args, required):
+    @staticmethod
+    def _check_id(name, args):
         key = json.dumps([name, args], ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-        ident = 'check-' + hashlib.sha256(key.encode()).hexdigest()[:24]
+        return 'check-' + hashlib.sha256(key.encode()).hexdigest()[:24]
+
+    def submit(self, name, args, required):
+        ident = self._check_id(name, args)
         with self.lock:
             if ident not in self.records:
                 if self.cancel.is_set():
@@ -253,7 +273,9 @@ class ExploreTasks:
                 self.futures[ident] = self.pool.submit(copy_context().run, self._run, ident, name, args)
             elif required and not self.records[ident].get('required_for_report', True):
                 self.records[ident]['required_for_report'] = True
-        return json.dumps({'background_check_id': ident, 'status': 'submitted'})
+        return json.dumps({'background_check_id': ident, 'status': 'submitted',
+                           'required_for_report': self.records[ident]['required_for_report'],
+                           'note': 'Pending; this receipt supplies no evidence.'})
 
     def _run(self, ident, name, args):
         ctx = active_check.set((self, ident))
@@ -279,6 +301,10 @@ class ExploreTasks:
         if not isinstance(ident, str) or ident not in self.records:
             return 'Tool error: unknown background check ID'
         future = self.futures[ident]
+        if not future.done() and not self.records[ident]['required_for_report']:
+            return ('Optional check is still running and supplies no evidence yet. Continue with independent work. '
+                    'If it has become necessary for the requested answer, submit the same tool arguments with '
+                    'background=true and required_for_report=true to join the existing check.')
         if not future.cancelled():
             future.result()
         return self._evidence(ident)
@@ -305,7 +331,7 @@ class ExploreTasks:
                     return True
         return False
 
-    def deliver(self, messages, final):
+    def deliver(self, messages, final, *, can_revise=True):
         """Replace submitted receipts by the corresponding real tool output, retaining native tool roles/IDs."""
         if not self.records:
             return False
@@ -314,14 +340,8 @@ class ExploreTasks:
             for ident in self.futures:
                 if self.records[ident].get('required_for_report', True):
                     self.futures[ident].result()
-            with self.lock:
-                for ident, future in self.futures.items():
-                    row = self.records[ident]
-                    if 'result' not in row and not row.get('required_for_report', True):
-                        self.cancellations[ident].stopped.set()
-                        row['result'] = 'Optional check was unfinished at finalization; it supplies no evidence.'
-                        future.cancel()
         changed = False
+        pending = []
         with self.lock:
             for msg in messages:
                 if msg['role'] != 'tool' or 'background_check_id' not in msg.get('content', ''):
@@ -335,7 +355,22 @@ class ExploreTasks:
                 ident = data.get('background_check_id')
                 if not isinstance(ident, str) or ident not in self.records:
                     continue
-                if data.get('status') == 'submitted' and 'result' in self.records[ident]:
+                if data.get('status') != 'submitted':
+                    continue
+                if 'result' in self.records[ident]:
                     msg['content'] = self._evidence(ident)
                     changed = True
+                else:
+                    pending.append((msg, ident))
+            # New evidence invalidates this draft and may make another ongoing check necessary.
+            # Keep it promotable until the actual final answer, or until the last tool-free call.
+            if final and not (changed and can_revise):
+                for ident, future in self.futures.items():
+                    row = self.records[ident]
+                    if 'result' not in row and not row['required_for_report']:
+                        self.cancellations[ident].stopped.set()
+                        row['result'] = 'Optional check was unfinished at finalization; it supplies no evidence.'
+                        future.cancel()
+                for msg, ident in pending:
+                    msg['content'] = self._evidence(ident)
         return changed

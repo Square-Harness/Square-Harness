@@ -230,6 +230,16 @@ def _identity(value):
     return re.sub(r'v\d+$', '', value) if re.fullmatch(r'(?:\d{4}\.\d{4,5}|[a-z][a-z.\-]*/\d{7})(?:v\d+)?', value) else unquote(value)
 
 
+def _same_registry_work(left, right):
+    def identifiers(r):
+        return entry_identifiers(' '.join([str(r.get('identifier') or ''), str(r.get('doi') or ''),
+                                           'arxiv:' + str(r.get('arxiv') or '')]), editions=True)
+
+    a, b = identifiers(left), identifiers(right)
+    # Two different editions can share one of their registry identifiers.
+    return bool(a & b) and not any(x.partition(':')[0] == y.partition(':')[0] and x != y for x in a for y in b)
+
+
 def _surnames(authors):
     names = []
     for author in authors or []:
@@ -279,7 +289,7 @@ def _clean_candidate(value, source):
     raw_authors = value.get('authors') or []
     if not isinstance(raw_authors, list):
         return None
-    authors = [a.strip()[:60] for a in raw_authors if isinstance(a, str) and a.strip() and not placeholder.search(a)][:4]
+    authors = [a.strip()[:60] for a in raw_authors if isinstance(a, str) and a.strip() and not placeholder.search(a)]
     title = str(value.get('title') or '').strip()
     if placeholder.search(title):
         title = ''
@@ -378,23 +388,40 @@ def names_open_document(question, opened):
     return path_match or bool(title and any(words(t) == words(title) for t in quoted))
 
 
-def cited_work(text):
+def cited_work(text, known=()):
     """A work the question cites by authors and quoted title ("T. E. Harris, 'A lower bound ...', 1960"), with the
     place it names, as a candidate to check; None when the question cites none."""
     text = str(text or '')
     quoted = re.search(r"(?:^|[\s(,;:])[\'\"“‘«]([^\'\"”’»\n]{12,250})[\'\"”’»]", text)
     if not quoted or len(quoted.group(1).split()) < 3:
         return None
-    before = text[max(0, quoted.start() - 160):quoted.start()]
+    title = quoted.group(1).strip(' ,.')
+    before = text[max(0, quoted.start() - 160):quoted.start(1) - 1].rstrip()
+    labelled = before.endswith(':')
     before = re.split(r'\b(?:of|in|by|from|that|par|de)\s+(?=[A-Z])|[.?!:]\s+(?=[A-Z][a-z])', before)[-1]
     names = [w for w in re.findall(r"[A-ZÀ-Ý][^\W\d_]*(?:[-'’][^\W\d_]+)*", before)
              if len(w) > 2 and w.lower() not in _NAME_STOP and not re.fullmatch(r'[A-Z]\.?', w)]
-    if not names:
-        return None
     after = text[quoted.end():quoted.end() + 160]
     year = re.search(r'(?<![\d.])(?:1[5-9]|20)\d\d(?![\d.])', after) or re.search(r'(?<![\d.])(?:1[5-9]|20)\d\d(?![\d.])', before)
+    if labelled:
+        # A single field label cannot establish authorship. Prefer the
+        # independently supplied authors for this title and edition.
+        authors = {tuple(c['authors']) for c in known if _fold(c['title']) == _fold(title)
+                   and not (year and c.get('year') and c['year'] != year.group())}
+        byline = before[:-1].strip()
+        named = [group for group in authors if {_fold(n) for n in _surnames(group)} & {_fold(n) for n in names}]
+        if len(named) == 1:
+            names = list(named[0])
+        elif len(authors) == 1:
+            names = list(authors.pop())
+        elif not authors and len(names) >= 2 and byline == ' '.join(names):
+            names = [byline]
+        else:
+            names = []
+    if not names:
+        return None
     places = _PLACE.findall(text)
-    return _clean_candidate({'authors': names[:4], 'title': quoted.group(1).strip(' ,.'), 'year': year.group() if year else '',
+    return _clean_candidate({'authors': names if labelled else names[:4], 'title': title, 'year': year.group() if year else '',
                              'locator': places[0] if len(set(p.lower() for p in places)) == 1 else '',
                              'why': 'the work the question attributes the claim to', 'source_type': 'unknown'}, 'question')
 
@@ -536,7 +563,12 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
 
     def _step(self, phase):
         if self.literature is not None:
-            self.literature.urgent = True  # a short interactive check goes before background reviews at the shared rate gate
+            # Interactive checks have priority at the shared source gate. An optional lead should
+            # yield to those checks until the answering worker makes its result a dependency.
+            from .explore_tasks import active_check
+            background = active_check.get()
+            self.literature.urgent = (background is None or
+                                      background[0].records[background[1]]['required_for_report'])
         if self._standard_step(phase):
             return
         if phase == 'recall':
@@ -576,7 +608,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         several checks, does not make each check look them all up."""
         goal = self.state['goal']
         human = (self.state.get('reference_context') or {}).get('query')
-        if question_identifiers(goal) or cited_work(goal) or re.search(r'https?://', goal) or not isinstance(human, str):
+        if question_identifiers(goal) or cited_work(goal, self.state['candidates']) or re.search(r'https?://', goal) or not isinstance(human, str):
             return goal
         return human if len(question_identifiers(human)) <= 2 and len(re.findall(r'https?://', human)) <= 2 else goal
 
@@ -710,7 +742,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                     evidence['candidate'] = 0
             self.state.update(candidates=[candidate], current=0, phase='verify')
             return
-        cited = cited_work(self._human_words())
+        cited = cited_work(self._human_words(), [*seeded, *self.state['candidates']])
         if cited:
             seeded.append(cited)  # the work the claim is attributed to is always checked
         self.state['candidates'] = _merge_leads([*seeded, *self.state['candidates']])
@@ -852,6 +884,19 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
     def _confirmed(self):
         return sum(1 for c in self.state['candidates'] if RANK[(c['verdict'] or {}).get('level', 'not_found')] >= RANK['cited'])
 
+    def _checked_alias(self, candidate, record):
+        """Only a previously established result for the same work and obligation can finish this lead."""
+        for i, previous in enumerate(self.state['candidates'][:self.state['current']]):
+            verdict = previous.get('verdict') or {}
+            if verdict.get('level') not in ('read', 'cited', 'contradicted'):
+                continue
+            if not _same_registry_work(record, verdict.get('record') or {}):
+                continue
+            if all(_fold(candidate.get(k)) == _fold(previous.get(k))
+                   for k in ('locator', 'year', 'requested_revision', 'why')):
+                return i
+        return None
+
     def _verify(self):
         s = self.state
         if s['check'].get('lookup') == 'standard':
@@ -875,13 +920,22 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 return
         if c.get('source_stage') == 'record':
             evidence = [e for e in s['evidence'] if e.get('candidate') == index]
-            record = self._record(c, evidence) or {}
+            resolved = self._record(c, evidence, unique=True) or {}
+            record = resolved or self._record(c, evidence) or {}
+            if resolved.get('doi') or str(resolved.get('identifier', '')).lower().startswith('doi:'):
+                c['resolved_doi'] = _identity(resolved.get('doi') or resolved['identifier'])
             identifier = record.get('identifier') or ''
             # A catalog URL describes the work; a DOI or arXiv identifier can lead to its text.
             supplied = next((e['arguments']['identifier'] for e in evidence if e['id'] == c.get('identifier_evidence')), '')
             source = supplied or (identifier if identifier.startswith(('arxiv:', 'doi:')) else record.get('doi'))
             if supplied.startswith('arxiv:') and re.search(r'v\d+$', supplied):
                 c['requested_revision'] = supplied
+            alias = self._checked_alias(c, resolved) if resolved else None
+            if alias is not None:
+                c['same_source_as'] = alias
+                self.emit('notice', f'This work and requested place were already verified under guess {alias + 1}.')
+                self._next()
+                return
             c['source_stage'] = 'primary'
             if source and (supplied or not any(e['tool'] == 'open_paper' for e in evidence)):
                 if self._queue_evidence([{'function': {'name': 'open_paper',
@@ -992,9 +1046,40 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         # All the keywords together: a combined topic query finds far more of the papers that cite the work.
         topic = ' '.join(self.state['keywords'][:4])[:120]
         if names and (_number(c['locator']) or topic):
+            earlier = self._prior_citation_search(c)
+            if earlier:
+                # _fresh attaches the original arguments, passages and artifact to
+                # this guess. Its own verifier still decides what the passages prove.
+                return [{'function': {'name': 'find_quotes', 'arguments': earlier['arguments']}}]
             return [{'function': {'name': 'find_quotes', 'arguments': {
                 'author': names[0], 'locator': c['locator'] if _number(c['locator']) else '', 'topic': topic, 'title': c['title']}}}]
         return []
+
+    def _prior_citation_search(self, candidate):
+        """Reuse a search for this check's statement only when the registry and citation chain agree on the work."""
+        doi = candidate.get('resolved_doi')
+        if not doi:
+            return None
+        for e in reversed(self.state['evidence']):
+            previous = e.get('candidate')
+            if e['tool'] != 'find_quotes' or not isinstance(previous, int) or previous == self.state['current']:
+                continue
+            old = self.state['candidates'][previous]
+            if (old.get('requested_revision') != candidate.get('requested_revision')
+                    or any(old.get(k) and candidate.get(k) and _fold(old[k]) != _fold(candidate[k])
+                           for k in ('year', 'locator'))):
+                continue
+            try:
+                result = json.loads(e['result'])
+            except ValueError:
+                continue
+            if (not isinstance(result, dict) or not isinstance(result.get('citation_chain'), dict)
+                    or result.get('number') != _number(candidate['locator'])
+                    or {_identity(d) for d in result['citation_chain'].get('work_dois', [])} != {doi}):
+                continue
+            if any(q.get('passage') and q.get('document_id') for q in result.get('quotes', []) if isinstance(q, dict)):
+                return e
+        return None
 
     def _review_works(self):
         """References of the literature reviews this conversation shows, from their saved registry records: a review
@@ -1126,10 +1211,11 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 pass
         return records
 
-    def _record(self, candidate, evidence, wanted=''):
+    def _record(self, candidate, evidence, wanted='', *, unique=False):
         surnames = [_fold(n) for n in _surnames(candidate['authors'])]
         words = _words(candidate['title'])
         best, score = None, 0
+        matches = []
         for r in self._records(evidence):
             if self.state['check'].get('lookup') == 'standard' and not self._standard_eligible(r, candidate):
                 continue
@@ -1151,6 +1237,8 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 actual = set(re.findall(r'[a-z0-9]+', _fold(r['title']))) - stopwords
                 if not expected or len(expected & actual) / len(expected | actual) < .8:
                     continue
+            if unique:
+                matches.append(r)
             value = overlap + (3 if wanted and str(r.get('identifier')) == wanted else 0) + (1 if r.get('review') else 0)
             if self.state['check'].get('lookup') == 'standard' and str(r.get('year')) == str(candidate.get('year')):
                 value += 20
@@ -1178,6 +1266,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                     nearby.append(record)
             if len({tuple(tokens(record['title'])) for record in nearby}) == 1:
                 best = nearby[0]
+        if unique and (not best or not all(_same_registry_work(best, r) for r in matches)
+                       or candidate.get('year') and best.get('year') and candidate['year'] != str(best['year'])):
+            return None
         return best
 
     @staticmethod
@@ -1490,7 +1581,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 out.append(f'   - Work record: [{label}]({link})' if link.startswith('http') else f'   - Work record: {label}')
             if v.get('reasons'):
                 out.append('   - Not confirmed: ' + '; '.join(v['reasons']) + '.')
-        others = [c for c in s['candidates'] if c not in chosen]
+        others = [c for c in s['candidates'] if c not in chosen and 'same_source_as' not in c]
         if others:
             out += ['', 'Other guesses checked:']
             for c in others:
@@ -1546,7 +1637,8 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                          'exact_statement_confirmed': v['level'] in ('read', 'cited')})
         others = [{'reference': describe(c).replace('*', ''), 'place': None if reading_list else c['locator'],
                    'level': (c.get('verdict') or {}).get('level', 'not_checked'),
-                   'reasons': (c.get('verdict') or {}).get('reasons', [])} for c in self.state['candidates'] if c not in self.chosen()]
+                   'reasons': (c.get('verdict') or {}).get('reasons', [])} for c in self.state['candidates']
+                  if c not in self.chosen() and 'same_source_as' not in c]
         identifiers = [{k: item.get(k) for k in ('identifier', 'found', 'registry', 'note', 'title', 'journal_ref',
                                                   'latest_version', 'withdrawn') if item.get(k) not in (None, '')}
                        for item in self.state.get('identifier_checks') or []]
@@ -1651,6 +1743,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             out += ['## Controller notes', ''] + ['- ' + w for w in dict.fromkeys(s['warnings'])] + ['']
         out += ['## Guesses and verdicts', '']
         for i, c in enumerate(s['candidates']):
+            if 'same_source_as' in c:
+                out.append(f'- G{i + 1} ({c["source"]}): same verified work and place as G{c["same_source_as"] + 1}.')
+                continue
             claimed = (c.get('claimed') or {}).get('level')
             final = (c.get('verdict') or {}).get('level')
             out.append(f'- G{i + 1} ({c["source"]}): {describe(c)}, {c["locator"] or "no place"}; verifier said '
