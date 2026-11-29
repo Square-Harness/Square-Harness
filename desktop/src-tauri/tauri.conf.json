@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Square Harness",
+  "version": "1.1.0",
+  "identifier": "org.squareharness.desktop",
+  "build": {},
+  "app": { "windows": [], "security": { "csp": null } },
+  "bundle": { "active": false }
+}
