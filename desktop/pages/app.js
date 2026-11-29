@@ -38,9 +38,15 @@ async function render() {
   if (view === 'access') {
     $('access-status').textContent = accessText(state);
     const usable = state.access === 'ok' || state.access === 'expiring';
+    const box = $('access-setup-box');
+    box.open = !usable;
+    $('access-summary').textContent = state.access === 'none'
+      ? 'Set up access with your DeepInfra account' : 'Renew access with your DeepInfra account';
     $('open-work').textContent = usable ? 'Open my work' : 'Open my work without the model';
+    $('open-work').classList.toggle('primary', usable);
     $('open-work-note').textContent = usable ? '' :
       'Your saved conversations, proofs and reports stay readable. New questions to the model will fail until access is set up.';
+    if (!usable) $('key').focus();
   }
 }
 
@@ -71,5 +77,31 @@ $('open-work').addEventListener('click', (e) => guarded(e.target, () => invoke('
 $('restart').addEventListener('click', (e) => guarded(e.target, () => invoke('start')));
 $('crash-log').addEventListener('click', (e) => guarded(e.target, () => invoke('show_log')));
 $('crash-setup').addEventListener('click', () => { location.search = '?view=setup'; });
+
+for (const link of document.querySelectorAll('a[data-link]')) {
+  link.addEventListener('click', (event) => { event.preventDefault(); invoke('open_link', { url: link.href }); });
+}
+
+$('mint-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $('mint');
+  const error = $('mint-error');
+  error.hidden = true;
+  button.disabled = true;
+  button.textContent = 'Contacting DeepInfra…';
+  try {
+    await invoke('mint_access', {
+      key: $('key').value, keyName: $('key-name').value,
+      limit: Number($('limit').value), days: Number($('days').value),
+    });
+    $('key').value = '';
+    await invoke('start');
+  } catch (failure) {
+    error.textContent = String(failure);
+    error.hidden = false;
+    button.disabled = false;
+    button.textContent = 'Set up access and open my work';
+  }
+});
 
 render().catch((error) => { document.body.textContent = String(error); });

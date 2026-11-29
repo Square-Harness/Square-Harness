@@ -24,7 +24,7 @@ pub const STOP_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Inherited variables that must not reach the harness (the maintained launcher,
 /// scripts/start-deepinfra.py, removes the same ones). Keep the two lists in sync.
-const SCRUBBED: &[&str] = &[
+pub const SCRUBBED: &[&str] = &[
     "DEEPINFRA_API_KEY", "DEEPINFRA_API_KEY_FILE", "DEEPINFRA_ALLOW_LOOPBACK", "SH_DEEPINFRA_SERVICE_TIER",
     "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE", "OPENROUTER_ALLOW_LOOPBACK",
     "SQUARE_OPENAI_THINKING_FRACTION", "SQUARE_OPENAI_STRUCTURED_THINKING_FRACTION", "SQUARE_OPENAI_PROFILE",

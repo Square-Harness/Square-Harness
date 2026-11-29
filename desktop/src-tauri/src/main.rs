@@ -4,6 +4,7 @@
 
 mod harness;
 mod logfile;
+mod mint;
 mod settings;
 mod shellpath;
 mod webview;
@@ -230,6 +231,28 @@ fn start(app: AppHandle<Wry>) -> Result<(), String> {
     Ok(())
 }
 
+/// Create the scoped DeepInfra token from the account key typed on the access page, then start.
+#[tauri::command]
+async fn mint_access(app: AppHandle<Wry>, key: String, key_name: String, limit: f64, days: u32) -> Result<Value, String> {
+    let launcher = app.state::<Launcher>();
+    if launcher.harness.is_running() {
+        return Err("Square Harness is still running; wait for it to pause and try again.".into());
+    }
+    let mut settings = Settings::load(&launcher.paths);
+    let ssl = launcher.ssl_cert_file(&settings);
+    let path_env = launcher.path_env();
+    let paths = launcher.paths.clone();
+    let minted = tauri::async_runtime::spawn_blocking(move || mint::mint(&paths, &path_env, ssl, key, &key_name, limit, days))
+        .await
+        .map_err(|e| e.to_string())??;
+    settings.token = Some(settings::TokenInfo { model: minted.model, expires_at: minted.expires_at });
+    if settings.workspace.is_none() {
+        settings.workspace = Some(Settings::default_workspace());
+    }
+    settings.save(&launcher.paths).map_err(|e| format!("The token was saved, but the settings could not be: {e}"))?;
+    Ok(json!({ "expires_at": settings.token.as_ref().map(|t| t.expires_at) }))
+}
+
 #[tauri::command]
 fn show_log(app: AppHandle<Wry>) -> Result<(), String> {
     let launcher = app.state::<Launcher>();
@@ -363,7 +386,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            launcher_state, choose_folder, choose_ca_file, start, show_log, open_link, quit_app
+            launcher_state, choose_folder, choose_ca_file, start, mint_access, show_log, open_link, quit_app
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Square Harness launcher")

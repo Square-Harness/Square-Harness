@@ -45,7 +45,6 @@ pub enum Access {
 pub struct Paths {
     pub data: PathBuf,
     pub python: PathBuf,
-    #[allow(dead_code)] // the minting helper (plan step 3) runs from here
     pub helper: PathBuf,
 }
 

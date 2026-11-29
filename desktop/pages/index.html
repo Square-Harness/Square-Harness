@@ -59,9 +59,32 @@
     <section data-view="access" hidden>
       <h2>Model access</h2>
       <p id="access-status"></p>
-      <p class="muted">Square Harness uses the DeepSeek model through DeepInfra. Your prompts and the sources you attach are sent to DeepInfra; web research also contacts arXiv, zbMATH and similar sources, and can be switched off per job.</p>
+      <p class="muted">Square Harness uses the DeepSeek model through DeepInfra. Your questions and the sources you attach are sent to DeepInfra. Research also looks up arXiv, zbMATH and similar sources, unless you ask it not to.</p>
+
+      <details id="access-setup-box">
+        <summary id="access-summary">Set up access with your DeepInfra account</summary>
+        <ol class="steps">
+          <li>Create an account at <a href="https://deepinfra.com/login" data-link>deepinfra.com</a> and add credit under Billing. Leave automatic top-up off.</li>
+          <li>In <a href="https://deepinfra.com/dash/keys" data-link>Dashboard → Keys</a>, create a key named <code>square-harness-local</code> and enable <strong>inference</strong>, <strong>models:read</strong> and <strong>account_scoped_jwt</strong>.</li>
+          <li>Paste the key below. Square Harness uses it once to create a limited, expiring access token for this computer, then forgets it.</li>
+        </ol>
+        <form id="mint-form" autocomplete="off">
+          <label>DeepInfra key<input id="key" type="password" required spellcheck="false"></label>
+          <label>Key name<input id="key-name" type="text" value="square-harness-local" required spellcheck="false"></label>
+          <div class="row">
+            <label>Spending limit (USD)<input id="limit" type="number" min="1" max="500" step="1" value="10" required></label>
+            <label>Valid for (days)<input id="days" type="number" min="30" max="365" step="1" value="90" required></label>
+          </div>
+          <p class="muted small">Only the limited token is saved, in a file only you can read; it is not encrypted. Your DeepInfra key is not kept. Renewing creates a new token and does not cancel the previous one: to cancel every token, delete or rotate the key in your DeepInfra dashboard.</p>
+          <p id="mint-error" class="error" hidden></p>
+          <div class="actions">
+            <button id="mint" type="submit" class="primary">Set up access and open my work</button>
+          </div>
+        </form>
+      </details>
+
       <div class="actions">
-        <button id="open-work" class="primary">Open my work</button>
+        <button id="open-work">Open my work</button>
         <button id="access-setup">Change folder</button>
       </div>
       <p class="muted small" id="open-work-note"></p>
