@@ -37,17 +37,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # label names the downloads, in words a user recognises in About This Mac.
           - name: macos-arm64
+            label: macOS-Apple-silicon
             os: macos-latest
             target: aarch64-apple-darwin
             platform: macos
             bundles: app,dmg
           - name: macos-x64
+            label: macOS-Intel
             os: macos-15-intel
             target: x86_64-apple-darwin
             platform: macos
             bundles: app,dmg
           - name: linux-x64
+            label: Linux-x86_64
             # TODO: move to `container: ubuntu:22.04` on ubuntu-24.04 before the 22.04 runner is
             # retired. Building on 22.04 keeps the glibc requirement low for older distributions.
             os: ubuntu-22.04
@@ -109,20 +113,20 @@ jobs:
       - name: Collect packages and checksums
         env:
           SEMVER: ${{ steps.version.outputs.semver }}
-          NAME: ${{ matrix.name }}
+          LABEL: ${{ matrix.label }}
         run: |
           mkdir -p dist
           bundle=desktop/src-tauri/target/release/bundle
           for file in "$bundle"/dmg/*.dmg "$bundle"/deb/*.deb "$bundle"/appimage/*.AppImage; do
             [ -f "$file" ] || continue
-            cp "$file" "dist/Square-Harness-$SEMVER-$NAME.${file##*.}"
+            cp "$file" "dist/Square-Harness-$SEMVER-$LABEL.${file##*.}"
           done
           cd dist
           for file in *; do shasum -a 256 "$file" > "$file.sha256"; done
           ls -la
       - uses: actions/upload-artifact@v7
         with:
-          name: desktop-${{ matrix.name }}
+          name: Square-Harness-${{ matrix.label }}
           path: dist/
           if-no-files-found: error
 
@@ -136,7 +140,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: desktop-*
+          pattern: Square-Harness-*
           path: dist
           merge-multiple: true
       - name: Upload the packages to the release
