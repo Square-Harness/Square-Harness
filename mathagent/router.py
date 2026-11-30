@@ -189,8 +189,9 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
 - quick_review: check whether a given proof of a given statement is correct, with a saved verdict and
   located issues, e.g. "is this proof right?", "check the proof of Lemma 3.2 in paper.tex". The request
   must contain the statement and its proof word for word, or name the file and the result.
-- explain: a precise, step-by-step explanation of a given lemma, theorem or proof for a mathematician from
-  another field, e.g. "explain this lemma", "walk me through the proof of Theorem 2 in notes.md".
+- explain: a precise, step-by-step explanation of a text or a part of it (a lemma, a theorem and its proof, a
+  page, a section) for a mathematician from another field, e.g. "explain this lemma", "walk me through the
+  proof of Theorem 2 in notes.md".
 - writeup: turn notes, a draft or a PDF the user names or attaches, or results obtained earlier in the
   conversation, into a clean LaTeX document in the user's saved style.
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.

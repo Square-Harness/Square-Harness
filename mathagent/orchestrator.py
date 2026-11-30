@@ -98,16 +98,16 @@ the user wants, or offer a write-up.
 Recorded sandbox code and figures are supplied automatically to write-up workers;
 do not read hidden storage paths or put generated figures in the files argument.
 
-quick_review checks one given proof (verdict, located issues), never a whole document; explain explains a result and
-its proof, or a named page, section or short text line by line; referee reviews a whole manuscript (statements,
+quick_review checks one given proof (verdict, located issues), never a whole document; explain explains what the user asks about in a source (a result and its proof, a page, a section, a whole paper, or
+a question about one of them), at the level of detail the request and the length of the text call for; referee reviews a whole manuscript (statements,
 proofs, gaps and typos). Give it the user's focus and any supplied manuscript URL. The worker can open the link.
 If the user requests a comparison with the literature,
 the controller starts a separate survey and adds its findings after the report. typo_check lists the typos and
 presentation problems of a manuscript, with checked corrections, and checks no proof. For a numbered result of an attached file, delegate at
 once with the file and its name (e.g. "Lemma 3.2"); the worker finds it, so do not search first.
 For an attached article's main results, overview or author-claimed novelty, use explore
-with the source file; explain is for one specified result and its proof, or one specified page, section
-or passage (give the page or section in the request, e.g. "page 4"). Do not spend
+with the source file; explain is for an explanation of the text itself (a result and its proof, a page, a
+section, or the paper read through), with the user's request unchanged. Do not spend
 the whole action allowance reading a paper in sequential 100-line excerpts. Start
 with its introduction, results and relevant headings, then read only needed passages.
 Separate the authors' novelty claims from independently verified literature comparisons.
@@ -1867,22 +1867,26 @@ class Orchestrator:
         return child['result']['answer']
 
     def _single_worker_answer(self):
-        """The controller gave the user's whole message to one Explore worker: its finished answer is the reply.
+        """The whole message went to one Explore worker (Explain is one, with its own instructions): its
+        finished answer is the reply.
 
-        A second model pass would only restate that answer, after a long wait.
+        The controller routed it there, or the user selected the skill. A second
+        model pass would only restate that answer, after a long wait, and can cut it.
         A worker the model chose, an unfinished answer or a narrower objective
         still goes through the parent's synthesis.
         """
         decision = self.state.get('proof_routing') or {}
         routed = (decision.get('route') == 'workers' and len(decision.get('tasks') or []) == 1
                   and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery')))
+        selected = self.state.get('required_mode') in ('explore', 'explain')
         if (len(self.state['children']) != 1 or self.state.get('access_check_source')
-                or not (routed or self.state.get('automatic_source_mode') == 'explore')):
+                or not (routed or selected or self.state.get('automatic_source_mode') in ('explore', 'explain'))):
             return None
         child = self.state['children'][0]
         value = child.get('result') or {}
         answer = value.get('answer')
-        if (child['action']['mode'] != 'explore' or child['status'] != 'complete' or value.get('status') != 'complete'
+        if (child['action']['mode'] not in ('explore', 'explain') or child['status'] != 'complete'
+                or value.get('status') != 'complete'
                 or not isinstance(answer, str) or not answer.strip()
                 or child['action']['request'].split() != self.state['query'].split()):
             return None

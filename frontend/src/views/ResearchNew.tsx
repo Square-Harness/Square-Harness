@@ -25,7 +25,7 @@ const LITERATURE: Copy = {
   field: 'Scope and request', files: 'Pinned sources', noun: 'literature review',
 }
 
-// The Review notebook holds four kinds of review; the engine kind stays 'referee'.
+// The Review notebook holds three kinds of review; the engine kind stays 'referee'.
 const REVIEW: Record<ReviewVariant, Copy> = {
   quick: {
     title: 'Check a proof',
@@ -55,10 +55,8 @@ const REVIEW: Record<ReviewVariant, Copy> = {
   },
   explain: {
     title: 'Explain a result',
-    lede: 'Paste a lemma or theorem with its proof, or pin a file and say which result. You get what it says, the idea, a line-by-line walkthrough for short proofs, the standard facts used and where each hypothesis matters: precise, for a mathematician from another field.',
-    placeholder: 'Lemma. …\nProof. …',
-    pinHint: 'Optional: instead of pasting, pin a file and name the result below.',
-    field: 'Result and proof', files: 'Or pin a file', noun: 'explanation',
+    lede: 'Explain now answers in a conversation: select @explain there.',
+    placeholder: '', pinHint: '', field: 'Request', files: 'Source', noun: 'explanation',
   },
 }
 
@@ -137,7 +135,7 @@ export function ResearchNew({ kind }: { kind: Kind }) {
     setQueuedNote('')
     const request = goal.trim() || (variant === 'typos' && review ? 'Check the typos and the presentation of this manuscript.'
       : manuscript ? 'Please review the proofs in this paper for errors, gaps and typos.'
-      : `${variant === 'quick' ? 'Check the proof of' : 'Explain'} ${target.trim()}.`)
+      : `Check the proof of ${target.trim()}.`)
     try {
       const result = await api.startResearch({
         kind, goal: request, source_files: files, rounds, tokens, seconds: minutes * 60,
@@ -244,7 +242,7 @@ export function ResearchNew({ kind }: { kind: Kind }) {
             {manuscript && !hasManuscript && <p className="field-hint">{paperReview
               ? 'Paste a paper link, pin a manuscript, or name its workspace file.'
               : 'Pin the manuscript, or name its file in the request.'}</p>}
-            {pasted && files.length > 0 && !goal.trim() && !target.trim() && <p className="field-hint">Name the result to {variant === 'quick' ? 'check' : 'explain'}.</p>}
+            {pasted && files.length > 0 && !goal.trim() && !target.trim() && <p className="field-hint">Name the result to check.</p>}
           </div>
         </div>
       </form>

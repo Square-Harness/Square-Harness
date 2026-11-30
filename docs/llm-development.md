@@ -71,10 +71,10 @@ authors disagree. A catalogue record establishes only bibliographic identity.
 Pass the runtime review concurrency into Literature when Proof starts it,
 including direct, resumed, and delegated jobs. Keep a parent-owned or finite
 HTTP allowance ordered. Terminal investigations use the same dependency gates
-and provider limits as GUI investigations. Explain can check independently
-written source segments concurrently when their calls fit the remaining
-allowances and assembles results in source order. Quick Review and Explain
-share a line locator for unnumbered arguments.
+and provider limits as GUI investigations. Explain is an Explore
+worker with its own instructions (`prompts.MODES['explain']`). The earlier Explain job
+(`explain-v1`) is removed: its saved reports stay readable and cannot be resumed
+(`review.RETIRED_PIPELINES`).
 
 The investigation writer can discard an intermediate synthesis when the settled
 input contains its supporting findings in full. Retain the earlier draft for
@@ -997,7 +997,7 @@ documented together when releasing these features.
    │ proof.ProofRunner    research.ResearchRunner ─┬ litreview.ReviewRunner (literature review)
    │ orchestrator (Assistant) ─ delegates to ──────┤ refcheck.CheckRunner (literature check)
    │ agent.Agent (Explore, chat, referees)        ├ review.QuickReviewRunner / author manuscript review
-   │ numerics.session (sandbox skills)             │   / ExplainRunner
+   │ numerics.session (sandbox skills)             │
    │                                               ├ writeup.WriteupRunner (write-up, summary)
    │                                               └ style.StyleRunner (writing styles)
    └───────────────┬─────────────────────────────────────────┬───────────────────┘
@@ -1346,8 +1346,10 @@ per-call approval, refuses to replace an existing file the message does not name
 excludes the approval wait from the turn's time and saves the result on the
 pending call so a resume never writes twice.
 
-An `explain` worker without files that finds no source (`needs_source`) is rerun
-at once as `explore` on the same child (`workers.run_worker`).
+An `explain` worker is an Explore worker (`workers.run_worker`: `kind` is `explore`, the
+agent gets `MODES['explain']` as its instruction, the card and the saved answer keep the mode
+`explain`). Its answer is the reply as written when the user selected `@explain` or `@explore`
+(`Orchestrator._single_worker_answer`).
 
 A worker's result reaches the Assistant whole. A routed Python Lab result keeps
 the worker's interpretation in `answer` and what its runs printed in
@@ -1799,13 +1801,7 @@ References block placed before the appendices, so "Proof of Theorem 4.4" in an a
 attaches to Theorem 4.4. Lettered headings must come in order (A, B, …), so a wrapped
 sentence starting "G. The …" is not a section. `LiteratureTools.page_starts` keeps the
 first line of each PDF page (from the form feeds that `splitlines()` drops); pinned PDF
-sources carry it as `pages`. Explain (`ExplainRunner._pick_unit`) takes, in order: a result
-the request names (`manuscript.resolve`); a page, section or appendix it names, or the whole
-text when it is short (at most `WHOLE_TEXT_LINES` nonblank lines) and the request says "this
-page", "these notes" and the like; the usual unit choice; and otherwise one `locate` call,
-which sees the numbered text with `[page N]` markers. A section a TeX manuscript does not
-have is refused without a model call, with the real sections and results
-(`review._contents`). Quick review (`ReviewBase._pick_unit`) never picks one proof for a
+sources carry it as `pages`. Quick review (`ReviewBase._pick_unit`) never picks one proof for a
 request about the whole document (`ALL_UNITS_REQUEST`, `WHOLE_DOCUMENT_REQUEST`, or a `pick`
 answer naming none) when the source has several: it fails `one_result_only`, listing the
 proofs and suggesting a whole-paper Review. A finished quick review records `coverage` (the
@@ -1816,14 +1812,7 @@ reported as a verdict on the document. Review asks which manuscript
 once. Referee reports quote manuscript lines addressed to a reviewer or an AI
 (`review.reviewer_instructions`, conservative patterns, plus remarks of the checks) in a
 note to the editor; the text is data and is never followed. A named result without an attached
-proof gets its proof lines from `locate` when the request asks about the proof. A passage is
-a unit with `passage: True`, no statement and its lines in `proofs`, so the walkthrough, the
-fill and the accuracy check cover every line; `PASSAGE_POLICY` and its fill and check
-variants replace the result-and-proof wording. With DS4 a passage is explained without
-hidden reasoning (`_judge(..., reason=False)`, full output allowance, same retries and
-larger-output recovery): replayed on the same request with blind grading, reasoning at
-High took 178 s against 36 s and wrote a wrong central formula, while a proof walkthrough
-kept a small gain from reasoning and still reasons. Measure before changing either.
+proof gets its proof lines from `locate` when the request asks about the proof.
 
 Writing styles (`style.py`) run the phases `scan` (exact skeletons) →
 `classify` (domains by field and readership) → `observe` (one call per article,

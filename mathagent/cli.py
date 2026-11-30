@@ -122,7 +122,7 @@ HELP = '''Commands
   /typo_check [task]                  Typos and presentation of the --research-file manuscript, corrections checked
   /quick_review [statement + proof]   Is this proof correct? Verdict and located issues; or name a
                                       result of the --research-file manuscript, e.g. "Lemma 3.2"
-  /explain [result + proof]           Precise step-by-step explanation of a result and its proof
+  /explain [query]                     Explain a result, a passage or a whole paper from its source
   /writeup [instructions]             LaTeX write-up of --research-file notes in the --template-file style
   /python-lab [request or code]       Run Python computations and plots in the Docker sandbox
   /experiments                       List saved sandbox experiments
@@ -527,7 +527,7 @@ def main():
             proof_result(result)
             agent.history.extend([{'role': 'user', 'content': query},
                                   {'role': 'assistant', 'content': result.get('answer') or result.get('report', '')}])
-        elif agent.mode in {'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain'}:
+        elif agent.mode in {'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review'}:
             if args.output and workspace.path(args.output).suffix.lower() != '.md':
                 raise ValueError('--output must be a workspace-relative .md file')
             ensure_model()
@@ -536,8 +536,8 @@ def main():
             if agent.mode == 'literature':
                 runner, kind = ReviewRunner(agent, ui.emit, concurrency=review_concurrency()), 'literature'
             else:
-                variant = {'referee': 'review', 'detailed_review': 'review', 'typo_check': 'typos', 'quick_review': 'quick',
-                           'explain': 'explain'}[agent.mode]
+                variant = {'referee': 'review', 'detailed_review': 'review', 'typo_check': 'typos',
+                           'quick_review': 'quick'}[agent.mode]
                 runner, kind = review_runner(variant)(agent, ui.emit, concurrency=review_concurrency()), 'referee'
                 runner.sandbox = sandbox  # the Review's referees compute in the sandbox (policy "review")
             result = runner.start(query, kind=kind,
@@ -617,7 +617,7 @@ def main():
                     from .terminal_investigation import command as investigation_command
                     last_job_status = investigation_command(command, rest, args, ui)
                 elif command == '/skills':
-                    for name in ('check', 'literature', 'review', 'typo-check', 'review-quick', 'explain', 'writeup'):
+                    for name in ('check', 'literature', 'review', 'typo-check', 'review-quick', 'writeup'):
                         ui.say(f'{name}: {Path(__file__).parent / "skills" / name / "SKILL.md"}')
                     for skill in skill_catalog.catalog():
                         how = '/python-lab only' if skill.invocation == 'explicit' else 'automatic in Explore, Proof and /review'

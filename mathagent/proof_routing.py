@@ -88,8 +88,8 @@ A reference plus a simulation, or a numerical experiment plus an
 independent mathematical explanation, are two deliverables that start together.
 All tasks run at high effort. Use check for a targeted verified reference, literature for a survey,
 python_lab for a specifically requested execution or numerical simulation, explore
-for a mathematical explanation without a source or of a whole document, explain to interpret
-a given result, argument or passage in an attached file, and prove to develop a nontrivial argument.
+for a mathematical explanation without a source or an overview of a whole document, explain for a
+step-by-step explanation of an attached file or a part of it, and prove for a nontrivial proof.
 For a manuscript the user attaches, names or links, referee reviews its statements, proofs, gaps and typos together.
 Keep the supplied paper URL in that task's request. Use one referee
 task for a mathematical review even when the user mentions typos. Use typo_check for proofreading
@@ -134,10 +134,9 @@ inspection shows.
 A question about the user's own files (which of them treat a subject, what one contains) is
 answered from workspace_files and those files, with explore or route direct, never with a
 literature review: literature searches the published literature.
-A request to explain or summarize a whole attached PDF calls for explore with that file, even if its
-title, subject and contents are unknown. Explain interprets material already written: a named
-result, its supplied proof, or a particular page, section, appendix or passage of a file.
-Give the location in the request, e.g. "page 4". Summarize
+A request to summarize a whole attached PDF or give its main results calls for explore with that file, and a
+request to explain it calls for explain, even if its title, subject and contents are unknown. Explain gives a step-by-step explanation of a file or of a part the
+request names (a result and its proof, a page, a section); summarize
 as a mode creates a separate formatted document. Never ask the user for the subject or contents of an
 available source just to summarize it. Recognized source objectives below identify reading tasks.
 A request to FIND a book in PDF is a different task: seek a legal external link if available. If one branch lacks a subject or other necessary input, put
@@ -474,7 +473,7 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
                 standalone_reference_request(assignment['request']) or precise_reference_request(assignment['request'])):
             assignment['mode'] = 'explore'
         if assignment['mode'] == 'explore' and refs and _names_part(assignment['request']):
-            assignment['mode'] = 'explain'  # Explain reads exactly the named page, section or appendix.
+            assignment['mode'] = 'explain'  # a named page, section or appendix: an explanation of the text itself
         if assignment['mode'] == 'explore' and _DOCUMENT_REQUEST.search(_instruction_text(assignment['request'])):
             assignment['mode'] = 'writeup'  # Explore returns an analysis; only Write-up makes a file.
         assignment['files'] = refs

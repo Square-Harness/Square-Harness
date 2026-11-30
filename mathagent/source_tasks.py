@@ -220,8 +220,8 @@ def scoped_literature(library, *instructions, sources=()):
 def automatic_source_action(query, files=()):
     """Return one narrow source workflow, or None for the ordinary controller.
 
-    Whole-paper explanations use explore: the explain workflow deliberately
-    handles one statement and proof. Explicit mode selections take precedence
+    A request to explain a document, or one numbered result of it, uses explain; a
+    summary, an overview or its main results use explore. Explicit mode selections take precedence
     at the call site. The delegated request remains byte-for-byte unchanged.
     """
     if not isinstance(query, str) or not query.strip():
@@ -299,7 +299,10 @@ def automatic_source_action(query, files=()):
     if imperative and explain and (len(set(numbered)) == 1 or (proof_walkthrough and len(set(numbered)) <= 1)):
         mode = 'explain'
         reason = 'Explain the specified mathematical result or proof from the supplied source.'
-    elif article and (overview or (imperative and (_SUMMARIZE.search(text) or article_explanation))):
+    elif article and imperative and article_explanation and not overview and not _SUMMARIZE.search(text):
+        mode = 'explain'  # "explain this paper": the text read through, section by section
+        reason = 'Explain the supplied document from its source.'
+    elif article and (overview or (imperative and _SUMMARIZE.search(text))):
         mode = 'explore'
         reason = 'Read the supplied article and explain its results and contribution from source evidence.'
     elif imperative and explain and _RESULT.search(text):

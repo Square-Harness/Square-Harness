@@ -30,6 +30,17 @@
   in its link index. Literature and Check still handle scholarly surveys and
   targeted reference checks. When Literature completes the sole requested
   task, the chat displays its source-checked review directly.
+- Explain is now an Explore worker with its own instructions. It reads the attached
+  files itself, decides where the statement and its proof (or the passage) begin and
+  end, and answers in the conversation: the context and the claim, the main ideas, then a
+  step-by-step reading whose level of detail follows the request and the length of
+  the text (a paper is taken section by section). The mapped target, the line
+  validation, the accuracy check, the correction call and the Low/Medium/High choice
+  of the earlier Explain are gone, and the Review page no longer offers an
+  Explanation job. The earlier Explain job is removed: its saved explanations
+  remain readable and cannot be resumed. When `@explain` or `@explore`
+  is selected, the worker's answer is shown as written, without a rewrite by the
+  Assistant. In the terminal, `/explain` is a chat mode like `/explore`.
 
 - The sanity check and Summarize are no longer skills to call. `@sanity_check`,
   `/sanity-check` and `@summarize` are removed from the `@` menu, typed calls,

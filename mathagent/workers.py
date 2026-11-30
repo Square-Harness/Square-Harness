@@ -23,6 +23,7 @@ from .format_request import manuscript_append_request, package_removal_target
 from .ledger import ProofStore, _ID, _atomic_write, _bytes, _directory, _now, _read, _regular
 from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
+from .prompts import MODES
 from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics import SandboxUnavailable
 from .orchestrator import CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES
@@ -46,8 +47,7 @@ REPAIR_REQUEST = re.compile(r"\A(?=.{0,300}\Z)(?=.*\b(?:fix|repair|correct|corri
 # detailed_review, the former name of the review, runs the review; typo_check is the typo check. A saved child of
 # a review started at Low effort resumes as a typo check (the runner reads the saved level).
 ANSWER_MODES = ('explore', 'web_research') + USER_MODES
-REVIEW_MODES = {'referee': 'review', 'detailed_review': 'review', 'typo_check': 'typos', 'quick_review': 'quick',
-                'explain': 'explain'}
+REVIEW_MODES = {'referee': 'review', 'detailed_review': 'review', 'typo_check': 'typos', 'quick_review': 'quick'}
 
 def worker_limits(mode, level_name, args):
     """Concrete native reservations for a bounded investigation task."""
@@ -278,6 +278,8 @@ def run_worker(host, parent, budget, action, child, save):
     from .gui.agent_views import FAILED
     root, online, state_lock = host.root, host.online, parent._state_lock
     mode = action['mode']
+    # Explain is an Explore worker with its own instructions: same tools, source reading and saved answer.
+    kind = 'explore' if mode == 'explain' else mode
     # A sibling may be copying the shared state for a checkpoint: a child record
     # gains keys only under the parent's state lock.
     with state_lock:
@@ -290,11 +292,11 @@ def run_worker(host, parent, budget, action, child, save):
     selected_files = host.check_files([f for f in action.get('files', []) if f not in docs], image_refs=image_refs) + docs
     files = [name for name in selected_files if not images.is_image(name)]
     excluded_files = set()
-    if mode == 'explore':
+    if kind == 'explore':
         # Only the user's own words can authorize an additional local source.
         # A routed subtask must stay within the documents assigned to that child.
         whole = (action['request'].split() == context['query'].split() or
-                 parent.state.get('required_mode') == 'explore' and len(parent.state['children']) == 1)
+                 parent.state.get('required_mode') == mode and len(parent.state['children']) == 1)
         known = parent.state.get('workspace_paths', []) if whole else files
         named, excluded_files = named_explore_sources(parent.agent.workspace, context['query'], known, files)
         if child.get('source_reading'):
@@ -365,14 +367,14 @@ def run_worker(host, parent, budget, action, child, save):
         save()
     native = child.get('native_id')
     answer_id = native
-    if mode in ANSWER_MODES and answer_id is None:
+    if kind in ANSWER_MODES and answer_id is None:
         answer_id = str(uuid.UUID(child['id'].removeprefix('child_')))
     use_original = (mode in ('writeup', 'summarize') and (parent.state.get('proof_routing') or {}).get('route') != 'workers') or (
         mode == 'literature' and parent.state.get('required_mode') == 'literature')
     native_request = context['query'] if use_original else child.get('shared_proof_objective', action['request'])
     if native and (not isinstance(native, str) or not _ID.fullmatch(native)):
         raise ValueError('Invalid native worker job ID')
-    if mode in ANSWER_MODES:
+    if kind in ANSWER_MODES:
         path = _answer_path(root, host.chat_id, answer_id)
         if path.exists():
             saved = json.loads(_read(path))
@@ -402,12 +404,14 @@ def run_worker(host, parent, budget, action, child, save):
                 child['job_id'] = native
                 host.update_card(child, job_id=native)
                 save()
-    whole_review = REVIEW_MODES.get(mode) == 'review'
-    agent = host.engine('explore' if whole_review else mode)
+    whole_review = REVIEW_MODES.get(kind) == 'review'
+    agent = host.engine('explore' if whole_review else kind)
+    if kind != mode:
+        agent.instruction = MODES[mode]
     agent.notebook_source = context.get('notebook_source', '')
     if whole_review:
         agent.project_context = host.project_context(context.get('project_snapshot'))
-    if mode in ('explore', 'writeup') or whole_review:
+    if kind in ('explore', 'writeup') or whole_review:
         # A write-up keeps the user's Personalization (standing instructions, macros) in its saved state.
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
     images.bind(agent, image_refs)
@@ -435,7 +439,7 @@ def run_worker(host, parent, budget, action, child, save):
                 sandbox_error = f'@{mode} needs the Python sandbox on this computer. {exc}'
     scoped = None if mode == 'web_research' else briefs.load_view(root, parent.state.get('index_view'))
     deps = child.get('evidence_jobs', [])
-    if 'evidence_jobs' not in child and mode in ('explore', 'prove'):
+    if 'evidence_jobs' not in child and kind in ('explore', 'prove'):
         # In an ordinary turn a Proof or an exploration builds on what the Assistant had
         # obtained when it delegated: the results of the turn's earlier batches.
         with state_lock:
@@ -454,19 +458,19 @@ def run_worker(host, parent, budget, action, child, save):
     if scoped is not None:
         local_view = dict(scoped, entries=[*child.get('dependency_entries', []),
                           *[e for e in scoped['entries'] if e['id'] not in {x['id'] for x in child.get('dependency_entries', [])}]])
-        if mode == 'explore' and local_view['entries']:
+        if kind == 'explore' and local_view['entries']:
             agent.workspace.index = briefs.IndexReader(root, local_view)
-        if mode in ('explore', 'prove') and 'brief' not in child:
+        if kind in ('explore', 'prove') and 'brief' not in child:
             brief = briefs.for_worker(root, local_view, action['request'], 'solver' if mode == 'prove' else mode,
                                       chat_id=host.chat_id, preferred=deps, exclude='' if mode == 'prove' else goal,
                                       max_chars=agent.workspace.result_chars)
             with state_lock:
                 child['brief'] = brief
                 save()
-        if mode == 'explore' and (child.get('brief') or {}).get('text'):
+        if kind == 'explore' and (child.get('brief') or {}).get('text'):
             agent.optional_leads = child['brief']['text']
     host.show_experiments(agent.workspace)
-    if (whole_review or mode in ('explore',) + USER_MODES) and agent.workspace.numerics is not None:
+    if (whole_review or kind in ('explore',) + USER_MODES) and agent.workspace.numerics is not None:
         session = agent.workspace.numerics
         show_record = session.on_record
         def record_experiment(record):
@@ -484,7 +488,7 @@ def run_worker(host, parent, budget, action, child, save):
             session.runs = len(child['experiment_ids'])
             goal += ('\nUse these saved results from your interrupted attempt. Repeat a run only if '
                      'its outcome cannot satisfy the objective:\n' + _sandbox_observations(session, child, _packet_room(agent)))
-    if mode in ('explore',) + USER_MODES:
+    if kind in ('explore',) + USER_MODES:
         # These workers return analysis; file mutation belongs to Write-up,
         # whose durable runner already checkpoints approved tool actions.
         schemas = agent.workspace.schemas
@@ -503,14 +507,14 @@ def run_worker(host, parent, budget, action, child, save):
         if action['effort'] == 'low':
             agent.think = False
     review_companion = mode == 'literature' and child.get('companion') == 'review'
-    level = effort.level(mode, action['effort'], host.args, saved=saved_effort)
+    level = effort.level(kind, action['effort'], host.args, saved=saved_effort)
     if mode in ('prove', 'literature') and child.get('job_id'):
         saved = (ProofStore.load(root, child['job_id']).state if mode == 'prove'
                  else _read_state(_job_directory(root, child['job_id']), child['job_id']))
         # New selectable profiles must not shorten a paused worker's saved
         # time allowance (including the retired seven/ten-pass profiles).
         level['minutes'] = max(0, saved['settings']['max_seconds'] - saved['seconds_used']) / 60
-    if mode == 'explore' and agent.client.backend == 'openai' and getattr(agent.client, 'profile', 'default') == 'default':
+    if kind == 'explore' and agent.client.backend == 'openai' and getattr(agent.client, 'profile', 'default') == 'default':
         agent.client.thinking_budget_policy.setdefault('ordinary', 0.6)
     reserve = min(300, 0.1 * budget.pool.state['max_seconds'])
     worker_seconds = (REFCHECK_EFFORTS.get(action['effort'], REFCHECK_EFFORTS['high'])['seconds']
@@ -526,7 +530,7 @@ def run_worker(host, parent, budget, action, child, save):
         if agent.workspace.literature is not None:
             library = agent.workspace.literature
             library.reset_budget(max_requests=level['requests'], max_chars=level['chars'])
-            if mode == 'explore':
+            if kind == 'explore':
                 def save_sources():
                     with state_lock:
                         child['source_budget'] = library.snapshot()
@@ -545,7 +549,7 @@ def run_worker(host, parent, budget, action, child, save):
     # The Review runs a lead, co-referees and judges at once (review v4): its own slots, up to the review's concurrency
     # within the interface's model-request limit, instead of the Assistant tree's few.
     slots = (threading.BoundedSemaphore(host.review_concurrency())
-             if REVIEW_MODES.get(mode) == 'review' and hasattr(host, 'review_concurrency') else None)
+             if REVIEW_MODES.get(kind) == 'review' and hasattr(host, 'review_concurrency') else None)
     input_limit = budget.pool.state['max_input_tokens']
     configured_input = getattr(host.args, 'research_input_tokens', None)
     if configured_input is not None:
@@ -606,7 +610,7 @@ def run_worker(host, parent, budget, action, child, save):
                 save()
             host.activity(mode, child.get('job_id'), item)
 
-    if mode == 'explore' and online:
+    if kind == 'explore' and online:
         # As in an Explore chat: check_reference, charged to this worker's share and
         # given at most the time of a reference check at the worker's own effort.
         agent.workspace.checker = nested_checker(
@@ -710,7 +714,7 @@ def run_worker(host, parent, budget, action, child, save):
                                     previous_sources=child['context'].get('previous_public_sources'))
             result['job_id'] = answer_id
             outcome = 'Web research finished.' if result['status'] == 'complete' else 'Web research has gaps.'
-        elif mode in ('literature', 'writeup', 'summarize') or mode in REVIEW_MODES:
+        elif kind in ('literature', 'writeup', 'summarize') or kind in REVIEW_MODES:
             # Literature writes a review from verified records; the exact conversation sets its scope.
             # Independent review calls use the same bounded global inference pool.
             if mode in ('writeup', 'summarize'):
@@ -722,7 +726,7 @@ def run_worker(host, parent, budget, action, child, save):
                     saved = _read_state(_job_directory(root, child['job_id']), child['job_id'])
                     review_type = runner_for_state(saved)
                 else:
-                    review_type = review_runner(REVIEW_MODES[mode])
+                    review_type = review_runner(REVIEW_MODES[kind])
                 runner = (review_type(agent, emit, concurrency=host.review_concurrency())
                           if issubclass(review_type, ReviewBase) else review_type(agent, emit))
             runner.cancel = host.cancel
@@ -821,7 +825,7 @@ def run_worker(host, parent, budget, action, child, save):
             if result_error:
                 result['error'] = result_error
         else:
-            legacy_packet = child.get('source_overview') if mode == 'explore' else None
+            legacy_packet = child.get('source_overview') if kind == 'explore' else None
             if legacy_packet:
                 # Old checkpoints hold a frozen packet but no digest of omitted text. Never join it to
                 # changed files implicitly or label an earlier partial reading as complete.
@@ -833,7 +837,7 @@ def run_worker(host, parent, budget, action, child, save):
             narration_error, coverage = None, None
             room = _packet_room(parent.agent)
             try:
-                if mode == 'explore' and files and not legacy_packet:
+                if kind == 'explore' and files and not legacy_packet:
                     def save_reading(state):
                         with state_lock:
                             child['source_reading'] = copy.deepcopy(state)
@@ -880,7 +884,7 @@ def run_worker(host, parent, budget, action, child, save):
                     # The answer is the worker's interpretation. The measurements are what
                     # its runs printed, kept apart so the parent can tell the two.
                     result['recorded_measurements'] = observations
-            elif (mode == 'explore' and not complete and child.get('experiment_ids')
+            elif (kind == 'explore' and not complete and child.get('experiment_ids')
                   and agent.workspace.numerics is not None):
                 # An unfinished exploration (for example one that only announced more work) stays
                 # incomplete, and keeps what its sandbox runs printed.
@@ -911,7 +915,7 @@ def run_worker(host, parent, budget, action, child, save):
             save()
             raise KeyboardInterrupt
         clear_progress()
-        answered = mode in ANSWER_MODES and not unanswered
+        answered = kind in ANSWER_MODES and not unanswered
         if answered:
             _save_answer(root, host.chat_id, child, result, agent, answer_id)
         failed = result['status'] in FAILED or bool(result.get('error'))
@@ -920,7 +924,7 @@ def run_worker(host, parent, budget, action, child, save):
                              if answered else {}), outcome=outcome,
                           error=(result.get('error') or {}).get('message') or (outcome if failed else None),
                           native_status=result['status'], error_code=(result.get('error') or {}).get('code'),
-                          job_id=result['job_id'] if mode not in ANSWER_MODES else None,
+                          job_id=result['job_id'] if kind not in ANSWER_MODES else None,
                           **({'outputs': runner.state.get('outputs') or {}}
                              if (whole_review or mode in ('writeup', 'summarize', 'literature')) and runner and runner.state else {}))
         host.saved()
@@ -932,18 +936,6 @@ def run_worker(host, parent, budget, action, child, save):
         raise
     except (AgentError, ValueError, OSError) as exc:
         clear_progress()
-        if (isinstance(exc, WorkerInputError) and exc.code == 'needs_source' and mode == 'explain'
-                and not action.get('files') and not image_refs and not host.cancel.is_set()):
-            # "Explain the idea of the proof of Brouwer's theorem": no file or message holds a proof to
-            # explain line by line, so the explanation comes from Explore, as for any classical result.
-            fallback = {**action, 'mode': 'explore'}
-            with state_lock:
-                child['action'] = copy.deepcopy(fallback)
-                child['job_id'] = None
-                child.pop('native_id', None)
-                host.update_card(child, mode='explore', job_id=None)
-                save()
-            return run_worker(host, parent, budget, fallback, child, save)
         error = worker_error(exc, mode)
         host.update_card(child, status='stopped' if error['retryable'] else 'failed',
                           outcome=str(exc), error=str(exc), error_code=error['code'],

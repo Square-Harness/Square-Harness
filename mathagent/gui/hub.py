@@ -2502,7 +2502,8 @@ class Hub:
                 if detail['status'] == 'candidate_complete' and detail['answer']:
                     return 'the model review found no issue in this answer: ' + one_line(detail['answer'], 600)
                 return detail['status'] + (f'; {one_line(detail["stop_reason"], 300)}' if detail.get('stop_reason') else '')
-            if item['mode'] in ('literature', 'writeup', 'summarize') or item['mode'] in REVIEW_MODES:
+            # 'explain': a card of the retired Explain job, in a conversation saved before Explain answered in chat.
+            if item['mode'] in ('literature', 'writeup', 'summarize', 'explain') or item['mode'] in REVIEW_MODES:
                 state = store.research_state(root, job)
                 if item['mode'] == 'literature' and (line := _review_outcome(state)):
                     return line

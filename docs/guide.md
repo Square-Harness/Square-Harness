@@ -639,7 +639,8 @@ a statement, or `/prove <statement>`. Other commands:
 | `/explore` | Switch to exploration chat |
 | `/check <result>` | Find or verify a reference using scholarly databases and cached sources. |
 | `/literature <topic>` | Write a literature review of a topic |
-| `/quick_review`, `/referee`, `/typo_check`, `/explain` | The review kinds (the manuscript comes from `--research-file`; `/detailed_review` is `/referee`) |
+| `/quick_review`, `/referee`, `/typo_check` | The review kinds (the manuscript comes from `--research-file`; `/detailed_review` is `/referee`) |
+| `/explain [query]` | Chat that explains a result, a passage or a paper from its source |
 | `/writeup <instructions>` | LaTeX write-up of `--research-file` notes in the `--template-file` style |
 | `/python-lab` | Python in the sandbox |
 | `/review` | Fresh-context critique of the last answer |
@@ -674,7 +675,7 @@ app and the other way round: both use the same saved files.
 | Quick review | Is this proof correct? Verdict and located issues | `@quick_review` | `/quick_review` |
 | Review | Two independent whole-manuscript readings combined into a pre-submission report | `@review`, `@referee`, New review | `/referee` |
 | Typo check | The typos and presentation problems of a manuscript, each correction checked | `@typo_check`, New review | `/typo_check` |
-| Explain | A result and its proof, a page or a section explained step by step | `@explain` | `/explain` |
+| Explain | A result and its proof, a passage or a whole paper explained from its source | `@explain` | `/explain` |
 | Write-up | Your notes or results as LaTeX in your own style, or a summary of the conversation | `@writeup`, New write-up | `/writeup` |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
 
@@ -1261,16 +1262,18 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   proof is checked and there is no recommendation. About 16 calls and 2.5
   minutes with DS4 for a 3,000-line paper.
 
-- **Explain**: one result and its proof, or a page, a section or a short text,
-  for a mathematician from another field: what it says, the idea, a walk through
-  the proof or the passage (every line of a short one), the standard facts used,
-  and where each hypothesis matters. An accuracy pass compares the explanation
-  with the source. Name a result ("Theorem 4.4", found with its proof even in an
-  appendix), a page of a PDF ("page 9"), a section ("Section 3", "Appendix A"),
-  or say "explain this page" for a short attachment. When the text states a result
-  in prose or proves it elsewhere, the model locates the lines first. When no
-  file or message of the conversation holds the proof ("explain the proof of
-  Brouwer's fixed point theorem"), the explanation comes from Explore instead.
+- **Explain**: an explanation of a text for a mathematician from another field:
+  a result and its proof, a page, a section, a whole paper, a screenshot, or a
+  question about one of them ("why is this space well defined?"). It opens with
+  the context (what the source is, where the part sits in it, what it claims),
+  gives the main ideas, then goes through the text step by step, with
+  the level of detail set by your request and by the length of the text: a short
+  proof is followed closely, a paper is taken section by section with more time
+  on its main result. Explain is an Explore worker with its own instructions. It
+  reads the attached files itself, can use the same tools, and answers in the
+  conversation; there is no saved report, no effort to choose and no second pass
+  that checks the explanation. Explanations saved by the earlier Explain remain
+  readable on the Review page; they cannot be resumed.
 
 You can read earlier reports and resume unfinished reviews with their saved
 pipeline and allowance. The earlier Detailed Review name still opens Review.
@@ -1281,8 +1284,7 @@ manuscript and keeps the original report. It addresses the contested comments
 and refers back to the original report. Ask explicitly for a full new
 review to reread the whole paper. New attachments take precedence; when the target
 is ambiguous, the interface asks which manuscript to use. Review also asks when several manuscripts are attached and your message names
-none of them. Explain asked for a section the document does not have lists the
-sections and results it does have.
+none of them.
 
 ### Write-up
 

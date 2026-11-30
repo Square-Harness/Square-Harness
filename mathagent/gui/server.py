@@ -565,8 +565,8 @@ def researches(h, body):
 @route('POST', '/api/research')
 def research_start(h, body):
     variant = body.get('variant')
-    if variant is not None and variant not in ('quick', 'review', 'journal', 'typos', 'explain'):
-        raise ValueError('variant must be quick, review, typos or explain (journal, the former detailed review, is the review)')
+    if variant is not None and variant not in ('quick', 'review', 'journal', 'typos'):
+        raise ValueError('variant must be quick, review or typos (journal, the former detailed review, is the review)')
     target = body.get('target') or ''
     if not isinstance(target, str):
         raise ValueError('The review target must be text')
