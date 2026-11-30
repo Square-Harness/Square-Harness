@@ -27,9 +27,38 @@
 .diff-del .diff-number, .diff-del .diff-sign { color: var(--red); }
 .diff-add .diff-number { background: color-mix(in srgb, var(--green) 12%, transparent); }
 .diff-del .diff-number { background: color-mix(in srgb, var(--red) 10%, transparent); }
+/* Syntax colours: VS Code's Light+ and Dark+ hues, each darkened (light theme) or lightened (dark theme) just enough to
+   keep a contrast of at least 4.5:1 on every background of the table: the sheet, the green and red tints of added
+   and removed lines, and the changed words' highlight over them. The changed words have a light fill and an underline
+   in the line's colour, rather than a strong fill that would hide the syntax colours. */
+.diff-table {
+  --tok-comment: #006f00; --tok-keyword: #9e00c5; --tok-storage: #0000ff; --tok-constant: #0000ff;
+  --tok-string: #a31515; --tok-number: #076d47; --tok-function: #755b25; --tok-type: #1f677c;
+  --tok-variable: #001080; --tok-reference: #0061a8; --tok-heading: #800000;
+  --tok-math: #1f677c; --tok-math-command: #0000ff;
+  --diff-word-fill: 16%;
+}
+:root[data-theme='dark'] .diff-table {
+  --tok-comment: #9ebd90; --tok-keyword: #d4a5d0; --tok-storage: #87b9e2; --tok-constant: #87b9e2;
+  --tok-string: #d9a996; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #53cbb2;
+  --tok-variable: #9cdcfe; --tok-reference: #51c2ff; --tok-heading: #87b9e2;
+  --tok-math: #53cbb2; --tok-math-command: #87b9e2;
+  --diff-word-fill: 12%;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .diff-table {
+    --tok-comment: #9ebd90; --tok-keyword: #d4a5d0; --tok-storage: #87b9e2; --tok-constant: #87b9e2;
+    --tok-string: #d9a996; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #53cbb2;
+    --tok-variable: #9cdcfe; --tok-reference: #51c2ff; --tok-heading: #87b9e2;
+    --tok-math: #53cbb2; --tok-math-command: #87b9e2;
+    --diff-word-fill: 12%;
+  }
+}
 .diff-word { color: inherit; border-radius: 2px; }
-.diff-add .diff-word { background: color-mix(in srgb, var(--green) 30%, transparent); }
-.diff-del .diff-word { background: color-mix(in srgb, var(--red) 26%, transparent); }
+.diff-add .diff-word { background: color-mix(in srgb, var(--green) var(--diff-word-fill), transparent);
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--green) 70%, transparent); }
+.diff-del .diff-word { background: color-mix(in srgb, var(--red) var(--diff-word-fill), transparent);
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--red) 70%, transparent); }
 .diff-fold td { padding: 3px 12px; background: var(--ink-soft); font: 12.5px/1.5 var(--font-ui); }
 .diff-fold .link-btn { font: inherit; }
 

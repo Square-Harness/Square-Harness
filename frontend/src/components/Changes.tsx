@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { api, type Chat, type DiffRow, type Revision, type TranscriptItem } from '../api'
 import { ago, plural } from '../format'
+import { colouredLines, languageOf, withMarks } from '../highlight'
 import { closeFile, openFile, openResult } from '../router'
 import { canRevert, revertRevision } from '../revisions'
 import { useApp } from '../store'
@@ -11,6 +12,7 @@ import { ViewerHead, ViewerPanel } from '../views/FileView'
 import { ErrorNote, Loading, useLoad } from './common'
 import { DocumentActions } from './JobDownloads'
 import { Markdown } from './Markdown'
+import './CodeEditor.css'
 import './Changes.css'
 
 /** The id of a revision's changes among the conversation's results (outputs.ts). */
@@ -108,7 +110,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
         {data && <>
           {stateNote(data)}
           {data.summary && <section className="changes-summary" aria-label="What changed"><Markdown>{data.summary}</Markdown></section>}
-          {data.diff && data.rows && <DiffTable rows={data.rows} reverted={back}
+          {data.diff && data.rows && <DiffTable rows={data.rows} path={data.path} reverted={back}
             onRevert={revertable && data.current === 'after' ? (block) => void revertBlock(block) : undefined} busy={busy} />}
           {data.truncated && <p className="muted small">The document stops here: it is too long to show in full.</p>}
         </>}
@@ -180,35 +182,50 @@ function OverviewRuler({ scroller, rows, reverted }: { scroller: RefObject<HTMLD
 const SIGN = { context: ' ', del: '−', add: '+' } as const
 const SAID = { context: '', del: 'Removed: ', add: 'Added: ' } as const
 
-/** A line's text with its changed words marked. */
-function marked(text: string, spans?: [number, number][]) {
-  if (!spans?.length) return text
-  const parts: ReactNode[] = []
-  let at = 0
-  spans.forEach(([start, end], i) => {
-    if (start > at) parts.push(text.slice(at, start))
-    parts.push(<mark key={i} className="diff-word">{text.slice(start, end)}</mark>)
-    at = end
+/**
+ * The coloured HTML of every row, in the file's syntax colours: the version before (unchanged and removed lines) and
+ * the version after (unchanged and added lines) are each coloured as a whole, so that a comment or an environment
+ * spanning lines keeps its colour, then cut into lines; a modified line's changed words are marked. Folded lines take
+ * their place too; when their text was not sent, blank lines stand in for them.
+ */
+function rowColours(rows: DiffRow[], path: string) {
+  const before: string[] = [], after: string[] = []
+  const at: number[] = []  // for each row, its line in `before` (a removed line) or in `after` (the others)
+  for (const row of rows) {
+    if (row.type === 'del') { at.push(before.length); before.push(row.text) }
+    else if (row.type === 'add') { at.push(after.length); after.push(row.text) }
+    else {
+      at.push(after.length)
+      const lines = row.type === 'skip' ? row.lines ?? Array<string>(row.count).fill('') : [row.text]
+      before.push(...lines); after.push(...lines)
+    }
+  }
+  const language = languageOf(path)
+  const old = colouredLines(before.join('\n'), language), now = colouredLines(after.join('\n'), language)
+  return rows.map((row, i) => {
+    if (row.type === 'skip') return now.slice(at[i], at[i] + row.count)
+    const html = (row.type === 'del' ? old : now)[at[i]] ?? ''
+    return [row.spans?.length ? withMarks(html, row.spans, 'diff-word') : html]
   })
-  if (at < text.length) parts.push(text.slice(at))
-  return parts
 }
 
-function Line({ row, action }: { row: Exclude<DiffRow, { type: 'skip' }>; action?: ReactNode }) {
+function Line({ row, html, action }: { row: Exclude<DiffRow, { type: 'skip' }>; html: string; action?: ReactNode }) {
   return <tr className={'diff-line diff-' + row.type} data-block={row.block}>
     <td className="diff-number">{row.old ?? ''}</td>
     <td className="diff-number">{row.new ?? ''}</td>
     <td className="diff-text"><span className="diff-sign" aria-hidden="true">{SIGN[row.type]}</span>
-      {SAID[row.type] && <span className="sr-only">{SAID[row.type]}</span>}{marked(row.text, row.spans)}{action}</td>
+      {SAID[row.type] && <span className="sr-only">{SAID[row.type]}</span>}
+      <span className="diff-code" dangerouslySetInnerHTML={{ __html: html }} />{action}</td>
   </tr>
 }
 
 /** The document with its changes: unchanged lines, then each changed block (its removed and added lines) as one group,
  * whose Revert appears on hover while the changes can be reverted; a block already put back is faded. */
-function DiffTable({ rows, reverted, onRevert, busy }: {
-  rows: DiffRow[]; reverted: number[] | 'all'; onRevert?: (block: number) => void; busy: boolean
+function DiffTable({ rows, path, reverted, onRevert, busy }: {
+  rows: DiffRow[]; path: string; reverted: number[] | 'all'; onRevert?: (block: number) => void; busy: boolean
 }) {
   const [unfolded, setUnfolded] = useState<Set<number>>(new Set())
+  const colours = useMemo(() => rowColours(rows, path), [rows, path])
   const groups: { block?: number; start: number; rows: DiffRow[] }[] = []
   rows.forEach((row, i) => {
     const block = row.type === 'skip' ? undefined : row.block
@@ -217,9 +234,9 @@ function DiffTable({ rows, reverted, onRevert, busy }: {
     else groups.push({ block, start: i, rows: [row] })
   })
   const plain = (row: DiffRow, i: number) => {
-    if (row.type !== 'skip') return [<Line key={i} row={row} />]
+    if (row.type !== 'skip') return [<Line key={i} row={row} html={colours[i][0]} />]
     if (unfolded.has(i) && row.lines) return row.lines.map((text, k) =>
-      <Line key={i + ':' + k} row={{ type: 'context', old: row.old + k, new: row.new + k, text }} />)
+      <Line key={i + ':' + k} row={{ type: 'context', old: row.old + k, new: row.new + k, text }} html={colours[i][k] ?? ''} />)
     return [<tr key={i} className="diff-fold"><td colSpan={3}>{row.lines
       ? <button type="button" className="link-btn" onClick={() => setUnfolded(open => new Set(open).add(i))}>
           Show {plural(row.count, 'unchanged line')}</button>
@@ -236,7 +253,8 @@ function DiffTable({ rows, reverted, onRevert, busy }: {
           : onRevert && <button type="button" className="btn btn-small diff-block-action" disabled={busy}
               title="Put this change back as it was before, and keep the others" onClick={() => onRevert(block)}>Revert this change</button>
         return <tbody key={group.start} className={'diff-block' + (back ? ' diff-block-reverted' : '')}>
-          {group.rows.map((row, k) => row.type === 'skip' ? null : <Line key={k} row={row} action={k === 0 ? action : undefined} />)}
+          {group.rows.map((row, k) => row.type === 'skip' ? null
+            : <Line key={k} row={row} html={colours[group.start + k][0]} action={k === 0 ? action : undefined} />)}
         </tbody>
       })}
     </table>

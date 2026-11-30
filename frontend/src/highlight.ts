@@ -335,13 +335,9 @@ export function colour(text: string, language: Language | null): string {
   return language ? highlight(text, language) : escape(text)
 }
 
-/**
- * Coloured HTML cut into one block per line of the text (`<span class="code-line">`), which the viewer numbers.
- * A token spanning several lines (a block comment, a verbatim environment) is closed at each line end and
- * reopened on the next line; tokens never nest. The newlines themselves become the blocks' ends, so the copy
- * keeps exactly the textarea's characters, and an empty line keeps its height with a zero-width space.
- */
-export function numberedLines(html: string, start?: number, end?: number): { html: string; count: number } {
+/** Coloured HTML cut into lines: a token spanning several lines (a block comment, a verbatim environment) is closed at
+ * each line end and reopened on the next line; tokens never nest, and empty token spans are dropped. */
+function splitLines(html: string): string[] {
   const lines: string[] = []
   let line = ''
   let open = ''  // the token span open across the current position, if any
@@ -357,12 +353,60 @@ export function numberedLines(html: string, start?: number, end?: number): { htm
     }
   }
   lines.push(line)
+  return lines.map((text) => text.replace(/<span class="tok-[a-z-]+"><\/span>/g, ''))
+}
+
+/** The coloured HTML of each line of a text, coloured as a whole (so that a token spanning lines keeps its colour). */
+export function colouredLines(text: string, language: Language | null): string[] {
+  return splitLines(colour(text, language))
+}
+
+const unescape = (text: string) => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+
+/**
+ * One line's coloured HTML with the character ranges `ranges` of its text wrapped in `<mark class="…">` (the changed
+ * words of a diff). A token crossing a range's edge is cut there, so marks and token spans never overlap.
+ */
+export function withMarks(html: string, ranges: [number, number][], className: string): string {
+  if (!ranges.length) return html
+  const pieces: { kind: string; text: string }[] = []
+  let kind = ''
+  for (const part of html.split(/(<span class="tok-[a-z-]+">|<\/span>)/)) {
+    if (!part) continue
+    if (part.startsWith('<span')) kind = /tok-([a-z-]+)/.exec(part)![1]
+    else if (part === '</span>') kind = ''
+    else pieces.push({ kind, text: unescape(part) })
+  }
+  const inside = (at: number) => ranges.some(([start, end]) => at >= start && at < end)
+  const cuts = new Set(ranges.flat())
+  let out = '', at = 0, marking = false
+  for (const piece of pieces) {
+    let from = 0
+    for (let k = 1; k <= piece.text.length; k++) {
+      if (k < piece.text.length && !cuts.has(at + k)) continue
+      const text = piece.text.slice(from, k)
+      const marked = inside(at + from)
+      if (marked !== marking) { out += marked ? `<mark class="${className}">` : '</mark>'; marking = marked }
+      out += piece.kind ? span(piece.kind, text) : escape(text)
+      from = k
+    }
+    at += piece.text.length
+  }
+  return out + (marking ? '</mark>' : '')
+}
+
+/**
+ * Coloured HTML cut into one block per line of the text (`<span class="code-line">`), which the viewer numbers.
+ * The newlines themselves become the blocks' ends, so the copy keeps exactly the textarea's characters, and an empty
+ * line keeps its height with a zero-width space.
+ */
+export function numberedLines(html: string, start?: number, end?: number): { html: string; count: number } {
+  const lines = splitLines(html)
   return {
     html: lines.map((text, index) => {
       const line = index + 1
       const cited = start && end && line >= start && line <= end
-      const content = text.replace(/<span class="tok-[a-z-]+"><\/span>/g, '') || '\u200b'
-      return `<span class="code-line${cited ? ' cited-source-selected' : ''}" data-line="${line}">${content}</span>`
+      return `<span class="code-line${cited ? ' cited-source-selected' : ''}" data-line="${line}">${text || '\u200b'}</span>`
     }).join(''),
     count: lines.length,
   }

@@ -1709,9 +1709,10 @@ on disk while it works.
 
 - **Code, LaTeX and data** (every format except Markdown and plain text): the
   box has **View changes**, which opens the viewer beside the conversation with
-  that explanation, then the whole document: removed lines struck through in
-  red, added lines in green, the changed words marked, each line with its
-  number before and after. A strip beside the scroll bar marks where the
+  that explanation, then the whole document in the file's syntax colours (as
+  in the file viewer's editor, adjusted to stay readable on the red and green
+  backgrounds): removed lines struck through in red, added lines in green, the
+  changed words underlined, each line with its number before and after. A strip beside the scroll bar marks where the
   changes are (green added, red removed, both for a replacement) and boxes the
   part on screen: click anywhere on it to jump to that point of the document,
   or drag along it to scroll. Python is parsed and JSON is read after the changes. A
