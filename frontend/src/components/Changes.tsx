@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { api, type Chat, type DiffRow, type Revision, type TranscriptItem } from '../api'
 import { ago, plural } from '../format'
 import { closeFile, openFile, openResult } from '../router'
@@ -121,9 +121,11 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
 type Mark = { block: number; top: number; height: number; kind: 'add' | 'del' | 'both' }
 
 /** Beside the scroll bar, a mark where each changed block is (green added, red removed, both for a replacement), at its
- * place in the whole panel; a click scrolls to it. */
+ * place in the whole panel, and a box for the part on screen. It works as a scroll bar: a click anywhere on it brings
+ * that point of the document to the middle of the panel, and dragging along it scrolls. */
 function OverviewRuler({ scroller, rows, reverted }: { scroller: RefObject<HTMLDivElement | null>; rows: DiffRow[]; reverted: number[] | 'all' }) {
   const [marks, setMarks] = useState<Mark[]>([])
+  const [view, setView] = useState({ top: 0, height: 1 })
   useLayoutEffect(() => {
     const box = scroller.current
     if (!box) return
@@ -145,17 +147,33 @@ function OverviewRuler({ scroller, rows, reverted }: { scroller: RefObject<HTMLD
       setMarks([...found].map(([block, mark]) => ({ block, top: Math.min(1, Math.max(0, mark.top / total)), height: (mark.bottom - mark.top) / total,
         kind: mark.add && mark.del ? 'both' : mark.add ? 'add' : 'del' })))
     }
-    measure()
-    const observer = new ResizeObserver(measure)
+    // The part of the document on screen, for the box over the marks.
+    const visible = () => setView(box.scrollHeight ? { top: box.scrollTop / box.scrollHeight, height: box.clientHeight / box.scrollHeight }
+      : { top: 0, height: 1 })
+    const resized = () => { measure(); visible() }
+    resized()
+    const observer = new ResizeObserver(resized)
     observer.observe(box)
     for (const child of Array.from(box.children)) observer.observe(child)
-    return () => observer.disconnect()
+    box.addEventListener('scroll', visible, { passive: true })
+    return () => { observer.disconnect(); box.removeEventListener('scroll', visible) }
   }, [scroller, rows, reverted])
-  const go = (block: number) => scroller.current?.querySelector(`tr[data-block="${block}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  return <div className="diff-ruler" aria-hidden="true">
-    {marks.map((mark) => <span key={mark.block} title={mark.kind === 'add' ? 'Added' : mark.kind === 'del' ? 'Removed' : 'Changed'}
+  // The point under the pointer, as a fraction of the strip, comes to the middle of the panel.
+  const jump = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const box = scroller.current
+    if (!box) return
+    const strip = event.currentTarget.getBoundingClientRect()
+    const at = Math.min(1, Math.max(0, (event.clientY - strip.top) / strip.height))
+    box.scrollTop = at * box.scrollHeight - box.clientHeight / 2
+  }
+  return <div className="diff-ruler" aria-hidden="true" title="Click or drag to move through the document"
+    onPointerDown={(event) => { if (event.button !== 0) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); jump(event) }}
+    onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) jump(event) }}
+    onPointerUp={(event) => event.currentTarget.releasePointerCapture(event.pointerId)}>
+    {view.height < 1 && <span className="diff-ruler-view" style={{ top: `${view.top * 100}%`, height: `${view.height * 100}%` }} />}
+    {marks.map((mark) => <span key={mark.block}
       className={'diff-ruler-mark diff-ruler-' + mark.kind + (reverted === 'all' || reverted.includes(mark.block) ? ' diff-ruler-reverted' : '')}
-      style={{ top: `${mark.top * 100}%`, height: `max(5px, ${mark.height * 100}%)` }} onClick={() => go(mark.block)} />)}
+      style={{ top: `${mark.top * 100}%`, height: `max(5px, ${mark.height * 100}%)` }} />)}
   </div>
 }
 
