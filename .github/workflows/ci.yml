@@ -19,7 +19,7 @@ jobs:
             python: '3.10'
           - os: ubuntu-latest
             python: '3.14'
-          - os: macos-latest
+          - os: macos-26-intel
             python: '3.12'
     steps:
       - uses: actions/checkout@v7
