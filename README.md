@@ -2,67 +2,84 @@
 
 **A source-available harness for mathematical research with open-weights models.**
 
-Square Harness turns a language model running on your computer, or on a GPU in
-your lab, into a research assistant for mathematics. Its core is a simple proof
-workflow, **solve → verify → repair when needed**. It keeps the original answer,
-reviews the complete proof, and saves every candidate and objection for
-inspection. Around it, the same principles serve literature checks, reading
-lists, manuscript reviews, explanations, LaTeX write-ups and numerical
-experiments.
+Square Harness turns a language model into a research assistant for
+mathematics. Its core is a simple proof workflow, **solve → verify → repair
+when needed**. It keeps the original answer, reviews the complete proof, and
+saves every candidate and objection for inspection. Around it, the same
+principles serve literature checks, reading lists, manuscript reviews,
+explanations and LaTeX write-ups.
 
-**Version 1.1.0. Self-host first.** Run the model, harness and workspace on your own
-computer or research server. This setup needs no model-provider API key.
+**Version 1.1.0.** Download the desktop app for macOS or Linux: no terminal,
+Python or GPU needed.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/interface-dark.png">
   <img alt="The Square Harness web app with a conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/interface-light.png">
 </picture>
 
-## Quick start
+## Get started
 
-Choose where your model runs:
+### 1. Download the app
 
-| Route | Setup | Guide |
-| --- | --- | --- |
-| **1. Local self-hosting** | Run the model on your computer with Ollama, or another local model server. | [Plan A](docs/llm-install.md#plan-a-local-model) |
-| **2. Remote GPU or cluster** | Self-host the model on a lab/remote GPU and connect SH through SSH. | [Plan B](docs/llm-install.md#plan-b-model-on-a-cluster-gpu-reached-by-ssh) |
-| **3. API trial only** | Test SH without a GPU using DeepInfra and a provider API key; selected inputs are sent to the provider. | [Plan C](docs/llm-install.md#plan-c-deepinfra-api-with-a-local-interface) |
-| **4. Desktop app (API trial)** | Download the app for macOS or Linux; no terminal or Python needed. It uses DeepInfra like route 3. | [The desktop app](docs/guide.md#the-desktop-app) |
+From the [Releases page](https://github.com/Square-Harness/Square-Harness/releases),
+download the file for your computer:
 
-**The API route is an optional testing setup.** Local and remote self-hosting
-remain the intended ways to run SH with control over the model and research data.
+| Computer | File |
+| --- | --- |
+| Mac with an Apple chip (Apple menu → About This Mac shows "Chip") | `…-macOS-Apple-silicon.dmg` |
+| Mac with an Intel processor (About This Mac shows "Processor") | `…-macOS-Intel.dmg` |
+| Ubuntu, Debian and similar Linux | `…-Linux-x86_64.deb` |
+| Other Linux | `…-Linux-x86_64.AppImage` |
 
-Ask a coding agent (Claude Code, Codex, …) in a terminal:
+It needs macOS 13 or later, or a Linux as recent as Ubuntu 22.04.
+
+### 2. Install it
+
+**Mac.** Open the `.dmg` and drag **Square Harness** onto **Applications**,
+then open it from Applications. The app is not signed with a paid Apple
+certificate, so the first time macOS says it *could not verify* the app:
+
+1. click **Done**;
+2. open **System Settings → Privacy & Security**, click **Open Anyway** next to
+   *"Square Harness" was blocked*, and confirm with your password.
+
+Later launches open directly.
+
+**Linux.** Open the `.deb` with your software installer, then start Square
+Harness from the applications menu. For the AppImage, make it executable and
+double-click it.
+
+### 3. Connect the model
+
+The app sends its model requests to [DeepInfra](https://deepinfra.com), a paid
+provider. Your prompts and the sources you select go to DeepInfra.
+
+1. Create an account at [deepinfra.com](https://deepinfra.com/login) and add
+   credit under Billing (leave automatic top-up off).
+2. At [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys), create a key
+   named `square-harness-local` with `inference`, `models:read` and
+   `account_scoped_jwt` enabled.
+3. In the app, choose a folder for your work, paste the key, and choose a
+   spending cap (default $10) and a duration (default 90 days).
+
+The app does not keep your key. It uses it once to create a limited token that
+stops at your spending cap and expires at the end of the duration. When it
+expires, use **Workspace → Renew API Access…**.
+
+### 4. Use it
+
+The app opens the Square Harness interface in its own window. Ask a question in
+plain words, or start a proof:
 
 ```text
-Install Square Harness following https://github.com/Square-Harness/Square-Harness/blob/main/docs/llm-install.md
+Prove that every bounded sequence in H¹(0,1) has a subsequence converging strongly in L²(0,1).
 ```
 
-For local self-hosting by hand, use Python 3.10+ on Linux or macOS with
-[Ollama](https://ollama.com) running:
+Closing the app pauses running work; it resumes at the next launch. Your
+conversations, proofs and reports are saved in the folder you chose.
 
-```bash
-git clone https://github.com/Square-Harness/Square-Harness.git
-cd Square-Harness
-python3 -m venv .venv
-.venv/bin/python -m pip install -e '.[research]'
-ollama pull qwen3.8:27b
-mkdir -p ~/research/square-workspace
-.venv/bin/square-harness --gui --workspace ~/research/square-workspace
-```
-
-Your browser opens on the web app. Without `--gui`, the same harness runs in the
-terminal:
-
-```text
-/prove Prove that every bounded sequence in H¹(0,1) has a subsequence converging strongly in L²(0,1).
-/proofs
-/proof-report
-```
-
-`qwen3.8:27b` (18 GB) with the default 40,960-token context needs a large GPU or
-Mac. For smaller machines and other model servers, see the
-[install guide](docs/llm-install.md).
+The [guide](docs/guide.md#the-desktop-app) covers the rest: the Workspace menu,
+company networks, updating and uninstalling.
 
 ## What it does
 
@@ -76,26 +93,21 @@ Mac. For smaller machines and other model servers, see the
   and what it found, a typo check, and step-by-step explanations.
 - **Write-ups**: LaTeX in your own style (a template, or a style learnt from your
   articles), with numbered equations and checked references.
-- **Python Lab and Sanity check**: run in a Docker sandbox.
 - **Projects**: private saved conversations, project notes and research files.
 
 Every job has a bounded budget, can be paused and resumed, and saves what the
-model saw and wrote under `.mathagent/` in your folder. The web app runs locally,
-also works on a phone, and shares its jobs with the terminal. The
+model saw and wrote under `.mathagent/` in your folder. The
 [guide](docs/guide.md) explains each skill and how it is built.
 
 ## Documentation
 
-- [Guide](docs/guide.md): philosophy, every skill, how skills are made, High workflow defaults and numeric budgets,
-  data and privacy.
-- [Install guide](docs/llm-install.md): local self-hosting, remote GPU/cluster,
-  and the optional API trial, written for a coding agent.
+- [Guide](docs/guide.md): the desktop app, philosophy, every skill, how skills
+  are made, data and privacy.
+- [Install guide](docs/llm-install.md): installation from source, including
+  self-hosted models, written for a coding agent.
 - [Development guide](docs/llm-development.md): architecture, rules, how to add a
   feature, benchmarks.
 - [Changelog](CHANGELOG.md).
-
-Ollama, llama.cpp, vLLM and MLX servers are supported. Solver and verifier calls
-use separate contexts, keeping the original statement, candidate and review.
 
 ## Contributing and license
 
