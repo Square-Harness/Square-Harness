@@ -16,7 +16,8 @@ import 'katex/dist/katex.min.css'
 import 'katex/contrib/copy-tex'
 import { normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, snippet, splitBlocks, type PaperLinks } from '../mathtext'
 import type { PluggableList } from 'unified'
-import { experimentImage } from '../artifacts'
+import { experimentChart, experimentImage } from '../artifacts'
+import { ChartBlock, RunChart } from './Chart'
 import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
 import { citationChat, citationTarget, openViewer, useRoute, viewerHref } from '../router'
 import { CopyButton, useLoad } from './common'
@@ -26,10 +27,36 @@ export { MathMacrosProvider } from './MathMacros'
 
 // -- rendering ---------------------------------------------------------------------
 
-const safeUrl = (url: string) => (/^(https?:|mailto:)/i.test(url) ? url : experimentImage(url))
+const safeUrl = (url: string) => (/^(https?:|mailto:)/i.test(url) ? url : experimentImage(url) || experimentChart(url))
 const inlineText = ({ children }: { children?: ReactNode }) => <>{children}</>
 type HastNode = { type: string; value?: string; children?: HastNode[] }
 const hastText = (node?: HastNode): string => node ? (node.value ?? (node.children || []).map(hastText).join('')) : ''
+
+type HastElement = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: HastElement[] }
+const NUMERIC = /^[\s~≈<>≤≥±+−-]*[€$£¥]?\s?\d[\d\s.,'’]*(?:[eE×][\s\d^{}−+-]*)?\s?(?:%|‰|[€$£¥]|[a-zA-Zµ°]{1,4})?\**$/
+
+/** Columns whose every body cell is a number are set flush right, header included, unless the table says otherwise. */
+function rehypeNumericColumns() {
+  const cells = (row: HastElement) => (row.children || []).filter(cell => cell.tagName === 'td' || cell.tagName === 'th')
+  const visit = (node: HastElement) => {
+    if (node.tagName === 'table') {
+      const rows = (node.children || []).flatMap(part => part.tagName === 'tr' ? [part] : (part.children || []).filter(row => row.tagName === 'tr'))
+      const body = rows.filter(row => cells(row).some(cell => cell.tagName === 'td'))
+      const width = Math.max(0, ...rows.map(row => cells(row).length))
+      for (let column = 0; column < width; column++) {
+        const values = body.map(row => hastText(cells(row)[column]).trim().replace(/^\*\*|\*\*$/g, '')).filter(Boolean)
+        if (!values.length || !values.every(value => NUMERIC.test(value))) continue
+        for (const row of rows) {
+          const cell = cells(row)[column]
+          if (cell && !cell.properties?.align && !cell.properties?.style) cell.properties = { ...cell.properties, className: ['numeric'] }
+        }
+      }
+      return
+    }
+    for (const child of node.children || []) visit(child)
+  }
+  return (tree: unknown) => visit(tree as HastElement)
+}
 
 // Share concurrent lookups. A working manuscript can change between openings of the chat.
 const citations = new Map<string, Promise<DocumentCitation>>()
@@ -80,25 +107,34 @@ type Props = {
   papers?: PaperLinks
   /** Text the person typed: mathematics KaTeX cannot read keeps the text colour instead of error red. */
   quiet?: boolean
+  /** Text still being written: a chart block whose JSON is not complete yet waits instead of reporting an error. */
+  live?: boolean
 }
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet }: Props) {
+export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
     a: ({ href, title, children: label }) => (
       <a href={href} title={title} target="_blank" rel="noopener noreferrer nofollow">{label}</a>
     ),
-    img: ({ src, alt }) => (typeof src === 'string' && experimentImage(src)
+    // A figure or a chart a sandbox run saved, placed in the text where it supports the argument.
+    img: ({ src, alt }) => (typeof src === 'string' && experimentChart(src) ? (inline ? <span className="img-alt">(chart{alt ? `: ${alt}` : ''})</span>
+        : <RunChart url={src} caption={alt || undefined} />)
+      : typeof src === 'string' && experimentImage(src)
       ? <img className="experiment-inline" src={src} alt={alt || 'Sandbox figure'} loading="lazy" />
-      : <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span>),
-    // A code block keeps its exact text one click away.
-    ...(inline ? {} : { pre: ({ node, children: code }) => (
-      <div className="md-code">
+      // An image with no source is a slip of the writer, not something the reader should be told about.
+      : src ? <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span> : null),
+    // A ```chart block is drawn; any other code block keeps its exact text one click away.
+    ...(inline ? {} : { pre: ({ node, children: code }) => {
+      const block = (node as HastNode & { children?: (HastNode & { tagName?: string; properties?: { className?: unknown } })[] } | undefined)?.children?.[0]
+      const classes = block?.properties?.className
+      if (block?.tagName === 'code' && Array.isArray(classes) && classes.includes('language-chart')) return <ChartBlock source={hastText(block)} live={live} />
+      return <div className="md-code">
         <pre>{code}</pre>
         <CopyButton className="code-copy" label="Copy" title="Copy this code" text={() => hastText(node as HastNode | undefined)} />
       </div>
-    ) }),
+    } }),
     // Compact previews keep heading text and inline math without heading size.
     ...(inline ? { p: inlineText, h1: inlineText, h2: inlineText, h3: inlineText,
       h4: inlineText, h5: inlineText, h6: inlineText } : {}),
@@ -119,7 +155,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         </button>
       )
     },
-  }), [onCite, flagged, inline])
+  }), [onCite, flagged, inline, live])
   const source = useMemo(() => normalizeMath(children || '', mathProse), [children, mathProse])
   const plugins = useMemo<PluggableList>(() => {
     const list: PluggableList = [remarkGfm, remarkMath]
@@ -133,7 +169,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
     <Wrapper className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
       <ReactMarkdown
         remarkPlugins={plugins}
-        rehypePlugins={[[rehypeKatex, katex]]}
+        rehypePlugins={[rehypeNumericColumns, [rehypeKatex, katex]]}
         components={components}
         urlTransform={safeUrl}
       >
@@ -153,7 +189,7 @@ export function StreamingMarkdown({ text, className }: { text: string; className
   const blocks = splitBlocks(text)
   return (
     <div className={'streaming' + (className ? ' ' + className : '')}>
-      {blocks.map((block, index) => <Markdown key={index}>{block}</Markdown>)}
+      {blocks.map((block, index) => <Markdown key={index} live>{block}</Markdown>)}
     </div>
   )
 }

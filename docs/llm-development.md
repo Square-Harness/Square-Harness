@@ -2076,6 +2076,35 @@ further pages of a result through `office.view` (`VIEW_ROWS` rows at a time;
 the model reads `PAGE_ROWS`). `store.delete_chat` removes the chat's Office
 folder with its conversation.
 
+### Charts and figures in answers
+
+`charts.py` defines the chart format (`FORMAT`), checks it (`check`) and holds
+the presentation rules given to the Assistant where the interface draws charts
+(`PRESENTATION`, added by `Orchestrator._policy` when the agent has
+`draws_charts`; the hub sets it, the terminal does not). `frontend/src/chart.ts`
+checks the same format again before drawing: text from a model or a run is
+untrusted. Change the two validators together.
+
+A chart reaches an answer in two ways. A fenced `chart` block holds values
+stated in the conversation. A sandbox run saves computed values as
+`<name>.chart.json`; the executor validates the file, rejects an invalid one
+with the reason so the script can be fixed, and the run's result lists it under
+`charts` with its path. The answer places a run's chart or figure with
+`![caption](path)`. `Markdown.tsx` draws both forms with `components/Chart.tsx`
+(plain SVG, no library, no CDN). `ModelSteps` hides from the run's own block the
+files the answer places (`placedArtifacts`), so each appears once.
+
+The series colours are the eight `--chart-*` tokens of `Chart.css`, in a fixed
+order, with separate light and dark steps. They were checked for colour-vision
+separation and contrast against `--sheet` in both themes. A chart never has
+more than eight series, and its values stay reachable without colour or hover
+through the legend and the **Data** table. Keep these properties when changing
+the palette or the marks.
+
+Numeric table columns are set flush right by `rehypeNumericColumns` in
+`Markdown.tsx`. `markdown_tex.py` refuses a `chart` block as it refuses an
+image: a formatting-only conversion cannot carry a figure.
+
 ### Change how a skill works
 
 - **Wording of the method** (what the model is told): edit its `SKILL.md`, then

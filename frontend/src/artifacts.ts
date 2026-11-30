@@ -20,6 +20,10 @@ const NAME = '[A-Za-z0-9][A-Za-z0-9._-]{0,63}'
 const RUN = 'exp-\\d{8}-\\d{6}-[0-9a-f]{6}'
 const WORKSPACE_IMAGE = new RegExp(`^(?:\\./)?\\.mathagent/experiments/(${RUN})/(${NAME}\\.(?:png|svg))$`)
 const SERVED_IMAGE = new RegExp(`^/api/artifacts/${RUN}/${NAME}\\.(?:png|svg)$`)
+// A chart a run saved as data: <name>.chart.json, drawn by the interface (components/Chart).
+const WORKSPACE_CHART = new RegExp(`^(?:\\./)?\\.mathagent/experiments/(${RUN})/(${NAME}\\.chart\\.json)$`)
+const SERVED_CHART = new RegExp(`^/api/artifacts/${RUN}/${NAME}\\.chart\\.json$`)
+const PLACED = new RegExp(`\\.mathagent/experiments/(${RUN})/(${NAME})`, 'g')
 
 /** The served URL of a file saved by a sandbox run. */
 export const artifactUrl = (run: string, name: string) => `/api/artifacts/${encodeURIComponent(run)}/${encodeURIComponent(name)}`
@@ -30,9 +34,18 @@ export const experimentImage = (url: string) => {
   return match ? artifactUrl(match[1], match[2]) : SERVED_IMAGE.test(url) ? url : ''
 }
 
+/** A workspace chart path such as .mathagent/experiments/<id>/decay.chart.json, as a served URL; '' otherwise. */
+export const experimentChart = (url: string) => {
+  const match = WORKSPACE_CHART.exec(url)
+  return match ? artifactUrl(match[1], match[2]) : SERVED_CHART.test(url) ? url : ''
+}
+
+/** The served URLs of the run files an answer places in its own text, with ![caption](path). */
+export const placedArtifacts = (text: string) => new Set([...text.matchAll(PLACED)].map(match => artifactUrl(match[1], match[2])))
+
 /** How an artifact is shown. */
-export const displayOf = (mime: string): 'image' | 'page' | 'document' | 'data' =>
+export const displayOf = (mime: string, filename = ''): 'image' | 'page' | 'document' | 'chart' | 'data' =>
   mime === 'image/png' || mime === 'image/svg+xml' ? 'image' : mime === 'text/html' ? 'page'
-    : mime === 'application/pdf' ? 'document' : 'data'
+    : mime === 'application/pdf' ? 'document' : filename.endsWith('.chart.json') ? 'chart' : 'data'
 
 export const artifactsOf = (item: TranscriptItem): Artifact[] => item.artifacts || []

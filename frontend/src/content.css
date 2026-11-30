@@ -79,9 +79,16 @@
 .prose pre { padding: 12px 14px; overflow-x: auto; font: 14px/1.5 var(--font-mono); background: var(--sheet); border: 1px solid var(--line); border-radius: 8px; }
 .prose pre code { padding: 0; background: none; font-size: inherit; }
 .prose blockquote { margin: 0 0 0.8em; padding-left: 14px; color: var(--text-2); border-left: 3px solid var(--line-strong); }
-.prose table { display: block; max-width: 100%; overflow-x: auto; margin: 0 0 1em; border-collapse: collapse; font-size: 15.5px; }
-.prose th, .prose td { padding: 6px 10px; text-align: left; vertical-align: top; border: 1px solid var(--line); }
-.prose th { background: var(--paper-2); }
+/* A table reads as rows: hairlines between them, no box around each cell. */
+.prose table {
+  display: block; max-width: 100%; overflow-x: auto; margin: 0 0 1em; border-collapse: collapse;
+  font: 15px/1.45 var(--font-ui); font-variant-numeric: tabular-nums;
+}
+.prose th, .prose td { padding: 7px 14px 7px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.prose :is(th, td):last-child { padding-right: 0; }
+.prose th { font-weight: 700; border-bottom-color: var(--text-3); }
+.prose tbody tr:last-child td { border-bottom: 0; }
+.prose :is(th, td).numeric { text-align: right; white-space: nowrap; }
 /* On a phone, a wide table scrolls sideways rather than squeezing each column to its longest word. */
 @media (max-width: 760px) {
   .literature-review .prose table { font-size: 14.5px; }

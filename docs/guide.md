@@ -460,6 +460,28 @@ Word and Excel files are read in an ordinary message. A selected worker
 runs in SH. Your configured model can receive the selected excerpts used to
 answer the request.
 
+### Tables, charts and figures in an answer
+
+An answer in the web app is Markdown with LaTeX, and it can show its numbers.
+The Assistant states its conclusion first. It uses a table for values you will
+look up, and a chart when the point is a comparison of sizes, a trend, a rate
+or the effect of a parameter. Proofs and arguments stay in prose and formulas.
+
+- **Charts** are drawn by the interface: lines, points or bars, in both themes.
+  Hover a chart (or use the arrow keys) for exact values, and open **Data** for
+  the table behind it. Some charts have a selector to switch between cases, for
+  example two modes or two parameter values, on the same axes.
+- **Where the numbers come from.** A chart of values you gave is drawn from your
+  message. A chart of computed values is saved by the Python run that computed
+  them, so the numbers shown are the run's own. Ask for a computation to be
+  checked or plotted and the figure appears in the answer, at the step it
+  supports. Figures that need more than lines, points or bars (heat maps,
+  contours, error bars) are Matplotlib images, placed the same way.
+- A file of a run that the answer does not place is shown with the run.
+
+A chart is not carried into a LaTeX conversion of the answer: ask for a
+write-up, which works from the run's figures.
+
 ### The web app
 
 `square-harness --gui --workspace <folder>` serves the interface at

@@ -20,7 +20,8 @@ import { proofLook, researchLook, Square, type Variant } from '../components/Squ
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
 import { loadDraft, saveDraft } from '../drafts'
-import { artifactsOf, displayOf, type Artifact } from '../artifacts'
+import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
+import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
 import { ago, count, displayPath, duration } from '../format'
 import { MODES } from '../modes'
@@ -689,6 +690,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused, office }: {
 }) {
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
+  const placed = placedArtifacts(steps.map(({ item }) => item.role === 'assistant' ? item.content || '' : '').join('\n'))
   const officeCard = office?.length ? <OfficeOutputCards key="office" outputs={office} /> : null
   const officeIndex = officeCard ? steps.filter(({ item }) => item.role === 'assistant' && !item.tool_calls?.length && !item.discarded).at(-1)?.index : undefined
   // An Assistant conversation answers with one voice, whichever engine mode wrote it, except
@@ -766,7 +768,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused, office }: {
     } else if (item.role === 'tool') {
       blocks.push(<Collapse key={index} className="tool-step" summary={<span className="tool-line">{item.tool_name || 'tool'} result</span>}><pre className="plain">{item.content}</pre></Collapse>)
     } else if (item.role === 'experiment') {
-      blocks.push(<ExperimentFigures key={index} item={item} />)
+      blocks.push(<ExperimentFigures key={index} item={item} placed={placed} />)
     }
   }
   if (officeCard && officeIndex === undefined) blocks.push(officeCard)
@@ -914,18 +916,22 @@ function SavedWorkerAnswer({ chat, id }: { chat: string; id: string }) {
 }
 
 /** The files of one sandbox run, shown where the run happened, each by its MIME type. */
-function ExperimentFigures({ item }: { item: TranscriptItem }) {
-  const artifacts = artifactsOf(item)
+function ExperimentFigures({ item, placed }: { item: TranscriptItem; placed?: Set<string> }) {
+  // A file the answer places in its own text is shown there, once.
+  const artifacts = artifactsOf(item).filter(artifact => !placed?.has(artifact.url))
   if (!artifacts.length) return null
-  return (
-    <div className="experiment">
-      {artifacts.map((artifact) => <ArtifactView key={artifact.artifact_id} artifact={artifact} purpose={item.purpose} />)}
-    </div>
-  )
+  const files = <div className="experiment">
+    {artifacts.map((artifact) => <ArtifactView key={artifact.artifact_id} artifact={artifact} purpose={item.purpose} />)}
+  </div>
+  // Once the answer shows the figures it rests on, what else the runs saved (drafts, earlier attempts) is kept folded.
+  return placed?.size ? <details className="work-fold experiment-rest">
+    <summary>{artifacts.length === 1 ? 'Another file' : artifacts.length + ' other files'} from a run</summary>{files}
+  </details> : files
 }
 
 export function ArtifactView({ artifact, purpose }: { artifact: Artifact; purpose?: string }) {
-  const display = displayOf(artifact.mime_type)
+  const display = displayOf(artifact.mime_type, artifact.filename)
+  if (display === 'chart') return <RunChart url={artifact.url} caption={purpose} />
   const caption = (
     <figcaption>
       {purpose ? `${purpose} · ` : ''}

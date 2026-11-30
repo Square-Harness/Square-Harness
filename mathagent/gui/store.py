@@ -99,7 +99,7 @@ def _tool_experiment(message):
     if not isinstance(value, dict):
         return None
     return experiment_item(value.get('experiment_id'), value.get('status'),
-                           list(value.get('figures') or []) + list(value.get('files') or []))
+                           [*(value.get('figures') or []), *(value.get('charts') or []), *(value.get('files') or [])])
 OFFICE_MIME = {
     '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

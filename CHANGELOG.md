@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Answers in the web app show their numbers. The Assistant states its
+  conclusion first, uses a table for values to look up and a chart for
+  comparisons, trends and rates. Charts are drawn by the interface, with exact
+  values on hover, a data table and, where useful, a selector between cases.
+  A Python run saves the chart of what it computed, and its charts and figures
+  appear inside the answer at the step they support. Tables have a lighter
+  layout with right-aligned numeric columns.
+
 - The Assistant accepts Word templates and Excel workbooks. Use a selected
   template to produce a Word document or a standard fillable PDF, or create
   an Excel workbook with checked totals. Office files have a preview and
