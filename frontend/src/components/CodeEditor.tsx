@@ -99,15 +99,22 @@ export function CodeView({ name, text, lines, syntax }: { name: string; text: st
  * textarea grows with the text and the box around both scrolls, so the two always line up and typing, selection
  * and undo stay the browser's own. The line numbers sit in the copy's left margin, outside the text.
  */
-export function CodeEditor({ name, value, onChange, autoFocus = false, lines }: {
+export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick }: {
   name: string; value: string; onChange: (value: string) => void; autoFocus?: boolean; lines?: LineRange
+  /** Cmd+click (Ctrl+click) on a line: the switch to the PDF at that line (a LaTeX source with its PDF). */
+  onSyncClick?: (line: number) => void
 }) {
   const numbered = useNumbered(name, value, lines, undefined, true)
   const box = useRevealLines(lines)
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { if (autoFocus) input.current?.focus() }, [autoFocus])
   const textarea = <textarea ref={input} className={numbered ? 'code-editor-input' : 'file-view-editor'} value={value} spellCheck={false}
-    autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${name}`} onChange={(event) => onChange(event.target.value)} />
+    autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${name}`} onChange={(event) => onChange(event.target.value)}
+    onClick={onSyncClick && ((event) => {
+      if (!(event.metaKey || event.ctrlKey)) return
+      const area = event.currentTarget  // the click has put the caret where it landed
+      onSyncClick(area.value.slice(0, area.selectionStart).split('\n').length)
+    })} />
   if (!numbered) return textarea
   return <>
     {lines && lines.end > numbered.count && <ErrorNote>The citation extends past the end of this file.</ErrorNote>}

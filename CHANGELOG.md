@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The file viewer switches between a LaTeX source and the PDF of the same name beside it, at the same place, as a
+  LaTeX editor does: **View PDF** (beside **Save**) and **View source**, and ⌘+click (Ctrl+click) on a line of the
+  source or on the PDF. Going to the PDF compiles the saved source first, with SyncTeX, when the PDF was not compiled
+  from it here (`gui/texsync.py`; the SyncTeX data is kept in `.mathagent/synctex/`), never with unsaved changes,
+  which stay in the source for the way back. Without SyncTeX data the place is estimated. Such a PDF is drawn with
+  pdf.js (`pdfjs-dist` 6.4.299, a new frontend dependency, loaded only there) so that its place and clicks are known.
+
 - **My files** can delete files: **Delete files…** switches the explorer to a delete mode where a click selects each
   file (Shift-click a range, in any folder or from a search), and **Delete N files** removes them all at once
   (`POST /api/files/delete`, for the files the explorer lists only; a project's notes stay with the project). A

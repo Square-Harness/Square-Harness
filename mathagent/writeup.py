@@ -1005,11 +1005,12 @@ def _installed(package):
         return True
 
 
-def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None):
+def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=False):
     """Compile with latexmk in a scratch folder: no shell escape, paranoid file access.
 
     `files` are template texts, written under their base names; `assets` are (relative path, bytes)
-    pairs such as figures, written at that path so that \\includegraphics{figures/x} finds them."""
+    pairs such as figures, written at that path so that \\includegraphics{figures/x} finds them.
+    With `synctex`, the result also has the SyncTeX data ('synctex', gzip bytes) of a successful compile."""
     exe = shutil.which('latexmk')
     if exe is None:
         return {'available': False, 'ok': False, 'errors': [], 'log': '', 'pdf': None}
@@ -1021,7 +1022,7 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None):
         env = dict(os.environ, openin_any='p', openout_any='p', shell_escape='f', max_print_line='1000')
         # -norc: a user's latexmkrc may move document.log (for example $aux_dir), and the log is read below.
         command = [exe, '-norc', '-pdf', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
-                   '-no-shell-escape', 'document.tex']
+                   '-no-shell-escape', *(['-synctex=1'] if synctex else []), 'document.tex']
         timed_out = False
         with tempfile.TemporaryFile() as output:
             process = subprocess.Popen(command, cwd=folder, env=env, stdout=output, stderr=subprocess.STDOUT,
@@ -1057,6 +1058,8 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None):
         log = log[-60000:]
         pdf = (pdf_path.read_bytes() if process.returncode == 0 and not timed_out and pdf_path.exists()
                and pdf_path.stat().st_size < 20_000_000 else None)
+        sync_path = Path(folder, 'document.synctex.gz')
+        sync = sync_path.read_bytes() if synctex and pdf is not None and sync_path.is_file() else None
     errors = [{'file': name, 'line': int(line), 'message': message.strip()[:300]}
               for name, line, message in texcheck.file_line_errors(log)]
     if not errors:
@@ -1068,7 +1071,8 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None):
         errors = [{'file': None, 'line': None, 'message': 'LaTeX produced no PDF; see the log'}]
     return {'available': True, 'ok': pdf is not None, 'errors': errors[:20], 'log': log, 'pdf': pdf,
             'references': reference_diagnostics(log) if pdf else {}, 'hyperref': hyperref,
-            'pages': dict(list(pages.items())[:500]), 'page_count': int(written.group(1)) if written else None}
+            'pages': dict(list(pages.items())[:500]), 'page_count': int(written.group(1)) if written else None,
+            **({'synctex': sync} if synctex else {})}
 
 
 # -- the outline: what kind of document, what the material holds, what is missing --------------

@@ -46,7 +46,7 @@ from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
 from .. import images, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
-from . import effort, personalization, projects, store
+from . import effort, personalization, projects, store, texsync
 from .hub import Busy, Hub
 from .watch import Watcher
 
@@ -68,7 +68,7 @@ VIEW_SAVE_BODY = 32 * 1024 * 1024  # Hosted gateway request limit.
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "font-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
        "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
          '.css': 'text/css; charset=utf-8', '.json': 'application/json',
          '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png',
          '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
@@ -893,8 +893,31 @@ def upload(h, body):
 
 @route('GET', '/api/files/view')
 def files_view(h, body):
-    """A file for the viewer (path relative to the interface root): its kind, and the text of a text file."""
-    return store.view_file(h.server.hub.base, (h.query.get('path') or [''])[0])
+    """A file for the viewer (path relative to the interface root): its kind, the text of a text file, and the file
+    it switches with (a LaTeX source and its PDF)."""
+    path = (h.query.get('path') or [''])[0]
+    result = store.view_file(h.server.hub.base, path)
+    pair = texsync.pair_of(h.server.hub.base, path) if result.get('kind') in ('text', 'pdf') else None
+    return {**result, 'pair': pair} if pair else result
+
+
+@route('POST', '/api/files/sync/forward')
+def files_sync_forward(h, body):
+    """From a line of a LaTeX source to its place in the PDF beside it; the saved source is compiled first (with
+    SyncTeX) when needed, unless the viewer holds unsaved changes."""
+    hub = h.server.hub
+    result = texsync.forward(hub.base, hub.root, body.get('path'), body.get('line'), unsaved=body.get('unsaved') is True)
+    if result['compiled']:
+        hub.bus.publish('files', path=result['pdf'])
+    return result
+
+
+@route('POST', '/api/files/sync/inverse')
+def files_sync_inverse(h, body):
+    """From a point of a page of a PDF to the line of its LaTeX source there."""
+    hub = h.server.hub
+    return texsync.inverse(hub.base, hub.root, body.get('path'), body.get('page'), body.get('x'), body.get('y'),
+                           body.get('fraction', 0))
 
 
 @route('GET', '/api/documents/(?P<id>' + DOC_ID.pattern + ')')

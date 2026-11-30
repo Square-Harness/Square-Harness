@@ -170,8 +170,12 @@ Version 1.1.0. The source of truth for the machine-readable version is
 - After any change in `frontend/`, run `npm ci`, `npm test` and `npm run build`
   (type-check, bundle and `THIRD-PARTY-NOTICES.txt`), and commit the rebuilt
   `mathagent/gui/static` with the source. CI fails if the two differ.
-- No CDN and no external requests from the interface: fonts and KaTeX are
-  bundled, and the Content-Security-Policy forbids anything else.
+- No CDN and no external requests from the interface: fonts, KaTeX and pdf.js
+  are bundled, and the Content-Security-Policy forbids anything else.
+- pdf.js (`pdfjs-dist`, pinned, Apache-2.0) draws only the PDF of a LaTeX source
+  (`components/PdfView.tsx`, for the switch with its source); it is loaded on
+  first use as its own chunk, with its worker served from this origin (`.mjs`)
+  and `useWasm: false`, since the policy allows neither eval nor WebAssembly.
 - Keep the visual identity, "cahier à petits carreaux":
   - grid paper with a red margin rule;
   - statuses drawn as squares (the ∎ family);
@@ -692,6 +696,14 @@ Version 1.1.0. The source of truth for the machine-readable version is
     `POST /api/chats/<id>/revisions/<revision>/revert` restores the version before
     only right after that turn (idle conversation, no later user message), and
     asks for `force` when the file changed since (409);
+  - the viewer's switch between a LaTeX source and its PDF (`gui/texsync.py`)
+    replaces the PDF beside the source without an approval, because the user
+    asked to see it: only the PDF of the same name beside a `.tex` that starts
+    a document, compiled from the saved source (`writeup.compile_latex`, no
+    shell escape, with SyncTeX), never while the viewer holds unsaved changes,
+    and only if the PDF is unchanged since it was read (`revisions.replace_file`).
+    The SyncTeX data is kept in `.mathagent/synctex/` for that exact PDF, and the
+    `synctex` command of TeX Live answers the queries (no shell, a timeout);
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the

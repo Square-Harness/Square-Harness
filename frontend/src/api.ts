@@ -685,7 +685,14 @@ export type DocumentCitation = Pick<CitedDocument, 'id' | 'title'> & {
 }
 export const REFRESH_CITATIONS = 'square-refresh-citations'
 export type ViewedFile = { path: string; name: string; kind: 'pdf' | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
-  size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string }
+  size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string
+  /** The file it switches with: the PDF of the same name beside a LaTeX source that starts a document, or that source. */
+  pair?: string }
+/** Where a line of a LaTeX source is in its PDF (SyncTeX: page, point and box in PDF points from the page's top left),
+ * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
+export type ForwardSync = { pdf: string; compiled: boolean; note: string; page?: number; x?: number; y?: number
+  h?: number; v?: number; W?: number; H?: number; fraction?: number }
+export type InverseSync = { tex: string; line: number; approximate: boolean }
 export type WorkspaceFolder = { name: string; path: string; project: boolean; items: number }
 export type FolderFiles = { path: string; crumbs: { name: string; path: string }[]; folders: WorkspaceFolder[]; files: WorkspaceFile[]; truncated: boolean }
 export type ProjectFile = { path: string; name: string; size: number; updated_at: string }
@@ -815,6 +822,11 @@ export const api = {
   },
   documentContent: (id: string) => get<CitedDocument>('/api/documents/' + encodeURIComponent(id) + '?content=1'),
   viewFile: (path: string) => get<ViewedFile>('/api/files/view?path=' + encodeURIComponent(path)),
+  /** A LaTeX source's line in its PDF; the saved source is compiled first when needed, unless `unsaved`. */
+  syncForward: (path: string, line: number, unsaved: boolean) => post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved }),
+  /** The source line at a point of a PDF's page; `fraction` (the point's place in the document) when no SyncTeX data. */
+  syncInverse: (path: string, page: number, x: number, y: number, fraction: number) =>
+    post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),
   /** Save a text file edited in the viewer; refused (409) if it changed since `sha256` was read. */
   saveFile,
   previewImages: (files: string[]) => post<{ images: ImageRef[] }>('/api/images/preview', { files }),

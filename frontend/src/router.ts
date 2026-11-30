@@ -13,7 +13,10 @@ export type WorkTab = typeof WORK_TABS[number]
 export type WorkSelection = { tab: WorkTab; selected: string | null }
 export type LineRange = { start: number; end: number }
 export type DocumentPassage = { id: string; lines: LineRange }
-export type ViewerTarget = { kind: 'file' | 'document'; path: string; lines?: LineRange; citation?: DocumentPassage }
+/** A place in a PDF: a SyncTeX box (page, then PDF points from the page's top left: the point's height and the box
+ * [left, top, width, height]), or an estimate as a fraction of the whole document. */
+export type PdfPlace = { page: number; y: number; box?: [number, number, number, number] } | { fraction: number }
+export type ViewerTarget = { kind: 'file' | 'document'; path: string; lines?: LineRange; citation?: DocumentPassage; place?: PdfPlace }
 export type Route = { mode: Mode | 'about' | 'file'; id: string | null; tab: string | null; from: string | null; panel?: WorkSelection; viewer?: ViewerTarget; result?: string }
 
 const CHAT_MODES = ['free', 'critic', 'explore']
@@ -33,6 +36,23 @@ function readLines(value: string | null): LineRange | undefined {
 
 function lineParam({ start, end }: LineRange) { return start === end ? String(start) : start + '-' + end }
 
+function readPlace(value: string | null): PdfPlace | undefined {
+  if (!value) return
+  if (value.startsWith('f')) {
+    const fraction = Number(value.slice(1))
+    return Number.isFinite(fraction) && fraction >= 0 && fraction <= 1 ? { fraction } : undefined
+  }
+  const parts = value.split(':').map(Number)
+  if (parts.some((part) => !Number.isFinite(part)) || !Number.isSafeInteger(parts[0]) || parts[0] < 1) return
+  return parts.length === 6 ? { page: parts[0], y: parts[1], box: [parts[2], parts[3], parts[4], parts[5]] }
+    : parts.length === 2 ? { page: parts[0], y: parts[1] } : undefined
+}
+
+function placeParam(place: PdfPlace) {
+  const round = (value: number) => String(Math.round(value * 10) / 10)
+  return 'fraction' in place ? 'f' + place.fraction.toFixed(4) : [place.page, place.y, ...(place.box || [])].map(round).join(':')
+}
+
 function readViewer(params: URLSearchParams, fileKey: string): ViewerTarget | undefined {
   const document = params.get('document')
   const file = params.get(fileKey)
@@ -41,6 +61,8 @@ function readViewer(params: URLSearchParams, fileKey: string): ViewerTarget | un
   if (!target) return
   const range = readLines(params.get('lines'))
   if (range) target.lines = range
+  const place = target.kind === 'file' ? readPlace(params.get('at')) : undefined
+  if (place) target.place = place
   if (target.kind === 'file' && target.lines) {
     const [id, range] = (params.get('cite') || '').split(':')
     const lines = readLines(range)
@@ -53,6 +75,7 @@ function setViewer(params: URLSearchParams, target: ViewerTarget, fileKey: strin
   params.set(target.kind === 'document' ? 'document' : fileKey, target.path)
   if (target.lines) params.set('lines', lineParam(target.lines))
   if (target.kind === 'file' && target.citation) params.set('cite', target.citation.id + ':' + lineParam(target.citation.lines))
+  if (target.kind === 'file' && target.place) params.set('at', placeParam(target.place))
 }
 
 export function citationTarget(passage: DocumentPassage, source?: LineRange & { path: string }): ViewerTarget {
@@ -167,14 +190,16 @@ export function viewHref(route: Route, path: string) {
 
 export const REVEAL_LINES = 'square-reveal-lines'
 
-export function openViewer(target: ViewerTarget, { replace = false } = {}) {
+/** Open a file or document in the viewer. `keep` (the switch between a LaTeX source and its PDF) replaces the viewer
+ * without asking about unsaved changes: they stay as a draft that the source shows again when it is reopened. */
+export function openViewer(target: ViewerTarget, { replace = false, keep = false } = {}) {
   const route = parse(window.location.hash)
   const url = viewerHref(route, target)
   if (url === window.location.hash) {
     if (target.lines) window.dispatchEvent(new Event(REVEAL_LINES))
     return
   }
-  if (route.viewer && (route.viewer.kind !== target.kind || route.viewer.path !== target.path) && !leaveFile()) return
+  if (!keep && route.viewer && (route.viewer.kind !== target.kind || route.viewer.path !== target.path) && !leaveFile()) return
   if (replace) {
     window.history.replaceState(null, '', url)
     window.dispatchEvent(new HashChangeEvent('hashchange'))

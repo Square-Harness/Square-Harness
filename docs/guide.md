@@ -491,7 +491,7 @@ one with a message.
   editor as **View file**. When the source passage cannot be matched, the
   citation opens the edition the worker read, at that edition’s lines.
   The file viewer shows a PDF in the browser's PDF viewer, fitted to the
-  viewer's width, Markdown rendered with its mathematics, an image as is, and
+  viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, an image as is, and
   other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
   Julia, Rust, JavaScript, C and C++, shell, JSON, TOML and YAML. Archives and
   other files are marked as not supported. The viewer can open and save text
@@ -502,7 +502,24 @@ one with a message.
   keeps its encoding. If the file changed on disk after you opened it (the model
   edited it, for example), it is not overwritten: reload it, or copy your text
   first. Text files (code, TeX, Markdown being edited) show line numbers in the
-  margin. Closing the viewer, opening another file or leaving the conversation
+  margin.
+  A LaTeX source that starts a document (`\documentclass`) and the PDF of the
+  same name beside it switch with each other, at the same place, as in a LaTeX
+  editor: **View PDF** (beside **Save**) opens the PDF where the caret is (or,
+  without a caret on screen, where you are reading), and **View source** in the
+  PDF opens the source at the point you last clicked or jumped to (or a third of
+  the way down the view once you scroll). ⌘+click (Ctrl+click) a line of the
+  source opens the PDF there, and ⌘+click (Ctrl+click) the PDF opens the source
+  at that line, in an `\input` file of the same folder when the text comes from
+  one. The place you land on flashes. The buttons appear only for such a pair.
+  Going to the PDF compiles the saved source first (with SyncTeX, which maps
+  lines to places) when the PDF was not compiled from it here, and replaces the
+  PDF beside it; with unsaved changes nothing is compiled, the PDF says so, and
+  your changes are still in the source when you come back. When LaTeX cannot
+  compile the source (or is not installed), the PDF stays as it was and the
+  place is estimated from its proportion of the document. That PDF is drawn by
+  pdf.js inside the interface (zoom with − and +, the percentage fits the width
+  again; its text can be selected); other PDFs open in the browser's viewer. Closing the viewer, opening another file or leaving the conversation
   with unsaved changes asks first. Text files are best saved as UTF-8; older files in Latin-1 or
   Windows-1252 (accents saved by an older editor) are read too, in the encoding
   their `\usepackage[…]{inputenc}` declares when they declare one. UTF-16 files
