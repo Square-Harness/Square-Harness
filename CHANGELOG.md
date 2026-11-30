@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Retired the A10 and V100S Qwen experiment launchers, benchmark scripts and
+  their smoke check. Removed superseded documentation and the November 2 bug
+  hunt report. The development guide links to the old benchmark recipes in Git.
+
 - Write-Up reports a failed build as a draft. Asking to remove the reported
   missing package and compile again applies the change to the saved Write-Up.
   PDF downloads with unresolved references carry the draft diagnosis.

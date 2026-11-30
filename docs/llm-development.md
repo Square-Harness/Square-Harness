@@ -23,7 +23,7 @@ the same routing decision. Ordinary requests use the original configuration.
 The CLI, Agent and benchmark use `model_limits.DEFAULT_TEMPERATURE` (1.0).
 Build model requests with the agent's configured temperature and pass it to nested
 workers, routers, retries and synthesis. Proof records the solver and verifier
-settings for resume. Historical benchmark launchers pin their original settings.
+settings for resume.
 
 Fit model calls to the active model’s context, provider output capacity and
 the user's configured allowances. A token, character or item count in an
@@ -1037,7 +1037,7 @@ documented together when releasing these features.
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
 | | `gui/inference.py`, `gui/store.py`, `gui/watch.py`, `gui/effort.py` | Fair model-request admission; read-only job views, chats, settings, uploads, templates; watching `.mathagent/`; effort budgets |
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
-| Benchmarks | `benchmark.py`, `lemmabench.py`, `scripts/`, `deployment/` | See [Benchmarks](#benchmarks) |
+| Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
 
 ### How a skill runs
 
@@ -2512,19 +2512,14 @@ scores still come from the agreed external evaluation.
 
 ### Earlier serving profiles
 
-- **Frozen serving profiles** for past runs:
-  - `deployment/hyperqwen-a10.lock.json` with `scripts/run-hyperqwen-benchmark.py`
-    (HyperQwen, one A10, 40,960 context);
-  - `deployment/llama-a10.lock.json` (llama.cpp Q4_K_M, one A10) and
-    `deployment/llama-v100.lock.json` (Q8_0, two V100S), with their
-    `scripts/build-*`, `download-*`, `serve-llama*.sh` and
-    `run-a10/v100-benchmark.py`;
-  - `scripts/smoke-serving.py` writes the acceptance record that a launch must
-    pass;
-  - `scripts/serve-vllm.sh` is the BF16 vLLM recipe.
+- **Retired GPU experiments.** The HyperQwen A10 and llama.cpp A10 (Q4_K_M)
+  and V100S (Q8_0) benchmark recipes are available in Git history, along with
+  their [deployment files](https://github.com/Square-Harness/Square-Harness/tree/15561e1b815722ccf962c38cd349a8d28df944ae/deployment),
+  [launchers and benchmark scripts](https://github.com/Square-Harness/Square-Harness/tree/15561e1b815722ccf962c38cd349a8d28df944ae/scripts)
+  and [per-profile guides](https://github.com/Square-Harness/Square-Harness/tree/15561e1b815722ccf962c38cd349a8d28df944ae/docs/old_docs_to_delete_after_approval).
+  For current cluster setup, including the BF16 vLLM recipe, see
+  [the install guide](llm-install.md#b2-choose-and-prepare-the-model-server).
 
-  The detailed per-profile guides were retired. Read them with
-  `git show e52e1eb:docs/<benchmark|hyperqwen-a10|a10|ovh>.md`.
 - **First result** (October 2026 lab talk): Qwen 3.8 27B served by HyperQwen
   on one NVIDIA L40 (48 GB), 22 lemmas from arXiv papers one week old. Direct
   answers: 3/22 correct; with the harness: 11/22. The run records and the

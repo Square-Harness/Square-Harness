@@ -15,4 +15,4 @@ recursive-include frontend/public *
 recursive-include frontend/scripts *.mjs
 recursive-include frontend/tests *.ts
 prune frontend/node_modules
-recursive-include deployment *.py *.json Dockerfile*
+recursive-include deployment *.py

@@ -747,10 +747,11 @@ ssh <login> 'hostname; sinfo -s 2>/dev/null; sinfo -o "%P %G %l %D" 2>/dev/null;
 | No container runtime, or anything fails | Ollama in user space | see A2 |
 
 **HyperQwen**, the team's tested setup, serves Qwen3.8-27B through vLLM, with 4-bit
-weights and speculative decoding. Its image and settings are pinned in
-[`deployment/hyperqwen-a10.lock.json`](../deployment/hyperqwen-a10.lock.json)
-(the 24 GB profile). It needs Apptainer (or Singularity) on a Slurm cluster, or
-Docker with the NVIDIA Container Toolkit on a plain GPU server.
+weights and speculative decoding. The templates below pin the image and list the
+settings by GPU memory. HyperQwen needs Apptainer (or Singularity) on a Slurm
+cluster, or Docker with the NVIDIA Container Toolkit on a plain GPU server.
+The [historical A10 benchmark lock](https://github.com/Square-Harness/Square-Harness/blob/15561e1b815722ccf962c38cd349a8d28df944ae/deployment/hyperqwen-a10.lock.json)
+records the model revision and benchmark settings from that run.
 
 One-time setup, on the cluster (CPU only, about 1 h, about 32 GB of disk). Save as
 `hq-setup.sbatch`, fill in the partition, then run `sbatch hq-setup.sbatch`:
