@@ -2038,6 +2038,23 @@ write-ups use). All of it is private user data and is ignored by git.
 
 ## Add a feature
 
+### Office file operations
+
+`office.py` handles bounded, deterministic CSV, OOXML and PDF operations.
+The GUI's `OfficeTurn` exposes those operations for selected chat sources
+and requested deliverables. Keep mathematical worker routing, ordinary
+text-file approval and Office output publication independent. Office writes
+stage a fresh file and its metadata together under private chat storage.
+The output ID uses the turn and action arguments so replaying a checkpoint
+can return the previously published result. The authenticated chat endpoint
+serves outputs to Results and the file viewer. Public chat sharing keeps its
+explicit export rules.
+
+The optional `office` extra installs the structured file libraries. Poppler
+and Tesseract run locally for OCR. The Assistant receives bounded, source
+labelled excerpts and structured previews. Use the existing Markdown renderer
+for answer text and typed preview fields for tables and charts.
+
 ### Change how a skill works
 
 - **Wording of the method** (what the model is told): edit its `SKILL.md`, then

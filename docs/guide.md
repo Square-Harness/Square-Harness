@@ -422,6 +422,32 @@ mkdir -p ~/research/my-paper
 
 ## Using it
 
+### Office files
+
+Attach the files in an ordinary Assistant conversation and name the output you
+want. Ask for a workbook with an amount column and a checked total, a copy of
+a Word minutes template with its placeholders filled, or a completed copy of a
+fillable PDF. The file appears in the conversation and under **Results**, with
+a preview and a native download. Open **Sources** in a result to return to
+the inspected files.
+
+- **Excel.** Read selected sheets and ranges from an .xlsx workbook or CSV.
+  Create an .xlsx workbook with a table and SUM formulas for selected numeric
+  columns. The preview shows checked totals and, for compatible two-column
+  tables, a bar chart. Formula values read from an existing workbook are its
+  saved values.
+- **Word.** Read paragraphs and tables from .docx. To generate a document,
+  attach a template with placeholders such as {{meeting_date}}. The finished
+  file keeps the template's styles. The preview shows its text and tables.
+- **PDF.** Read native text by page, and use local OCR for scanned pages when
+  Poppler and Tesseract are installed. For a standard AcroForm with text fields
+  or checkboxes, ask the Assistant to fill the supplied form and check the
+  result in the PDF viewer.
+
+Name a result in a follow-up to save a new revision. Both versions are
+available in the conversation. Office extraction runs in SH. Your configured
+model can receive the selected excerpts used to answer the request.
+
 ### The web app
 
 `square-harness --gui --workspace <folder>` serves the interface at

@@ -682,11 +682,26 @@ def chat_answer(h, body, id, answer_id):
     return store.saved_chat_answer(h.server.hub.root, id, answer_id)
 
 
+@route('GET', '/api/chats/' + UUID + r'/office/(?P<artifact>[0-9a-f]{32})')
+def chat_office(h, body, id, artifact):
+    from . import office
+    root = h.server.hub.root
+    store.load_chat(root, id)
+    name, data, mime = office.download(root, id, artifact)
+    inline = mime == 'application/pdf' and (h.query.get('view') or [''])[0] == '1'
+    disposition = f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(name)}"
+    h.send_bytes(200, data, mime, [('Content-Disposition', disposition), ('Cache-Control', 'private, no-store')],
+                 csp=not inline, frame=inline)
+    return Streamed
+
+
 @route('GET', '/api/chats/' + UUID)
 def chat(h, body, id):
+    from . import office
     hub = h.server.hub
     saved = store.load_chat(hub.root, id)
     result = _chat_view(saved, hub.root)
+    result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)
     snapshot = hub.snapshot()
     result['queued_followup'] = next(({'task': task['id'], 'content': task['title']} for task in snapshot['queue']
@@ -920,7 +935,7 @@ def renew_uploads(h, body):
 def preview_upload(h, body, id):
     hub = h.server.hub
     data, mime, name = hub.uploads.preview(id, hub.root)
-    download = mime == 'application/octet-stream'
+    download = mime == 'application/octet-stream' or mime in store.OFFICE_MIME.values()
     disposition = f"{'attachment' if download else 'inline'}; filename*=UTF-8''{quote(name)}"
     h.send_bytes(200, data, mime, [('Content-Disposition', disposition), ('Cache-Control', 'no-store')],
                  csp=download, frame=not download)
@@ -929,10 +944,14 @@ def preview_upload(h, body, id):
 
 @route('GET', '/api/files/view')
 def files_view(h, body):
-    """A file for the viewer (path relative to the interface root): its kind, and the text of a text file."""
+    """A file for the viewer (path relative to the interface root) and any supported preview."""
     hub = h.server.hub
+    offset = int((h.query.get('offset') or ['0'])[0])
+    if offset < 0:
+        raise ValueError('Workbook preview offset must be nonnegative')
     with hub.uploads.publication:
-        return store.view_file(hub.base, (h.query.get('path') or [''])[0])
+        return store.view_file(hub.base, (h.query.get('path') or [''])[0],
+                               sheet=(h.query.get('sheet') or [None])[0], offset=offset)
 
 
 @route('GET', '/api/documents/(?P<id>' + DOC_ID.pattern + ')')

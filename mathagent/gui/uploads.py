@@ -104,9 +104,10 @@ class PendingUploads:
         with self._lock:
             item = self._get(key, root)
             name = Path(item.path).name
+            suffix = Path(name).suffix.lower()
             mime = item.image['mime'] if item.image else (
-                'application/pdf' if name.lower().endswith('.pdf') else
-                'application/octet-stream' if is_source_archive(name) else 'text/plain')
+                'application/pdf' if suffix == '.pdf' else
+                'application/octet-stream' if is_source_archive(name) else store.OFFICE_MIME.get(suffix, 'text/plain'))
             return item.read(), mime, name
 
     def renew(self, ids, root):

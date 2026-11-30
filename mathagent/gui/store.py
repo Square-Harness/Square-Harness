@@ -13,6 +13,7 @@ import copy
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -38,7 +39,7 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import FALLBACK, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_source_archive, source_suffix
+from ..tools import FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_source_archive, source_suffix
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
@@ -99,8 +100,12 @@ def _tool_experiment(message):
         return None
     return experiment_item(value.get('experiment_id'), value.get('status'),
                            list(value.get('figures') or []) + list(value.get('files') or []))
-UPLOAD_SUFFIXES = TEXT | {'.pdf', '.png', '.jpg', '.jpeg', '.webp'}  # what the model reads (archives apart)
-BINARY_UPLOADS = {'.pdf', '.png', '.jpg', '.jpeg', '.webp'}  # figures and visual inputs, and PDFs to read
+OFFICE_MIME = {
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+}
+BINARY_UPLOADS = OFFICE_SUFFIXES | {'.pdf', '.png', '.jpg', '.jpeg', '.webp'}
+UPLOAD_SUFFIXES = TEXT | BINARY_UPLOADS  # what the model reads (archives apart)
 UPLOAD_BYTES = 20 * 1024 * 1024
 _chat_lock = threading.RLock()
 CHAT_BYTES = 16 * 1024 * 1024
@@ -739,15 +744,16 @@ def research_artifact(root, job_id, name, stream_from=None):
 # -- workspace files that can be pinned ------------------------------------
 
 def _listable(path):
-    """A file the model can be given: text (code included), PDF or an image."""
+    """A file the model can be given: text (code included), Office, PDF or an image."""
     suffix = source_suffix(path)
-    return suffix in TEXT or suffix == '.pdf' or images.is_image(path)
+    return suffix in TEXT or suffix in OFFICE_SUFFIXES or suffix == '.pdf' or images.is_image(path)
 
 
 def _file_record(path, root, info):
     suffix = source_suffix(path)
+    kind = suffix[1:] if suffix in OFFICE_SUFFIXES or suffix == '.pdf' else 'image' if images.is_image(path) else 'text'
     return {'path': path.relative_to(root).as_posix(), 'size': info.st_size,
-            'kind': 'image' if images.is_image(path) else 'pdf' if suffix == '.pdf' else 'text',
+            'kind': kind,
             'updated_at': datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()}
 
 
@@ -1730,13 +1736,17 @@ def upload_name(name, data):
     archive = is_source_archive(base)
     suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else Path(base).suffix.lower()
     if not base or base.startswith('.') or not archive and suffix not in UPLOAD_SUFFIXES:
-        raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), PDFs or PNG/JPEG/WebP images')
+        raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
+                         'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
     if len(data) > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')
     if not data:
         raise ValueError('That file is empty')
     if suffix == '.pdf':
         _check_pdf(data)
+    if suffix in OFFICE_SUFFIXES:
+        from ..office import validate_ooxml
+        validate_ooxml(io.BytesIO(data), suffix)
     if archive:
         from ..arxiv_source import extract_source
         extract_source(data, deadline=time.monotonic() + 10)  # Validate before publishing any workspace file.
@@ -1853,10 +1863,10 @@ def root_file(base, relative):
 
 
 def view_kind(path):
-    """How the viewer shows a file: pdf, markdown, text (TeX, code, data...), image, or unsupported."""
+    """How the viewer shows a file: PDF, Office, Markdown, plain text, or image."""
     suffix = source_suffix(path)
-    if Path(path).suffix.lower() == '.pdf':
-        return 'pdf'
+    if suffix in OFFICE_SUFFIXES or suffix == '.pdf':
+        return suffix[1:]
     if images.is_image(path):
         return 'image'
     if Path(path).suffix.lower() in MARKDOWN:
@@ -1866,13 +1876,22 @@ def view_kind(path):
     return 'unsupported'
 
 
-def view_file(base, relative):
+def view_file(base, relative, *, sheet=None, offset=0):
     """What the viewer needs: the file's kind and size, and for text its content, encoding and digest (the
     digest guards a save against a change made meanwhile, by the user elsewhere or by the model)."""
     path = root_file(base, relative)
     kind, size = view_kind(path), path.stat().st_size
     result = {'path': relative.strip('/'), 'name': path.name, 'kind': kind, 'size': size,
               'updated_at': datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()}
+    if path.suffix.lower() in OFFICE_SUFFIXES:
+        from ..office import inspect_file
+        try:
+            preview = inspect_file(path, sheet=sheet, offset=offset) if kind == 'xlsx' else inspect_file(path)
+        except OSError:
+            return {**result, 'note': 'This Office file could not be opened.'}
+        except ValueError as exc:
+            return {**result, 'note': str(exc)}
+        return {**result, 'office': preview}
     if kind not in ('text', 'markdown'):
         return result
     if size > VIEW_TEXT_BYTES:
@@ -2084,18 +2103,18 @@ def copy_into(base, workspace, destination, relative):
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('Only regular files can be attached')
     if not _listable(source):
-        raise ValueError('Only text, PDF and image files can be attached')
+        raise ValueError('Only text, PDF, DOCX, XLSX and image files can be attached')
     if source.is_relative_to(workspace):
         return source.relative_to(workspace).as_posix(), False
     if not is_source_archive(source.name) and source.suffix.lower() not in UPLOAD_SUFFIXES:
-        raise ValueError('Only the files that can be uploaded (.tex .sty .cls .bib .md .txt .log .pdf .py, TeX source '
-                         'archives, PNG, JPEG and WebP images) can be copied into the open folder')
+        raise ValueError('Only supported upload formats can be copied into the open folder')
     if info.st_size > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')
     data = source.read_bytes()
     archive = is_source_archive(source.name)
     suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if source.name.lower().endswith(ext)), '') if archive \
         else source.suffix.lower()
+    office_name = upload_name(source.name, data) if suffix in OFFICE_SUFFIXES else None
     stem = source.name[:-len(suffix)] if suffix else source.name
     for name in [source.name] + [f'{stem}-{number}{suffix}' for number in range(2, 21)]:
         earlier = destination / name
@@ -2105,7 +2124,7 @@ def copy_into(base, workspace, destination, relative):
                 return earlier.relative_to(workspace).as_posix(), False
         except OSError:
             continue
-    saved = save_upload(destination, source.name, data)
+    saved = publish_upload(destination, office_name or upload_name(source.name, data), data)[0]
     return (destination / saved).relative_to(workspace).as_posix(), True
 
 

@@ -555,7 +555,7 @@ def _inspection(inspect, request):
 
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
-                  temperature=DEFAULT_TEMPERATURE, web_context=None):
+                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -586,6 +586,12 @@ it asks to look at files before deciding (route "inspect"), while inspections su
                 'workspace_files': overview or '(no listing)'}
     if web_context is not None:
         material['public_web'] = web_context
+    if office_context:
+        material['office_files'] = ('Use route direct for an Office-only request. The Assistant has dedicated tools to '
+                                    'inspect selected documents and write actual DOCX, XLSX and fillable PDF outputs. '
+                                    'Line-based routing inspection does not read DOCX or XLSX. '
+                                    'Keep genuine proof, manuscript review, scholarly checks and numerical tasks '
+                                    'routed to their usual specialists when also requested.')
     if prior_objective := previous_web_objective(history):
         material['previous_public_objective'] = prior_objective
     if notebook_inspection:

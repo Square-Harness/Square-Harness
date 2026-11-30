@@ -234,6 +234,8 @@ export function toolLine(call: ToolCall): string {
     case 'read_experiment': return 'Read a saved computation'
     case 'execute_python': return 'Ran a computation' + (text('purpose') ? ': ' + short(text('purpose')) : '')
     case 'read_file': return 'Read ' + (text('path') || 'a file')
+    case 'inspect_office': return 'Read ' + (short(text('path')) || 'an earlier office file')
+    case 'create_office': return 'Prepared ' + (short(text('name')) || 'an office file')
     case 'list_files': return 'Listed the files of the folder'
     case 'search_text': return 'Searched the files for “' + short(text('query') || text('pattern'), 60) + '”'
     case 'open_url': return 'Opened ' + short(text('url'))
@@ -247,7 +249,7 @@ export function toolLine(call: ToolCall): string {
 }
 
 /** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
-export const QUIET_TOOLS = new Set(['read_result', 'read_conversation', 'list_index', 'read_index', 'read_experiment'])
+export const QUIET_TOOLS = new Set(['read_result', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
 export function Thinking({ text, live }: { text: string; live?: boolean }) {
   if (!text) return null

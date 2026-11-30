@@ -615,8 +615,34 @@ export type RecordEntry = {
   documents?: { document_id: string; title?: string; passages?: { range: string; label?: string }[] }[]
 }
 export type ResearchIndex = { revision?: string; scope: string; entries: RecordEntry[]; scopes: { key: string; count: number }[] }
+export type OfficeFormat = 'docx' | 'xlsx' | 'pdf'
+export type OfficeCell = string | number | boolean | null
+export type OfficeTable = { headers?: string[]; rows: OfficeCell[][]; range?: string; start_row?: number }
+export type OfficePreview = {
+  kind?: OfficeFormat
+  next_offset?: number | null
+  row_count?: number
+  warnings?: string[]
+  sheets?: (OfficeTable & { name: string })[]
+  sheet_names?: string[]
+  totals?: { label: string; value: string | number }[]
+  formulas?: { cell: string; formula: string; cached_value: OfficeCell }[]
+  paragraphs?: string[]
+  paragraph_styles?: string[]
+  tables?: OfficeTable[]
+  fields?: { name: string; value: OfficeCell; type?: string }[]
+  pages?: { number: number; text: string; method: 'native' | 'ocr' | 'missing' }[]
+  page_count?: number
+}
+export type OfficeSource = { path: string; page?: number; sheet?: string; range?: string }
+export type OfficeOutput = {
+  id: string; name: string; format: OfficeFormat; url: string
+  message_index?: number; created_at?: string; status?: 'ready' | 'draft'
+  preview?: OfficePreview; preview_url?: string; warnings?: string[]; sources?: OfficeSource[]
+}
 export type Chat = {
   agents?: Agent[]
+  office_outputs?: OfficeOutput[]
   waiting_for_results?: { mode: string; objective: string }[]
   agent_concurrency?: number | null
   images?: ImageRef[]
@@ -667,7 +693,7 @@ export type Artifact = {
   stream?: { text: string; thinking: string; tool_calls: ToolCall[]; done: boolean; stats: Record<string, unknown> }
 }
 
-export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'pdf' | 'image'; updated_at?: string }
+export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'image' | OfficeFormat; updated_at?: string }
 /** One folder of the workspace for the file explorer: its subfolders and the files the model can be given. */
 /** A file as the viewer shows it; text and digest only for text kinds (the digest guards a save). */
 export type CitedDocument = {
@@ -677,8 +703,8 @@ export type DocumentCitation = Pick<CitedDocument, 'id' | 'title'> & {
   source?: { path: string; start: number; end: number; sha256: string }
 }
 export const REFRESH_CITATIONS = 'square-refresh-citations'
-export type ViewedFile = { path: string; name: string; kind: 'pdf' | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
-  size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string }
+export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
+  size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview }
 export type WorkspaceFolder = { name: string; path: string; project: boolean; items: number }
 export type FolderFiles = { path: string; crumbs: { name: string; path: string }[]; folders: WorkspaceFolder[]; files: WorkspaceFile[]; truncated: boolean }
 export type ProjectFile = { path: string; name: string; size: number; updated_at: string }
@@ -806,7 +832,8 @@ export const api = {
     return get<DocumentCitation>('/api/documents/' + encodeURIComponent(id) + query)
   },
   documentContent: (id: string) => get<CitedDocument>('/api/documents/' + encodeURIComponent(id) + '?content=1'),
-  viewFile: (path: string) => get<ViewedFile>('/api/files/view?path=' + encodeURIComponent(path)),
+  viewFile: (path: string, page?: { sheet: string; offset: number }) => get<ViewedFile>(
+    '/api/files/view?' + new URLSearchParams({ path, ...(page && { sheet: page.sheet, offset: String(page.offset) }) })),
   /** Save a text file edited in the viewer; refused (409) if it changed since `sha256` was read. */
   saveFile,
   previewImages: (files: string[]) => post<{ images: ImageRef[] }>('/api/images/preview', { files }),

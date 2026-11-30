@@ -20,6 +20,7 @@ import { ArtifactView } from '../views/ChatView'
 import { CodeView } from './CodeEditor'
 import { ErrorNote, useLoad } from './common'
 import { Inline, Markdown, MathMacrosProvider } from './Markdown'
+import { OfficeFilePreview } from './OfficeFiles'
 import './workTabs.css'
 
 type Props = { chat: Chat; selected: string | null; onSelect: (id: string | null) => void }
@@ -46,7 +47,7 @@ function ResultMark({ mode }: { mode: string }) {
 /** Documents (a PDF, LaTeX, BibTeX, a review, a figure) open in the viewer beside the conversation, where the
  * notebook's header does not take their room; answers, proofs and experiments are read in the notebook. */
 export const isDocument = (output: WorkOutput) =>
-  ['pdf', 'tex', 'body', 'bib', 'file'].includes(output.kind) || (output.kind === 'report' && output.mode !== 'prove')
+  ['pdf', 'tex', 'body', 'bib', 'file', 'office'].includes(output.kind) || (output.kind === 'report' && output.mode !== 'prove')
 
 /** Everything the agents of a conversation produced; `loaded` once the saved index has answered (or failed). */
 export function useChatOutputs(chat: Chat, selected: string | null) {
@@ -321,6 +322,10 @@ export function ResultDocument({ output, chat }: { output: WorkOutput; chat: str
   const flagged = useMemo(() => research ? flaggedCitations(research) : new Set<string>(), [research])
   const issues = useMemo(() => research ? [...new Set([...research.citation_issues, ...research.review_context_issues, ...research.warnings])] : [], [research])
   const display = output.file ? displayOf(output.file.mime_type) : null
+  if (output.office) {
+    const { format, name, preview, preview_url, warnings, sources } = output.office
+    return <OfficeFilePreview format={format} name={name} preview={preview} pdfUrl={preview_url} warnings={warnings} sources={sources} />
+  }
   if (output.kind === 'pdf' || display === 'document')
     return <iframe className="file-view-frame" title={output.fileName || output.name} src={output.url + (output.kind === 'pdf' ? PDF_FIT : '')} />
   if (output.file && output.url) return <ArtifactView artifact={{ ...output.file, url: output.url }} />

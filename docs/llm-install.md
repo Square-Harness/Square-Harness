@@ -342,6 +342,20 @@ If this fails with `ModuleNotFoundError: mathagent`, run the harness as
 `PYTHONPATH=$REPO .venv/bin/python -m mathagent` from the repository instead.
 Every command below accepts that form in place of `.venv/bin/square-harness`.
 
+### Office files
+
+Install the optional file readers and writers in the same environment:
+
+```sh
+.venv/bin/python -m pip install -e '.[research,office]'
+```
+
+For scanned PDFs, make Poppler's `pdftoppm` and `tesseract` visible on the
+backend's PATH. Install English and French Tesseract language data for the
+default recognition languages. Check with `pdftoppm -v` and
+`tesseract --list-langs`. Native-text PDFs, Office worksheets and Word
+templates can be used without the OCR programs.
+
 ## Plan C: Hosted DS4 with a local interface
 
 Choose the provider that will receive the model requests. Each provider uses its own key.

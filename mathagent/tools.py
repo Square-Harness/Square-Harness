@@ -26,6 +26,7 @@ CODE = {'.jl', '.rs', '.c', '.h', '.cpp', '.hpp', '.r', '.m', '.js', '.sh', '.in
 # Logs are readable when explicitly attached. Build directories often contain
 # large generated logs, so leave them out of the ordinary workspace read groups.
 TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.log', '.py', '.json', '.yaml', '.yml', '.toml', '.csv'} | CODE
+OFFICE_SUFFIXES = {'.docx', '.xlsx'}
 # File groups a workspace discovers and reads. An unrestricted workspace allows every group.
 # Explicit attachments stay readable even when their group is disabled.
 READ_GROUPS = {'tex': {'.tex', '.bib', '.sty', '.cls'}, 'pdf': {'.pdf'}, 'py': {'.py'},
@@ -287,14 +288,14 @@ class Workspace:
 
     def pin_files(self, files, *, selected_only=False):
         """Pin source paths, optionally limiting this engine's local reads to the selection."""
-        paths = {self.path(filename, pdf=self.literature is not None) for filename in files}
+        paths = {self.path(filename, pdf=self.literature is not None, office=True) for filename in files}
         if selected_only:
             self.selected_files_only = True
             self.readable.clear()
             self.pinned.clear()
         self.pinned.update(paths - self.excluded_files)
 
-    def path(self, filename, *, pdf=False):
+    def path(self, filename, *, pdf=False, office=False):
         if not isinstance(filename, str) or not filename:
             raise ValueError('Provide a nonempty relative filename')
         rel = Path(filename)
@@ -308,9 +309,21 @@ class Workspace:
             raise ValueError('Hidden paths are excluded, including symlink targets')
         if is_project_notebook(requested) or is_project_notebook(p):
             raise ValueError('Project notebooks are supplied through the chat’s project or an explicit request to inspect one.')
-        if source_suffix(p) not in TEXT and not (pdf and p.suffix.lower() == '.pdf'):
+        suffix = source_suffix(p)
+        if suffix not in TEXT and not (pdf and suffix == '.pdf') and not (office and suffix in OFFICE_SUFFIXES):
             raise ValueError('Unsupported extension; use text, LaTeX, Markdown or code files, or a TeX source archive (.tar.gz/.tgz/.tar/.gz)')
         return p
+
+    def office_path(self, filename):
+        """Resolve an Office input explicitly selected for this turn."""
+        path = self.path(filename, pdf=True, office=True)
+        if path.suffix.lower() not in OFFICE_SUFFIXES | {'.pdf', '.csv'}:
+            raise ValueError('Office work accepts DOCX, XLSX, PDF or CSV files')
+        if path not in self.pinned or path in self.excluded_files:
+            raise ValueError('Select this file as an attachment before using it for Office work')
+        if not path.is_file():
+            raise ValueError('This attachment is no longer a file in the workspace')
+        return path
 
     def _readable(self, p):
         if p in self.excluded_files:
@@ -456,7 +469,8 @@ class Workspace:
         pdfs = [] if self.literature is None else [q for q in self.pinned if q.suffix.lower() == '.pdf']
         if self.literature is not None and '.pdf' in self.readable:
             pdfs += [q for q in self.files({'.pdf'}) if q not in pdfs]
-        paths = sorted(set(self.files(self.readable - {'.pdf'})) | self.pinned | set(pdfs))
+        line_pins = {path for path in self.pinned if path.suffix.lower() not in OFFICE_SUFFIXES}
+        paths = sorted(set(self.files(self.readable - {'.pdf'})) | line_pins | set(pdfs))
         for index, p in enumerate(paths[offset:], offset):
             if self.cancelled():
                 raise KeyboardInterrupt()

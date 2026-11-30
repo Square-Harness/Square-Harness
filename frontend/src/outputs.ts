@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { api, type Chat, type ProofListItem, type ResearchListItem, type ResearchDetail, type RecordEntry, type TranscriptItem } from './api'
+import { api, type Chat, type OfficeOutput, type ProofListItem, type ResearchListItem, type ResearchDetail, type RecordEntry, type TranscriptItem } from './api'
 import { artifactUrl, type Artifact } from './artifacts'
 import { MODE_CALLS } from './modeCalls'
 import { href, resultHref } from './router'
 
-export type OutputKind = 'investigation' | 'answer' | 'proof' | 'report' | 'check' | 'pdf' | 'tex' | 'source' | 'body' | 'bib' | 'file' | 'conversation' | 'experiment'
+export type OutputKind = 'investigation' | 'answer' | 'proof' | 'report' | 'check' | 'pdf' | 'tex' | 'source' | 'body' | 'bib' | 'file' | 'conversation' | 'experiment' | 'office'
 export type WorkOutput = {
   id: string; aliases: string[]; job: string; kind: OutputKind; name: string; producer: string; mode: string
   status: string; time: string; objective: string; text?: string; page?: string; url?: string; download?: string; file?: Artifact
   synthesis?: string; synthesis_steps?: string[]
+  office?: OfficeOutput
   /** The document's file name, for the file viewer's title (a write-up's .tex and .pdf, review.md, references.bib). */
   fileName?: string
 }
@@ -78,6 +79,7 @@ export function conversationAnswers(chat: Chat) {
 }
 
 export type JobFormats = Record<string, NonNullable<ResearchDetail['outputs']>>
+export const officeOutputId = (id: string) => 'office:' + id
 
 export function literatureReviewState(job?: ResearchListItem, cardOutputs?: TranscriptItem['outputs']) {
   const outputs = { ...cardOutputs, ...job?.outputs }
@@ -102,6 +104,13 @@ export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: 
   const outputs = new Map<string, WorkOutput>()
   const answers = conversationAnswers(chat)
   const jobs = new Map([...proofs, ...research].map(job => [job.id, job]))
+  for (const office of chat.office_outputs || []) {
+    const id = officeOutputId(office.id)
+    const message = office.message_index === undefined ? undefined : chat.transcript[office.message_index]
+    outputs.set(id, { id, aliases: [], job: id, kind: 'office', name: office.name, mode: 'office', producer: 'Assistant',
+      status: office.status || 'saved', time: office.created_at || message?.time || '', objective: '',
+      download: office.url, fileName: office.name, office })
+  }
   for (let card = 0; card < chat.transcript.length; card++) {
     const item = chat.transcript[card]
     if (item.role === 'assistant' && item.investigation_id && item.content) {

@@ -852,7 +852,9 @@ class ModeOrchestrator(Orchestrator):
                     'id': self.state['id'] + '_source_access', 'type': 'function',
                     'function': {'name': 'read_file', 'arguments': {'path': source, 'start_line': 1, 'end_line': 40}}}]})
                 return
-            action = automatic_source_action(query, files) or automatic_reference_action(query, files, history)
+            office = getattr(self.agent, 'office', None)
+            source_action = None if office is not None and office.active else automatic_source_action(query, files)
+            action = source_action or automatic_reference_action(query, files, history)
             if (action and getattr(self.agent.client, 'profile', 'default') in HOSTED_DS4
                     and not (action['mode'] == 'referee' and len(files) <= 1 and simple_manuscript_review(query))):
                 # A source/reference match may describe only one clause. Ask the normal
@@ -926,6 +928,7 @@ class ModeOrchestrator(Orchestrator):
             self.emit('progress', 'Selecting the appropriate workflow…')
             try:
                 current = next(message for message in reversed(state['messages']) if message.get('role') == 'user')
+                office = getattr(self.agent, 'office', None)
                 # Routing has a fallback (the answer call, which can still delegate), so it waits only briefly
                 # for a busy provider; the answer call then waits the full patience, visibly.
                 with busy_patience(ROUTING_PATIENCE):
@@ -937,7 +940,8 @@ class ModeOrchestrator(Orchestrator):
                                              notebook_inspection=bool(state.get('notebook_source')),
                                              known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
                                              web_context={'as_of_utc': state.get('as_of'),
-                                                          'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])})
+                                                          'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
+                                             **({'office_context': True} if office is not None and office.active else {}))
             except AgentError as exc:
                 if not provider_busy(exc):
                     state['proof_routing'] = {'status': 'error', 'error': str(exc)}

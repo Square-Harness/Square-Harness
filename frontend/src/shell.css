@@ -655,6 +655,7 @@ select {
 .ws-file-ext { flex: none; padding: 1px 7px; border-radius: 5px; background: var(--ink-soft); color: var(--ink); font: 12px var(--font-mono); }
 .ws-file-ext-pdf { background: var(--red-soft); color: var(--red); }
 .ws-file-ext-image { background: var(--green-soft); color: var(--green-text); }
+.ws-file-ext-xlsx { background: var(--green-soft); color: var(--green-text); }
 .ws-file-size { flex: none; width: 78px; text-align: right; color: var(--text-3); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ws-file-date { flex: none; width: 92px; text-align: right; color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
 .ws-file-status { min-height: 1.5em; margin: 0; overflow-wrap: anywhere; }

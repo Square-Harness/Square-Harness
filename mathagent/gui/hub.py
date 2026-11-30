@@ -54,7 +54,7 @@ from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
 from .. import bibcheck, briefs, images
-from . import effort, personalization, projects, store, thinking
+from . import effort, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
 from .store import one_line
@@ -1286,7 +1286,7 @@ class Hub:
                 ref = images.validate(self.root, cached) if cached else images.snapshot(self.root, [name])[0]
                 checked.append(ref['name'])
                 continue
-            path = workspace.path(name, pdf=pdf)
+            path = workspace.path(name, pdf=pdf, office=True)
             if not path.is_file():
                 raise ValueError(f'{name} is not a file in this folder')
             checked.append(path.relative_to(self.root).as_posix())
@@ -2246,6 +2246,9 @@ class Hub:
                 # An empty record is a valid answer, even if other projects share this folder.
                 selected_only = True
             main.workspace.pin_files(text_files, selected_only=selected_only)
+            if selected_mode is None:
+                main.office = office.OfficeTurn(main.workspace, chat_id, self._turn_start(root, chat_id),
+                                               source_request, text_files, task.cancel.is_set)
             self._show_experiments(main.workspace, root, chat_id, task)
             if previous is not None and previous_markdown:
                 previous['previous_markdown'] = previous_markdown
@@ -2313,6 +2316,8 @@ class Hub:
                     name = str(value).split(' ', 1)[0]
                     message = ('Starting the requested task…' if name == 'delegate' else
                                'Waiting for your approval to save a file…' if name == 'write_file' else
+                               'Reading the selected Office file…' if name == 'inspect_office' else
+                               'Preparing the Office download…' if name == 'create_office' else
                                'Searching the web…' if name in ('web_lookup', 'search_web') else
                                'Reading web sources…' if name in ('open_url', 'read_page', 'search_page', 'read_references')
                                else 'Reading earlier results…' if name in briefs.IndexReader.names else 'Reading mathematical sources…')
