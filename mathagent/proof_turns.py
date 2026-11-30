@@ -286,7 +286,7 @@ class ProofTurns:
         if tools:
             action = 'Finish as soon as the evidence settles the question, or identify the remaining gap.'
         else:
-            action = ('Use the evidence already gathered to state what you established for the original claim and identify any remaining gap.'
+            action = ('Use the evidence already gathered to give the finished proof, refutation or remaining gap.'
                       if role == 'solver' else 'Give the required review JSON from the evidence already gathered.')
         return 'Remaining in this job: ' + available + '. ' + action
 

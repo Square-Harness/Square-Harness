@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-- Proof pursues the requested argument and reports the precise gap when it
-  cannot finish. It investigates a counterexample when the user asks for one
-  or when concrete mathematical evidence calls the conclusion into question.
+- Proof restores the solver, review, repair and handoff instructions used in
+  policy 13. Paused policy 14 jobs can resume with their saved work and allowances.
 - Asking how to prove a specific proposition in a draft now routes the
   mathematical work to Proof, including requests for an outline to append.
   Explain handles walkthroughs of arguments already in the draft.
