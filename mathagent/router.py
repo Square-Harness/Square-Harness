@@ -57,9 +57,14 @@ DELIVERABLE_SCOPE = """Give each requested deliverable one owner. For a mathemat
 with examples, applications or references for further reading, assign one Explore task covering
 the whole request. Its own reference tool supplies the reading suggestions. A separate Check
 requires an independent verification objective; a separate Literature task requires a requested
-survey synthesizing published results. A suggested specialist is a possible owner, never an
-additional objective. Before dispatch, remove tasks whose work is already assigned to another.
-Preserve the user's terminology, including abbreviations, in the assignment."""
+survey synthesizing published results. When the user needs to work out how to prove a specific
+nontrivial claim, assign prove even if the requested output is only an outline. Keep that scope
+and any permission to consider a related statement in the assignment. Use explain for a walkthrough
+of an existing argument in a source, and explore for a general discussion of methods. When the user
+wants the new steps added to a draft, the writing task needs the result of the proof task first.
+A suggested specialist is a possible owner, never an additional objective. Before dispatch, remove
+tasks whose work is already assigned to another. Preserve the user's terminology in the assignment,
+including abbreviations."""
 
 PUBLIC_WEB_SCOPE = """Choose the workflow from the information needed to answer. Finding a known
 person's homepage, a specific recording, a named event's programme or date, or a solution to one
@@ -189,7 +194,7 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
 - writeup: turn notes, a draft or a PDF the user names or attaches, or results obtained earlier in the
   conversation, into a clean LaTeX document in the user's saved style.
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.
-A question (why, what, how, is it true that) is answered with explore. A request for a
+An ordinary mathematical discussion is answered with explore. A request for a
 reference or citation to a known result is a check, not a literature review. A given proof to verify is
 a quick_review; a whole manuscript to referee, or all of its proofs to check, is a referee report. Choose prove,
 literature, referee, typo_check, quick_review, explain, writeup or summarize only when the message asks for that kind of work;

@@ -23,7 +23,7 @@ from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
 
-POLICY_VERSION = 15
+POLICY_VERSION = 16
 OUTPUT_TOKENS = MODEL_OUTPUT_TOKENS
 SCHEMA = {
     'type': 'object',
@@ -83,13 +83,13 @@ that continues or narrows that subject. The caller transmits the prior public ob
 separately to preserve its field. Leave it false for a different or self-contained new topic.
 Identifying a mathematical result and verifying its location in an original
 source are one scholarly-reference objective: assign a single Check. Add Explore
-only for a separately requested mathematical explanation, proof idea or application.
+only for a separately requested mathematical explanation, intuition for an existing proof or application.
 A reference plus a simulation, or a numerical experiment plus an
 independent mathematical explanation, are two deliverables that start together.
 All tasks run at high effort. Use check for a targeted verified reference, literature for a survey,
 python_lab for a specifically requested execution or numerical simulation, explore
-for a mathematical explanation without a source or of a whole document, explain for one
-named result, page, section or appendix of an attached file, and prove for a nontrivial proof.
+for a mathematical explanation without a source or of a whole document, explain to interpret
+a given result, argument or passage in an attached file, and prove to develop a nontrivial argument.
 For a manuscript the user attaches, names or links, referee reviews its statements, proofs, gaps and typos together.
 Keep the supplied paper URL in that task's request. Use one referee
 task for a mathematical review even when the user mentions typos. Use typo_check for proofreading
@@ -135,8 +135,9 @@ A question about the user's own files (which of them treat a subject, what one c
 answered from workspace_files and those files, with explore or route direct, never with a
 literature review: literature searches the published literature.
 A request to explain or summarize a whole attached PDF calls for explore with that file, even if its
-title, subject and contents are unknown. Explain handles one named result and its proof, or one named
-page, section, appendix or short passage of a file (give it in the request, e.g. "page 4"); summarize
+title, subject and contents are unknown. Explain interprets material already written: a named
+result, its supplied proof, or a particular page, section, appendix or passage of a file.
+Give the location in the request, e.g. "page 4". Summarize
 as a mode creates a separate formatted document. Never ask the user for the subject or contents of an
 available source just to summarize it. Recognized source objectives below identify reading tasks.
 A request to FIND a book in PDF is a different task: seek a legal external link if available. If one branch lacks a subject or other necessary input, put
@@ -167,14 +168,17 @@ Use route=investigate for an open-ended mathematical research question where
 progress calls for several complementary tasks: looking for examples or
 counterexamples, exploring numerically, consulting literature, or proving a
 special case chosen from earlier evidence. The user may ask what can be
-established about a conjecture without specifying a strategy. A request to
-discover which steps will advance ONE mathematical question also belongs
-here. Enumerated independent deliverables use workers. Asking what a named open problem says, or whether a theorem is known,
+established about a conjecture without specifying a strategy, leaving the choice
+of mathematical targets to the investigation.
+Enumerated independent deliverables use workers. Asking what a named open problem says, or whether a theorem is known,
 does not by itself request an investigation.
 
 Use route=prove when the user asks to prove, establish, derive rigorously, repair
 or complete a NONTRIVIAL mathematical statement. This includes an implicit
-request to finish a specified gap or 'prove it' referring to prior context.
+request to finish a specified gap or 'prove it' referring to prior context. When
+the proof is missing and the user asks which steps would establish the claim,
+the task is prove. This also applies to an informal question about a draft:
+the attachment supplies the target. Keep a request for a sketch scoped to a sketch.
 Research lemmas, arguments requiring a substantive theorem, and proofs with
 several dependent steps belong in Proof mode. A familiar theorem or a statement you think you can solve
 is not automatically elementary. When the requested deliverable is one

@@ -707,6 +707,12 @@ run ("simulate…", "plot…", "compute… numerically"). A suggestion in a docu
 in an earlier turn or from the model never starts it, and neither does a
 message that declines it ("do not run code", "by hand").
 
+If you ask how to prove a specific proposition in your draft, the Assistant
+assigns the mathematical work to Proof. You can ask for an outline and say
+whether a related result would also help. If you ask to append the steps,
+Write-up uses the results from Proof. A walkthrough of an argument already in
+the draft goes to Explain.
+
 In an ordinary chat you can ask the Assistant to find a link, check an
 announcement, or research a practical question online. For a quick lookup it
 answers directly with the source. When it needs several sources, a **Web research**
@@ -902,9 +908,12 @@ a candidate and its review before starting the solver.
 
 How it works: **solve → verify → repair**.
 
-1. The solver may give a proof, construct a rigorous counterexample or identify
-   the precise step it could not justify. It chooses how to investigate the
-   statement. Either role can read cached papers, search scholarly sources online,
+1. When you ask for a proof, the solver works toward that proof. If an argument
+   stalls, it tries another approach or gives the progress it can justify and the
+   precise remaining gap. A concrete sign of failure, such as a calculation in
+   an admissible example, can lead it to investigate a counterexample. It checks
+   the hypotheses and the failure of the conclusion before reporting a refutation.
+   You can also ask directly for a counterexample. Either role can read cached papers, search scholarly sources online,
    and run an isolated Python experiment when the
    automatic numerical sandbox is available. Proof shares its job allowance across
    computations. Setting a number for `sanity.max_runs` in the sandbox configuration adds an
@@ -978,8 +987,8 @@ claim that relies on executing code must be backed by the recorded experiment.
 The verifier still has to check what the calculation establishes. Sampling a
 range of values alone cannot prove a universal bound. A proof request with no statement at all (only
 "@prove", with no earlier message or file) is refused before any solve. When the
-Assistant prepares the task, the deliverable stays a proof or refutation of your
-statement. If an explicit or routed Proof stops without a reviewed answer, the
+Assistant prepares the task, it preserves the statement and what you asked it
+to establish. If an explicit or routed Proof stops without a reviewed answer, the
 Assistant reports why and what was saved, instead of writing its own proof.
 
 If every solve stops at its output allowance before writing any text, the job
@@ -1000,7 +1009,7 @@ conversation is using: pause the conversation first.
 `.mathagent/trash/proofs/` in the workspace, named by its id and the deletion
 time; to restore it, move it back into `.mathagent/proofs/` under its id alone. A running or queued proof cannot be deleted.
 
-Paused jobs using recognized Proof policies 7 through 12 are upgraded to policy 13
+Paused jobs using recognized Proof policies 7 through 13 are upgraded to policy 14
 on resume. The report records the old and new policy hashes; completed calls,
 candidate versions and saved allowances are retained. Completed old jobs remain
 readable without an upgrade.

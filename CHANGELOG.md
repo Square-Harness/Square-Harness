@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Proof pursues the requested argument and reports the precise gap when it
+  cannot finish. It investigates a counterexample when the user asks for one
+  or when concrete mathematical evidence calls the conclusion into question.
+- Asking how to prove a specific proposition in a draft now routes the
+  mathematical work to Proof, including requests for an outline to append.
+  Explain handles walkthroughs of arguments already in the draft.
 - A Write-up started from a conversation or the New write-up form delivers its
   document as soon as it compiles, then asks whether to verify its mathematical
   content. The Assistant's reply is a few sentences in your language: the

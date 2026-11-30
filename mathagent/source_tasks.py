@@ -28,6 +28,13 @@ _NEGATION = re.compile(r"\b(?:do not|don.t|don’t|never|no need to|without|avoi
                        r"ne\b.{0,70}\bpas|n.explique\b.{0,30}\bpas|n.ai pas|sans|inutile de|evite)\b")
 _EXPLAIN = re.compile(r"\b(?:explain|explique(?:r|z)?|expliquer|walk me through|help me understand|"
                       r"aide.moi a comprendre|aidez.moi a comprendre)\b")
+# These clauses can ask for new mathematics even when they start with "explain".
+# Let the whole-turn router decide whether the target needs Proof or a discussion of methods.
+_PROSPECTIVE_ARGUMENT = re.compile(
+    r"\b(?:how to|(?:i|we) (?:can|could|might|should|would)|(?:can|could|should) (?:i|we)|"
+    r"(?:i|we) (?:would )?need to)\s+(?:prove|establish|derive|show)\b|"
+    r"\b(?:comment(?: (?:je|on) (?:peut|peux|pourrait|pourrais))?|pourrais-je|puis-je)"
+    r"\s+(?:prouver|demontrer|etablir|montrer)\b")
 _SUMMARIZE = re.compile(r'\b(?:summari[sz]e|sum up|give me an overview|resum(?:e|er|ez)|presente(?:r|z)?)\b')
 # A request for the typos of a manuscript: the typo check, never a general reading of the file.
 _TYPOS = re.compile(r"\b(?:typos?|typographical (?:errors?|mistakes?)|misprints?|proof.?read(?:ing)?|spelling|"
@@ -272,6 +279,8 @@ def automatic_source_action(query, files=()):
                                r"quelles? (?:sont|est)|en quoi|quelle est)\b", leading)
     if not imperative and not direct_question:
         return None
+    if _PROSPECTIVE_ARGUMENT.search(text):
+        return None
     # A named file is an explicit source reference. Workspace validation still
     # decides whether it exists and whether reading it is permitted.
     explain = bool(_EXPLAIN.search(text))
@@ -408,8 +417,10 @@ def requested_source_tasks(query, files):
         if not named and (len(files) != 1 or not local_document):
             continue
         source = automatic_source_action(clause, named or files)
-        if not source and re.match(r'^(?:please )?(?:explain what|tell me what|what|which|according to|'
-                                   r'que contient|de quoi parle|quels?|quelle[s]?)\b', _instruction_text(clause).strip()):
+        prose = _instruction_text(clause).strip()
+        if not source and not _PROSPECTIVE_ARGUMENT.search(prose) and re.match(
+                r'^(?:please )?(?:explain what|tell me what|what|which|according to|'
+                r'que contient|de quoi parle|quels?|quelle[s]?)\b', prose):
             source = {'mode': 'explore', 'request': clause, 'files': named or list(files)}
         if source:
             task = {k: source[k] for k in ('mode', 'request', 'files')}

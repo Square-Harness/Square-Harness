@@ -208,13 +208,16 @@ Version 1.1.0. The source of truth for the machine-readable version is
   and continuation instructions. Its SHA-256 is saved in every proof job.
   Resume refuses an unrecognized changed hash (`proof.py`, `_provenance`/`resume`).
   Change the file only deliberately, together with `proof.POLICY_VERSION` and a
-  migration rule. Policy 13 accepts saved policies 7 through 12 only with their exact recognized
+  migration rule. Policy 14 accepts saved policies 7 through 13 only with their exact recognized
   hashes (`RECOGNIZED_POLICY_HASHES`), records old/new versions and hashes
   in `policy_migrations` and the report, and updates the active policy version
   and hash. Keep all numeric allowances, sources, candidates and completed calls;
   resumed unfinished work uses the new instructions. Unknown/custom previous
   hashes remain refused, and completed jobs need no migration to be read. Other
   source hashes (controller, transports) are provenance only.
+  The solver pursues a requested proof. A proof gap calls for repair or an incomplete
+  answer. A search for a counterexample requires a concrete mathematical reason to
+  doubt the conclusion or an explicit request from the user.
   Review schema 3 separates nonblocking notes from essential issues and requires
   one whole-task assessment plus the essential critical dependency checks. The model
   no longer emits a separate verdict; the controller derives it after validation.
@@ -1158,6 +1161,13 @@ router, and a write-up without files of its own beside other work, is saved in
 the decision's `later` list: the Assistant delegates it once the batch has
 returned, so its worker sees those results. A routed Explore task that asks for
 a LaTeX note or a write-up becomes a Write-up task.
+
+The shared routing instructions assign the construction of an argument for a
+specific nontrivial claim to Proof, including when the user asks for an outline.
+The assignment preserves the requested scope and any permission to consider a
+related statement. Explain handles a request to walk through an existing argument.
+The source reader leaves prospective requests such as “explain how I could
+prove this” to the whole-turn router, including within a compound request.
 
 For an Investigate Proof literature request, `workers._investigation_sources`
 supplies the frozen predecessor sources and completed peers from this plan.

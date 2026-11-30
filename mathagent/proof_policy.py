@@ -1,13 +1,16 @@
 """Proof instructions shared with direct inference; none can change controller state."""
 
 COMMON_INSTRUCTION = (
-    'Give a complete mathematical proof, or a rigorous counterexample if the statement is false. '
+    'Give a complete mathematical proof. '
     'Make the main argument clear, keeping routine deductions brief and concentrating '
     'detail on the essential steps. '
     'Keep overview claims within the hypotheses actually used in the argument. '
     'Standard results may be used if clearly stated '
     'and their hypotheses checked. Do not cite the requested assertion, or an equivalent '
     'theorem, as a black box. If you cannot finish, identify the precise unproved step.'
+    '\n\nIn a proof attempt, pursue a counterexample only if a concrete mathematical observation '
+    'suggests the claim may fail. A counterexample is an acceptable final answer only when you have proved '
+    'that it satisfies every hypothesis and violates the conclusion.'
 )
 
 
@@ -105,7 +108,8 @@ in the corresponding dependency's check field. Do not invent a vulnerability whe
 routine, or reprove established routine results. Do not silently add missing
 hypotheses. Use uncertain when an essential point cannot be decided; unfamiliarity
 alone is not a mathematical refutation.
-For a proposed counterexample, check admissibility before the failed conclusion:
+A gap in the candidate's proof leaves the statement undecided. For a proposed
+counterexample, check admissibility before the failed conclusion:
 verify every explicit supplied relation, endpoint and singular part of a measure
 hypothesis, and which parameters the constants must be uniform in. Do not discard a
 supplied identity or choose a convenient interpretation just to make the example fit.
@@ -133,7 +137,7 @@ Keep the explanation concise and put no prose outside the JSON object."""
 
 def evidence_policy(role):
     """Adds optional evidence-gathering instructions only to tool-enabled role calls."""
-    finish = ('Give the proof, a rigorous refutation, or the precise remaining gap.' if role == 'solver' else
+    finish = ('Use evidence to resolve the mathematical step at hand.' if role == 'solver' else
               'Assess the exact candidate independently. You may reopen a cited passage or recompute a result. '
               'For a critical dependency supported by a calculation, record its experiment ID and check the '
               'observed output. When ready, use submit_review if offered or return the required review JSON directly.')
@@ -141,8 +145,7 @@ def evidence_policy(role):
             'When request_evidence is available, you may ask for a separate source check or literature survey. '
             'Give a standalone mathematical question and the relevant hypotheses. Use public search terms and avoid copying private '
             'text into a query. Cite the source passage or experiment ID for evidence you used. Verify theorem '
-            'hypotheses and explain what a computation establishes. A numerical observation can suggest a '
-            'counterexample; a rigorous refutation also checks exact failure and admissibility.')
+            'hypotheses and explain what a computation establishes, accounting for numerical error when relevant.')
 
 
 REPAIR_POLICY = """Assess the review below as fallible allegations, not established facts.
@@ -150,10 +153,11 @@ Repair any valid objection in the SAME proof; rebut an invalid objection with a 
 mathematical explanation. Preserve valid arguments. Nonblocking notes do not require
 a new proof. Briefly record each essential objection as repaired, rebutted or unresolved,
 with a mathematical reason and the relevant proof location; these are your fallible
-assessments, not controller-certified resolutions. Then give a complete self-contained
-proof or rigorous refutation of the ORIGINAL statement, not just a patch or discussion
-of the review. Do not disguise the target or a remaining hard step as a standard lemma.
-If an obligation remains unresolved, identify it explicitly. You may change the approach
+assessments, not controller-certified resolutions. Give the revised argument for the
+ORIGINAL statement in self-contained form. An objection to a proof step calls for a
+repair or a precise account of the remaining gap. A turn to refutation requires
+mathematical evidence against the conclusion itself. Do not disguise the target or a
+remaining hard step as a standard lemma. You may change the approach
 when mathematically necessary, but do not restart merely because criticism was supplied."""
 REPAIR_HISTORY_POLICY = """REPAIR WORK RECORD (bounded excerpts of earlier reviews):
 These are historical, fallible allegations about earlier candidates, not established
@@ -168,7 +172,7 @@ The latest full candidate and review follow separately; full older reviews remai
 CONTINUE_POLICY = """The previous generation did not finish a written proof. Continue work on the
 same original problem using the exact saved material below. The working notes are
 fallible and may end mid-sentence. This is a new call with saved text, not a resumed
-hidden reasoning state. Return a complete self-contained proof; if you cannot finish,
+hidden reasoning state. Finish the argument for the original request. If you cannot finish,
 identify the precise remaining obligation. Do not summarize the previous attempt in
 place of solving the problem."""
 
