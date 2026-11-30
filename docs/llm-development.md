@@ -2070,7 +2070,11 @@ as an application. Mathematical requests also say "in word-hyperbolic groups",
 trigonométrie". Check a change to these patterns against such requests.
 `follow_up` covers the message right after a deliverable ("the taxi was 32"):
 the operations are on offer, and the turn is otherwise an ordinary one.
-A PDF or CSV stays readable with `read_file` in an Office turn.
+A PDF or CSV stays readable with `read_file` in an Office turn. If that reader
+finds no text in a selected PDF during ordinary chat, the Assistant can use
+`inspect_office` to try OCR by page. The checkpoint remembers which PDFs
+need this fallback. A request to put worker results in an Office file keeps
+the Office operations available when the Assistant receives those results.
 
 Every value in a preview is a JSON scalar (`_short`): a workbook also holds
 dates, times and durations. The recorded dimension of a sheet is a hint, and
@@ -2098,7 +2102,9 @@ with the reason so the script can be fixed, and the run's result lists it under
 `charts` with its path. The answer places a run's chart or figure with
 `![caption](path)`. `Markdown.tsx` draws both forms with `components/Chart.tsx`
 (plain SVG, no library, no CDN). `ModelSteps` hides from the run's own block the
-files the answer places (`placedArtifacts`), so each appears once.
+figures and charts represented by Markdown image nodes (`placedArtifacts`).
+The published reader uses the same chart component. It resolves file IDs only
+against its snapshot manifest and reads published files without credentials.
 
 The series colours are the eight `--chart-*` tokens of `Chart.css`, in a fixed
 order, with separate light and dark steps. They were checked for colour-vision

@@ -468,8 +468,9 @@ look up, and a chart when the point is a comparison of sizes, a trend, a rate
 or the effect of a parameter. Proofs and arguments stay in prose and formulas.
 
 - **Charts** are drawn by the interface: lines, points or bars, in both themes.
-  Hover a chart (or use the arrow keys) for exact values, and open **Data** for
-  the table behind it. Some charts have a selector to switch between cases, for
+  Hover a mark to read its value. Use the arrow keys on a line or scatter plot,
+  or Tab between bars. Open **Data** for the exact values, with **Show more rows**
+  for longer series. Shared conversations also display their charts. Some charts have a selector to switch between cases, for
   example two modes or two parameter values, on the same axes.
 - **Where the numbers come from.** A chart of values you gave is drawn from your
   message. A chart of computed values is saved by the Python run that computed

@@ -5,7 +5,8 @@
 // The data comes from a ```chart block or from a file a sandbox run saved. Drawn as plain SVG, with no
 // script or style from the data: names and values are untrusted text and only ever become text nodes.
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import { formatNumber, niceTicks, parseChart, scale, type ChartSeries, type ChartSpec, type ChartView, type Scale } from '../chart'
+import { formatNumber, parseChart, scale, type ChartSeries, type ChartSpec, type ChartView, type Scale } from '../chart'
+import type { Element } from 'hast'
 import { useLoad } from './common'
 import './Chart.css'
 
@@ -50,24 +51,6 @@ function axisDomain(spec: ChartSpec, view: ChartView) {
   }
 }
 
-/** A horizontal scale on the exact range of the data, with round ticks inside it. */
-function spanScale(values: number[], from: number, to: number, log: boolean, room: number): Scale {
-  if (log) {
-    const low = Math.log10(Math.min(...values)), high = Math.log10(Math.max(...values))
-    if (!(high > low)) return scale(values, from, to, true)
-    const every = Math.max(1, Math.ceil((high - low) / Math.max(2, Math.floor(room / 90))))
-    const ticks: number[] = []
-    for (let power = Math.ceil(low - 1e-9); power <= high + 1e-9; power += every) ticks.push(10 ** power)
-    return { min: 10 ** low, max: 10 ** high, ticks: ticks.length ? ticks : [10 ** low, 10 ** high],
-      map: value => from + (Math.log10(value) - low) / (high - low) * (to - from) }
-  }
-  let min = Math.min(...values), max = Math.max(...values)
-  if (!Number.isFinite(min)) { min = 0; max = 1 }
-  if (min === max) { min -= 0.5; max += 0.5 }
-  const ticks = niceTicks(min, max, Math.max(2, Math.floor(room / 90))).filter(tick => tick >= min - 1e-9 * (max - min) && tick <= max + 1e-9 * (max - min))
-  return { min, max, ticks, map: value => from + (value - min) / (max - min) * (to - from) }
-}
-
 function LinePlot({ spec, view, width }: { spec: ChartSpec; view: ChartView; width: number }) {
   const [hover, setHover] = useState<number | null>(null)
   const { xs, ys } = useMemo(() => axisDomain(spec, view), [spec, view])
@@ -78,7 +61,7 @@ function LinePlot({ spec, view, width }: { spec: ChartSpec; view: ChartView; wid
   const left = Math.max(...labels.map(label => label.length)) * 7.2 + 14 + (spec.y ? 20 : 0)
   const right = width - 14
   const y = ySketch
-  const x = spanScale(xs, left, right, spec.xLog, right - left)
+  const x = scale(xs, left, right, spec.xLog, false, Math.max(2, Math.floor((right - left) / 90)))
   const positions = useMemo(() => [...new Set(view.series.flatMap(item => item.x as number[]))].sort((a, b) => a - b), [view])
   const marked = spec.type === 'scatter' || view.series.every(item => item.x.length <= 40)
   const at = hover === null ? null : positions[clamp(hover, 0, positions.length - 1)]
@@ -151,7 +134,8 @@ function BarPlot({ spec, view, width }: { spec: ChartSpec; view: ChartView; widt
   const labelRoom = clamp(Math.max(...categories.map(name => name.length)) * 7 + 12, 40, width * 0.36)
   const left = labelRoom
   const single = count === 1
-  const right = width - (single ? Math.max(...ys.map(value => withUnit(value, spec.unit, 4).length)) * 7 + 14 : 14)
+  const longestLabel = single ? ys.reduce((length, value) => Math.max(length, withUnit(value, spec.unit, 4).length), 0) : 0
+  const right = Math.max(left + 1, width - longestLabel * 7 - 14)
   const x = scale(ys, left, right, spec.yLog, true)
   const base = spec.yLog ? left : x.map(0)
   return <div className="chart-plot" style={{ height }}>
@@ -198,21 +182,25 @@ const TABLE_ROWS = 200
 
 /** The numbers behind the marks: every value of the view, reachable without hovering. */
 function DataTable({ spec, view }: { spec: ChartSpec; view: ChartView }) {
+  const [open, setOpen] = useState(false)
+  const [limit, setLimit] = useState(TABLE_ROWS)
   const same = view.series.every(item => item.x.length === view.series[0].x.length && item.x.every((value, index) => value === view.series[0].x[index]))
   const head = spec.x || (spec.type === 'bar' ? '' : 'x')
-  const cell = (value: number | string | null) => value === null ? '' : typeof value === 'number' ? formatNumber(value, 8) : value
+  const cell = (value: number | string | null) => value === null ? '' : String(value)
   const tables = same ? [{ columns: [head, ...view.series.map(item => item.name || spec.y || 'y')],
     rows: view.series[0].x.map((value, index) => [value, ...view.series.map(item => item.y[index])]) }]
     : view.series.map(item => ({ columns: [head, item.name || spec.y || 'y'], rows: item.x.map((value, index) => [value, item.y[index]]) }))
-  return <details className="work-fold chart-data">
+  return <details className="work-fold chart-data" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>Data</summary>
-    {tables.map((table, index) => <div key={index} className="chart-data-scroll" tabIndex={0}>
+    {open && tables.map((table, index) => <div key={index} className="chart-data-scroll" tabIndex={0}>
       <table>
         <thead><tr>{table.columns.map((name, column) => <th key={column} scope="col">{name}</th>)}</tr></thead>
-        <tbody>{table.rows.slice(0, TABLE_ROWS).map((row, line) => <tr key={line}>{row.map((value, column) => (
+        <tbody>{table.rows.slice(0, limit).map((row, line) => <tr key={line}>{row.map((value, column) => (
           <td key={column} className={typeof value === 'number' ? 'chart-number' : undefined}>{cell(value)}</td>))}</tr>)}</tbody>
       </table>
-      {table.rows.length > TABLE_ROWS && <p className="muted small">The first {TABLE_ROWS} of {table.rows.length} rows.</p>}
+      {table.rows.length > limit && <button type="button" className="btn btn-quiet btn-small" onClick={() => setLimit(limit + TABLE_ROWS)}>
+        Show more rows ({limit} of {table.rows.length})
+      </button>}
     </div>)}
   </details>
 }
@@ -246,6 +234,23 @@ function ChartProblem({ reason, source }: { reason: string; source?: string }) {
     <p className="muted small">This chart could not be drawn: {reason}</p>
     {source && <pre>{source}</pre>}
   </div>
+}
+
+/** The payload of a fenced chart block in either the private or published Markdown tree. */
+export function chartFence(pre?: Element): string | undefined {
+  const code = pre?.children[0]
+  if (code?.type !== 'element' || code.tagName !== 'code') return
+  const classes = code.properties.className
+  if (Array.isArray(classes) && classes.includes('language-chart')) {
+    return code.children.map(child => child.type === 'text' ? child.value : '').join('')
+  }
+}
+
+/** A chart is a block figure. A Markdown paragraph containing one needs a block-content wrapper. */
+export function hasChartImage(node: Element | undefined, isChart: (url: string) => boolean): boolean {
+  if (!node) return false
+  if (node.tagName === 'img' && typeof node.properties.src === 'string') return isChart(node.properties.src)
+  return node.children.some(child => child.type === 'element' && hasChartImage(child, isChart))
 }
 
 /** The chart of a ```chart block. While the answer is still being written its JSON is incomplete. */

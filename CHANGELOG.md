@@ -4,8 +4,8 @@
 
 - Answers in the web app show their numbers. The Assistant states its
   conclusion first, uses a table for values to look up and a chart for
-  comparisons, trends and rates. Charts are drawn by the interface, with exact
-  values on hover, a data table and, where useful, a selector between cases.
+  comparisons, trends and rates. Charts in private and shared conversations
+  show values on hover, an exact data table and a selector for multiple cases.
   A Python run saves the chart of what it computed, and its charts and figures
   appear inside the answer at the step they support. Tables have a lighter
   layout with right-aligned numeric columns.

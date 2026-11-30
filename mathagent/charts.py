@@ -10,6 +10,7 @@ format before drawing. Keep the two in step.
 """
 import json
 import math
+import sys
 
 SUFFIX = '.chart.json'
 MAX_SERIES, MAX_POINTS, MAX_VIEWS, MAX_TEXT = 8, 2000, 12, 160
@@ -52,7 +53,9 @@ def _text(value, what, required=False):
 
 
 def _number(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    if type(value) is int:
+        return -sys.float_info.max <= value <= sys.float_info.max
+    return type(value) is float and math.isfinite(value)
 
 
 def _series(value, kind, where, log):

@@ -97,7 +97,7 @@ class OfficeFilesTests(unittest.TestCase):
 
         chat = store.create_chat(self.root, 'free', False, 'test-model')['id']
         workspace = Workspace(self.root)
-        first = OfficeTurn(workspace, chat, 0, 'Create an Excel workbook.', [], lambda: False)
+        first = OfficeTurn(workspace, chat, 0, 'Could you send me the Excel workbook?', [], lambda: False)
         arguments = {'name': 'expenses.xlsx', 'headers': ['Item', 'EUR'], 'sum_columns': ['EUR'],
                      'rows': [['Train', 20], ['Hotel', 100]]}
         original = first.execute('create_office', arguments, 'first')

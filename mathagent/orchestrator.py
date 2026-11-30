@@ -640,8 +640,12 @@ class Orchestrator:
 
     def _from_user(self, filename):
         """A file the user attached to this turn or named in their own messages."""
+        if filename in self.state['files']:
+            return True
+        from .source_tasks import named_attachments
+        known = [*self.state.get('workspace_paths', ()), *self.state['files'], filename]
         human = [self.state['query']] + [m.get('content', '') for m in self.state['history'] if m.get('role') == 'user']
-        return filename in self.state['files'] or any(filename in text for text in human)
+        return filename in named_attachments('\n'.join(human), known)
 
     def _readable_proof_files(self, files):
         """The files a new Proof pins, and the ones left out with the reason each could not be read.
@@ -735,8 +739,22 @@ class Orchestrator:
                              if item['function']['name'] in NUMERICS_TOOLS)
             office = getattr(self.agent, 'office', None)
             if office is not None:
-                tools.extend(office.schemas())
+                tools.extend(office.schemas(self.state.get('unreadable_pdfs', ())))
         return tools
+
+    def _workspace_excerpt(self, workspace, name, args):
+        """A failed ordinary read of a selected PDF enables page-by-page OCR for the Assistant."""
+        excerpt = workspace.execute(name, args)
+        path = args.get('path')
+        office = getattr(self.agent, 'office', None)
+        if (name == 'read_file' and office is not None and path in office.inputs and path.lower().endswith('.pdf')
+                and excerpt.startswith('Tool error:') and any(part in excerpt.lower() for part in
+                    ('no readable text', 'no extractable text', 'no text could be extracted'))):
+            paths = self.state.setdefault('unreadable_pdfs', [])
+            if path not in paths:
+                paths.append(path)
+            return f'Tool error: {path} has no extractable text for read_file. Use inspect_office with its path and page for local OCR.'
+        return excerpt
 
     def _numerics(self):
         """The sandbox session bound by the controller, if any (never a python-lab binding here)."""
@@ -1442,7 +1460,8 @@ class Orchestrator:
                 if office is None:
                     raise ValueError('Office operations are unavailable in this conversation')
                 try:
-                    return office.execute(name, args, self.state['id'], self.state.setdefault('office_sources', []))
+                    return office.execute(name, args, self.state['id'], self.state.setdefault('office_sources', []),
+                                          unreadable_pdfs=self.state.get('unreadable_pdfs', ()))
                 except LookupError as exc:
                     raise ValueError('The selected Office deliverable is unavailable in this conversation') from exc
             if name == 'read_conversation':
@@ -1548,7 +1567,7 @@ class Orchestrator:
                 if (name == 'read_file' and office is not None and office.offered
                         and isinstance(args.get('path'), str) and source_suffix(args['path']) in OFFICE_SUFFIXES):
                     raise ValueError('read_file reads text by lines. Read a Word or Excel file with inspect_office.')
-                result = {'source_excerpt': workspace.execute(name, args)}
+                result = {'source_excerpt': self._workspace_excerpt(workspace, name, args)}
                 if name == 'read_file' and office is not None and office.active and not result['source_excerpt'].startswith('Tool error:'):
                     office.remember(self.state.setdefault('office_sources', []), args['path'])
                 if cache_key is not None:

@@ -97,36 +97,52 @@ export function parseChart(source: string): { spec: ChartSpec } | { error: strin
 
 // -- scales ------------------------------------------------------------------------
 
-export type Scale = { map: (value: number) => number; ticks: number[]; min: number; max: number }
+export type Scale = { map: (value: number) => number; ticks: number[] }
 
-/** Round tick values covering [min, max]: steps of 1, 2 or 5 times a power of ten. */
-export function niceTicks(min: number, max: number, count = 5): number[] {
-  if (min === max) { const pad = Math.abs(min) > 0 ? Math.abs(min) * 0.5 : 1; min -= pad; max += pad }
-  const raw = (max - min) / Math.max(1, count)
+/** Round ticks if the step and its multiples are representable, otherwise the two endpoints. */
+function niceTicks(min: number, max: number, count: number): number[] {
+  const raw = (max - min) / count
   const power = 10 ** Math.floor(Math.log10(raw))
-  const step = [1, 2, 5, 10].map(m => m * power).find(s => s >= raw) ?? 10 * power
-  const first = Math.floor(min / step + 1e-9) * step
-  const ticks: number[] = []
-  for (let value = first; value <= max + step * (1 - 1e-9); value += step) ticks.push(Math.abs(value) < step * 1e-9 ? 0 : Number(value.toPrecision(12)))
+  const step = [1, 2, 5, 10].map(m => m * power).find(s => s >= raw)
+  if (!step || !Number.isFinite(step)) return [min, max]
+  const first = Math.floor(min / step), last = Math.ceil(max / step)
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last - first > count + 2) return [min, max]
+  const ticks = Array.from({ length: last - first + 1 }, (_, index) => (first + index) * step)
+  if (ticks.length < 2 || !ticks.every(Number.isFinite) || ticks[0] > min || ticks[ticks.length - 1] < max) return [min, max]
   return ticks
 }
 
-/** A linear or base-10 logarithmic scale from the data range to [from, to] pixels. */
-export function scale(values: number[], from: number, to: number, log: boolean, includeZero = false): Scale {
-  let min = Math.min(...values), max = Math.max(...values)
-  if (!Number.isFinite(min)) { min = log ? 1 : 0; max = log ? 10 : 1 }
+/** Pixel positions on either rounded axes or (for abscissae) the exact data range. */
+export function scale(values: number[], from: number, to: number, log: boolean, includeZero = false, exactTicks?: number): Scale {
+  let min = Infinity, max = -Infinity
+  for (const value of values) { min = Math.min(min, value); max = Math.max(max, value) }
+  if (!values.length) { min = log ? 1 : 0; max = log ? 10 : 1 }
+  const count = exactTicks ?? (log ? 8 : 5)
   if (log) {
-    let low = Math.floor(Math.log10(min) + 1e-9), high = Math.ceil(Math.log10(max) - 1e-9)
-    if (low === high) { low -= 1; high += 1 }
-    const every = Math.max(1, Math.ceil((high - low) / 8))
+    const low = Math.log10(min), high = Math.log10(max)
+    let start = exactTicks ? low : Math.floor(low), end = exactTicks ? high : Math.ceil(high)
+    if (start === end) { start--; end++ }
+    const every = Math.max(1, Math.ceil((end - start) / count))
     const ticks: number[] = []
-    for (let power = low; power <= high; power += every) ticks.push(10 ** power)
-    return { min: 10 ** low, max: 10 ** high, ticks, map: value => from + (Math.log10(value) - low) / (high - low) * (to - from) }
+    for (let exponent = Math.ceil(start); exponent <= end; exponent += every) {
+      const tick = 10 ** exponent
+      if (tick > 0 && Number.isFinite(tick)) ticks.push(tick)
+    }
+    return { ticks: ticks.length ? ticks : [min, max], map: value => from + (Math.log10(value) - start) / (end - start) * (to - from) }
   }
   if (includeZero) { min = Math.min(min, 0); max = Math.max(max, 0) }
-  const ticks = niceTicks(min, max)
-  const low = ticks[0], high = ticks[ticks.length - 1]
-  return { min: low, max: high, ticks, map: value => from + (value - low) / (high - low || 1) * (to - from) }
+  if (min === max) {
+    const pad = min === 0 ? 1 : Math.max(Number.MIN_VALUE, Math.abs(min) * 0.5)
+    min = Math.max(-Number.MAX_VALUE, min - pad)
+    max = Math.min(Number.MAX_VALUE, max + pad)
+  }
+  const ticks = niceTicks(min, max, count)
+  const low = exactTicks ? min : ticks[0], high = exactTicks ? max : ticks[ticks.length - 1]
+  const range = high - low
+  const position = Number.isFinite(range) ? (value: number) => (value - low) / range
+    : (value: number) => (value / 2 - low / 2) / (high / 2 - low / 2)
+  const visible = exactTicks ? ticks.filter(tick => tick >= low && tick <= high) : ticks
+  return { ticks: visible.length ? visible : [low, high], map: value => from + position(value) * (to - from) }
 }
 
 const SUPERSCRIPT = '⁰¹²³⁴⁵⁶⁷⁸⁹'
@@ -137,8 +153,8 @@ export function formatNumber(value: number, digits = 4): string {
   if (value === 0) return '0'
   const size = Math.abs(value)
   if (size >= 1e6 || size < 1e-4) {
-    const exponent = Math.floor(Math.log10(size) + 1e-12)
-    const mantissa = Number((value / 10 ** exponent).toPrecision(Math.min(digits, 3)))
+    const [coefficient, magnitude] = value.toExponential(digits - 1).split('e')
+    const exponent = Number(magnitude), mantissa = Number(coefficient)
     return (mantissa === 1 ? '' : mantissa === -1 ? '−' : String(mantissa).replace('-', '−') + '×') + '10' + power(exponent)
   }
   return String(Number(value.toPrecision(digits))).replace('-', '−')

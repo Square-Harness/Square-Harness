@@ -17,7 +17,7 @@ import 'katex/contrib/copy-tex'
 import { normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, snippet, splitBlocks, type PaperLinks } from '../mathtext'
 import type { PluggableList } from 'unified'
 import { experimentChart, experimentImage } from '../artifacts'
-import { ChartBlock, RunChart } from './Chart'
+import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
 import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
 import { citationChat, citationTarget, openViewer, useRoute, viewerHref } from '../router'
 import { CopyButton, useLoad } from './common'
@@ -126,10 +126,10 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
       // An image with no source is a slip of the writer, not something the reader should be told about.
       : src ? <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span> : null),
     // A ```chart block is drawn; any other code block keeps its exact text one click away.
-    ...(inline ? {} : { pre: ({ node, children: code }) => {
-      const block = (node as HastNode & { children?: (HastNode & { tagName?: string; properties?: { className?: unknown } })[] } | undefined)?.children?.[0]
-      const classes = block?.properties?.className
-      if (block?.tagName === 'code' && Array.isArray(classes) && classes.includes('language-chart')) return <ChartBlock source={hastText(block)} live={live} />
+    ...(inline ? {} : { p: ({ node, children }) => hasChartImage(node, url => !!experimentChart(url)) ? <div>{children}</div> : <p>{children}</p>,
+      pre: ({ node, children: code }) => {
+      const source = chartFence(node)
+      if (source !== undefined) return <ChartBlock source={source} live={live} />
       return <div className="md-code">
         <pre>{code}</pre>
         <CopyButton className="code-copy" label="Copy" title="Copy this code" text={() => hastText(node as HastNode | undefined)} />

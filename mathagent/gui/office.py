@@ -41,15 +41,17 @@ _FILL_FORM = re.compile(r'\b(?:fill|complete|populate)\s+(?:out\s+|in\s+)?(?:the
                         r'(?:[\w-]+\s+)?form\b(?! of\b)', re.I)
 _MAKE = re.compile(r'\b(?:creat\w*|generat\w*|build|make|produc\w*|export\w*|sav\w*|prepar\w*|writ\w*|'
                    r'fill\w*|complet\w*|updat\w*|revis\w*|chang\w*|correct\w*|convert\w*|draft\w*|'
-                   r'fix|add|give me|put .* into|turn .* into|'
-                   r'cr[ée]\w*|g[ée]n[ée]r\w*|produi\w*|enregistr\w*|rempli\w*|modifi\w*|corrig\w*|ajout\w*)\b', re.I)
+                   r'fix|add|give|send|provide|deliver|return|attach|put .* (?:in|into)|turn .* into|'
+                   r'cr[ée]\w*|g[ée]n[ée]r\w*|produi\w*|enregistr\w*|rempli\w*|modifi\w*|corrig\w*|ajout\w*|'
+                   r'envoi\w*|envoy\w*|fourni\w*)\b', re.I)
 _DECLINE = re.compile(r"\b(?:do not|don't|without|ne pas|sans)\s+"
                       r"(?:creat\w*|generat\w*|sav\w*|writ\w*|fill\w*|export\w*|cr[ée]\w*|"
-                      r"g[ée]n[ée]r\w*|enregistr\w*|rempli\w*)\b", re.I)
+                      r"g[ée]n[ée]r\w*|enregistr\w*|rempli\w*|send|provide|deliver|return|attach|"
+                      r"envoi\w*|envoy\w*|fourni\w*)\b", re.I)
 _REFERS = re.compile(r'\b(?:the|that|this|same|previous|last|earlier|ce|cette|le|la|du|au|même|dernier|dernière) '
                      r'(?:files?|documents?|docs?|forms?|tables?|sheets?|templates?|'
                      r'fichiers?|formulaires?|tableaux?|feuilles?|mod[èe]les?)\b(?! of\b)', re.I)
-_SCAN = re.compile(r'\b(?:ocr|scann?ed|scann?[ée]e?s?|receipts?|reimbursement|justificatifs?|remboursement)\b', re.I)
+_SCAN = re.compile(r'\b(?:ocr|scann?ed|scann?[ée]e?s?|receipts?|invoices?|reimbursement|factures?|justificatifs?|remboursement)\b', re.I)
 
 
 def _base(root, chat, *, create=False):
@@ -202,14 +204,20 @@ class OfficeTurn:
 
     @property
     def offered(self):
-        """Whether this turn's model sees the Office operations."""
+        """Whether the request or the preceding deliverable calls for Office operations."""
         return self.active or self.follow_up
 
-    def schemas(self):
-        if not self.offered:
-            return []
+    def schemas(self, unreadable_pdfs=()):
         string = {'type': 'string'}
         int_type = {'type': 'integer'}
+        if not self.offered:
+            if not unreadable_pdfs:
+                return []
+            return [schema('inspect_office', 'Read a page of a selected PDF whose text could not be read by '
+                           'lines. The page reader can use local OCR. Start at page 1 and follow next_offset '
+                           'or request another page as needed.',
+                           {'path': {'type': 'string', 'enum': list(unreadable_pdfs)},
+                            'page': int_type, 'offset': int_type}, ['path'])]
         scalar = {'type': ['string', 'number', 'boolean', 'null']}
         tools = []
         if self.inputs or self.prior:
@@ -281,9 +289,9 @@ class OfficeTurn:
         if source not in sources and len(sources) < 32:
             sources.append(source)
 
-    def execute(self, name, args, turn_id, sources=None):
+    def execute(self, name, args, turn_id, sources=None, *, unreadable_pdfs=()):
         from ..office import inspect_file
-        tools = {item['function']['name']: item['function']['parameters'] for item in self.schemas()}
+        tools = {item['function']['name']: item['function']['parameters'] for item in self.schemas(unreadable_pdfs)}
         args = {key: value for key, value in args.items() if value is not None}  # null means "not used"
         parameters = tools.get(name)
         if parameters is None or set(args) - parameters['properties'].keys() or set(parameters['required']) - args.keys():
@@ -292,6 +300,8 @@ class OfficeTurn:
             raise KeyboardInterrupt
         if name == 'create_office':
             return self._create(args, turn_id, sources or [])
+        if not self.offered and args.get('path') not in unreadable_pdfs:
+            raise ValueError('Select a PDF that could not be read by lines')
         if ('path' in args) == ('artifact_id' in args):
             raise ValueError('Give either a selected path or a saved artifact ID')
         selection = {key: value for key, value in args.items() if key not in ('path', 'artifact_id')}
