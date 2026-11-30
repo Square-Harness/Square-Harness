@@ -17,6 +17,12 @@
   Tesseract installed, selected scanned PDF pages can be read using local OCR.
   A change asked in the next message is saved as a new version of the file.
 
+- A proof no longer fails because the Assistant added an unreadable file of
+  the open folder that the request never mentioned, such as a scanned PDF left
+  by an earlier conversation. The file is left out of the proof's sources and
+  a notice names it and the reason. A file you attached or named that cannot
+  be read still stops the proof with its error.
+
 - Retired the A10 and V100S Qwen experiment launchers, benchmark scripts and
   their smoke check. Removed superseded documentation and the November 2 bug
   hunt report. The development guide links to the old benchmark recipes in Git.

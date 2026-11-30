@@ -821,7 +821,11 @@ pinned source text, so "prove the lemma you stated above" reaches both with its
 statement. Pinned sources are the files attached to or named in your message (a
 PDF as extracted text, which can damage formulas) and the passages that a
 reference check or a literature review of the same message read; both can
-inspect the cited theorem and check its hypotheses. The solver can also use
+inspect the cited theorem and check its hypotheses. The Assistant can add
+another file of the open folder on its own. If such a file cannot be read, for
+example a scanned PDF without text, it is left out and a notice in the
+conversation names it and gives the reason. A file you attached or named that
+cannot be read still stops the proof with that error. The solver can also use
 labelled ideas from earlier work, including results obtained earlier in the
 same message and earlier proof attempts with their objections. The independent
 reviewer receives none of these, nor an answer that reported an earlier proof

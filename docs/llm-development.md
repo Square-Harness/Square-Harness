@@ -426,6 +426,12 @@ Version 1.1.0. The source of truth for the machine-readable version is
   directory responses expose pagination, including columns within long lines.
   `replace_text` makes one exact targeted replacement through the same approval
   and encoding path as `write_file`; preserve CRLF and existing file modes. New files remain private.
+  A source the user attached or named (`Orchestrator._from_user`) that cannot be
+  read fails its worker with `invalid_worker_input`: never soften that. A file
+  only the model put in a Proof delegation's `files` is read once when the child
+  is created (`_readable_proof_files`, the readers of `ProofRunner.start`); an
+  unreadable one is left out of the child's files, with a warning in the
+  conversation and `files_left_out` on the child and in the tool result.
 - **Web retrieval.** HTML parsing and extraction check the workflow deadline.
   Ordinary webpages consult cached per-origin robots.txt through the standard
   library's prefix-rule parser, within the same HTTPS, request and time bounds.

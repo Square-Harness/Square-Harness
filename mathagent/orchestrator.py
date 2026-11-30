@@ -638,6 +638,38 @@ class Orchestrator:
         return any(message.get('role') == 'tool' and message.get('tool_name') in ('read_file', 'search_text')
                    and filename in (message.get('content') or '') for message in self.state['messages'])
 
+    def _from_user(self, filename):
+        """A file the user attached to this turn or named in their own messages."""
+        human = [self.state['query']] + [m.get('content', '') for m in self.state['history'] if m.get('role') == 'user']
+        return filename in self.state['files'] or any(filename in text for text in human)
+
+    def _readable_proof_files(self, files):
+        """The files a new Proof pins, and the ones left out with the reason each could not be read.
+
+        Proof fails on a source it cannot read. That stays true of a file the user attached or named. A file
+        that only the model chose (from WORKSPACE FILES) is left out instead: a scanned receipt in the folder
+        must not fail the proof of a statement that never needed it.
+        """
+        from . import images
+        from .briefs import DOC_ID
+        workspace = getattr(self.agent, 'workspace', None)
+        library = getattr(workspace, 'literature', None)
+        kept, left_out = [], []
+        for filename in files:
+            if (workspace is not None and hasattr(workspace, 'path') and not images.is_image(filename)
+                    and not DOC_ID.fullmatch(filename) and not self._from_user(filename)):
+                try:
+                    # The same two readers as ProofRunner.start; a PDF read here is cached for it.
+                    if not filename.lower().endswith('.pdf'):
+                        workspace.text(workspace.path(filename))
+                    elif library is not None:
+                        library.import_local(filename)
+                except (ValueError, OSError) as exc:
+                    left_out.append({'file': filename, 'reason': str(exc)})
+                    continue
+            kept.append(filename)
+        return kept, left_out
+
     def _worker_files(self, args):
         explicit = args.get('files', [])
         inherited = self.state['files']
@@ -1255,9 +1287,7 @@ class Orchestrator:
                 if not path.is_file():
                     raise ValueError(filename + ' is not a file in this folder')
                 if args['mode'] in ('check', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain', 'writeup'):
-                    human = [self.state['query']] + [m.get('content', '') for m in self.state['history'] if m.get('role') == 'user']
-                    if (filename not in self.state['files'] and not any(filename in text for text in human)
-                            and not self._identified(filename)):
+                    if not self._from_user(filename) and not self._identified(filename):
                         raise ValueError('Use only attached files, files named by the user, or a file identified this '
                                          'turn with search_text or read_file: ' + filename)
         if sandbox_files:
@@ -1270,6 +1300,9 @@ class Orchestrator:
             if args['mode'] == 'check' and child['status'] == 'pending' and not child.get('job_id'):
                 child['action']['files'] = files
             return child
+        left_out = []
+        if args['mode'] == 'prove':
+            files, left_out = self._readable_proof_files(files)
         source_key = self._source_key(files)
         request = ' '.join(args['request'].split()).casefold()
         duplicate = next((item for item in self.state['children'] if item['status'] == 'complete'
@@ -1314,6 +1347,12 @@ class Orchestrator:
         if shared_proof_objective:
             child['shared_proof_objective'] = shared_proof_objective
         child['action']['files'] = files
+        if left_out:
+            child['files_left_out'] = left_out
+        for item in left_out:
+            self._warning(f"{item['file']} was left out of the proof's sources: it could not be read "
+                          f"({item['reason'].rstrip('.')}). You did not attach or name it; if the proof needs it, "
+                          'attach a readable copy.')
         self.state['children'].append(child)
         pending['child_id'] = child['id']
         self._save()
@@ -1395,7 +1434,8 @@ class Orchestrator:
                     self._record_blocker(child['action']['mode'], value, self._delegate_target(child['action']))
                     self._save()
             return {'job_id': child['job_id'], 'child_id': child['id'], 'mode': child['action']['mode'],
-                    'result': copy.deepcopy(child['result'])}
+                    'result': copy.deepcopy(child['result']),
+                    **({'files_left_out': copy.deepcopy(child['files_left_out'])} if child.get('files_left_out') else {})}
         try:
             if name in ('inspect_office', 'create_office'):
                 office = getattr(self.agent, 'office', None)
