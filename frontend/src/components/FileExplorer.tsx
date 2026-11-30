@@ -480,7 +480,7 @@ export function AttachMenu({ label, disabled, attached, onAttach, startFolder, p
       </button>
       {open && <div className="attach-menu-list" id={menuId} role="menu" aria-label={label} onKeyDown={arrows}>
         <button type="button" role="menuitem" className="attach-menu-item" onClick={() => pick('device')}>
-          <FileIcon size={15} /><span><strong>From my device</strong><span className="attach-menu-hint">Upload files; they are saved in the workspace</span></span>
+          <FileIcon size={15} /><span><strong>From my device</strong><span className="attach-menu-hint">Attach files to this message. They are saved when you send it.</span></span>
         </button>
         <button type="button" role="menuitem" className="attach-menu-item" onClick={() => pick('workspace')}>
           <FolderIcon size={15} /><span><strong>From the workspace</strong><span className="attach-menu-hint">Files already uploaded; from another folder, a copy is made here</span></span>

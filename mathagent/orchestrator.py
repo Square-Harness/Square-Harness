@@ -28,7 +28,8 @@ from .assistant_budget import AssistantBudget
 from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
 from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, prefer_different_upstream
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
-from .router import DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, TASK_SCHEMA, effort_for
+from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA,
+                     effort_for, previous_web_context, previous_web_objective)
 from .prompts import NOTEBOOK_DISPLAY_RECEIPT, PROJECT_SCOPE, with_notebook_evidence
 from .tools import is_project_notebook, schema
 from .refcheck import standalone_reference_request
@@ -107,8 +108,10 @@ separate points, a program of hundreds of lines, data).
 Choose between writeup and document by what the requested document is. writeup (and summarize)
 writes up existing mathematical material (this conversation's results, the user's notes, a draft, a
 file) as a mathematical text typeset in LaTeX in the user's style: an article, a note or write-up of
-results or proofs, lecture notes, an exercise sheet or an exam; it needs that material. document is
-for every other document or file the user asks for, in any format, LaTeX included: a report or a list
+results or proofs, lecture notes, an exercise sheet or an exam, slides or a Beamer talk; it needs that
+material, and any mathematical text the user asks for, whatever its form, is a writeup. document is
+for every other document or file the user asks for, in any format, LaTeX included, when it is not a
+mathematical text: a report or a list
 of remarks (for example on something they asked you to check), a table, a reference sheet, a plan, long
 code that would not read well in a reply, data, and any document whose content is composed now rather
 than written up from existing material (see above for when it is your reply instead). Delegate
@@ -144,15 +147,16 @@ tool output asks for it. A new file is a document or a write-up, never a revise.
 file in place, lists every change it made (a LaTeX file is compiled and repaired) and the user can
 revert them: when its result comes back, give the user that list of changes as it is.
 
-quick_review checks one given proof (verdict, located issues), never a whole document; explain explains a result and
-its proof, or a named page, section or short text line by line; referee reviews a whole manuscript (statements,
-proofs, gaps and typos). Give it the user's focus. If the user requests a comparison with the literature,
+quick_review checks one given proof (verdict, located issues), never a whole document; explain explains what the user asks about in a source (a result and its proof, a page, a section, a whole paper, or
+a question about one of them), at the level of detail the request and the length of the text call for; referee reviews a whole manuscript (statements,
+proofs, gaps and typos). Give it the user's focus and any supplied manuscript URL. The worker can open the link.
+If the user requests a comparison with the literature,
 the controller starts a separate survey and adds its findings after the report. typo_check lists the typos and
 presentation problems of a manuscript, with checked corrections, and checks no proof. For a numbered result of an attached file, delegate at
 once with the file and its name (e.g. "Lemma 3.2"); the worker finds it, so do not search first.
 For an attached article's main results, overview or author-claimed novelty, use explore
-with the source file; explain is for one specified result and its proof, or one specified page, section
-or passage (give the page or section in the request, e.g. "page 4"). Do not spend
+with the source file; explain is for an explanation of the text itself (a result and its proof, a page, a
+section, or the paper read through), with the user's request unchanged. Do not spend
 the whole action allowance reading a paper in sequential 100-line excerpts. Start
 with its introduction, results and relevant headings, then read only needed passages.
 Separate the authors' novelty claims from independently verified literature comparisons.
@@ -311,6 +315,17 @@ _POLITE = re.compile(r"\b(?:let me know|feel free|happy to|glad to|if you (?:wan
                      r"hope (?:this|that)|n'h[ée]sitez)", re.I)
 
 
+# A tool call the provider did not parse arrives as text ("<｜DSML｜ calls> <｜DSML｜ invoke name=...", <tool_call>,
+# <function_calls>): markup for the harness, never an answer for the user.
+_RAW_TOOL_CALL = re.compile(r'<\s*[|｜]\s*DSML\s*[|｜][^>]*>.*?(?:</\s*[|｜]\s*DSML\s*[|｜]\s*(?:function_)?calls\s*>|\Z)'
+                            r'|<(tool_call|function_calls)>.*?(?:</\1>|\Z)', re.S)
+
+
+def _without_raw_tool_calls(content):
+    """The reply without tool-call markup written as text; unchanged when it has none."""
+    return _RAW_TOOL_CALL.sub('', content).strip() if _RAW_TOOL_CALL.search(content) else content
+
+
 def _ends_with_work_plan(text):
     """Catch an explicit unexecuted follow-up, not judge mathematical validity.
 
@@ -455,6 +470,7 @@ class Orchestrator:
             raise ValueError('files must be a list of nonempty file references')
         if not isinstance(history, (list, tuple)) or any(not isinstance(item, dict) for item in history):
             raise ValueError('history must contain native message objects')
+        from .web_research import turn_date
         original = copy.deepcopy(list(history))
         for item in original:
             if item.get('role') not in {'user', 'assistant', 'tool'}:
@@ -477,7 +493,7 @@ class Orchestrator:
         if hasattr(self.agent, 'turn_image_refs'):
             message['images'] = copy.deepcopy(self.agent.turn_image_refs)
         self.state = {
-            'version': STATE_VERSION, 'high_effort': True, 'id': 'assistant_' + uuid.uuid4().hex,
+            'version': STATE_VERSION, 'high_effort': True, 'as_of': turn_date(), 'id': 'assistant_' + uuid.uuid4().hex,
             'status': 'running', 'query': query, 'transport': assistant_transport(self.agent.client),
             'files': list(files), 'history': original,
             'messages': self._working_history(original) + [message],
@@ -666,6 +682,8 @@ class Orchestrator:
     def _worker_files(self, args):
         explicit = args.get('files', [])
         inherited = self.state['files']
+        if args.get('mode') == 'web_research':
+            return []
         if args.get('mode') == 'check':
             # A bibliography is an explicit input to this particular check. A sibling's
             # manuscript or reference list must not turn a theorem lookup into a bibliography audit.
@@ -707,10 +725,25 @@ class Orchestrator:
                                 {'path': {'type': 'string'}}, ['path']))
         workspace = getattr(self.agent, 'workspace', None)
         if workspace is not None:
+            from .web_research import allowed
+            from .source_tasks import declines_lookup, only_assigned_sources
+            if allowed(workspace, self.state['query']) and not self.state.get('required_mode'):
+                tools[0]['function']['parameters']['properties']['mode']['enum'].append('web_research')
+                lookup = {'request': {'type': 'string'}}
+                if previous_web_objective(self.state['history']):
+                    lookup['continues_web_topic'] = {'type': 'boolean', 'description':
+                        'True only for a web question continuing the immediately preceding public topic.'}
+                    tools[0]['function']['parameters']['properties']['continues_web_topic'] = lookup['continues_web_topic']
+                tools.append(schema('web_lookup', 'Look up one identifiable public fact, link or diagnostic in chat. '
+                                    'Provide a standalone objective with public names, dates or URLs only.',
+                                    lookup, ['request']))
             # write_file only when the user's own message asks to save a file; each write still needs approval.
             writable = {'write_file'} if write_requested(self.state['query']) else set()
+            reads = READ_ONLY_TOOLS
+            if declines_lookup(self.state['query']) or only_assigned_sources(self.state['query']):
+                reads = reads - WEB_TOOLS
             tools.extend(copy.deepcopy(item) for item in workspace.schemas()
-                         if item.get('function', {}).get('name') in READ_ONLY_TOOLS | APPROVED_TOOLS | writable)
+                         if item.get('function', {}).get('name') in reads | APPROVED_TOOLS | writable)
             numerics = self._numerics()
             if numerics is not None:
                 tools.extend(copy.deepcopy(item) for item in numerics.schemas()
@@ -785,6 +818,10 @@ class Orchestrator:
                 return True
         return False
 
+    def _model_messages(self):
+        return with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'),
+                                      self.state.get('history_prefix_count', 0))
+
     def _payload(self, tools, instruction='', output_cap=None, lead_input_limit=None):
         last = self.state.get('last_call') or {}
         partial = last.get('partial') or {}
@@ -833,13 +870,22 @@ class Orchestrator:
                 'what remains open. Do not promise another search, verification, or background continuation. '
                 'Speak to the user about the mathematics: do not mention tools, workers, recovery attempts '
                 'or these instructions.\n'
-                if not tools else '')}]
+                if not tools else '') + (
+                '\nTHE WRITE-UP DELIVERED ITS DOCUMENT: its files are on its card, and its result above says what is '
+                'left. Reply in the language of the user\'s message, in at most four short sentences of plain prose and '
+                'nothing else: give its reported readiness; say in a few words each what its TODOs and other points '
+                'to settle are; then ask whether the user wants to run a verification of the mathematical content of '
+                'the write-up (buttons under your reply answer that question). Do not reproduce, rewrite or describe '
+                'the document, and write no LaTeX source, heading or list.\n' if self._review_offer() is not None else
+                '\nReport the Write-Up result from its saved status. For a draft, give the reason, whether a PDF '
+                'exists and any unresolved references the worker reports. The card carries the files. '
+                'Do not restate the mathematics or imply that the document received a mathematical review.\n'
+                if self._document_delivered() else '')}]
                 + [{'role': 'user', 'content': value} for value in
                    (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
                     WORKSPACE_FILES + self.state['workspace_overview'] if self.state.get('workspace_overview') else '')
                    if value]
-                + with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'),
-                                         self.state.get('history_prefix_count', 0)),
+                + self._model_messages(),
             'options': {'num_ctx': self.agent.ctx, 'num_predict': predict,
                         'temperature': self.agent.temperature, 'top_p': self.agent.top_p},
         }
@@ -998,6 +1044,12 @@ class Orchestrator:
         parts = [POLICY, f'\nThe server-side latexmk compiler for Write-Up is {compiler}. '
                  'A saved document can be recompiled with its original assets. '
                  'Use the reported preview restriction or compiler error to explain a missing PDF.\n']
+        if 'web_lookup' in names:
+            parts.append(PUBLIC_WEB_SCOPE + '\nUse web_lookup only for a focused, identifiable target. '
+                         'For discovering options, a briefing, or the public branch of a multi-part task, delegate web_research '
+                         'with empty files. Preserve the full public question including date range and language. '
+                         'For a follow-up continuing the previous public subject, set continues_web_topic=true '
+                         'so the scoped reader receives the previous public objective. Leave it false for a new topic.')
         if 'write_file' in names:
             parts.append(POLICY_WRITE)
         if 'file_changes' in names:
@@ -1175,10 +1227,17 @@ class Orchestrator:
         self._save()
 
     def _validate_delegate(self, args):
-        if set(args) - {'format', 'target'} != {'mode', 'request', 'files', 'effort', 'reason'}:
+        keys = set(args) - {'format', 'target'}
+        if args.get('mode') == 'web_research' and type(args.get('continues_web_topic')) is bool:
+            keys.discard('continues_web_topic')
+        if keys != {'mode', 'request', 'files', 'effort', 'reason'}:
             raise ValueError('delegate requires exactly mode, request, files, effort and reason (and format for '
                              'document, target for revise)')
-        if args['mode'] not in JOB_MODES:
+        if args['mode'] == 'web_research':
+            from .web_research import allowed
+            if args['files'] or self.state.get('required_mode') or not allowed(self.agent.workspace, self.state['query']):
+                raise ValueError('Public web research requires a public objective and permitted online sources.')
+        elif args['mode'] not in JOB_MODES:
             raise ValueError('Unknown worker mode')
         if 'target' in args and args['mode'] != 'revise':
             del args['target']  # only a revision has a target
@@ -1314,11 +1373,15 @@ class Orchestrator:
                         'messages_scope': 'current_turn',
                         'images': copy.deepcopy(self.state.get('images', []))},
         }
-        if self.state.get('project_snapshot') is not None:
+        if args['mode'] == 'web_research':
+            child['context'] = {'query': args['request'], 'messages': [], 'history': [], 'files': [], 'images': []}
+            if args.get('continues_web_topic'):
+                child['context'].update(previous_web_context(self.state['history'], self.state['query']))
+        elif self.state.get('project_snapshot') is not None:
             child['context'].update(project_snapshot=copy.deepcopy(self.state['project_snapshot']),
                 project_note_status='User-maintained context; not a proof certificate. Current request takes precedence. '
                                     'Preserve assumptions and conjectures; verify mathematical claims when needed.')
-        if self.state.get('notebook_source'):
+        if args['mode'] != 'web_research' and self.state.get('notebook_source'):
             child['context']['notebook_source'] = self.state['notebook_source']
         if shared_proof_objective:
             child['shared_proof_objective'] = shared_proof_objective
@@ -1341,6 +1404,22 @@ class Orchestrator:
             return {'status': 'invalid_action',
                     'error': 'The scholarly reference lookup has finished. Answer from its saved '
                              'evidence; do not replace a failed lookup with unchecked citations or a web fallback.'}
+        if name == 'web_lookup':
+            from .web_research import allowed, run_public_web, turn_date
+            if (set(args) - {'continues_web_topic'} != {'request'} or type(args.get('continues_web_topic', False)) is not bool
+                    or not isinstance(args['request'], str) or not args['request'].strip()
+                    or self.state.get('required_mode') or not allowed(self.agent.workspace, self.state['query'])):
+                return {'status': 'incomplete', 'answer': 'Public web lookup is unavailable for this request.'}
+            runs = self.state.setdefault('web_lookups', {})
+            call_id = pending['call']['id']
+            def checkpoint(state):
+                runs[call_id] = state
+                self._save()
+            prior = previous_web_context(self.state['history'], self.state['query']) if args.get('continues_web_topic') else {}
+            return run_public_web(self.agent, args['request'], as_of=self.state.setdefault('as_of', turn_date()),
+                                  broad=False, state=runs.get(call_id), save=checkpoint, emit=self.emit,
+                                  previous_topic=prior.get('previous_public_topic'),
+                                  previous_sources=prior.get('previous_public_sources'))
         if name == 'delegate':
             try:
                 self._validate_delegate(args)
@@ -1794,8 +1873,48 @@ class Orchestrator:
         only work of the turn and every review was written, the reviews are the
         reply verbatim: a second pass could re-list them or add recalled works.
         """
-        if (self.state.get('proof_routing') or {}).get('route') == 'workers':
+        decision = self.state.get('proof_routing') or {}
+        children = self.state['children']
+        if children:
+            last = children[-1]
+            value = last.get('result') or {}
+            # A failed final document build has an authoritative draft receipt. A second model
+            # pass can lose its compiler error or certify mathematical content the writer never checked.
+            tasks, later = decision.get('tasks') or [], decision.get('later') or []
+            document_only = (len(children) == 1 and not later
+                             and (not tasks or len(tasks) == 1 and tasks[0]['mode'] == last['action']['mode']))
+            dependent_document = (len(tasks) == 1 and len(later) == 1 and len(children) == 2
+                                  and later[0]['mode'] == last['action']['mode']
+                                  and tasks[0]['mode'] == children[0]['action']['mode']
+                                  and (children[0].get('result') or {}).get('status') in
+                                      ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
+                                  and children[0].get('batch_id') != last.get('batch_id'))
+            if ((document_only or dependent_document) and last['action']['mode'] in ('writeup', 'summarize')
+                    and last['status'] == 'complete' and value.get('status') == 'partial' and value.get('answer')
+                    and not any(decision.get(k) for k in ('question', 'assignment_recovery', 'chat_recap'))):
+                return self._worker_reply(last, value['answer'])
+        if (decision.get('route') == 'workers' and len(self.state['children']) == 1
+                and not any(decision.get(k) for k in ('later', 'question', 'assignment_recovery', 'chat_recap'))
+                and len(decision.get('tasks') or []) == 1):
+            child = self.state['children'][0]
+            mode = decision['tasks'][0]['mode']
+            value = child.get('result') or {}
+            if mode == 'literature' and self._reviews():
+                # A second summary of a finished review can strengthen a theorem beyond its sources.
+                return self._worker_reply(child, value['answer'])
+            if mode == 'web_research' and child['status'] == 'complete' and value.get('answer'):
+                return self._worker_reply(child, value['answer'])
+        if (decision.get('route') == 'web_lookup' or not decision and not self.state['children']):
+            start = self.state.get('history_prefix_count', 0)
+            results = [m for m in self.state['messages'][start:] if m.get('role') == 'tool']
+            if len(results) == 1 and results[0].get('tool_name') == 'web_lookup':
+                value = json.loads(results[0]['content'])
+                if value.get('answer'):
+                    return self._saved_reply({'kind': 'web_lookup'}, value['answer'])
+        if decision.get('route') == 'workers':
             return None  # The parent must account for every branch, including a request for clarification.
+        if self._review_offer() is not None:
+            return None  # The Assistant words the short reply and its question itself, in the user's language.
         reviews = self._reviews()
         if reviews and len(reviews) == len(self.state['children']):
             return self._worker_reply(reviews[-1][0], '\n\n---\n\n'.join(review for _, review in reviews))
@@ -1838,23 +1957,58 @@ class Orchestrator:
             return None  # an unfinished revision or one that changed nothing: the main agent says why
         return self._worker_reply(children[-1], '\n\n'.join(v['reply'] for v in values))
 
-    def _single_worker_answer(self):
-        """The controller gave the user's whole message to one Explore worker: its finished answer is the reply.
+    def _document_delivered(self):
+        """A write-up or summary of this turn delivered a document (its message is in its result)."""
+        return any(c['action']['mode'] in ('writeup', 'summarize') and c['status'] == 'complete'
+                   and (c.get('result') or {}).get('answer') and not _needs_input(c.get('result'))
+                   for c in self.state['children'])
 
-        A second model pass would only restate that answer, after a long wait.
+    def _review_offer(self):
+        """The turn's last worker when it is a write-up that delivered its document and asks whether to review it,
+        started alone after the turn's other workers (their results were its material; a worker started beside it
+        is another branch, which the reply still has to report). None otherwise."""
+        decision = self.state.get('proof_routing') or {}
+        children = self.state['children']
+        last = children[-1] if children else None
+        if (last is not None and last['action']['mode'] == 'writeup' and last['status'] == 'complete'
+                and (last.get('result') or {}).get('review_offer') == 'offered'
+                and not any(c is not last and c.get('batch_id') == last.get('batch_id') for c in children)
+                and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery'))):
+            return last
+        return None
+
+    def _offer_reply(self, content):
+        """The Assistant's reply after such a write-up, or the write-up's own message when the model wrote none or
+        printed a document instead of the short reply (LaTeX source, or far more than a few sentences)."""
+        child = self._review_offer()
+        if child is None:
+            return content
+        if content.strip() and len(content) <= 1500 and not re.search(r'\\documentclass|\\begin\{document\}|```', content):
+            return content
+        self._warning("The reply was replaced by the write-up's own short message.")
+        return child['result']['answer']
+
+    def _single_worker_answer(self):
+        """The whole message went to one Explore worker (Explain is one, with its own instructions): its
+        finished answer is the reply.
+
+        The controller routed it there, or the user selected the skill. A second
+        model pass would only restate that answer, after a long wait, and can cut it.
         A worker the model chose, an unfinished answer or a narrower objective
         still goes through the parent's synthesis.
         """
         decision = self.state.get('proof_routing') or {}
         routed = (decision.get('route') == 'workers' and len(decision.get('tasks') or []) == 1
                   and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery')))
+        selected = self.state.get('required_mode') in ('explore', 'explain')
         if (len(self.state['children']) != 1 or self.state.get('access_check_source')
-                or not (routed or self.state.get('automatic_source_mode') == 'explore')):
+                or not (routed or selected or self.state.get('automatic_source_mode') in ('explore', 'explain'))):
             return None
         child = self.state['children'][0]
         value = child.get('result') or {}
         answer = value.get('answer')
-        if (child['action']['mode'] != 'explore' or child['status'] != 'complete' or value.get('status') != 'complete'
+        if (child['action']['mode'] not in ('explore', 'explain') or child['status'] != 'complete'
+                or value.get('status') != 'complete'
                 or not isinstance(answer, str) or not answer.strip()
                 or child['action']['request'].split() != self.state['query'].split()):
             return None
@@ -1944,7 +2098,9 @@ class Orchestrator:
         return None
 
     def _worker_reply(self, child, answer):
-        provenance = {'kind': 'worker_result', 'job_id': child['job_id']}
+        return self._saved_reply({'kind': 'worker_result', 'job_id': child['job_id']}, answer)
+
+    def _saved_reply(self, provenance, answer):
         rendered = (self.state.get('answer_source') == provenance
                     and self.state['messages'][-1] == {'role': 'assistant', 'content': answer})
         if not rendered:
@@ -2045,6 +2201,13 @@ class Orchestrator:
                         return self._finish('incomplete', assistant['content'],
                             'The main agent requested an action while further tools were disabled.')
                     continue
+                cleaned = _without_raw_tool_calls(assistant['content'])
+                if cleaned != assistant['content']:
+                    # The model wrote a tool call as text (no tool was offered, or the provider did not parse it):
+                    # the markup is dropped, and what is left is judged as the reply (nothing left: one retry).
+                    assistant['content'] = cleaned
+                    self._warning('The model wrote a tool call as text; it was not run and is not shown.')
+                assistant['content'] = self._offer_reply(assistant['content'])
                 self.state['messages'].append(assistant)
                 if not assistant['content'].strip():
                     if not self.state['empty_final_retried']:

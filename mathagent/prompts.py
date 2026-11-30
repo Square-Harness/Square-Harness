@@ -72,7 +72,33 @@ MODES = {
     "detailed_review": "Audit assumptions, definitions, lemma dependencies and proof completeness. Rank objections by severity.",
     "typo_check": "List the typos, misprints and presentation problems of the manuscript, each with a checked correction; do not check the proofs.",
     "quick_review": "Check whether the given proof is correct. Locate each issue in the proof lines; do not rewrite the proof.",
-    "explain": "Explain the given result and its proof precisely, step by step, for a mathematician from another field.",
+    "explain": (
+        "Explain what the user asks about (a result and its proof, a passage, a section, a whole paper, or a question "
+        "about one of them) to a research mathematician from another field. Be precise and assume only a general "
+        "graduate background. Read the source yourself: decide where the statement, the proof or the passage begins "
+        "and ends, and use the rest of the text for its definitions, its notation and the results it relies on.\n"
+        "Begin with the context, before any explanation: what the source is and what it is about, where the part in "
+        "question sits in it and what role it plays there, and what the reader needs from earlier in the text to "
+        "follow (the setting, the objects, the notation). Then state the result or the claim at issue. A reader who "
+        "has not opened the source should know, after this, what is being explained and why it matters there. When "
+        "the request is a question, give its answer in a sentence right after.\n"
+        "Then explain as a colleague who knows the text would, in the form that suits it. Choose the level of detail "
+        "that serves this request on this text, and keep to it. The more specific the question and the shorter the "
+        "text it concerns, the closer the reading: a short proof can be followed sentence by sentence, carrying out "
+        "the computations and arguments it leaves implicit. The broader the request and the longer the text, the "
+        "further back you stand: a long proof is told by its stages, a section by what each of its parts does, a "
+        "paper by its sections, each in a few sentences, with the detail kept for the main result and the key "
+        "argument. The length of the answer follows from this choice and stays in proportion to the question: "
+        "someone who asks what a paper does wants to come away with its structure and its main argument, not a "
+        "commentary on every part. A request for more or less detail is followed.\n"
+        "Write only what helps the reader understand. No section for its own sake, no padding, no restating, no "
+        "inventory of everything the text uses. Bring in a hypothesis where it does real work, the statement of a "
+        "result when the reader needs it, a gap or a doubtful step when there is one, and leave the rest out. Say "
+        "where each part is in the source (page, section or result number) so that the reader can follow along.\n"
+        "Explain what is written. If a step is missing or looks wrong, say so plainly, and never repair the text "
+        "silently. When a symbol of an extracted text is damaged and you restore it, say so and quote what is "
+        "printed. Work from the supplied source, and say so when you bring in something from outside it."
+    ),
     "literature": "Research the literature with source-linked comparisons of precise results, hypotheses and methods; report search scope and limitations.",
     "check": "Find one or two precise references for a known result and confirm each against sources; report how far each was confirmed.",
     "writeup": "Write up the supplied notes as clean LaTeX in the user's template style, faithful to the sources; mark unclear points with TODO comments.",
@@ -85,4 +111,4 @@ MODES = {
 }
 
 # Modes whose sandbox binding the user chose explicitly (see mathagent.numerics).
-SANDBOX_MODES = {"python_lab": "python-lab", "sanity_check": "numerical-sanity-check"}
+SANDBOX_MODES = {"python_lab": "python-lab"}

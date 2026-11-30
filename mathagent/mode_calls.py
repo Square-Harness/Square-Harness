@@ -18,20 +18,17 @@ from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION
                               bounded_json, copied_phrases, literature_goal, manuscript_head, missing_position, own_marks,
                               position_prompt, render_position)
 from .router import JOB_MODES, EFFORTS, LEGACY_EFFORTS, effort_for
-from .source_tasks import (access_check_source, automatic_source_action, excludes_external_sources, _instruction_text,
+from .source_tasks import (access_check_source, automatic_source_action, declines_lookup, excludes_external_sources, _instruction_text,
                            requests_literature_position, simple_manuscript_review, _source_text)
 from .refcheck import standalone_reference_request
 from .writeup import ATTACHED_REQUEST, SUMMARY_REQUEST
 from .model_limits import HOSTED_DS4
+from .web_research import allowed as web_allowed
 
 # Seconds the routing call waits for a busy provider before the message is answered directly.
 ROUTING_PATIENCE = 20
 
 
-_NO_SEARCH = re.compile(
-    r"\b(?:from memory|memory only|no search|(?:do not|don.t) (?:search|check|verify|browse)|"
-    r'without (?:searching|checking|browsing)|without looking (?:it up|online)|'
-    r'no (?:online|web) (?:search|lookup)|sans (?:chercher|verifier|recherche)|de memoire)\b')
 _SEARCH_ALLOWED = re.compile(
     r'\b(?:(?:please )?(?:search|check|verify|browse) (?:online|the web|the internet)|'
     r'(?:use|enable|allow) (?:online|web) search|you (?:can|may) (?:search|browse)|'
@@ -51,6 +48,11 @@ NO_POSITION_NOTE = ('CONTROLLER REVIEW AND LITERATURE: no literature review was 
 
 # Sandbox modes stay out of general delegation. A scoped, routed execution can also start Python Lab.
 USER_MODES = ('python_lab', 'sanity_check')
+# Modes a new message can no longer select. The sanity check is the Python check that Explore, Proof and Review run
+# themselves; a summary is @writeup with nothing after it, or a job the Assistant delegates. Both stay worker modes:
+# the Assistant still delegates summarize, and saved turns that selected either one still open and resume.
+RETIRED_CALLS = {'sanity_check': '@sanity_check is no longer a command: ask Explore to test the claim numerically.',
+                 'summarize': '@summarize is no longer a command: use @writeup with nothing after it, or ask for a summary.'}
 PROOF_PREP_OUTPUT = 2048
 PROOF_PREP_CALLS = 2
 PROOF_PREP_INPUT = 16384
@@ -149,7 +151,7 @@ def automatic_reference_action(query, files=(), history=()):
                    if isinstance(item, dict) and item.get('role') == 'user'] + [query]
     for human in human_texts:
         instruction = _instruction_text(human)
-        if _NO_SEARCH.search(instruction):
+        if declines_lookup(human):
             search_allowed = False
         elif _SEARCH_ALLOWED.search(instruction):
             search_allowed = True
@@ -316,6 +318,8 @@ def validated_mode_call(content, selection, files=()):
     mode, start = selection['mode'], selection['start']
     if not isinstance(mode, str) or mode not in JOB_MODES + USER_MODES + ('investigate',) or type(start) is not int:
         raise ValueError('Unknown selected mode call')
+    if mode in RETIRED_CALLS:
+        raise ValueError(RETIRED_CALLS[mode])
     token = '@' + mode
     if mode == 'referee' and content.startswith('@review', start):
         token = '@review'
@@ -327,7 +331,7 @@ def validated_mode_call(content, selection, files=()):
     query = (content[:start] + content[end:]).strip()
     if not query and mode == 'writeup' and files:
         return ATTACHED_REQUEST, 'writeup'  # a bare @writeup with files: write them up
-    if not query and mode in ('writeup', 'summarize'):
+    if not query and mode == 'writeup':
         # Nothing narrows the write-up: summarize what the conversation obtained.
         return SUMMARY_REQUEST, 'summarize'
     if not query:
@@ -434,7 +438,7 @@ class ModeOrchestrator(Orchestrator):
         goal = None
         if not (library and library.online):
             reason = 'online search is off, so no literature review was started beside the report'
-        elif _NO_SEARCH.search(_instruction_text(state['query'])) or excludes_external_sources(state['query']):
+        elif declines_lookup(state['query']) or excludes_external_sources(state['query']):
             reason = 'the request excludes online search, so no literature review was started beside the report'
         else:
             goal, reason = self._literature_goal(pending['call']['function']['arguments'])
@@ -672,6 +676,10 @@ class ModeOrchestrator(Orchestrator):
                                'verified source qualifications and report unfinished branches explicitly. '
                                'When a document could not be extracted, request a readable copy of that document. '
                                'Do not use another file as a substitute or infer pagination from extracted lines.')
+                if any(t['mode'] == 'web_research' for t in _routed_tasks(decision)):
+                    instruction += (' For the web branch, answer directly with its verified links, dates and limitations. '
+                                    'Use only sourced developments. Keep a failed or incomplete lookup qualified. '
+                                    'Distinguish reported announcements from checked mathematical claims.')
                 instruction += ' ' + NAMING
                 if decision.get('inspected'):
                     # Why the routing step gave these tasks their files: what it saw, so that the answer does not
@@ -879,7 +887,7 @@ class ModeOrchestrator(Orchestrator):
                 return
             action = automatic_source_action(query, files) or automatic_reference_action(query, files, history)
             if (action and getattr(self.agent.client, 'profile', 'default') in HOSTED_DS4
-                    and not (action['mode'] == 'referee' and len(files) == 1 and simple_manuscript_review(query))):
+                    and not (action['mode'] == 'referee' and len(files) <= 1 and simple_manuscript_review(query))):
                 # A source/reference match may describe only one clause. Ask the normal
                 # whole-turn router whether it covers every requested deliverable.
                 self.state['suggested_specialist'] = action
@@ -960,7 +968,9 @@ class ModeOrchestrator(Orchestrator):
                                              suggested_mode=(state.get('suggested_specialist') or {}).get('mode'),
                                              overview=state.get('workspace_overview', ''),
                                              notebook_inspection=bool(state.get('notebook_source')),
-                                             known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect)
+                                             known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
+                                             web_context={'as_of_utc': state.get('as_of'),
+                                                          'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])})
             except AgentError as exc:
                 if not provider_busy(exc):
                     state['proof_routing'] = {'status': 'error', 'error': str(exc)}
@@ -977,6 +987,15 @@ class ModeOrchestrator(Orchestrator):
                 self.emit('progress', '')
             state['proof_routing'] = decision = {'status': 'complete', **decision}
             self._save()
+        if decision['route'] == 'web_lookup':
+            call_id = state['id'] + '_web_lookup'
+            if not any(m.get('tool_call_id') == call_id for m in state['messages']):
+                self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': [{
+                    'id': call_id, 'type': 'function', 'function': {
+                        'name': 'web_lookup', 'arguments': {'request': decision['web_request'],
+                            **({'continues_web_topic': True} if decision.get('continues_web_topic') else {})}}}]})
+                super()._complete_pending(allow_tools=allow_tools)
+            return
         if decision['route'] in ('suggested', 'workers'):
             if any(call.get('id') == state['id'] + '_routed_0' for message in state['messages']
                    for call in message.get('tool_calls', [])):
@@ -988,7 +1007,8 @@ class ModeOrchestrator(Orchestrator):
             else:
                 actions = [dict(mode=task['mode'], request=task['request'], files=list(task.get('files', state['files'])),
                                 effort=decision['effort'], reason='An independent objective from the current request.',
-                                **({key: task[key] for key in ('format', 'target') if task.get(key)}))
+                                **({key: task[key] for key in ('format', 'target') if task.get(key)}),
+                                **({'continues_web_topic': True} if task.get('continues_web_topic') else {}))
                            for task in decision['tasks']]
             if not actions:
                 state['force_final'] = True

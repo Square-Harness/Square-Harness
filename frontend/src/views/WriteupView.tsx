@@ -317,6 +317,12 @@ function Readiness({ data }: { data: ResearchDetail }) {
     setError('')
     api.writeupNeeds(data.id, action).catch((reason: Error) => setError(reason.message)).finally(() => setActing(false))
   }
+  const review = (action: 'run' | 'skip') => {
+    setActing(true)
+    setError('')
+    api.writeupReview(data.id, action).catch((reason: Error) => setError(reason.message)).finally(() => setActing(false))
+  }
+  const unreviewed = data.review_offer === 'offered' || data.review_offer === 'declined'
   const needs = (data.needs || []).filter((need) => need.blocking)
   if (data.status === 'needs_input') {
     return (
@@ -339,10 +345,18 @@ function Readiness({ data }: { data: ResearchDetail }) {
   const kept = candidates.findIndex((candidate) => candidate.selected)
   return (
     <section className="aside-section">
-      <h3 className="aside-title">{data.readiness === 'ready' ? 'Ready' : 'Draft'}</h3>
-      <p className="small">{data.readiness === 'ready' ? 'Every check passed. Read it before using it.' : 'Not ready to go into a paper:'}</p>
+      <h3 className="aside-title">{data.readiness === 'ready' ? (unreviewed ? 'Written, not reviewed' : 'Ready') : 'Draft'}</h3>
+      <p className="small">{data.readiness === 'ready' ? (unreviewed ? 'It compiles. Its mathematical content was not reviewed.' : 'Every check passed. Read it before using it.') : 'Not ready to go into a paper:'}</p>
       {(data.gates || []).length > 0 && <ul className="issue-list">{(data.gates || []).map((gate, index) => <li key={index}>{gate.message}</li>)}</ul>}
       {reviews.length > 0 && <p className="muted small">Review: {reviews.length} check{reviews.length === 1 ? '' : 's'}, {data.review_round || 0} revision round{data.review_round === 1 ? '' : 's'}{kept >= 0 && candidates.length > 1 ? `; version ${kept + 1} of ${candidates.length} kept` : ''}.</p>}
+      {data.review_offer === 'offered' && !data.running && <>
+        <p className="small">Run a verification of its mathematical content?</p>
+        <div className="job-actions">
+          <button type="button" className="btn btn-small btn-primary" disabled={acting} onClick={() => review('run')}>Yes</button>
+          <button type="button" className="btn btn-small" disabled={acting} onClick={() => review('skip')}>No</button>
+        </div>
+        {error && <ErrorNote>{error}</ErrorNote>}
+      </>}
     </section>
   )
 }

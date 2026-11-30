@@ -8,7 +8,7 @@ import { refreshLists, setProjectFilter, useApp, useTick } from '../store'
 import { go } from '../router'
 import { ErrorNote, Modal } from './common'
 import { Markdown } from './Markdown'
-import { BackIcon, FileIcon, FolderIcon, MoreIcon, NotesIcon, PlusIcon, TrashIcon } from './Icons'
+import { BackIcon, FileIcon, MoreIcon, NotesIcon, PlusIcon, ProjectIcon, TrashIcon } from './Icons'
 import { bytes, plural } from '../format'
 
 const SHOWN = 6
@@ -33,7 +33,7 @@ export function ProjectNav() {
     return <section className="project-current" aria-label={`Project: ${current.name}`}>
       <button type="button" className="side-back" onClick={() => setProjectFilter('all')}><BackIcon size={15} /> All conversations</button>
       <div className="project-card">
-        <span className="project-card-mark" aria-hidden="true"><FolderIcon size={17} /></span>
+        <span className="project-card-mark" aria-hidden="true"><ProjectIcon size={17} /></span>
         <div className="project-card-text">
           <strong>{current.name}</strong>
           <span>{plural(count(current.id), 'conversation')}{current.notes.trim() ? '' : ' · no notes yet'}</span>
@@ -51,11 +51,11 @@ export function ProjectNav() {
       <button type="button" className="icon-btn side-label-action" title="New project" aria-label="New project" onClick={() => setEditing('new')}><PlusIcon size={15} /></button>
     </div>
     {app.projects && !projects.length && <button type="button" className="project-empty" onClick={() => setEditing('new')}>
-      <FolderIcon size={16} /><span>Group conversations around one problem, with shared notes.</span>
+      <ProjectIcon size={16} /><span>Group conversations around one problem, with shared notes.</span>
     </button>}
     {shown.map((project) => <div key={project.id} className="project-row">
       <button type="button" className="project-open" title={`Open ${project.name}`} onClick={() => selectProject(project.id)}>
-        <FolderIcon size={16} /><span className="project-name">{project.name}</span><span className="project-count">{count(project.id)}</span>
+        <ProjectIcon size={16} /><span className="project-name">{project.name}</span><span className="project-count">{count(project.id)}</span>
       </button>
       <button type="button" className="icon-btn row-more" title="Project notes" aria-label={`Edit project notes: ${project.name}`} onClick={() => setEditing(project)}><MoreIcon size={17} /></button>
     </div>)}
@@ -72,7 +72,7 @@ export function ProjectSelector({ value, onChange, disabled = false }: { value: 
   const project = projects?.find((item) => item.id === value)
   return <div className="project-selector">
     <label className="composer-chip" title={disabled ? 'Wait for current work to finish before moving this conversation.' : 'The project this conversation belongs to'}>
-      <FolderIcon size={15} /><span className="composer-chip-label">Project</span>
+      <ProjectIcon size={15} />
       <select aria-label="Conversation project" value={value || ''} disabled={disabled} onChange={(event) => onChange(event.target.value || null)}>
         <option value="">No project</option>
         {projects?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -183,7 +183,7 @@ function ProjectEditor({ project, onClose, onSaved }: { project: Project | null;
     } catch (reason) { setError((reason as Error).message) }
     finally { setSaving(false) }
   }
-  return <Modal title={baseline ? 'Project notes' : 'New project'} icon={baseline ? <NotesIcon /> : <FolderIcon />} onClose={saving ? undefined : close} wide>
+  return <Modal title={baseline ? 'Project notes' : 'New project'} icon={baseline ? <NotesIcon /> : <ProjectIcon />} onClose={saving ? undefined : close} wide>
     <form className="project-editor" onSubmit={(event) => { event.preventDefault(); void save() }}>
       <label className="field"><span className="field-label">Project name</span>
         <input className="text-input" autoComplete="off" autoFocus={!baseline} maxLength={100} value={draft.name} placeholder="For example, Heat equation observability" onChange={(event) => setDraft({ ...draft, name: event.target.value })} />

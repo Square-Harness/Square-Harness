@@ -28,6 +28,7 @@ export function AgentSquares({ agents }: { agents: { id: string; mode: string; s
 }
 
 function skillCover(mode: string) {
+  if (mode === 'web_research') return mode
   return MODE_CALLS.some(call => call.mode === mode) ? coverOf(mode as RouteMode) : 'free'
 }
 
@@ -88,8 +89,8 @@ export function FirstReading({ job }: { job: string }) {
   return <div className="entry message message-model">
     <span className="in-margin speaker speaker-model mode-referee"><Glyph mode="referee" /></span>
     <div className="message-body">
-      <Markdown className="answer" mathProse>{data.draft}</Markdown>
       <p className="notice" role="status">{data.preliminary}</p>
+      <Markdown className="answer" mathProse>{data.draft}</Markdown>
     </div>
   </div>
 }
@@ -205,6 +206,26 @@ function LaneDocuments({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   return <div className="agent-document-actions">
     {output && <button type="button" className="btn btn-small" onClick={() => openResult(output)}>View</button>}
     <JobDownloads job={documents.job} outputs={documents.outputs} partial={lane.status === 'stopped'} />
+  </div>
+}
+
+/** A delivered write-up asks whether its review should run, under the Assistant's reply: Yes reopens the job, No
+ * leaves the document as it is. The reply itself asks the question. */
+export function ReviewOffer({ job }: { job: string }) {
+  const app = useApp()
+  const [acting, setActing] = useState(false)
+  const [error, setError] = useState('')
+  const research = app.research?.find(item => item.id === job)
+  if (research?.review_offer !== 'offered' || research.running) return null
+  const answer = (action: 'run' | 'skip') => {
+    setActing(true)
+    setError('')
+    api.writeupReview(job, action).catch((reason: Error) => setError(reason.message)).finally(() => setActing(false))
+  }
+  return <div className="review-offer">
+    <button type="button" className="btn btn-primary" disabled={acting} onClick={() => answer('run')}>Yes, verify it</button>
+    <button type="button" className="btn" disabled={acting} onClick={() => answer('skip')}>No</button>
+    {error && <ErrorNote>{error}</ErrorNote>}
   </div>
 }
 

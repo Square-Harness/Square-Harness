@@ -164,6 +164,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ------------------------------------------------------------
 License: MIT
 
+@napi-rs/canvas-linux-x64-musl 1.2.1 (MIT)
+------------------------------------------------------------
+License: MIT
+
 @types/estree 1.0.9 (MIT)
 ------------------------------------------------------------
 MIT License

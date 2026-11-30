@@ -131,10 +131,6 @@ export const ROLES: Record<string, RoleInfo> = {
   novelty: { active: 'Comparing the contribution with the search results', name: 'Novelty', structured: true },
   presentation: { active: 'Reading for presentation', name: 'Presentation', structured: true },
   write: { active: 'Writing the prose of the report', name: 'Write', structured: true },
-  explain: { active: 'Writing the explanation', name: 'Explanation', structured: true },
-  fill: { active: 'Explaining the lines still missing', name: 'Fill', structured: true },
-  'explain-check': { active: 'Checking the explanation against the source', name: 'Accuracy check', structured: true },
-  'explain-fix': { active: 'Correcting the explanation', name: 'Correction', structured: true },
 }
 
 // Roles of a literature review (pipeline literature-review-v2). Several names are also

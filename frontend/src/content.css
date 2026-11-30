@@ -367,7 +367,8 @@
 .tool-step > summary { font-weight: 400; }
 
 .composer { flex: none; padding: 12px 40px calc(12px + env(safe-area-inset-bottom)) var(--content-x); background: var(--paper); border-top: 1px solid var(--line); }
-.composer-box { display: flex; align-items: flex-end; gap: 10px; max-width: calc(var(--measure) + 40px); }
+/* Two columns: the toolbar, pinned images and message box; then the buttons, level with the box. */
+.composer-box { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; align-items: end; max-width: calc(var(--measure) + 40px); }
 .composer textarea {
   flex: 1; min-width: 0; max-height: 40vh; padding: 10px 12px; resize: none;
   font: 16px/1.5 var(--font-text); background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 10px;
@@ -386,10 +387,7 @@
 @media (hover: none) { .composer-hint { display: none; } }
 @media (max-width: 760px) {
   .composer { padding-left: 12px; padding-right: 12px; padding-top: 8px; }
-  /* On a phone the folder, project, notes and attach controls share one scrolling row of
-     compact chips, so the conversation keeps most of the screen. */
-  .composer .composer-top { flex-wrap: nowrap; gap: 6px; margin-bottom: 6px; overflow-x: auto; scrollbar-width: none; }
-  .composer .composer-top::-webkit-scrollbar { display: none; }
+  .composer .composer-top { flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
   .composer .composer-top > *, .composer-top .project-selector { flex: none; }
   .composer-top .project-selector { display: flex; gap: 6px; align-items: center; }
   .composer-chip-label, .composer-long-label { display: none; }
@@ -516,6 +514,7 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .route-effort { padding: 1px 8px; border: 1px solid var(--ink-soft-strong); border-radius: 999px; font-size: 12.5px; font-weight: 700; color: var(--ink); }
 
 .route-auto .route-actions { margin-top: 8px; gap: 8px; }
+.review-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 14px 0 6px; }
 .route-details { margin: 0; flex-basis: 100%; }
 .route-details > summary { font-size: 12.5px; }
 .route-details .route-summary { font-size: 14px; color: var(--text-2); }

@@ -13,6 +13,7 @@ import json
 import re
 import unicodedata
 
+from .conversation_sources import instruction_prose, review_paper_urls, without_web_links
 from .router import FIXED_EFFORT
 from .tools import pdf_page_label, source_suffix
 from .worker_errors import WorkerInputError
@@ -27,6 +28,13 @@ _NEGATION = re.compile(r"\b(?:do not|don.t|don’t|never|no need to|without|avoi
                        r"ne\b.{0,70}\bpas|n.explique\b.{0,30}\bpas|n.ai pas|sans|inutile de|evite)\b")
 _EXPLAIN = re.compile(r"\b(?:explain|explique(?:r|z)?|expliquer|walk me through|help me understand|"
                       r"aide.moi a comprendre|aidez.moi a comprendre)\b")
+# These clauses can ask for new mathematics even when they start with "explain".
+# Let the whole-turn router decide whether the target needs Proof or a discussion of methods.
+_PROSPECTIVE_ARGUMENT = re.compile(
+    r"\b(?:how to|(?:i|we) (?:can|could|might|should|would)|(?:can|could|should) (?:i|we)|"
+    r"(?:i|we) (?:would )?need to)\s+(?:prove|establish|derive|show)\b|"
+    r"\b(?:comment(?: (?:je|on) (?:peut|peux|pourrait|pourrais))?|pourrais-je|puis-je)"
+    r"\s+(?:prouver|demontrer|etablir|montrer)\b")
 _SUMMARIZE = re.compile(r'\b(?:summari[sz]e|sum up|give me an overview|resum(?:e|er|ez)|presente(?:r|z)?)\b')
 # A request for the typos of a manuscript: the typo check, never a general reading of the file.
 _TYPOS = re.compile(r"\b(?:typos?|typographical (?:errors?|mistakes?)|misprints?|proof.?read(?:ing)?|spelling|"
@@ -36,7 +44,7 @@ _TYPOS = re.compile(r"\b(?:typos?|typographical (?:errors?|mistakes?)|misprints?
 _CORRECT_FILE = re.compile(r"(?:fix|correct|repair|remove|clean up|corrige[rz]?|r[ée]pare[rz]?|enl[eè]ve[rz]?)\b")
 _ADDITIONAL_WORK = re.compile(
     r'(?:\b(?:and(?: also)?|also|then|et(?: aussi)?|puis|ensuite)\s+|[.!?]\s+)'
-    r'(?:please\s+|s.il te plait\s+|s.il vous plait\s+)?'
+    r'(?:(?:please|separately|independently)\s+|s.il te plait\s+|s.il vous plait\s+)?'
     r'(?:prove|check|verify|audit|review|referee|write|create|draft|find|search|survey|translate|'
     r'explain|walk me through|prouve(?:r|z)?|demontre(?:r|z)?|verifie(?:r|z)?|controle(?:r|z)?|'
     r'relis|relisez|ecris|ecrivez|redige(?:r|z)?|cree(?:r|z)?|trouve(?:r|z)?|cherche(?:r|z)?|'
@@ -81,19 +89,6 @@ def access_check_source(query, files):
     return None
 
 
-def instruction_prose(query, *, keep_quoted_urls=False):
-    # Quoted documents and examples cannot select a workflow. Keep contractions,
-    # but omit quoted prose, fenced examples, inline code and Markdown quotes.
-    value = re.sub(r'```[\s\S]*?```|~~~[\s\S]*?~~~', ' ', query)
-    value = re.sub(r'(?m)^\s*>.*$', ' ', value)
-    def quoted(match):
-        content = match.group()[1:-1].strip()
-        return content if keep_quoted_urls and re.fullmatch(r'https?://[^\s<>]+', content) else ' '
-    value = re.sub(r'"[^"\n]*"|“[^”\n]*”|«[^»]*»|`[^`\n]*`', quoted, value)
-    value = re.sub(r"(?<!\w)'[^'\n]*\s[^'\n]*'(?!\w)", ' ', value)
-    return value
-
-
 def _instruction_text(query):
     return _fold(instruction_prose(query))
 
@@ -112,6 +107,24 @@ _COMPARISON = re.compile(
 
 def simple_manuscript_review(query):
     """A whole-paper instruction with an unambiguous scope, including the common comparison request."""
+    # A focus clause qualifies the whole report. It does not request a second proof check.
+    # Keep an independently requested output visible to the whole-turn planner.
+    focus = re.split(r'\s*,?\s+(?:focu(?:s|ss)ing on|concentrating on|with (?:a |particular )?focus on|'
+                     r'paying (?:particular |special )?attention to)\s+', query, maxsplit=1, flags=re.I)
+    if (len(focus) == 2 and not _ADDITIONAL_WORK.search(_instruction_text(focus[1]))
+            and not re.search(r'[;\n]|[.!?]\s+\S|\b(?:separately|independently|a separate|also|in addition)\b',
+                              focus[1], re.I)):
+        query = focus[0].strip()
+    urls = review_paper_urls(query)
+    if urls:
+        if len(urls) != 1:
+            return False
+        request = _fold(without_web_links(query)).strip(' \t\r\n.,:!?<>"“”`')
+        return bool(re.fullmatch(
+            r'(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?'
+            r'(?:review|referee|(?:do|give(?: me)?|write) (?:a )?(?:review|referee report)(?: of| on)?)'
+            r'(?:\s+(?:(?:this|that|the|following|linked)\s+)*(?:paper|article|manuscript|preprint|document)|\s+this)?'
+            r'(?:\s+at)?', request))
     return bool(re.fullmatch(
         r"\s*(?:please\s+)?(?:review|referee)\s+(?:(?:my|our|the|this|that|attached|uploaded)\s+)*"
         r"(?:paper|article|manuscript|preprint|document)(?:\s+and (?:also )?compare (?:it|its results) "
@@ -160,6 +173,24 @@ def only_assigned_sources(query):
     return False
 
 
+_REJECT_MEMORY = re.compile(
+    r"\b(?:(?:not|don.t|never|avoid) (?:(?:just|only|solely|simply) )?"
+    r"(?:answer(?:ing)?|guess(?:ing)?|work(?:ing)?) (?:(?:it|(?:this|that)(?: question)?) )?|(?:not|pas) )"
+    r"(?:(?:just|only|solely|entirely) )?(?:from memory|de memoire)\b")
+_SEARCH_SCOPE = (r"(?=\s*(?:$|[,.;:!?\n])|\s+(?:and|but|please|online|for|anything|anywhere|it|"
+                 r"(?:the |public )*(?:internet|web)|en ligne|sur internet)\b)")
+_NO_SEARCH = re.compile(
+    r"\b(?:from memory|memory only|no search|no (?:online|web) (?:search|lookup)|"
+    r"without looking (?:it up|online)|de memoire)\b|"
+    r"\b(?:(?:do not|don.t|never) (?:search|check|verify|browse)|without (?:searching|checking|browsing)|"
+    r"sans (?:chercher|verifier|recherche))\b" + _SEARCH_SCOPE)
+
+
+def declines_lookup(query):
+    """An explicit request to answer from memory or without searching, outside quoted material."""
+    return bool(_NO_SEARCH.search(_REJECT_MEMORY.sub(' ', _instruction_text(query))))
+
+
 def excludes_external_sources(query):
     """Detect an explicit per-turn restriction on external retrieval."""
     return only_assigned_sources(query) or bool(re.search(
@@ -191,8 +222,8 @@ def scoped_literature(library, *instructions, sources=()):
 def automatic_source_action(query, files=()):
     """Return one narrow source workflow, or None for the ordinary controller.
 
-    Whole-paper explanations use explore: the explain workflow deliberately
-    handles one statement and proof. Explicit mode selections take precedence
+    A request to explain a document, or one numbered result of it, uses explain; a
+    summary, an overview or its main results use explore. Explicit mode selections take precedence
     at the call site. The delegated request remains byte-for-byte unchanged.
     """
     if not isinstance(query, str) or not query.strip():
@@ -214,9 +245,12 @@ def automatic_source_action(query, files=()):
                      r"s.il te plait[,]?\s*|s.il vous plait[,]?\s*)+", '', text.strip())
     request_lead = re.sub(r"^(?:(?:can|could|would|will) you\s+|i (?:want|would like) (?:you )?to\s+|"
                           r"(?:peux|pourrais|pouvez|pourriez)[ -](?:tu|vous)\s+)", '', leading)
-    named_files = list(dict.fromkeys(_FILE.findall(query)))
+    named_files = list(dict.fromkeys(_FILE.findall(without_web_links(query))))
     refs = list(files) or named_files
     if not refs:
+        if review_paper_urls(query) and simple_manuscript_review(query):
+            return {'mode': 'referee', 'request': query, 'files': [], 'effort': FIXED_EFFORT['referee'],
+                    'reason': 'Review the linked manuscript.'}
         return None
     source_article = bool(_ARTICLE.search(text) or named_files)
     proof_word = bool(re.search(r'\b(?:proofs?|preuves?|demonstrations?)\b', text))
@@ -234,7 +268,7 @@ def automatic_source_action(query, files=()):
                 'reason': 'List the typos of the supplied manuscript, each correction checked.'}
     correctness = bool(re.match(r'^(?:is|are|est.ce que)\b', request_lead)
                        and re.search(r'\b(?:correct|valid|right|rigorous|correcte?|valide|rigoureuse?)\b', text))
-    if source_article and ((review and not proof_word) or ((review or check) and all_proofs)):
+    if source_article and ((review and (not proof_word or simple_manuscript_review(query))) or ((review or check) and all_proofs)):
         return {'mode': 'referee', 'request': query, 'files': refs, 'effort': FIXED_EFFORT['referee'],
                 'reason': 'Review the supplied manuscript with the explicitly requested scope.'}
     if proof_word and (review or check or correctness) and _RESULT.search(text):
@@ -248,6 +282,8 @@ def automatic_source_action(query, files=()):
     direct_question = re.match(r"^(?:what (?:are|is)|how (?:is|are)|quels? (?:sont|est)|"
                                r"quelles? (?:sont|est)|en quoi|quelle est)\b", leading)
     if not imperative and not direct_question:
+        return None
+    if _PROSPECTIVE_ARGUMENT.search(text):
         return None
     # A named file is an explicit source reference. Workspace validation still
     # decides whether it exists and whether reading it is permitted.
@@ -267,7 +303,10 @@ def automatic_source_action(query, files=()):
     if imperative and explain and (len(set(numbered)) == 1 or (proof_walkthrough and len(set(numbered)) <= 1)):
         mode = 'explain'
         reason = 'Explain the specified mathematical result or proof from the supplied source.'
-    elif article and (overview or (imperative and (_SUMMARIZE.search(text) or article_explanation))):
+    elif article and imperative and article_explanation and not overview and not _SUMMARIZE.search(text):
+        mode = 'explain'  # "explain this paper": the text read through, section by section
+        reason = 'Explain the supplied document from its source.'
+    elif article and (overview or (imperative and _SUMMARIZE.search(text))):
         mode = 'explore'
         reason = 'Read the supplied article and explain its results and contribution from source evidence.'
     elif imperative and explain and _RESULT.search(text):
@@ -310,7 +349,7 @@ _EXCLUDE_FILE = re.compile(
 def named_explore_sources(workspace, query, known_files, assigned=()):
     """Resolve user-named readable files and explicit exclusions. Preserve attached-file authority."""
     from .conversation_sources import _instruction
-    text = _instruction(query)
+    text = without_web_links(_instruction(query))
     known_names = set(assigned) | set(known_files)
     known_names.update(name.rsplit('/', 1)[-1] for name in list(known_names))
     def literal(match):
@@ -385,8 +424,10 @@ def requested_source_tasks(query, files):
         if not named and (len(files) != 1 or not local_document):
             continue
         source = automatic_source_action(clause, named or files)
-        if not source and re.match(r'^(?:please )?(?:explain what|tell me what|what|which|according to|'
-                                   r'que contient|de quoi parle|quels?|quelle[s]?)\b', _instruction_text(clause).strip()):
+        prose = _instruction_text(clause).strip()
+        if not source and not _PROSPECTIVE_ARGUMENT.search(prose) and re.match(
+                r'^(?:please )?(?:explain what|tell me what|what|which|according to|'
+                r'que contient|de quoi parle|quels?|quelle[s]?)\b', prose):
             source = {'mode': 'explore', 'request': clause, 'files': named or list(files)}
         if source:
             task = {k: source[k] for k in ('mode', 'request', 'files')}

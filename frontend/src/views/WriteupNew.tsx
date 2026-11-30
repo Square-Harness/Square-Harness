@@ -60,7 +60,7 @@ export function WriteupNew() {
         goal: goal.trim() || 'Write up the pinned notes as a clean LaTeX document.',
         source_files: sources, notes, template_files: templateFiles, template: saved || undefined,
         save_template: remember.trim() || undefined, output: output.trim() || undefined,
-        tokens, seconds: minutes * 60, input_tokens: inputTokens, queue: true,
+        tokens, seconds: minutes * 60, input_tokens: inputTokens, queue: true, ask_review: true,
       })
       if (result.task.state === 'queued') {
         setQueuedNote(queuedMessage(result.task.title))

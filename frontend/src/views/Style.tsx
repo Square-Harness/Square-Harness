@@ -217,7 +217,7 @@ export function StyleNew() {
 
 const sameChoice = (a: StyleChoice, b: StyleChoice) => a.mode === b.mode && (a.style || '') === (b.style || '') && (a.domain || '') === (b.domain || '')
 
-/** The saved styles and which one write-ups follow (@writeup, @summarize and the Write-up form), saved as soon as it
+/** The saved styles and which one write-ups follow (@writeup, the Assistant's summaries and the Write-up form), saved as soon as it
  * changes: the learned style that fits the material (Automatic), a learned style or one of its domains, or the default
  * style (no rules of its own: the write-up guidelines as they are), always there in case a learned style does not suit. */
 function SavedStyles({ styles, choice, onChoice, onSaved, onChanged }: {
@@ -246,7 +246,7 @@ function SavedStyles({ styles, choice, onChoice, onSaved, onChanged }: {
     <section className="style-saved" aria-labelledby="style-saved-title">
       <h2 className="style-heading" id="style-saved-title">Your styles</h2>
       <p className="field-hint">
-        Choose the style that @writeup, @summarize and the Write-up form follow, in every folder you open here. What you
+        Choose the style that @writeup, summaries and the Write-up form follow, in every folder you open here. What you
         ask for in a request always comes first (for example “list the contributions as bullet points”).
       </p>
       <ul className="style-options" role="radiogroup" aria-labelledby="style-saved-title">

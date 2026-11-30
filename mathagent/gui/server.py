@@ -194,7 +194,9 @@ def project_delete(h, body, id):
 @route('GET', '/api/projects/' + UUID + '/files')
 def project_files(h, body, id):
     try:
-        return projects.list_files(h.server.hub.root, id)
+        hub = h.server.hub
+        with hub.uploads.publication:
+            return projects.list_files(hub.root, id)
     except FileNotFoundError:
         raise store.NotFound('Unknown project') from None
 
@@ -274,6 +276,7 @@ def status(h, body):
            'image_support': hub.image_support(),
            'allow_python': bool(args.allow_python), 'lan': not h.server.loopback,
            'concurrency': hub.limits(),
+           'thinking': hub.thinking if api_profile in HOSTED_DS4 else None,
            'defaults': {'ctx': args.ctx, 'predict': args.predict, 'think': not args.no_think,
                         'api_profile': api_profile,
                         'budget_profile': PROFILE if api_profile in HOSTED_DS4 else 'default',
@@ -300,6 +303,14 @@ def status(h, body):
         # Only an authenticated device can read the pairing addresses.
         out['pair_urls'] = [url + '/?' + urlencode({'token': h.server.token}) for url in h.server.urls]
     return out
+
+
+@route('POST', '/api/thinking')
+def thinking_save(h, body):
+    hub = h.server.hub
+    if getattr(hub.args, 'api_profile', 'default') not in HOSTED_DS4:
+        raise ValueError('Thinking levels apply to the hosted DeepSeek model only')
+    return {'thinking': hub.set_thinking(body.get('level'))}
 
 
 @route('POST', '/api/login', auth=False)
@@ -392,7 +403,8 @@ def files(h, body):
     # explorer's search), relative to the interface root.
     hub = h.server.hub
     everywhere = (h.query.get('scope') or [''])[0] == 'root'
-    records = store.list_files(hub.base if everywhere else hub.root)
+    with hub.uploads.publication:
+        records = store.list_files(hub.base if everywhere else hub.root)
     return {'files': records, 'truncated': False}
 
 
@@ -400,7 +412,9 @@ def files(h, body):
 def files_browse(h, body):
     # One folder at or below the interface root (paths relative to it), as the folder browser can open:
     # the explorer starts in the open folder and can go up to the root.
-    return store.browse_files(h.server.hub.base, (h.query.get('path') or [''])[0])
+    hub = h.server.hub
+    with hub.uploads.publication:
+        return store.browse_files(hub.base, (h.query.get('path') or [''])[0])
 
 
 @route('POST', '/api/images/preview')
@@ -408,12 +422,16 @@ def image_preview(h, body):
     paths = _files(body, 'files')
     if any(not images.is_image(path) for path in paths):
         raise ValueError('Image previews accept only PNG, JPEG or WebP files')
-    return {'images': images.snapshot(h.server.hub.root, paths)}
+    hub = h.server.hub
+    with hub.uploads.publication:
+        return {'images': images.snapshot(hub.root, paths)}
 
 
 @route('GET', r'/api/images/(?P<sha>[a-f0-9]{64})')
 def image_snapshot(h, body, sha):
-    data, mime = images.read(h.server.hub.root, sha)
+    hub = h.server.hub
+    with hub.uploads.publication:
+        data, mime = images.read(hub.root, sha)
     h.send_bytes(200, data, mime, [('Cache-Control', 'private, no-store'),
                                   ('Content-Disposition', 'inline')])
     return Streamed
@@ -547,8 +565,8 @@ def researches(h, body):
 @route('POST', '/api/research')
 def research_start(h, body):
     variant = body.get('variant')
-    if variant is not None and variant not in ('quick', 'review', 'journal', 'typos', 'explain'):
-        raise ValueError('variant must be quick, review, typos or explain (journal, the former detailed review, is the review)')
+    if variant is not None and variant not in ('quick', 'review', 'journal', 'typos'):
+        raise ValueError('variant must be quick, review or typos (journal, the former detailed review, is the review)')
     target = body.get('target') or ''
     if not isinstance(target, str):
         raise ValueError('The review target must be text')
@@ -749,15 +767,18 @@ def chat_settings(h, body, id):
 
 @route('POST', '/api/chats/' + UUID + '/messages')
 def chat_message(h, body, id):
-    return {'task': h.server.hub.chat(id, _text(body, 'content'), files=_files(body, 'files'),
-                                     queue=bool(_flag(body, 'queue'))).summary()}
+    task = h.server.hub.chat(id, _text(body, 'content'), files=_files(body, 'files'),
+                             queue=bool(_flag(body, 'queue')), reasoning_effort=body.get('reasoning_effort'),
+                             upload_ids=_files(body, 'upload_ids'))
+    return {'task': task.summary()}
 
 
 @route('POST', '/api/chats/' + UUID + '/route')
 def chat_route(h, body, id):
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
     task = h.server.hub.route(id, content, _files(body, 'files'), required_mode=mode,
-                              required_effort=(body.get('mode_call') or {}).get('effort'), queue=bool(_flag(body, 'queue')))
+                              required_effort=(body.get('mode_call') or {}).get('effort'), queue=bool(_flag(body, 'queue')),
+                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'))
     # A follow-up queued behind the running turn has state 'queued'; cancel it with /api/queue/<task>/cancel.
     return {'ok': True, 'task': task.summary()}
 
@@ -870,6 +891,14 @@ def upload(h, body):
     name = (h.query.get('name') or [''])[0]
     root = h.server.hub.root
     project_id = (h.query.get('project_id') or [''])[0]
+    if (h.query.get('pending') or [''])[0] == '1':
+        try:
+            staged = h.server.hub.uploads.stage(root, project_id, name, body)
+        except FileNotFoundError:
+            raise store.NotFound('Unknown project') from None
+        if encoding := store.upload_encoding(body):
+            staged['note'] = f'Read as {encoding} text (the file starts with a byte-order mark); it is kept unchanged.'
+        return staged
     try:
         folder = projects.read_project(root, project_id)['folder'] if project_id else ''
     except FileNotFoundError:
@@ -891,13 +920,39 @@ def upload(h, body):
     return result
 
 
+@route('POST', '/api/files/discard')
+def upload_discard(h, body):
+    h.server.hub.uploads.discard(_files(body, 'upload_ids'))
+    return {'ok': True}
+
+
+@route('POST', '/api/files/pending/renew')
+def renew_uploads(h, body):
+    hub = h.server.hub
+    hub.uploads.renew(_files(body, 'upload_ids'), hub.root)
+    return {'ok': True}
+
+
+@route('GET', '/api/files/pending/' + UUID)
+def preview_upload(h, body, id):
+    hub = h.server.hub
+    data, mime, name = hub.uploads.preview(id, hub.root)
+    download = mime == 'application/octet-stream'
+    disposition = f"{'attachment' if download else 'inline'}; filename*=UTF-8''{quote(name)}"
+    h.send_bytes(200, data, mime, [('Content-Disposition', disposition), ('Cache-Control', 'no-store')],
+                 csp=download, frame=not download)
+    return Streamed
+
+
 @route('GET', '/api/files/view')
 def files_view(h, body):
     """A file for the viewer (path relative to the interface root): its kind, the text of a text file, and the file
     it switches with (a LaTeX source and its PDF)."""
+    hub = h.server.hub
     path = (h.query.get('path') or [''])[0]
-    result = store.view_file(h.server.hub.base, path)
-    pair = texsync.pair_of(h.server.hub.base, path) if result.get('kind') in ('text', 'pdf') else None
+    with hub.uploads.publication:
+        result = store.view_file(hub.base, path)
+    pair = texsync.pair_of(hub.base, path) if result.get('kind') in ('text', 'pdf') else None
     return {**result, 'pair': pair} if pair else result
 
 
@@ -938,7 +993,9 @@ def files_raw(h, body):
     """A PDF or an image for the browser to display, framed only by this interface; with download=1, any file
     the file explorer lists, as a download."""
     download = (h.query.get('download') or [''])[0] == '1'
-    data, content_type, name = store.raw_file(h.server.hub.base, (h.query.get('path') or [''])[0], download)
+    hub = h.server.hub
+    with hub.uploads.publication:
+        data, content_type, name = store.raw_file(hub.base, (h.query.get('path') or [''])[0], download)
     safe = re.sub(r'[^A-Za-z0-9._ -]', '_', name)[:120] or 'file'
     disposition = f"{'attachment' if download else 'inline'}; filename=\"{safe}\"; filename*=UTF-8''{quote(name)}"
     h.send_bytes(200, data, content_type, [('Content-Disposition', disposition), ('Cache-Control', 'no-store')],
@@ -979,11 +1036,12 @@ def files_delete(h, body):
     if not isinstance(paths, list) or not paths or len(paths) > 500 or any(not isinstance(p, str) for p in paths):
         raise ValueError('Give 1 to 500 file paths relative to the interface root')
     results = []
-    for path in dict.fromkeys(paths):
-        try:
-            results.append({'path': path, 'deleted': True, 'removed': store.delete_file(h.server.hub.base, path)})
-        except (ValueError, OSError, store.NotFound) as exc:
-            results.append({'path': path, 'deleted': False, 'error': str(exc) or 'not deleted'})
+    with h.server.hub.uploads.publication:  # never in the middle of a message's uploads being published
+        for path in dict.fromkeys(paths):
+            try:
+                results.append({'path': path, 'deleted': True, 'removed': store.delete_file(h.server.hub.base, path)})
+            except (ValueError, OSError, store.NotFound) as exc:
+                results.append({'path': path, 'deleted': False, 'error': str(exc) or 'not deleted'})
     if any(item['deleted'] for item in results):
         h.server.hub.bus.publish('files', path=next(item['removed'] for item in results if item['deleted']))
     return {'files': [{key: value for key, value in item.items() if key != 'removed'} for item in results]}
@@ -1026,7 +1084,7 @@ def templates(h, body):
 
 
 _WRITEUP_KEYS = {'goal', 'source_files', 'files', 'template_files', 'template', 'save_template', 'notes', 'output',
-                 'rounds', 'tokens', 'input_tokens', 'seconds', 'queue'}
+                 'rounds', 'tokens', 'input_tokens', 'seconds', 'queue', 'ask_review'}
 
 
 @route('POST', '/api/writeup')
@@ -1047,7 +1105,7 @@ def writeup_start(h, body):
         template_files=_files(body, 'template_files'),
         template=template if isinstance(template, str) and template else None,
         save_template=save_as if isinstance(save_as, str) and save_as.strip() else None,
-        notes=notes, output=body.get('output') or '',
+        notes=notes, output=body.get('output') or '', ask_review=bool(_flag(body, 'ask_review')),
         rounds=_int(body, 'rounds', 1, UNLIMITED_SOURCE), tokens=_int(body, 'tokens', 1024),
         input_tokens=_int(body, 'input_tokens', 2048), seconds=_seconds(body, 'seconds'),
         queue=bool(_flag(body, 'queue')))
@@ -1175,6 +1233,15 @@ def research_needs(h, body, id):
     if action not in ('waive', 'stop'):
         raise ValueError('action must be waive or stop')
     task = h.server.hub.writeup_needs(id, action)
+    return {'task': task.summary() if task else None, 'id': id}
+
+
+@route('POST', '/api/research/' + UUID + '/review-offer')
+def research_review_offer(h, body, id):
+    action = body.get('action')
+    if action not in ('run', 'skip'):
+        raise ValueError('action must be run or skip')
+    task = h.server.hub.writeup_review(id, action)
     return {'task': task.summary() if task else None, 'id': id}
 
 

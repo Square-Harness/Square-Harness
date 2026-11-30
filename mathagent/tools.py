@@ -23,7 +23,9 @@ from .ledger import _ID
 # Code in other languages than Python (Julia, Rust, C/C++, R, MATLAB, JavaScript, shell) and settings, read as
 # text. Not .ts: it is as often a video file as TypeScript.
 CODE = {'.jl', '.rs', '.c', '.h', '.cpp', '.hpp', '.r', '.m', '.js', '.sh', '.ini', '.cfg'}
-TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.py', '.json', '.yaml', '.yml', '.toml', '.csv'} | CODE
+# Logs are readable when explicitly attached. Build directories often contain
+# large generated logs, so leave them out of the ordinary workspace read groups.
+TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.log', '.py', '.json', '.yaml', '.yml', '.toml', '.csv'} | CODE
 # File groups a workspace discovers and reads. An unrestricted workspace allows every group.
 # Explicit attachments stay readable even when their group is disabled.
 READ_GROUPS = {'tex': {'.tex', '.bib', '.sty', '.cls'}, 'pdf': {'.pdf'}, 'py': {'.py'},

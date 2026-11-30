@@ -34,6 +34,14 @@ Supply a smaller allowance explicitly in tests that exercise exhaustion.
 
 ## Worker source coverage
 
+Write-Up's terminal phase records that processing ended. Its native status,
+readiness gates and PDF output determine the delivery message. Return the
+saved draft diagnosis directly for a document requested alone or as the final
+dependent output of a single task. Other branches still receive their own
+summary. A build follow-up uses the saved job's pinned sources. Package
+removal requires a matching missing-package diagnostic and a direct import
+in the generated preamble.
+
 Precise Check seeks direct source passages before spending requests tracing citations.
 Merge compatible bibliographic leads before verification and preserve distinct
 locators, editions and explicit revisions. A source that cannot substantiate the
@@ -63,10 +71,10 @@ authors disagree. A catalogue record establishes only bibliographic identity.
 Pass the runtime review concurrency into Literature when Proof starts it,
 including direct, resumed, and delegated jobs. Keep a parent-owned or finite
 HTTP allowance ordered. Terminal investigations use the same dependency gates
-and provider limits as GUI investigations. Explain can check independently
-written source segments concurrently when their calls fit the remaining
-allowances and assembles results in source order. Quick Review and Explain
-share a line locator for unnumbered arguments.
+and provider limits as GUI investigations. Explain is an Explore
+worker with its own instructions (`prompts.MODES['explain']`). The earlier Explain job
+(`explain-v1`) is removed: its saved reports stay readable and cannot be resumed
+(`review.RETIRED_PIPELINES`).
 
 The investigation writer can discard an intermediate synthesis when the settled
 input contains its supporting findings in full. Retain the earlier draft for
@@ -198,7 +206,11 @@ Version 1.1.0. The source of truth for the machine-readable version is
 - Adding a runtime dependency needs the maintainers' agreement. Python ≥ 3.10:
   CI tests 3.10 and 3.14 on Ubuntu and 3.12 on macOS.
 - Literature sources must work without keys. Optional keys:
-  `SEMANTIC_SCHOLAR_API_KEY`, and `BRAVE_SEARCH_API_KEY` (general web search).
+  `SEMANTIC_SCHOLAR_API_KEY`, and `BRAVE_SEARCH_API_KEY` (selects Brave
+  for general web search). Keyless discovery uses Exa, with Mwmbl available
+  for undated searches. Keep search queries public and minimal, use the shared
+  network, cache and budget controls, and preserve the distinction between
+  search-result descriptions and passages read on the source page.
   OpenAlex was removed on purpose: do not reintroduce it. Its key-less quota is
   shared per IP address and runs out quickly.
 
@@ -208,7 +220,8 @@ Version 1.1.0. The source of truth for the machine-readable version is
   and continuation instructions. Its SHA-256 is saved in every proof job.
   Resume refuses an unrecognized changed hash (`proof.py`, `_provenance`/`resume`).
   Change the file only deliberately, together with `proof.POLICY_VERSION` and a
-  migration rule. Policy 13 accepts saved policies 7 through 12 only with their exact recognized
+  migration rule. Policy 15 restores policy 13's instructions and accepts saved policies
+  7 through 14 only with their exact recognized
   hashes (`RECOGNIZED_POLICY_HASHES`), records old/new versions and hashes
   in `policy_migrations` and the report, and updates the active policy version
   and hash. Keep all numeric allowances, sources, candidates and completed calls;
@@ -604,6 +617,11 @@ Version 1.1.0. The source of truth for the machine-readable version is
   `judge_section`, `abstract_check` and `resolve_refs`; `review` would trigger the
   research runner's citation checks. Review and revision stop with less than a
   minute or 2,048 output tokens left; the best candidate is still exported.
+- **Appending to a manuscript.** For a new Write-Up with an explicit append request,
+  the runner pins the selected complete TeX file as the editable passage's context.
+  Each assembly inserts only the generated passage before the source's closing
+  document command. Checkpoints keep the source ID and the separate passage so
+  revisions and compile repairs work on the addition.
 - **Long write-ups.** After the outline, `_outline_parts` re-cuts the parts at
   the sections' first located inventory item (character cuts of
   `split_material` stay when the sections cannot be located in order); `_task`
@@ -744,6 +762,22 @@ Version 1.1.0. The source of truth for the machine-readable version is
     request: there the routing model's judgment is the remaining barrier;
   - the Assistant cannot start `sanity_check`, nor `python_lab` outside the
     case above;
+  - `numerical-sanity-check` is the shared Python check of the other skills, not
+    a skill offered to the user. Explore and Proof engines get it from
+    `Hub._engine` (`PythonSandbox.automatic_session`), new Reviews from
+    `ReadingReviewRunner._numerics`, and a Proof job keeps it for the whole job
+    (`NumericsSession.for_proof`). Proof workers get `execute_python` and
+    `read_experiment` with a short description (`proof_tools.ProofDesk.schemas`),
+    not the skill text; the other callers receive the skill's core rules in the
+    tool description (`NumericsSession.schemas`);
+  - `sanity_check` and `summarize` are worker modes the user cannot select.
+    `mode_calls.RETIRED_CALLS` refuses them in `validated_mode_call`, `hidden`
+    in `frontend/src/modeCalls.ts` keeps them out of the `@` menu, typed calls
+    and the About page, and the terminal has no command for them
+    (`cli.NOT_COMMANDS`). `summarize` is still delegated by the Assistant and
+    started by a bare `@writeup`. The `sanity_check` worker code remains only so
+    that saved turns open and resume. Keep both out of user-facing lists and
+    messages;
   - workers cannot start workers.
 - Queries sent online use short public topic words, never manuscript text.
 - **Sandbox isolation** (`numerics/executor.py`), for every run:
@@ -817,6 +851,20 @@ is refused while that conversation is active, queued or routing. New project
 navigation does not cancel other jobs. Keep upload destinations bound to the
 drop target captured before I/O; changing views must not attach those files to
 the next composer. Submission waits until the current target's uploads finish.
+Uploads from a message box carry `pending=1`. The composer receives an opaque
+upload ID for preview, discard and submission. Keep draft bytes outside the
+workspace and its permanent image cache. The open composer renews the private
+uploads while editing. The server releases abandoned uploads after 24 hours of
+inactivity or when it restarts. Publish exactly the submitted uploads
+at successful turn or queue admission, using the original destination and
+the usual collision-safe names. Forms and the workspace browser support
+immediate imports.
+
+The composer sends its displayed `reasoning_effort` with each new hosted
+DeepSeek turn. Capture it at admission and pass it to the queued turn and its
+workers. Persist it with the turn so Resume can restore it. A client that
+omits the field uses the server default at admission. Steps configured to run
+without thinking still use the provider's disabled setting.
 
 `DELETE /api/projects/<id>` (`Hub.delete_project`) is refused with 409 while a
 conversation of the project is active, queued or routing. It renames
@@ -989,7 +1037,7 @@ documented together when releasing these features.
    │ proof.ProofRunner    research.ResearchRunner ─┬ litreview.ReviewRunner (literature review)
    │ orchestrator (Assistant) ─ delegates to ──────┤ refcheck.CheckRunner (literature check)
    │ agent.Agent (Explore, chat, referees)        ├ review.QuickReviewRunner / author manuscript review
-   │ numerics.session (sandbox skills)             │   / ExplainRunner
+   │ numerics.session (sandbox skills)             │
    │                                               ├ writeup.WriteupRunner (write-up, summary)
    │                                               └ style.StyleRunner (writing styles)
    └───────────────┬─────────────────────────────────────────┬───────────────────┘
@@ -1019,6 +1067,7 @@ documented together when releasing these features.
 | | `texcheck.py` | Write-up source checker: deterministic findings (BLOCKER, MATH, PROSE, LAYOUT, FIDELITY) on the body and the compile log, and the gate each rule belongs to |
 | Sources | `literature.py` | `LiteratureTools`: arXiv, Semantic Scholar, zbMATH, Crossref, OpenCitations, optional Brave; cache; request budgets; retries and the provider breaker (`down`); a wider CA-bundle fallback for TLS |
 | | `reference_search.py`, `web.py` | Bounded reference retrieval; web pages and paginated bibliographies |
+| | `web_search.py`, `web_research.py` | General discovery providers and the Assistant's resumable public-source reader |
 | | `tools.py` | `Workspace`: `list_files`, `search_text`, `read_file`, `write_file` (approval), `run_python` (approval, unsandboxed), `check_reference` |
 | Assistant | `orchestrator.py` | Owns the conversation, delegates to `router.JOB_MODES`, persists each child before running it and its result before returning it |
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
@@ -1163,6 +1212,13 @@ router, and a write-up without files of its own beside other work, is saved in
 the decision's `later` list: the Assistant delegates it once the batch has
 returned, so its worker sees those results. A routed Explore task that asks for
 a LaTeX note or a write-up becomes a Write-up task.
+
+The shared routing instructions assign the construction of an argument for a
+specific nontrivial claim to Proof, including when the user asks for an outline.
+The assignment preserves the requested scope and any permission to consider a
+related statement. Explain handles a request to walk through an existing argument.
+The source reader leaves prospective requests such as “explain how I could
+prove this” to the whole-turn router, including within a compound request.
 
 For an Investigate Proof literature request, `workers._investigation_sources`
 supplies the frozen predecessor sources and completed peers from this plan.
@@ -1330,8 +1386,10 @@ per-call approval, refuses to replace an existing file the message does not name
 excludes the approval wait from the turn's time and saves the result on the
 pending call so a resume never writes twice.
 
-An `explain` worker without files that finds no source (`needs_source`) is rerun
-at once as `explore` on the same child (`workers.run_worker`).
+An `explain` worker is an Explore worker (`workers.run_worker`: `kind` is `explore`, the
+agent gets `MODES['explain']` as its instruction, the card and the saved answer keep the mode
+`explain`). Its answer is the reply as written when the user selected `@explain` or `@explore`
+(`Orchestrator._single_worker_answer`).
 
 A worker's result reaches the Assistant whole. A routed Python Lab result keeps
 the worker's interpretation in `answer` and what its runs printed in
@@ -1520,11 +1578,27 @@ raised them. Source paging uses `source_tasks.explore_sources`. The combination
 prompt and citation handoff are shared with `explore_samples.py`. Direct Explore
 retains its configurable sample count.
 
-The saved Review records its readings and shows the first complete one as a
-preliminary answer while the work continues. The final report is the document
+The saved Review records its readings and shows the first complete one while the
+work continues. Chat and the Review report render the preliminary notice above
+that reading, outside the report Markdown. The final report is the document
 used for the Notebook and download. A partial result keeps the first reading
 labeled as preliminary. Resume reuses completed readings and the pinned source
 snapshot. Dispatch uses the saved pipeline.
+
+For a new Review without a local source, the plan phase resolves a single
+paper URL from the original user request through `LiteratureTools.open_manuscript`.
+Use the scoped library so retrieval shares the job's network policy, request
+counter and deadline. For arXiv, check the source cache locally. Apply the
+ordinary freshness rule to unversioned links when online. Network retrieval
+starts with the HTML article body and falls back to the PDF for the same edition.
+Assemble TeX inputs with the archive reader and keep bibliography and macro
+files alongside the main document. HTML snapshots exclude arXiv's navigation
+and feedback form. Give the assembled or cleaned text its own document ID so
+existing citations keep their original line numbers.
+A publisher page can supply a marked article body or advertise its PDF.
+Store the source URL, document ID, hashes, extracted text and available PDF
+page boundaries with the job before either reader starts. Resume and review
+follow-ups use this snapshot.
 
 Explore readers can submit independent calculations and reference checks in the
 background through `explore_tasks.py`. They can continue working until the
@@ -1767,13 +1841,7 @@ References block placed before the appendices, so "Proof of Theorem 4.4" in an a
 attaches to Theorem 4.4. Lettered headings must come in order (A, B, …), so a wrapped
 sentence starting "G. The …" is not a section. `LiteratureTools.page_starts` keeps the
 first line of each PDF page (from the form feeds that `splitlines()` drops); pinned PDF
-sources carry it as `pages`. Explain (`ExplainRunner._pick_unit`) takes, in order: a result
-the request names (`manuscript.resolve`); a page, section or appendix it names, or the whole
-text when it is short (at most `WHOLE_TEXT_LINES` nonblank lines) and the request says "this
-page", "these notes" and the like; the usual unit choice; and otherwise one `locate` call,
-which sees the numbered text with `[page N]` markers. A section a TeX manuscript does not
-have is refused without a model call, with the real sections and results
-(`review._contents`). Quick review (`ReviewBase._pick_unit`) never picks one proof for a
+sources carry it as `pages`. Quick review (`ReviewBase._pick_unit`) never picks one proof for a
 request about the whole document (`ALL_UNITS_REQUEST`, `WHOLE_DOCUMENT_REQUEST`, or a `pick`
 answer naming none) when the source has several: it fails `one_result_only`, listing the
 proofs and suggesting a whole-paper Review. A finished quick review records `coverage` (the
@@ -1784,14 +1852,7 @@ reported as a verdict on the document. Review asks which manuscript
 once. Referee reports quote manuscript lines addressed to a reviewer or an AI
 (`review.reviewer_instructions`, conservative patterns, plus remarks of the checks) in a
 note to the editor; the text is data and is never followed. A named result without an attached
-proof gets its proof lines from `locate` when the request asks about the proof. A passage is
-a unit with `passage: True`, no statement and its lines in `proofs`, so the walkthrough, the
-fill and the accuracy check cover every line; `PASSAGE_POLICY` and its fill and check
-variants replace the result-and-proof wording. With DS4 a passage is explained without
-hidden reasoning (`_judge(..., reason=False)`, full output allowance, same retries and
-larger-output recovery): replayed on the same request with blind grading, reasoning at
-High took 178 s against 36 s and wrote a wrong central formula, while a proof walkthrough
-kept a small gain from reasoning and still reasons. Measure before changing either.
+proof gets its proof lines from `locate` when the request asks about the proof.
 
 Writing styles (`style.py`) run the phases `scan` (exact skeletons) →
 `classify` (domains by field and readership) → `observe` (one call per article,
@@ -1889,7 +1950,7 @@ candidate by `(not compile_ok, blockers, majors, minors)`, latest on a tie) →
 `export` (the folder, or kept for download when started
 from a conversation; the body alone is exported too, as `-body.tex` and
 `document-body.tex` in the ZIP).
-`@writeup` and `@summarize` reach it through the Assistant's worker adapter
+`@writeup` and the `summarize` worker mode (a bare `@writeup`, or the Assistant's own delegation) reach it through the Assistant's worker adapter
 with the conversation as material (`store.conversation_record`). With no other
 material, notes pasted under the request are pinned as `request-notes.md`
 (`state['inline_material']`) and printed once in the writing call.
@@ -2029,7 +2090,7 @@ write-ups use). All of it is private user data and is ignored by git.
 ### Add a skill or mode
 
 Use the write-up merge (`git show --stat 7ae49b7`, the merge of Antonin's
-branch) as a worked example: it adds `@writeup`, `@summarize` and writing styles. A new
+branch) as a worked example: it adds `@writeup`, the summary mode and writing styles. A new
 mode touches, in this order:
 
 1. `mathagent/skills/<name>/SKILL.md`: working method, required output, trust
@@ -2308,6 +2369,20 @@ it must never fall back to an unreviewed direct proof. A routing call the provid
 (`deepinfra.provider_busy`, after `ROUTING_PATIENCE`) is the one exception: the turn answers directly (the Assistant
 can still delegate), the decision is saved with `fallback: provider_busy`, and a resume before the first answer call
 (`main_calls` 0) routes again. Otherwise resume reuses the saved decision and child.
+For general public information the hosted planner can choose an inline
+`web_lookup` or assign an internal `web_research` child. Both use the same
+read-only search/page loop, the original turn date and the conversation budget.
+For an attachment-dependent question the planner can inspect local material
+and pass the minimal public diagnostic. A web follow-up can carry the previous
+public search objective and the titles and URLs of pages opened for it.
+Those links are leads that the reader can reopen before citing them. Its tool results distinguish
+candidate URLs, opened pages and labeled links on those pages. The checkpoint
+keeps the full tool receipts. Later model calls retain the passages and use a
+shorter view of earlier search results and navigation. A dependent mathematical
+task can use the saved web result through the ordinary delayed-worker path.
+When the planner assigns a single Literature review and has no other obligation,
+deliver its finished or partial review verbatim, with its source qualifications.
+
 The raw benchmark path bypasses this conversational routing. Other model
 profiles retain their existing controller path until separately validated.
 

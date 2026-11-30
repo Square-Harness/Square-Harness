@@ -16,11 +16,11 @@ import textwrap
 import unicodedata
 from urllib.parse import urljoin, urlsplit
 
-from .literature import LiteratureError, MAX_BYTES, MAX_TEXT, _digest, _schema, decode_page, match_page, source_page, upgrade_url
+from .literature import LiteratureError, MAX_BYTES, MAX_TEXT, _digest, _schema, decode_page, match_page, source_page
 from .worker_errors import WorkerInputError
 
 
-VERSION = 'web-v4'
+VERSION = 'web-v5'
 PAGE_ID = re.compile(r'page-[0-9a-f]{24}')
 META_BYTES = 12_000_000
 WEB_NAMES = frozenset({'open_url', 'read_page', 'search_page', 'read_references', 'search_web'})
@@ -55,6 +55,8 @@ def _safe_error(exc):
     code, retryable = 'web_unavailable', False
     if isinstance(exc, LiteratureError) and exc.code == 'source_unavailable':
         code, retryable = 'retrieval_failed', True
+    elif isinstance(exc, LiteratureError) and exc.code == 'invalid_arguments':
+        code, retryable = 'invalid_arguments', True
     elif isinstance(exc, LiteratureError) and exc.code in ('unsupported_source_archive', 'source_access_denied', 'document_too_large'):
         code = exc.code
     elif isinstance(exc, LiteratureError) and exc.code in ('workflow_budget', 'request_budget'):
@@ -206,8 +208,11 @@ class _HTMLPage(HTMLParser):
 
     def content_root(self):
         nodes = list(self.root.walk())
+        # Event programmes and news indexes often contain one <article> per item.
+        # In that case the whole main region (or body) is the readable source.
+        articles = [n for n in nodes if n.tag == 'article']
         for predicate in (lambda n: 'mw-parser-output' in n.classes,
-                          lambda n: n.tag == 'article', lambda n: n.tag == 'main',
+                          lambda n: n.tag == 'main', lambda n: len(articles) == 1 and n is articles[0],
                           lambda n: n.attrs.get('id') == 'mw-content-text', lambda n: n.tag == 'body'):
             node = next((n for n in nodes if predicate(n)), None)
             if node is not None:
@@ -399,14 +404,35 @@ class _HTMLPage(HTMLParser):
         references.sort(key=lambda reference: reference['start_line'])
         for index, reference in enumerate(references, 1):
             reference['id'] = f'ref-{index:05d}'
+        # Keep menu and media destinations available even when the readable
+        # article excludes them. They have no line citation in the article.
+        seen = {link['url'] for link in links}
+        for node in self.root.walk():
+            media = node.tag in ('iframe', 'video', 'audio') or (
+                node.tag == 'source' and node.parent.tag in ('video', 'audio'))
+            if not media and (node.tag != 'a' or node.start):
+                continue
+            href = node.attrs.get('src' if media else 'href', '').strip()
+            if not href or href.startswith('#') or any(
+                a.tag in {'script', 'style', 'template', 'noscript', 'svg', 'head'} or 'hidden' in a.attrs
+                or a.attrs.get('aria-hidden') == 'true' for a in (node, *node.ancestors())
+            ):
+                continue
+            link = self._link(node, source_url, len(links) + 1, href=href)
+            if not link['url'] or link['url'] in seen:
+                continue
+            seen.add(link['url'])
+            link.update(text=node.attrs.get('aria-label') or node.attrs.get('title') or link['text'] or node.tag,
+                        start_line=0, end_line=0, location_precision='embedded_media' if media else 'navigation')
+            links.append(link)
         if not detected:
             warning = 'No bibliography structure was detected. This does not establish that the page has no references.'
         return text, headings, links, references, {'kind': coverage,
             'complete': detected and not nested and coverage != 'unstructured_section', 'warning': warning}
 
     @staticmethod
-    def _link(node, source_url, ordinal):
-        href = node.attrs['href']
+    def _link(node, source_url, ordinal, *, href=None):
+        href = node.attrs['href'] if href is None else href
         try:
             resolved = urljoin(source_url, href)
             scheme = urlsplit(resolved).scheme.casefold()
@@ -423,19 +449,22 @@ class _HTMLPage(HTMLParser):
 
 
 class WebTools:
-    def __init__(self, literature):
+    def __init__(self, literature, *, max_result_chars=None):
         self.literature = literature
+        self.max_result_chars = max_result_chars
 
     def schemas(self):
         string, integer = {'type': 'string'}, {'type': 'integer'}
         return [
             _schema('open_url', 'Read a specified public HTTPS HTML/PDF/text URL or explicit arXiv /src/ source URL; no search key needed. '
                     'arXiv source bundles are read without executing TeX, only when site access rules permit. If source download is denied, request an uploaded .tar.gz/.tgz bundle. '
-                    'Returns a cached source index, not the complete page. Use next_link_offset or next_heading_offset to continue the index. For an oversized entry, follow its index_cursor until next_column is null.', {'url': string, 'link_offset': integer, 'heading_offset': integer, 'index_kind': {'type': 'string', 'enum': ['links', 'headings', 'source_files']}, 'index_offset': integer, 'index_column': integer}, ['url']),
+                    'Returns an index and a short opening passage when space permits. Links include navigation and embedded media. Use next_link_offset or next_heading_offset to continue the index. For an oversized entry, follow its index_cursor until next_column is null.', {'url': string, 'link_offset': integer, 'heading_offset': integer, 'index_kind': {'type': 'string', 'enum': ['links', 'headings', 'source_files']}, 'index_offset': integer, 'index_column': integer}, ['url']),
             _schema('read_page', 'Read exact cached page lines and nearby hyperlinks. Use next_line and next_column to '
                     'read further ranges when truncated.', {'page_id': string, 'start_line': integer, 'end_line': integer, 'start_column': integer}, ['page_id']),
-            _schema('search_page', 'Literal search within a cached page; passages are partial source excerpts.',
-                    {'page_id': string, 'query': string, 'offset': integer, 'limit': integer}, ['page_id', 'query']),
+            _schema('search_page', 'Search cached passages for a literal phrase. With in_links=true, find links '
+                    'across the entire page index by words in their label or URL, including navigation and embedded_media.',
+                    {'page_id': string, 'query': string, 'in_links': {'type': 'boolean'},
+                     'offset': integer, 'limit': integer}, ['page_id', 'query']),
             _schema('read_references', 'Read all detected bibliography entries by pagination, including sources '
                     'without links. Use next_start and next_column; concatenate reference_json fragments when present. Inspect coverage_complete before claiming completeness.',
                     {'page_id': string, 'start': integer, 'limit': integer, 'start_column': integer}, ['page_id']),
@@ -473,7 +502,8 @@ class WebTools:
         return value
 
     def _cap(self):
-        return self.literature.result_room()
+        room = self.literature.result_room()
+        return room if self.max_result_chars is None else min(room, self.max_result_chars)
 
     @staticmethod
     def _structure(metadata):
@@ -483,14 +513,18 @@ class WebTools:
     def open_url(self, url, link_offset=0, heading_offset=0, index_kind=None, index_offset=0, index_column=1):
         if any(type(n) is not int or n < 0 for n in (link_offset, heading_offset, index_offset)):
             raise WebError('Use nonnegative index offsets.', code='invalid_arguments')
-        url = upgrade_url(url)  # an http:// arXiv, DOI or zbMATH link is read over HTTPS
+        requested_url = url
+        # Academic directories often retain an old http link. Try its HTTPS
+        # counterpart under the same public-host rules as any supplied URL.
+        if isinstance(url, str) and url.lower().startswith('http://'):
+            url = 'https://' + url[7:]
         self.literature._url(url)  # A specified URL never needs a search-provider credential.
         document = self.literature.open_paper(url)
         page_id = 'page-' + _digest(document['canonical_identifier'] + ':' + document['sha256']
                                   + ':' + document['text_sha256'] + ':' + VERSION)[:24]
         cached = self.literature._read(('web-pages', page_id + '.json'), META_BYTES)
         if cached is not None:
-            metadata, _ = self._page(page_id)
+            metadata, lines = self._page(page_id)
         else:
             raw_path = self.literature._path('documents', document['original_file'])
             if not raw_path.is_file() or raw_path.stat().st_size > MAX_BYTES:
@@ -529,6 +563,7 @@ class WebTools:
                 raise WebError('Extracted page structure exceeds the cache bound.', code='unsupported_document')
             self.literature._write(('web-pages', page_id + '.txt'), text)
             self.literature._write(('web-pages', page_id + '.json'), serialized)
+            lines = text.splitlines()
         if index_kind is not None:
             if index_kind not in ('links', 'headings', 'source_files') or index_offset >= len(metadata.get(index_kind, [])):
                 raise WebError('Choose an existing index entry.', code='invalid_arguments')
@@ -541,7 +576,8 @@ class WebTools:
                     'next_offset': index_offset + 1 if index_offset + 1 < len(metadata[index_kind]) else None}
         result = {key: metadata[key] for key in ('page_id', 'document_id', 'source_url', 'final_url',
             'retrieved_at', 'source_sha256', 'text_sha256', 'source_kind', 'title', 'total_lines')}
-        result.update(requested_url=url, cached=bool(cached), headings=[],
+        result.update(requested_url=requested_url, cached=bool(document.get('cached')), stale_cache=bool(document.get('stale_cache')),
+                      retrieved_at=document['retrieved_at'], headings=[],
                       headings_total=len(metadata['headings']), links=[],
                       links_total=len(metadata['links']), reference_count=len(metadata['references']),
                       reference_coverage=copy.deepcopy(metadata['reference_coverage']),
@@ -563,6 +599,20 @@ class WebTools:
         else:
             files = []
         room = self._cap() - len(json.dumps(result, ensure_ascii=False)) - 256
+        if not link_offset and not heading_offset and lines and room > 1200:
+            preview = source_page(lines, page_id, {}, 1, min(6, len(lines)), 1, min(1600, room // 2))
+            result['preview'] = preview
+            room -= len(json.dumps(preview, ensure_ascii=False)) + 16
+            media = [link for link in metadata['links'] if link.get('location_precision') == 'embedded_media']
+            if media:
+                result['media_total'] = len(media)
+                result['media_links'] = []
+                for link in media[:3]:
+                    size = len(json.dumps(link, ensure_ascii=False)) + 2
+                    if size > room // 2:
+                        break
+                    result['media_links'].append(link)
+                    room -= size
         full_room = room
         for key, collection, offset in [('headings', metadata['headings'], heading_offset),
                                         ('links', metadata['links'], link_offset), ('source_files', files, 0)]:
@@ -602,6 +652,8 @@ class WebTools:
             valid = False
         if not valid:
             raise WebError('Cached page evidence changed; hash verification failed.', code='source_integrity_error')
+        if self.literature.assigned_sources is not None:
+            self.literature.document_metadata(metadata['document_id'])
         return metadata, text.splitlines()
 
     @staticmethod
@@ -626,9 +678,35 @@ class WebTools:
                 room -= cost
         return page
 
-    def search_page(self, page_id, query, offset=0, limit=None):
+    def search_page(self, page_id, query, offset=0, limit=None, in_links=False):
         query = self._query(query, 1)
         metadata, lines = self._page(page_id)
+        if type(in_links) is not bool:
+            raise WebError('in_links must be a boolean.', code='invalid_arguments')
+        if in_links:
+            if type(offset) is not int or offset < 0 or limit is not None and (type(limit) is not int or limit < 1):
+                raise WebError('Use a nonnegative offset and a positive limit.', code='invalid_arguments')
+            words = query.casefold().split()
+            found = []
+            for link in metadata['links']:
+                fields = ' '.join(str(link.get(k) or '') for k in ('text', 'url', 'location_precision')).casefold()
+                if link.get('url') and all(word in fields for word in words):
+                    found.append(link)
+            result = {**self._source(metadata), 'query': query, 'total_matches': len(found),
+                      'links': [], 'next_offset': None}
+            room = self._cap() - len(json.dumps(result, ensure_ascii=False)) - 64
+            for link in found[offset:offset + (limit or 10)]:
+                size = len(json.dumps(link, ensure_ascii=False)) + 2
+                if size > room:
+                    if not result['links']:
+                        raise WebError('Link exceeds the preview budget. Use open_url with its links index cursor.',
+                                       code='web_budget_exhausted')
+                    break
+                result['links'].append(link)
+                room -= size
+            end = offset + len(result['links'])
+            result['next_offset'] = end if end < len(found) else None
+            return result
         def annotate(hit):
             hit['links'] = []
             room = max(0, self._cap() - len(json.dumps(hit, ensure_ascii=False)) - 512)
@@ -682,11 +760,9 @@ class WebTools:
                       pagination_complete=finished, complete=finished and bool(coverage['complete']), truncated=end < stop)
         return result
 
-    def search_web(self, query, limit=5, offset=0):
-        # The existing provider cache is available offline, and lack of a key
-        # never affects open_url for a supplied source URL.
+    def search_web(self, query, limit=5, offset=0, freshness=None):
         query = self._query(query, limit)
-        result = copy.deepcopy(self.literature.search_web(query, limit, offset=offset))
+        result = copy.deepcopy(self.literature.search_web(query, limit, offset=offset, freshness=freshness))
         # Fit descriptive fields before dropping complete identities. A normal
         # long search result must not become a false budget-exhausted error.
         cap = self._cap()

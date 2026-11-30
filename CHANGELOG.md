@@ -68,6 +68,72 @@
   what the document is, Document taking every other case, LaTeX documents composed from scratch included. The card,
   the worker's box and the notebook's Results have View (the file viewer) and Download.
 
+- Write-Up reports a failed build as a draft. Asking to remove the reported
+  missing package and compile again applies the change to the saved Write-Up.
+  PDF downloads with unresolved references carry the draft diagnosis.
+  An explicit request to append to one TeX manuscript compiles the new passage
+  with the original text and its labels.
+- Proof restores the solver, review, repair and handoff instructions used in
+  policy 13. Paused policy 14 jobs can resume with their saved work and allowances.
+- Asking how to prove a specific proposition in a draft now routes the
+  mathematical work to Proof, including requests for an outline to append.
+  Explain handles walkthroughs of arguments already in the draft.
+- A Write-up started from a conversation or the New write-up form delivers its
+  document as soon as it compiles, then asks whether to verify its mathematical
+  content. The Assistant reports the document's readiness, what is left to
+  settle, and whether its content was reviewed. **Yes, verify it**
+  and **No** sit under that reply and on the write-up's page. Yes runs the
+  review, its revisions and a new export, with time and output tokens of its
+  own; No leaves the document as delivered. Summaries, the terminal and
+  `POST /api/writeup` without `ask_review` review as before.
+- The Assistant no longer shows a tool call written as text as its final
+  answer: the markup is dropped and, when nothing is left, the answer is
+  retried once. After a write-up it does not reprint the document.
+
+- The Assistant can look up public information without a search key. It can
+  answer a quick lookup in chat or research several sources and return a
+  dated, linked answer. The page reader includes navigation and embedded media
+  in its link index. Literature and Check still handle scholarly surveys and
+  targeted reference checks. When Literature completes the sole requested
+  task, the chat displays its source-checked review directly.
+- Explain is now an Explore worker with its own instructions. It reads the attached
+  files itself, decides where the statement and its proof (or the passage) begin and
+  end, and answers in the conversation: the context and the claim, the main ideas, then a
+  step-by-step reading whose level of detail follows the request and the length of
+  the text (a paper is taken section by section). The mapped target, the line
+  validation, the accuracy check, the correction call and the Low/Medium/High choice
+  of the earlier Explain are gone, and the Review page no longer offers an
+  Explanation job. The earlier Explain job is removed: its saved explanations
+  remain readable and cannot be resumed. When `@explain` or `@explore`
+  is selected, the worker's answer is shown as written, without a rewrite by the
+  Assistant. In the terminal, `/explain` is a chat mode like `/explore`.
+
+- The sanity check and Summarize are no longer skills to call. `@sanity_check`,
+  `/sanity-check` and `@summarize` are removed from the `@` menu, typed calls,
+  the About page and `/help`. The sanity check remains the short Python check
+  that Explore, Proof and Review run themselves. Summarize remains the summary
+  form of the Write-up, started by `@writeup` with nothing after it or by the
+  Assistant. The guide describes both that way, and saved conversations open as
+  before.
+
+- Manuscript Review now opens a paper link supplied in chat or the Review form.
+  For arXiv links, Review uses a matching cached TeX source when available.
+  Otherwise it opens the HTML article body, then the PDF if needed.
+  Uploaded TeX files and source bundles can also be reviewed directly.
+  Both readers and the final reviewer use the same saved manuscript.
+- The preliminary-answer notice now appears between the Review worker and the
+  first reader's report. The final report replaces the preliminary reading.
+
+- The message box has a **Reasoning** setting for hosted DeepSeek. Send and
+  Queue record the displayed level (Low, High or Max) for the turn, including
+  its later workers and resumed work. The selection also becomes the default
+  for new work. Projects have their own toolbar icon and the attachment
+  control stays visible on narrow screens.
+
+- Files dropped, pasted or picked from a device in the message box stay
+  private to the draft until Send or Queue succeeds. Preview and removal work before sending.
+  The workspace receives only the files attached to the accepted message.
+
 - The Assistant routes source-dependent mathematical explanations to Explore.
   Explore can finish an answer while an optional citation is still being
   checked. Checks requested by the user or needed for the answer still return

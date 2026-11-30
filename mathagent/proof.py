@@ -35,7 +35,7 @@ from .proof_policy import (
     VERIFIER_SCHEMA, VERIFIER_SCHEMA_V2, VERIFIER_SCHEMA_V3, initial_request, review_request,
 )
 
-POLICY_VERSION = 13
+POLICY_VERSION = 15
 PREVIOUS_POLICY_SHA256 = '750e8ec2e4de9092d8faeb0d9f1d377276259a9657d87dbf2981759377f039a6'
 RECOGNIZED_POLICY_HASHES = {
     7: '9db7973f207e9e84accb6bbcd54fa029e5d2f54c9c40c266928d28b5bcee11cb',
@@ -44,6 +44,8 @@ RECOGNIZED_POLICY_HASHES = {
     10: PREVIOUS_POLICY_SHA256,
     11: '9a3a7016a41ce8cec6103caa27c111b007c7054f67bc75e39bedf1d3b6564fc6',
     12: 'e0460c4a5e4b895622d495902d440bc3e81ec80c5cc9adac7ecd98c3a36b380f',
+    13: 'dd0f0e139c22b5cdfe54866df8620d58185331b8c8368da430b9bef9dda7e949',
+    14: '757dd8ae48dc8acce8d572b94348ce5f7bc4de8928a9d38888023dbe4deb232a',
 }
 TERMINAL = {'candidate_complete', 'budget_exhausted', 'budget_violation', 'attempts_exhausted',
             'uncertain', 'review_unavailable', 'needs_context', 'needs_recovery'}
