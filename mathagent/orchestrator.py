@@ -811,13 +811,14 @@ class Orchestrator:
                 if not tools else '') + (
                 '\nTHE WRITE-UP DELIVERED ITS DOCUMENT: its files are on its card, and its result above says what is '
                 'left. Reply in the language of the user\'s message, in at most four short sentences of plain prose and '
-                'nothing else: say that the document is done; say in a few words each what its TODOs and other points '
+                'nothing else: give its reported readiness; say in a few words each what its TODOs and other points '
                 'to settle are; then ask whether the user wants to run a verification of the mathematical content of '
                 'the write-up (buttons under your reply answer that question). Do not reproduce, rewrite or describe '
                 'the document, and write no LaTeX source, heading or list.\n' if self._review_offer() is not None else
-                '\nA write-up was delivered: its files are on its card. Never reproduce, rewrite or summarise the '
-                'document in the reply, and write no LaTeX source: say in at most three sentences that it is done '
-                'and what is left to settle.\n' if self._document_delivered() else '')}]
+                '\nReport the Write-Up result from its saved status. For a draft, give the reason, whether a PDF '
+                'exists and any unresolved references the worker reports. The card carries the files. '
+                'Do not restate the mathematics or imply that the document received a mathematical review.\n'
+                if self._document_delivered() else '')}]
                 + [{'role': 'user', 'content': value} for value in
                    (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
                     WORKSPACE_FILES + self.state['workspace_overview'] if self.state.get('workspace_overview') else '')
@@ -1765,6 +1766,25 @@ class Orchestrator:
         reply verbatim: a second pass could re-list them or add recalled works.
         """
         decision = self.state.get('proof_routing') or {}
+        children = self.state['children']
+        if children:
+            last = children[-1]
+            value = last.get('result') or {}
+            # A failed final document build has an authoritative draft receipt. A second model
+            # pass can lose its compiler error or certify mathematical content the writer never checked.
+            tasks, later = decision.get('tasks') or [], decision.get('later') or []
+            document_only = (len(children) == 1 and not later
+                             and (not tasks or len(tasks) == 1 and tasks[0]['mode'] == last['action']['mode']))
+            dependent_document = (len(tasks) == 1 and len(later) == 1 and len(children) == 2
+                                  and later[0]['mode'] == last['action']['mode']
+                                  and tasks[0]['mode'] == children[0]['action']['mode']
+                                  and (children[0].get('result') or {}).get('status') in
+                                      ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
+                                  and children[0].get('batch_id') != last.get('batch_id'))
+            if ((document_only or dependent_document) and last['action']['mode'] in ('writeup', 'summarize')
+                    and last['status'] == 'complete' and value.get('status') == 'partial' and value.get('answer')
+                    and not any(decision.get(k) for k in ('question', 'assignment_recovery', 'chat_recap'))):
+                return self._worker_reply(last, value['answer'])
         if (decision.get('route') == 'workers' and len(self.state['children']) == 1
                 and not any(decision.get(k) for k in ('later', 'question', 'assignment_recovery', 'chat_recap'))
                 and len(decision.get('tasks') or []) == 1):

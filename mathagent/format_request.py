@@ -99,6 +99,47 @@ def compile_followup_request(query):
     return isinstance(query, str) and bool(_COMPILE_FOLLOWUP.fullmatch(' '.join(_fold(query).split())))
 
 
+def package_removal_target(query):
+    """The sole package the user asks to omit from a build, or 'it' for the reported package."""
+    if not isinstance(query, str):
+        return ''
+    text = _POLITE.sub('', re.sub(r'^(?:ok(?:ay)?|yes)[ ,]+', '', ' '.join(_fold(query).split())))
+    match = re.fullmatch(
+        r'(?:remove|omit|drop) (?:the )?(?:missing )?(?:package )?'
+        r'[`"]?([a-z0-9][a-z0-9-]*)(?:\.sty)?[`"]?(?: package)?'
+        r'(?:(?:,? (?:and|then) |, )(?:(?:re)?compile(?: it)?|'
+        r'(?:give|send) me (?:the|a) (?:compiled (?:one|version|pdf)|pdf)))?'
+        r'(?: (?:quickly|please))?[.!? ]*', text)
+    if not match:
+        return ''
+    return 'it' if match[1] in ('it', 'package') else match[1]
+
+
+def manuscript_append_request(query):
+    """An explicit insertion at the end of an identified manuscript, in either word order."""
+    text = ' '.join(_fold(query).split())
+    target = (r"(?:(?:my|the|this|that|our|original|attached|existing|current|uploaded|latex|tex|"
+              r"mon|ma|le|la|ce|notre|du|de|joint) ){0,4}(?:document|manuscript|manuscrit|"
+              r"paper|draft|article|file|fichier|texte|[\w./-]+\.tex)\b")
+    end = rf"(?:to|at) the end of {target}|a la fin (?:de |du |de l')?{target}"
+    for clause in re.split(r'[;!?\n]|\.(?=\s|$)', text):
+        if re.search(r"\b(?:do not|don't|never|without|ne pas)\s+(?:append|add|insert|ajouter)", clause):
+            continue
+        if (re.search(rf"\b(?:add|insert|put|append|ajout\w*|ins[eé]r\w*)\b.*?\b(?:{end})", clause)
+                or re.search(rf"\b(?:{end})\b.*?\b(?:add|insert|put|append|ajout\w*|ins[eé]r\w*)\b", clause)
+                or re.search(rf"\bappend\b.*?\b(?:to|onto) {target}", clause)):
+            return True
+    return False
+
+
+def pdf_location_request(query):
+    """A question about the existing PDF can intervene between a failed build and its repair."""
+    if not isinstance(query, str):
+        return False
+    return bool(re.fullmatch(r"(?:where(?: is|'s)|where can i (?:find|download)) (?:the|my) "
+                             r"(?:compiled )?pdf[?!. ]*", ' '.join(_fold(query).split())))
+
+
 def previous_markdown_request(query, *, style_mode='auto'):
     """A pure conversion specifically pointing to an existing answer, independent of any filenames."""
     if not markdown_conversion_request(query, ['previous-answer.md'], style_mode=style_mode):

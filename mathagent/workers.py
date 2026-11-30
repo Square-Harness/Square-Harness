@@ -19,6 +19,7 @@ from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
 from .call_policy import MIN_PROOF_REVIEW_TOKENS, CallContextError
 from .deepinfra import DeepInfraGenerationError, TesterAllowanceInsufficient
+from .format_request import manuscript_append_request, package_removal_target
 from .ledger import ProofStore, _ID, _atomic_write, _bytes, _directory, _now, _read, _regular
 from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
@@ -731,6 +732,13 @@ def run_worker(host, parent, budget, action, child, save):
             if previous_markdown:
                 runner.previous_markdown = previous_markdown
             compile_job = parent.state.get('compile_job') if mode == 'writeup' else None
+            remove_package = compile_job and package_removal_target(context['query'])
+            if remove_package and not child.get('job_id'):
+                if not WriteupRunner.reopen_for_repair(root, compile_job, hint=context['query'], request_id=parent.state['id']):
+                    raise ValueError('The saved build no longer identifies that package for removal.')
+                with state_lock:
+                    child['job_id'], extra = compile_job, max(0.1, seconds)
+                    save()
             if (not compile_job and mode == 'writeup' and not child.get('job_id') and not selected_files
                     and REPAIR_REQUEST.search(context['query'])):
                 # "Fix this error" after a write-up that did not compile repairs that document; it is not rewritten.
@@ -739,7 +747,7 @@ def run_worker(host, parent, budget, action, child, save):
                     with state_lock:
                         child['job_id'], extra = previous, max(0.1, seconds)
                         save()
-            if compile_job:
+            if compile_job and not remove_package:
                 result = runner.compile_saved(compile_job, parent.state['id'])
             elif child.get('job_id'):
                 result = runner.resume(child['job_id'], additional_seconds=extra)
@@ -750,9 +758,11 @@ def run_worker(host, parent, budget, action, child, save):
                 if mode == 'literature':
                     kwargs['kind'] = mode
                 elif mode in ('writeup', 'summarize'):
-                    # Attached .sty/.cls/.bib files and complete .tex documents are templates; the rest is material.
+                    # A complete manuscript is mathematical material when the user asks to append to it.
+                    append = mode == 'writeup' and manuscript_append_request(context['query'])
                     templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or
-                                 (f.lower().endswith('.tex') and '\\begin{document}' in agent.workspace.text(agent.workspace.path(f)))]
+                                 (not append and f.lower().endswith('.tex') and '\\begin{document}' in agent.workspace.text(agent.workspace.path(f)))]
+                    kwargs['append_requested'] = append
                     kwargs['template_files'] = templates
                     kwargs['source_files'] = [f for f in selected_files if f not in templates]
                     kwargs['explain_templates'] = any(f.lower().endswith('.tex') for f in templates)

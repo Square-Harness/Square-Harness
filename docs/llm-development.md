@@ -34,6 +34,14 @@ Supply a smaller allowance explicitly in tests that exercise exhaustion.
 
 ## Worker source coverage
 
+Write-Up's terminal phase records that processing ended. Its native status,
+readiness gates and PDF output determine the delivery message. Return the
+saved draft diagnosis directly for a document requested alone or as the final
+dependent output of a single task. Other branches still receive their own
+summary. A build follow-up uses the saved job's pinned sources. Package
+removal requires a matching missing-package diagnostic and a direct import
+in the generated preamble.
+
 Precise Check seeks direct source passages before spending requests tracing citations.
 Merge compatible bibliographic leads before verification and preserve distinct
 locators, editions and explicit revisions. A source that cannot substantiate the
@@ -605,6 +613,11 @@ Version 1.1.0. The source of truth for the machine-readable version is
   `judge_section`, `abstract_check` and `resolve_refs`; `review` would trigger the
   research runner's citation checks. Review and revision stop with less than a
   minute or 2,048 output tokens left; the best candidate is still exported.
+- **Appending to a manuscript.** For a new Write-Up with an explicit append request,
+  the runner pins the selected complete TeX file as the editable passage's context.
+  Each assembly inserts only the generated passage before the source's closing
+  document command. Checkpoints keep the source ID and the separate passage so
+  revisions and compile repairs work on the addition.
 - **Long write-ups.** After the outline, `_outline_parts` re-cuts the parts at
   the sections' first located inventory item (character cuts of
   `split_material` stay when the sections cannot be located in order); `_task`

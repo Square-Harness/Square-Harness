@@ -27,7 +27,8 @@ from ..assistant_budget import AssistantBudget, BudgetClient
 from ..call_policy import CallContextError
 from ..conversation_sources import check_upload_mentions, conversation_sources, references_previous_pdf, review_paper_urls
 from ..deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, generation_deadline
-from ..format_request import can_recover_previous_markdown, compile_followup_request, markdown_conversion_request, previous_markdown_request
+from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
+                              package_removal_target, previous_markdown_request)
 from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, RepetitionLoop, create_client
 from ..api_profiles import MLX, DeepInfra, create_profile_client, resolve_api_profile
 from ..openrouter import OpenRouter
@@ -50,7 +51,7 @@ from ..router import JOB_MODES
 from ..orchestrator import DEFAULT_ACTIONS, MAIN_PREDICT, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport, check_assistant_transport
 from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
-from ..writeup import WriteupRunner
+from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
 from .. import bibcheck, briefs, images
 from . import effort, personalization, projects, store, thinking
@@ -2090,8 +2091,13 @@ class Hub:
         previous_experiments = saved.get('previous_experiments') if resume else None
         selected_mode = required_mode or (saved.get('required_mode') if resume else None)
         compile_job = saved.get('compile_job') if resume else None
-        if not resume and not files and selected_mode in (None, 'writeup') and compile_followup_request(content):
-            compile_job = store.previous_writeup_for_compile(self.root, chat)
+        if not resume and not (files or upload_ids or queued_images) and selected_mode in (None, 'writeup'):
+            remove_package = package_removal_target(content)
+            if compile_followup_request(content) or remove_package:
+                compile_job = store.previous_writeup_for_compile(self.root, chat)
+                if compile_job and remove_package:
+                    if not requested_package_removal(store.research_state(self.root, compile_job), content):
+                        compile_job = None
         initial_style = saved.get('conversion_style_mode') if resume else None
         initial_style = initial_style or load_choice(self.base)['mode']
         if (not previous_markdown and not previous_experiments and not files and selected_mode in (None, 'writeup')

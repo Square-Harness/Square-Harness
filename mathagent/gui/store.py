@@ -28,7 +28,8 @@ from urllib.parse import unquote, urlsplit
 
 from ..reporting import one_line
 from ..ledger import ProofStore, _ID, _ARTIFACT, _atomic_write, _directory, _read, _regular, _now, _sync_directory
-from ..format_request import can_recover_previous_markdown, compile_followup_request, markdown_conversion_request, previous_markdown_request
+from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
+                              pdf_location_request, previous_markdown_request)
 from ..worker_errors import WorkerInputError
 from ..literature import LiteratureError, LiteratureTools, UNLIMITED_SOURCE
 from ..litreview import ReviewRunner, STATEMENT, _has_locator, _publication_record
@@ -452,6 +453,8 @@ def list_research(root, active=None):
             job.update(has_review=bool(outputs.get('review') or (state.get('draft') or '').strip()), outputs=outputs)
         elif state['kind'] == 'writeup':
             job.update(review_offer=state.get('review_offer'))
+            if state.get('outputs'):
+                job['outputs'] = state['outputs']  # A later compile can add a PDF to an existing chat card.
         elif state.get('pipeline') == READINGS_PIPELINE:
             job.update(has_preliminary=bool(running and state.get('preliminary') and state.get('draft')),
                        outputs=state.get('outputs') or {})
@@ -2217,16 +2220,21 @@ def _saved_result(root, mode, job_id):
 
 
 def previous_writeup_for_compile(root, chat, *, before=None):
-    """A single delivered Write-Up in this conversation, across compile-only follow-ups."""
+    """Find the last turn's unique final document, including one written after a Proof."""
     cards = []
     for item in reversed(chat['transcript'][:before]):
         if item.get('role') == 'route':
             cards.append(item)
         elif item.get('role') == 'user':
             if cards:
-                if len(cards) != 1 or cards[0].get('mode') not in ('writeup', 'summarize'):
+                documents = [card for card in cards if card.get('mode') in ('writeup', 'summarize')]
+                if len(documents) != 1 or documents[0] is not cards[0]:
                     return None
                 card = cards[0]
+                if len(cards) > 1 and (not card.get('batch_id') or
+                                       any(not other.get('batch_id') or other['batch_id'] == card['batch_id']
+                                           for other in cards[1:])):
+                    return None
                 job = card.get('job_id')
                 if not job or card.get('status') != 'done':
                     return None
@@ -2234,7 +2242,8 @@ def previous_writeup_for_compile(root, chat, *, before=None):
                 if state.get('kind') == 'writeup' and state.get('phase') == 'done' and state.get('document'):
                     return job
                 return None
-            if item.get('files') or item.get('images') or not compile_followup_request(item.get('content')):
+            query = item.get('content')
+            if item.get('files') or item.get('images') or not (compile_followup_request(query) or pdf_location_request(query)):
                 return None
     return None
 

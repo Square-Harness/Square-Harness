@@ -38,7 +38,7 @@ import zipfile
 
 from .call_policy import CONTEXT_MARGIN, count_input
 from .jsonutil import loads as json_loads
-from .format_request import can_recover_previous_markdown, conversion_source
+from .format_request import can_recover_previous_markdown, conversion_source, manuscript_append_request, package_removal_target
 from .ledger import _atomic_write, _bytes, _directory, _now, _regular
 from . import texcheck
 from .texcheck import POSITIONAL as _POSITIONAL
@@ -802,6 +802,15 @@ def split_body(text):
     return restore(title), restore(definitions.strip()), restore(re.sub(r'\n{3,}', '\n\n', text).strip())
 
 
+def _manuscript_parts(text):
+    """The original text on each side of the document ending, ignoring literal code and comments."""
+    masked, restore = _protect_code(text, comments=True)
+    boundaries = list(re.finditer(r'(?<!\\)\\(begin|end)\s*\{\s*document\s*\}', masked))
+    if len(boundaries) == 2 and [m[1] for m in boundaries] == ['begin', 'end']:
+        end = boundaries[1].start()
+        return restore(masked[:end]), restore(masked[end:])
+
+
 def _pieces(text, room):
     """Text cut at conversation headings, then paragraphs, then lines, into pieces of at most `room`."""
     if len(text) <= room:
@@ -992,6 +1001,55 @@ def reference_diagnostics(log):
                         r'undefined citations|unresolved citations', log, re.I)
     result['unresolved'] = bool(summary or any(result.values()))
     return result
+
+
+_PACKAGE_IMPORT = re.compile(
+    r'(?m)^(?P<command>[ \t]*\\(?:usepackage|RequirePackage)\s*(?:\[[^\]%]*\]\s*)?\{)'
+    r'(?P<names>[\w.,\s-]+)\}(?P<version>[ \t]*\[[^\]%\n]*\])?(?=[ \t]*(?:%.*)?$)')
+
+
+def _omit_package(preamble, package):
+    """Remove just this package from standalone imports in the derived document's preamble."""
+    def omit(match):
+        names = match['names'].split(',')
+        keep = [name for name in names if name.strip() != package]
+        if len(keep) == len(names):
+            return match[0]
+        if not keep:
+            return ''
+        return match['command'] + ','.join(keep) + '}' + (match['version'] or '')
+    return _PACKAGE_IMPORT.sub(omit, preamble)
+
+
+def _without_packages(document, packages):
+    if not packages:
+        return document
+    masked, restore = _protect_code(document, comments=True)
+    marker = re.search(r'(?<!\\)\\begin\s*\{\s*document\s*\}', masked)
+    if not marker:
+        return document
+    preamble = restore(masked[:marker.start()])
+    for package in packages:
+        preamble = _omit_package(preamble, package)
+    return preamble + restore(masked[marker.start():])
+
+
+def requested_package_removal(state, query):
+    """Resolve a removal request against one missing .sty imported by the saved editable document."""
+    target = package_removal_target(query)
+    compiled = state.get('compile') or {}
+    if (not target or state.get('kind') != 'writeup' or state.get('conversion_source')
+            or not compiled.get('available') or compiled.get('ok')):
+        return ''
+    missing = {name[:-4] for error in compiled.get('errors') or []
+               if re.fullmatch(r'[\w.-]+\.sty', name := texcheck.missing_file(error.get('message')))}
+    if len(missing) != 1:
+        return ''
+    package = missing.pop()
+    document = state.get('document') or ''
+    if target in ('it', package.casefold()) and _without_packages(document, [package]) != document:
+        return package
+    return ''
 
 
 def _installed(package):
@@ -2835,7 +2893,9 @@ class WriteupRunner(ResearchRunner):
 
     def start(self, goal, *, template_files=(), template_texts=(), notes='', output='', source_files=(),
               conversation='', variant=None, scoped=False, deliver='folder', style_choice=None, attached_files=None,
-              explain_templates=False, experiment_ids=(), reference_records=(), previous_markdown=None, waive_needs=False, ask_review=False, **budgets):
+              explain_templates=False, experiment_ids=(), reference_records=(), previous_markdown=None, waive_needs=False, ask_review=False,
+              append_requested=None, **budgets):
+        self._append_requested = variant is None and (manuscript_append_request(goal) if append_requested is None else append_requested)
         self._waive_needs = bool(waive_needs)
         # ask_review: deliver the compiled document first and let the author decide whether the review runs.
         self._ask_review = bool(ask_review) and variant is None
@@ -2881,7 +2941,8 @@ class WriteupRunner(ResearchRunner):
         # Notes pasted under the request (a second paragraph, or a long message) are the material themselves,
         # unless the request names a file that is pinned instead (a name inside the notes need not exist).
         self._inline_material = ''
-        if not source_files and not notes.strip() and not conversation.strip() and not previous_markdown and not getattr(self.agent, 'image_refs', None):
+        if (not source_files and not notes.strip() and not conversation.strip() and not previous_markdown
+                and not getattr(self.agent, 'image_refs', None) and not (self._append_requested and template_files)):
             pasted = re.search(r'\n[ \t]*\n', goal.strip()) or len(goal.strip()) > 400
             if pasted and not (found and self._inferred_sources(goal)):
                 self._inline_material = goal.strip()
@@ -2947,7 +3008,7 @@ class WriteupRunner(ResearchRunner):
             _atomic_write(runner.directory / 'state.json', _bytes(json.dumps(runner.state, ensure_ascii=False, indent=2)))
 
     @classmethod
-    def reopen_for_repair(cls, root, job_id, hint=''):
+    def reopen_for_repair(cls, root, job_id, hint='', *, request_id=None):
         """Reopen an editorial draft that failed to compile for an explicitly requested repair.
 
         Format conversions preserve the pinned source and have no editable writer draft.
@@ -2956,14 +3017,30 @@ class WriteupRunner(ResearchRunner):
         runner.directory = _job_directory(root, job_id)
         with runner._lock():
             runner.state = _read_state(runner.directory, job_id)
+            if request_id and runner.state.get('repair_request_id') == request_id:
+                return True
             compiled = runner.state.get('compile') or {}
             if (runner.state.get('kind') != 'writeup' or runner.state.get('status') not in ('partial', 'complete')
                     or runner.state.get('conversion_source')
                     or not runner.state.get('body') or not compiled.get('available') or compiled.get('ok')):
                 return False
+            phase = 'assemble'
+            if package_removal_target(hint):
+                package = requested_package_removal(runner.state, hint)
+                if not package:
+                    return False
+                omitted = runner.state.setdefault('omitted_packages', [])
+                if package not in omitted:
+                    omitted.append(package)
+                    runner.state.setdefault('warnings', []).append(
+                        f'Removed the requested package {package} from the write-up preamble.')
+                # Try the saved document with just that edit before regenerating any part of it.
+                phase = 'compile'
+                runner.state['compile_package_edit'] = True
             for key in ('repair_done', 'repair_whole', 'repair_rounds', 'repair_signature', 'accents_asked'):
                 runner.state.pop(key, None)
-            runner.state.update(repaired=False, repair_hint=hint[:600], status='paused', phase='assemble', readiness=None,
+            runner.state.update(repaired=False, repair_hint=hint[:600], repair_request_id=request_id,
+                                status='paused', phase=phase, readiness=None,
                                 stop_reason='Repairing the LaTeX errors of this document.')
             runner.state['updated_at'] = _now()
             runner.state['progress'] = runner._progress()
@@ -2998,7 +3075,7 @@ class WriteupRunner(ResearchRunner):
                 attempt['preview_note'] = note
             else:
                 assets = [(f['name'], self._source_bytes(f)) for f in s.get('source_files', [])]
-                if not s.get('conversion_source') and not published_pdf:
+                if not s.get('conversion_source') and not s.get('append_source') and not published_pdf:
                     document = prepare_listing_document(document, assets)
                 self.emit('notice', 'Compiling the saved document with latexmk.')
                 result = compile_latex(document, assets=assets, cancel=getattr(self.agent.client, 'cancel', None))
@@ -3009,12 +3086,6 @@ class WriteupRunner(ResearchRunner):
                     location = (str(error['file']) + ', line ' + str(error['line']) + ': ') if error.get('file') else ''
                     answer = ('The saved LaTeX failed to compile. ' + location
                               + (texcheck.plain_error(error.get('message')) or 'See the compiler log.').rstrip('.') + '.')
-                else:
-                    count = result.get('page_count')
-                    pages = f' ({count} page{"s" if count != 1 else ""})' if count else ''
-                    answer = f'The saved LaTeX compiled successfully{pages}. Download the PDF from the Write-Up card.'
-                    if (result.get('references') or {}).get('unresolved'):
-                        answer += ' The PDF contains unresolved references.'
                 log = self._artifact('compile-log', result['log'] or 'No log.') if result['available'] else None
                 attempt.update(log=log, ok=result['ok'], document_sha256=hashlib.sha256(document.encode()).hexdigest())
                 changed = document != s['document']
@@ -3030,6 +3101,13 @@ class WriteupRunner(ResearchRunner):
                     s['gates'] = self._gates()
                     s['readiness'] = 'draft' if s['gates'] else 'ready'
                     self._finish()
+                    if result['ok']:
+                        count = result.get('page_count')
+                        pages = f' ({count} page{"s" if count != 1 else ""})' if count else ''
+                        answer = f'The saved LaTeX compiled{pages}.'
+                        if s['gates']:
+                            answer += ' The document is a draft because ' + '; '.join(g['message'] for g in s['gates']) + '.'
+                        answer += ' Download the PDF from the Write-Up card.'
                     if result['ok'] and (changed or not (s.get('outputs') or {}).get('source')
                                          or not (self.directory / 'artifacts' / 'source.zip').is_file()
                                          or not published_pdf and s.get('deliver') != 'download'):
@@ -3081,7 +3159,7 @@ class WriteupRunner(ResearchRunner):
             self.on_accepted()
         return {'personal': personal_preferences(getattr(self.agent, 'personal_context', '') or ''),
                 'phase': 'style', 'output_name': self._output, 'variant': self._variant, 'scoped': self._scoped,
-                'attached_files': self._attached_files,
+                'attached_files': self._attached_files, 'append_requested': self._append_requested,
                 'inline_material': bool(self._inline_material),
                 'deliver': self._deliver, 'request_macros': self._request_macros,
                 'request_environments': self._request_environments, 'style_choice': self._style_choice,
@@ -3168,11 +3246,16 @@ class WriteupRunner(ResearchRunner):
             self.state['material'] = '\n\n'.join(part['text'] for part in self.state.get('parts') or [])
         return self.state['material']
 
+    def _append_source(self):
+        source_id = self.state.get('append_source')
+        return next((s for s in self.state['sources'] if s['id'] == source_id), None) if source_id else None
+
     def _templates_in(self, suffixes=TEMPLATE_SUFFIXES):
-        return [s for s in self.state['sources'] if s['id'].startswith('T') and Path(s['path']).suffix.lower() in suffixes]
+        return [s for s in self.state['sources'] if (s['id'].startswith('T') or s['id'] == self.state.get('append_source'))
+                and Path(s['path']).suffix.lower() in suffixes]
 
     def _notes_in(self):
-        return [s for s in self.state['sources'] if not s['id'].startswith('T') and s['id'] != 'B0']
+        return [s for s in self.state['sources'] if (not s['id'].startswith('T') and s['id'] != 'B0') or s['id'] == self.state.get('append_source')]
 
     def _conversation_material(self):
         """Whether the material holds the conversation's results (conversation.md), not only notes or files."""
@@ -3523,7 +3606,7 @@ class WriteupRunner(ResearchRunner):
         elif phase == 'export' and self.state.get('readiness') is None:
             self.state['phase'] = 'check'  # saved before the gate existed: check it first
         elif phase == 'export':
-            self._export()
+            self._export(preserve_document=self.state.pop('compile_package_edit', False))
             self.state['phase'] = 'done'
         else:
             raise ValueError('Unknown write-up phase: ' + phase)
@@ -3552,6 +3635,17 @@ class WriteupRunner(ResearchRunner):
 
     def _prepare(self):
         """Read the templates, cut the material into parts that fit, and pick a fitting saved style."""
+        if self.state.get('append_requested'):
+            selected = [s for s in self.state['sources'] if s['path'].lower().endswith('.tex')
+                        and not s['path'].startswith(('style-template/', 'saved-template/')) and not s.get('source_archive')]
+            candidates = {s['path']: s for s in selected if _manuscript_parts(s['content'])}
+            if selected and len(candidates) != 1:
+                raise WorkerInputError('Select one complete LaTeX manuscript with an identifiable document ending to append to.',
+                                       code='invalid_worker_input')
+            if candidates:
+                self.state['append_source'] = next(iter(candidates.values()))['id']
+            else:
+                self.state['warnings'].append('No complete LaTeX manuscript was selected. This write-up is a separate document.')
         source = conversion_source(self.state)
         if source:
             self.state.update(phase='convert_markdown', conversion_source=source)
@@ -3642,6 +3736,9 @@ class WriteupRunner(ResearchRunner):
                   if self._conversation_material() else '')
         again = self.state.get('outline_again')
         departures = settable((self.state.get('style') or {}).get('departures'))
+        if self.state.get('append_source'):
+            scoped += (' Plan only the requested addition as a paper part. The original manuscript is already '
+                       'complete and will be included verbatim. Use its labels and definitions.')
         head = ('Plan the document the user asks for, as the system message says.' + scoped
                 + ('\n\n' + again if again else '') + '\n\nREQUIRED PARTS:\n' + required_parts()
                 + '\n\nGUIDELINE RULES (every sheet; the ones of this kind of document apply unless the request or '
@@ -4233,7 +4330,11 @@ class WriteupRunner(ResearchRunner):
         return '\n'.join(out)
 
     def _task(self, index, count):
-        if self.state.get('variant') == 'summary':
+        if self.state.get('append_source'):
+            task = ('Write only the requested addition to the pinned manuscript. The controller inserts it after '
+                    'the existing text. Use the manuscript’s definitions and labels, and write LaTeX that works '
+                    'with its existing preamble. Keep any unproved steps explicit.')
+        elif self.state.get('variant') == 'summary':
             task = ('Write a LaTeX summary of the important results in the material below, as the summary rules say: '
                     'give each result with its exact statement, its recorded status and its main proof idea. For each '
                     'source retained, state what it was used for and exactly what was verified or remains unverified. '
@@ -5001,7 +5102,7 @@ class WriteupRunner(ResearchRunner):
                 self.state['warnings'].append('Labels of the skeleton put in the text: ' + '; '.join(placed[:12]) + '.')
         if not outline.get('keep_latex'):
             body = pdf_titles(body)
-        if (outline.get('size') == 'short' and outline.get('kind') in ('article', 'notes', 'paper_part')
+        if (not self.state.get('append_source') and outline.get('size') == 'short' and outline.get('kind') in ('article', 'notes', 'paper_part')
                 and not re.search(r'(?m)^[ \t]*(?:\\(?:sub)*section\b|#{1,4} )', self._material_text())):
             # A short text the material gives without headings has none: a lemma to paste is not three sections.
             cited = reference_keys(body)
@@ -5021,6 +5122,9 @@ class WriteupRunner(ResearchRunner):
             for key in ('repair_done', 'repair_whole', 'repair_rounds', 'repair_signature', 'accents_asked'):
                 self.state.pop(key, None)
         self.state['body'] = self._portable_material(self.state['body'])
+        if source := self._append_source():
+            self._assemble_append(source)
+            return
         for source in self._templates_in():
             if not (source['path'].lower().endswith('.tex') and '\\begin{document}' in source['content']):
                 self._pin_file(Path(source['path']).name, source['content'].encode('utf-8'))
@@ -5076,6 +5180,35 @@ class WriteupRunner(ResearchRunner):
         document = before + preamble + addition + '\n\n' + head + self.state['block'] + '\n'
         self.state['body_line'] = document.count('\n') + 1
         self.state['document'] = self.state['draft'] = document + body + '\n' + closing + '\n\\end{document}\n'
+
+    def _assemble_append(self, source):
+        """Insert the editable addition before the pinned manuscript's closing command on every build."""
+        prefix, ending = _manuscript_parts(source['content'])
+        # Only selected companion sources enter the ZIP. Retain paths relative to the main manuscript.
+        parent = Path(source['path']).parent
+        for item in self.state['sources']:
+            path = Path(item['path'])
+            if (item['path'] == source['path'] or path.suffix.lower() not in TEMPLATE_SUFFIXES or item.get('catalog')
+                    or item.get('source_archive') or item['path'].startswith(('style-template/', 'saved-template/'))):
+                continue
+            if path.is_relative_to(parent):
+                name = str(path.relative_to(parent))
+            else:
+                name = path.name
+            if name in ('document.tex', 'document-body.tex'):
+                raise WorkerInputError(f'The selected companion {name} conflicts with a download filename.',
+                                       code='invalid_worker_input')
+            self._pin_file(name, item['content'].encode())
+        body = self.state['body']
+        assets, missing = self._figures(source['content'] + '\n' + body)
+        for name, data in assets:
+            self._pin_file(name, data)
+        self.state['missing_figures'] = missing
+        block = self.state['block'] = '' if self.state.get('readiness') == 'ready' else self._checks_block(body)
+        prefix += '\n\n' + block
+        self.state['body_line'] = prefix.count('\n') + 1
+        suffix = without_markers(body) if self.state.get('readiness') == 'ready' else body
+        self.state['document'] = self.state['draft'] = prefix + suffix + '\n\n' + ending
 
     def _kind_commands(self):
         """Whether the controller defines exercise, solution and \\points up front: an exam or an exercise sheet
@@ -5232,7 +5365,7 @@ class WriteupRunner(ResearchRunner):
 
     def _template_notes(self):
         """Attached complete .tex files used as templates (their preamble), and how to write from one instead."""
-        if not self.state.get('explain_templates'):
+        if not self.state.get('explain_templates') or self.state.get('append_source'):
             return []
         names = [Path(s['path']).name for s in self._templates_in(('.tex',)) if '\\begin{document}' in s['content']]
         return [f'{name} was used as a template (its preamble and layout), not as material. To write from it, attach '
@@ -5276,10 +5409,13 @@ class WriteupRunner(ResearchRunner):
         """(assets, missing): the figures the text includes, as (path in the document, bytes), and those not found."""
         assets, missing, total = [], [], 0
         for name in dict.fromkeys(n.strip() for n in _GRAPHIC.findall(_uncommented(body))):
-            pinned = next((f for f in self.state.get('source_files', []) if f['name'] == name), None)
+            names = {name}
+            if self.state.get('append_source') and Path(name).suffix.lower() not in GRAPHIC_SUFFIXES:
+                names.update(name + suffix for suffix in GRAPHIC_SUFFIXES)
+            pinned = next((f for f in self.state.get('source_files', []) if f['name'] in names), None)
             if pinned:
                 data = self._source_bytes(pinned)
-                assets.append((name, data))
+                assets.append((pinned['name'], data))
                 total += len(data)
                 continue
             path = next((p for folder in self._figure_folders() if (p := self._figure(folder, name))), None)
@@ -5481,7 +5617,7 @@ class WriteupRunner(ResearchRunner):
         return named_definition(name)
 
     def _compile(self):
-        if 'source_files' not in self.state:
+        if 'source_files' not in self.state and not self.state.get('compile_package_edit'):
             self._assemble()  # older saved jobs had no durable source dependencies
         self.emit('notice', 'Compiling the document with latexmk')
         macros = self.state.setdefault('supplied_macros', {})
@@ -5496,14 +5632,20 @@ class WriteupRunner(ResearchRunner):
             assets = [(f['name'], self._source_bytes(f)) for f in self.state.get('source_files', [])]
             if not self.state.get('conversion_source'):
                 previous = self.state['document']
-                prepared = prepare_listing_document(previous, assets)
+                prepared = _without_packages(previous, self.state.get('omitted_packages') or ())
+                if not self.state.get('compile_package_edit') and not self.state.get('append_source'):
+                    prepared = prepare_listing_document(prepared, assets)
                 if prepared != previous:
                     self.state['body_line'] = self.state.get('body_line', 1) + prepared.count('\n') - previous.count('\n')
                     self.state['document'] = self.state['draft'] = prepared
             result = compile_latex(self.state['document'], timeout=max(0.1, deadline - time.monotonic()),
                                    assets=assets, cancel=cancel)
-            if self.state.get('conversion_source') or result['ok'] or not result['available'] or time.monotonic() >= deadline:
+            if (self.state.get('conversion_source') or self.state.get('append_source')
+                    or result['ok'] or not result['available'] or time.monotonic() >= deadline):
+                # An append repair can fix the new passage; it must preserve the original preamble.
                 break
+            if self.state.get('compile_package_edit') and self._preamble_problem(result['errors']):
+                break  # another template error needs its own fix
             if probing:
                 # It fails without hyperref too: hyperref was not the cause. Put it back and go on as usual.
                 probing = False
@@ -5544,10 +5686,14 @@ class WriteupRunner(ResearchRunner):
             self.state['links'] = 'added'
         log_name = self._artifact('compile-log', result['log'] or 'No log.') if result['available'] else None
         self._record_compile(result, log_name)
-        if self.state.get('conversion_source'):
+        package_edit = self.state.get('compile_package_edit')
+        if self.state.get('conversion_source') or package_edit and result['ok']:
+            if package_edit:
+                self._check_source()
             gates = self._gates()
             self.state.update(gates=gates, readiness='draft' if gates else 'ready', phase='export')
             return
+        self.state.pop('compile_package_edit', None)
         # Passage repairs go on round after round until `repair_done`; a saved job from before the rounds has
         # only `repaired`.
         done = self.state.get('repair_done', self.state['repaired'] and 'repair_rounds' not in self.state)
@@ -6853,7 +6999,9 @@ class WriteupRunner(ResearchRunner):
     def _known_labels(self):
         """Labels a revised passage may refer to: the skeleton's and the body's."""
         skeleton = self.state.get('skeleton') or {}
+        original = self._append_source()
         return ({label.strip() for label in _LABEL.findall(_uncommented(self.state['body']))}
+                | ({label.strip() for label in _LABEL.findall(_uncommented(original['content']))} if original else set())
                 | {s['label'] for s in skeleton.get('sections') or []} | {i['label'] for i in skeleton.get('items') or []}
                 | {e['label'] for e in skeleton.get('equations') or []} | {f['label'] for f in skeleton.get('floats') or []})
 
@@ -7536,7 +7684,8 @@ class WriteupRunner(ResearchRunner):
         return head + '\n' + body.strip() + '\n'
 
     def _export(self, *, preserve_document=False):
-        if self.state.get('readiness') == 'ready' and not self.state.get('conversion_source') and not preserve_document:
+        if (self.state.get('readiness') == 'ready' and not self.state.get('conversion_source')
+                and not self.state.get('append_source') and not preserve_document):
             self.state['document'] = without_markers(self.state['document'])
         archive = io.BytesIO()
         assets = [(source['name'], self._source_bytes(source)) for source in self.state.get('source_files', [])]
@@ -7562,7 +7711,7 @@ class WriteupRunner(ResearchRunner):
             name = download_name(self.state)
             self.state['outputs'] = {'download': name, 'pdf': pdf_ok, 'source': name[:-4] + '-source.zip',
                                      'body': name[:-4] + '-body.tex'}
-            self.emit('notice', 'Ready to download as ' + name)
+            self.emit('notice', ('LaTeX source and PDF available: ' if pdf_ok else 'LaTeX source available without a PDF: ') + name)
             return
         workspace = self.agent.workspace
         name = self.state.get('output_name')
@@ -7601,7 +7750,8 @@ class WriteupRunner(ResearchRunner):
             # Offered only for a document a review could read: compiled, with text, and with a round allowed.
             offered = bool((self.state.get('compile') or {}).get('ok') and not self.state.get('conversion_source')
                            and has_text(self.state.get('body') or '') and self._rounds() > 0)
-            self.state['review_offer'] = 'offered' if offered else None
+            if offered:
+                self.state['review_offer'] = 'offered'
         if self.state.get('conversion_source'):
             outcome = ('The PDF compiled successfully.' if ready else
                        ' '.join(g['message'][:1].upper() + g['message'][1:].rstrip('.') + '.' for g in gates))
@@ -7612,7 +7762,7 @@ class WriteupRunner(ResearchRunner):
         self.state['stop_reason'] = ('Ready: written, compiled and checked; read it before using it.' if ready else
                                      'Draft: ' + '; '.join(g['message'] for g in gates) + '.' if gates else
                                      'Draft: see the checks for what still needs you.')
-        if self.state.get('review_offer') in ('offered', 'declined'):
+        if self.state.get('review_offer') in ('pending', 'offered', 'declined'):
             self.state['stop_reason'] = (('Written and compiled' if ready else self.state['stop_reason'].rstrip('.'))
                                          + '; its mathematical content was not reviewed.')
 
@@ -7755,10 +7905,11 @@ class WriteupRunner(ResearchRunner):
                 parts.append(review)
         else:
             gates = s.get('gates') or []
-            parts = [f'Draft: the {noun} ' + ('has points to settle' if s.get('variant') == 'summary' else
-                                             'is not ready to go into a paper')
-                     + (': ' + '; '.join(g['message'] for g in gates) + '.' if gates else '.')
+            draft = (f'Draft: no PDF was produced for this {noun}' if not outputs.get('pdf') else f'Draft: the {noun} has points to settle')
+            parts = [draft + (': ' + '; '.join(g['message'] for g in gates) + '.' if gates else '.')
                      + (' ' + caveat if caveat else ''), files]
+            if not outputs.get('pdf') and not s.get('reviews'):
+                parts.append('The Write-Up content review did not run.')
             if review := self._review_summary():
                 parts.append(review)
             lacking = [n['what'] for n in s.get('needs') or [] if n.get('blocking') and n['what']]
@@ -7796,7 +7947,7 @@ class WriteupRunner(ResearchRunner):
         question. The Assistant writes the reply from it, in the user's language; this text is only its fallback.
         The files are on the card and the details in the report; nothing else is said."""
         s = self.state
-        parts = ['Your document is done.']
+        parts = ['The document compiled to PDF.' if s.get('readiness') == 'ready' else 'A draft PDF is available.']
         if unmet := self._unmet_request():
             parts.insert(0, 'Not done as asked: ' + unmet + '.')
         todos = [_clip(' '.join(t.split()), 200).rstrip('.') for t in todo_comments(s.get('body') or '') if t.strip()]

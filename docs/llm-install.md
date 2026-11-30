@@ -955,6 +955,10 @@ Install the parts the user chose in step 1:
 - **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.
+  On Ubuntu, templates using Latin Modern need the `lmodern` package.
+  The `bbold` and `dsfont` LaTeX packages are in `texlive-fonts-extra`.
+  Use `kpsewhich lmodern.sty`, `kpsewhich bbold.sty` and `kpsewhich dsfont.sty`
+  under the service account to check those templates' dependencies.
 - General web search works with the public Exa search service without an account or a key.
   Anonymous providers have shared rate limits. Set `BRAVE_SEARCH_API_KEY` in the
   service environment to use Brave for general discovery. A supplied public URL

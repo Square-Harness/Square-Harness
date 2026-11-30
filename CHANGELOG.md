@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Write-Up reports a failed build as a draft. Asking to remove the reported
+  missing package and compile again applies the change to the saved Write-Up.
+  PDF downloads with unresolved references carry the draft diagnosis.
+  An explicit request to append to one TeX manuscript compiles the new passage
+  with the original text and its labels.
 - Proof restores the solver, review, repair and handoff instructions used in
   policy 13. Paused policy 14 jobs can resume with their saved work and allowances.
 - Asking how to prove a specific proposition in a draft now routes the
@@ -9,8 +14,8 @@
   Explain handles walkthroughs of arguments already in the draft.
 - A Write-up started from a conversation or the New write-up form delivers its
   document as soon as it compiles, then asks whether to verify its mathematical
-  content. The Assistant's reply is a few sentences in your language: the
-  document is done, what is left to settle, and the question. **Yes, verify it**
+  content. The Assistant reports the document's readiness, what is left to
+  settle, and whether its content was reviewed. **Yes, verify it**
   and **No** sit under that reply and on the write-up's page. Yes runs the
   review, its revisions and a new export, with time and output tokens of its
   own; No leaves the document as delivered. Summaries, the terminal and

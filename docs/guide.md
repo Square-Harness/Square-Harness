@@ -1315,6 +1315,9 @@ including probability operators, conditional bars and relation symbols.
 After a Write-Up has returned its sources, ask “compile it” to build the saved
 document and its figures again. The reply reports the compiler result. The
 source ZIP includes the original UTF-8 code used in an illustrated write-up.
+If the compiler identifies a missing package imported by the document, you can
+ask to remove that package and compile again. Write-Up edits the generated
+preamble and rebuilds the same document. The uploaded template stays intact.
 When the preceding answer includes a simulation plot, Write-Up takes the
 experiment files with it so the figure can appear in the document.
 A formula that needs a user-defined command stays in the source for compilation with your
@@ -1361,6 +1364,11 @@ What it uses:
 - **Figures** the text includes are taken from the folders of the attached files
   or from your folder (`.pdf`, `.png`, `.jpg`). A missing figure is drawn as a
   placeholder.
+
+With one complete LaTeX manuscript selected, an explicit request such as
+“add the proof steps to the end of my document” keeps the manuscript and inserts
+the new passage before its closing command. The PDF and full source contain
+both. The body download contains the addition for use in your own file.
 
 How it works:
 
@@ -1497,7 +1505,7 @@ How it works:
 6. Then the document is reviewed, as Proof reviews a proof. From a conversation
    or the New write-up form, this review runs only if you ask for it: the
    document is delivered as soon as it compiles and the checker has read it,
-   the Assistant says in a few sentences that it is done and what is left to
+   the Assistant reports its readiness and any points left to
    settle, and asks whether to verify its mathematical content. **Yes, verify
    it** under that reply (or **Yes** on the write-up's page) reopens the job
    for the review, with time and output tokens of its own on top of what the
