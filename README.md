@@ -27,6 +27,7 @@ Choose where your model runs:
 | **1. Local self-hosting** | Run the model on your computer with Ollama, or another local model server. | [Plan A](docs/llm-install.md#plan-a-local-model) |
 | **2. Remote GPU or cluster** | Self-host the model on a lab/remote GPU and connect SH through SSH. | [Plan B](docs/llm-install.md#plan-b-model-on-a-cluster-gpu-reached-by-ssh) |
 | **3. API trial only** | Test SH without a GPU using DeepInfra and a provider API key; selected inputs are sent to the provider. | [Plan C](docs/llm-install.md#plan-c-deepinfra-api-with-a-local-interface) |
+| **4. Desktop app (API trial)** | Download the app for macOS or Linux; no terminal or Python needed. It uses DeepInfra like route 3. | [The desktop app](docs/guide.md#the-desktop-app) |
 
 **The API route is an optional testing setup.** Local and remote self-hosting
 remain the intended ways to run SH with control over the model and research data.

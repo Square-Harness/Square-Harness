@@ -530,6 +530,34 @@ already-created Proof jobs unchanged. Standalone Proof and raw benchmark
 calls retain their direct path. The Proof page's Sources tab shows Original
 request and, when the delegated objective differs, Prepared task.
 
+### Desktop app
+
+If the user wants no terminal setup at all, point them to the desktop app
+instead: the "The desktop app" section of [guide.md](guide.md#the-desktop-app)
+describes the download, the first macOS open and the DeepInfra setup, and the
+app needs no repository, Python or `scripts/setup-deepinfra.py`. Pick the file
+from `uname -m` (`arm64`: `macOS-Apple-silicon`; `x86_64` on macOS:
+`macOS-Intel`). When asked to help with an installed app:
+
+- **macOS blocks it** (*"Apple could not verify…"*): the user clicks Open
+  Anyway in System Settings → Privacy & Security. If that button never appears,
+  and only with the user's agreement, run
+  `xattr -dr com.apple.quarantine "/Applications/Square Harness.app"`.
+- **Wrong architecture:** `lipo -archs "/Applications/Square Harness.app/Contents/MacOS/square-harness-desktop"`
+  must print `arm64` on Apple silicon.
+- **Files:** settings, the token (`deepinfra/credential`, mode 0600) and
+  `logs/harness.log` are in `~/Library/Application Support/org.squareharness.desktop/`
+  (macOS) or `~/.local/share/org.squareharness.desktop/` (Linux). Never print the
+  credential file. The default work folder is `~/Square Harness`.
+- **AppImage:** reports that FUSE is missing: `libfuse2` (`libfuse2t64` on
+  Ubuntu 24.04) needs `sudo`, so ask, or run it with `--appimage-extract-and-run`.
+  Blank window under Wayland: `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+- **Network:** like the scripts, the app ignores proxy settings. Behind a
+  TLS-inspecting network, the user selects the network's root certificate
+  under "Advanced: custom CA certificate" on the folder page.
+- The app uses port 8790 (the next free one if taken) and stops a harness left
+  over from a crash at its next launch.
+
 ## Plan A: local model
 
 Ollama by default (A1–A3). If the user chose HyperQwen in step 1, go to

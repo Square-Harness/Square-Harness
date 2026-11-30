@@ -417,6 +417,103 @@ mkdir -p ~/research/my-paper
 .venv/bin/square-harness --gui --workspace ~/research/my-paper
 ```
 
+### The desktop app
+
+The desktop app is the API trial packaged for people who don't use a terminal.
+It contains its own Python and the harness. It sends model requests to
+DeepInfra, so your prompts and the source text you select go to that provider.
+Web research contacts arXiv, zbMATH and similar sources with public queries.
+The Python Lab is not included.
+
+Download it from the
+[Releases page](https://github.com/Square-Harness/Square-Harness/releases):
+
+| Computer | File |
+| --- | --- |
+| Mac with an Apple chip (M1 or later; Apple menu → About This Mac shows "Chip") | `Square-Harness-<version>-macOS-Apple-silicon.dmg` |
+| Mac with an Intel processor (About This Mac shows "Processor") | `Square-Harness-<version>-macOS-Intel.dmg` |
+| Ubuntu, Debian and similar Linux (x86_64) | `Square-Harness-<version>-Linux-x86_64.deb` |
+| Other Linux (x86_64) | `Square-Harness-<version>-Linux-x86_64.AppImage` |
+
+It needs macOS 13 or later, or a Linux as recent as Ubuntu 22.04. Each file has
+a `.sha256` checksum next to it.
+
+**On a Mac.** The app is not signed with a paid Apple certificate, so macOS
+asks you to confirm it once.
+
+1. Open the `.dmg` and drag **Square Harness** onto **Applications**. Open it
+   from Applications, not from the disk image or Downloads: macOS may not
+   remember your approval for a copy run from there.
+2. macOS says *"Apple could not verify 'Square Harness' is free of malware…"*.
+   Click **Done**.
+3. Open **System Settings → Privacy & Security**. Near the bottom, next to
+   *"Square Harness" was blocked*, click **Open Anyway**, then confirm with
+   your password.
+
+Later launches open directly. If you see *"Support Ending for Intel-Based
+Apps"* on a Mac with an Apple chip, you installed the Intel file: delete the
+app and install the Apple silicon one.
+
+**On Linux.** Install the `.deb` with your software installer, or with
+`sudo apt install ./Square-Harness-<version>-Linux-x86_64.deb`. Start it from
+the applications menu. For the AppImage, make it executable
+(`chmod +x Square-Harness-*.AppImage`) and run it. If it reports that FUSE is
+missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or run it with
+`--appimage-extract-and-run`.
+
+**First launch.**
+
+1. Choose the folder for your work. The default is `Square Harness` in your
+   home folder. On a Mac, avoid Documents, Desktop, Downloads and iCloud Drive:
+   macOS would ask for permission again after each update, and iCloud may move
+   files off the disk.
+2. Set up DeepInfra access. Create an account at
+   [deepinfra.com](https://deepinfra.com/login), add credit under Billing (leave
+   automatic top-up off), and create a key named `square-harness-local` at
+   [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys) with
+   `inference`, `models:read` and `account_scoped_jwt` enabled. Paste the key
+   into the app and choose a spending cap ($1–$500, default $10) and a
+   duration (30–365 days, default 90).
+
+The app does not keep your account key. It uses it once to create a limited
+token that works only with the harness's model, stops at your spending cap and
+expires at the end of the duration. Only that token is saved, in a file only
+you can read. Renewing creates a new token but does not cancel the old one; to
+cancel every token, delete or rotate the key in DeepInfra.
+
+The app then opens the usual web interface in its own window. Closing it pauses
+running work, which you can resume at the next launch.
+
+**The Workspace menu.**
+
+- **Change Folder…** switches to another work folder, keeping your access.
+- **Renew API Access…** creates a new token: when the old one expires, when the
+  spending cap is reached, or when an update of the app uses a newer model.
+  When access has expired, **Open my work without the model** still shows your
+  saved conversations, proofs and reports.
+- **Forget API Access** deletes the saved token.
+- **Show Log** shows the app's log file, to attach to a bug report. The app
+  hides the interface's access token in it.
+- **Releases and Updates** opens the Releases page. The app does not update
+  itself: download the new version and replace the old one.
+
+**Limits.**
+
+- The app ignores proxy settings, so it can't reach DeepInfra on a network that
+  only allows traffic through an HTTP proxy.
+- It uses its own list of trusted certificates. On a network that inspects
+  secure connections with its own certificate (some company networks), choose
+  that certificate under **Advanced: custom CA certificate** on the folder page
+  (Workspace → Change Folder…).
+- On Linux under Wayland, if the window stays blank, start the app with
+  `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+
+**Uninstalling.** Delete the app (on a Mac, from Applications; on Linux, with
+your software manager or by deleting the AppImage). Your work folder stays. To
+also remove the saved token and settings, use **Forget API Access** first, or
+delete `~/Library/Application Support/org.squareharness.desktop` (macOS) or
+`~/.local/share/org.squareharness.desktop` (Linux).
+
 ## Using it
 
 ### The web app
