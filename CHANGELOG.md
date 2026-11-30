@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A short text to copy and use elsewhere (an email or a message, a short letter or paragraph, a command, a function or
+  a script of a few dozen lines) is answered in the reply, in a fenced block with a Copy button, rather than saved as
+  a document: the routing step routes it direct, and the Assistant decides this before it delegates a document, which
+  stays for an explicit document or file request or for content too long for a reply. A file the message names as an
+  input ("a script that reads data.csv") no longer counts as a request to save a file (`write_requested`).
+
 - The file viewer switches between a LaTeX source and the PDF of the same name beside it, at the same place, as a
   LaTeX editor does: **View PDF** (beside **Save**) and **View source**, and ⌘+click (Ctrl+click) on a line of the
   source or on the PDF. Going to the PDF compiles the saved source first, with SyncTeX, when the PDF was not compiled
@@ -50,7 +56,8 @@
   earlier state; the file listing the planners read now gives each file's time of day as well as its date.
 
 - A Document worker (`@document`, mode `document`): any document the user asks for that is not a mathematical
-  write-up (a report or list of remarks, a draft, a plan, notes, long code, data) is written in full by a worker
+  write-up (a report or list of remarks, a plan, notes, long code, data; a short text to copy, such as an email, a
+  message or a short function, is given in the reply in a block with a Copy button instead) is written in full by a worker
   and saved as a new file in the folder (where uploads go), named after its title; an existing file is never
   replaced. The format is given in a new optional `format` field of `delegate` and of the routing step's tasks
   (an extension: md, py, csv, tex...), or chosen by the worker: Markdown for a document of many separate points.

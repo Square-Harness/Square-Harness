@@ -96,15 +96,23 @@ document ends the turn: never critique, review or redo it. Notes pasted without 
 the user wants, or offer a write-up.
 Recorded sandbox code and figures are supplied automatically to write-up workers;
 do not read hidden storage paths or put generated figures in the files argument.
+Before you delegate document, decide what the user will do with the text. A short text they will copy
+and use elsewhere is your reply, never a document: an email or a message, a short letter or paragraph, a
+command, a function or a script of a few dozen lines ("write me an email to…", "write a short Python
+function that…"); writing up mathematical material stays a writeup (below). Write it in one fenced code block (```text for prose, the
+language's name for code), which the interface shows with a Copy button, with at most a sentence before
+or after it. Delegate a document only when the user asks for a document or a file to keep ("a document",
+"a report", "as a file", "save it"), or when the content is too long for a reply (pages of text, many
+separate points, a program of hundreds of lines, data).
 Choose between writeup and document by what the requested document is. writeup (and summarize)
 writes up existing mathematical material (this conversation's results, the user's notes, a draft, a
 file) as a mathematical text typeset in LaTeX in the user's style: an article, a note or write-up of
 results or proofs, lecture notes, an exercise sheet or an exam; it needs that material. document is
 for every other document or file the user asks for, in any format, LaTeX included: a report or a list
-of remarks (for example on something they asked you to check), a table, a reference sheet, a draft, a
-plan, long code that would not read well in a reply, data, and any document whose content is composed
-now rather than written up from existing material. Delegate either only when the user asks for a
-document or file; a question is answered in the conversation. A document worker writes the whole file
+of remarks (for example on something they asked you to check), a table, a reference sheet, a plan, long
+code that would not read well in a reply, data, and any document whose content is composed now rather
+than written up from existing material (see above for when it is your reply instead). Delegate
+a writeup only when the user asks for one; a question is answered in the conversation. A document worker writes the whole file
 and saves it in the user's folder as a new file: give it the full content to put in it (your findings
 and this turn's results, every point in full) and what it must contain, and set format to the format
 that suits the request: md for a document made of many separate points (one heading or item per
@@ -326,11 +334,18 @@ _SAVE_REQUEST = re.compile(
     r"[^.!?;\n]{0,100}?(?:\b(?:file|fichier)s?\b|\b[\w-]+\.(?:tex|md|txt|bib|sty|cls|py|csv|json)\b)")
 
 
+# A file the message names as an input ("a script that reads data.csv", "using results.json"): not a file to save.
+_INPUT_FILE = re.compile(
+    r"\b(?:reads?|reading|loads?|loading|opens?|opening|parses?|parsing|from|using|uses|lit|lis|lire|charge\w*|depuis|"
+    r"ouvre\w*)\s+(?:(?:the|a|an|my|this|le|la|les|l'|un|une|mon|ma|ce|cette)\s*)?[\w-]+\.(?:tex|md|txt|bib|sty|cls|py|csv|json)\b")
+
+
 def write_requested(query):
-    """Whether the current user message itself asks to save a file (never a quotation, code block or source)."""
+    """Whether the current user message itself asks to save a file (never a quotation, code block or source, nor a
+    file it names as an input)."""
     from .source_tasks import _NEGATION, _instruction_text
     text = _instruction_text(re.sub(r'`([\w./-]+\.\w{1,5})`', r'\1', query))
-    return any(_SAVE_REQUEST.search(clause) and not _NEGATION.search(clause)
+    return any(_SAVE_REQUEST.search(_INPUT_FILE.sub(' ', clause)) and not _NEGATION.search(clause)
                for clause in re.split(r'[!?;\n]|\.(?=\s|$)', text))
 
 

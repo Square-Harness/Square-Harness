@@ -85,7 +85,11 @@ Use writeup when the user asks for a mathematical write-up: a LaTeX note, a writ
 or PDF file of results. It writes the file from the results of the conversation,
 so it waits (after_results) for the tasks whose results it states or cites.
 Use document for any other new file the user asks for (a report or a list of remarks, a table, a
-plan, code, data), with its extension in "format" (md, py, csv, tex...). Use revise when the user
+plan, long code, data), with its extension in "format" (md, py, csv, tex...). A short text to copy and
+use elsewhere is route=direct, even when the user says "write": an email, a message, a short letter or
+paragraph, a command, a function or a script of a few dozen lines ("write a Python script that plots
+data.csv"). The Assistant gives it in its reply, ready to copy. document is for a file the user asks
+for ("as a file", "save it", "a .py file I can import") or for content too long for a reply. Use revise when the user
 asks to change an existing file of the folder (add to, complete, fix, edit, reorganise or translate
 it or a part of it): "target" is that file, by its path in the folder. A change to a file is never
 route=direct. Like writeup, document and revise only write: they never produce the mathematics

@@ -95,7 +95,8 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
   conversation, into a clean LaTeX document in the user's saved style.
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.
 - document: any other document the user asks to have written as a file (a report of many points, remarks, a
-  draft, a plan, code, data), in the format that suits it; a .tex file is compiled.
+  plan, long code, data), in the format that suits it; a .tex file is compiled. A short text to copy (an email, a
+  message, a command, a short function) is answered in the reply, not as a document.
 - revise: modify an existing file of the folder that the user names or attaches (fix its typos, errors or bugs,
   edit, complete, rename, reformat, translate part of it); the change is saved in place and listed, and a .tex
   file is compiled. typo_check and quick_review only list problems.

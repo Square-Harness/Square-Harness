@@ -1675,11 +1675,15 @@ applied, and the write-up says so. Styles and the active style are kept in the
 
 Saves a document you ask for as a file in your folder, when it is not a
 mathematical write-up: a report or a list of remarks (for example on something
-you asked the Assistant to check), a table, a reference sheet, a draft or a
-plan, a long script that would not read well in a reply, data, or any document
-whose content is written now. Ask for it in your own words ("give me a document
-listing every remark", "write the script as a file"); the Assistant then replies
-with a short recap and the document holds the detailed answer. Writing up
+you asked the Assistant to check), a table, a reference sheet, a plan, a long
+script that would not read well in a reply, data, or any document whose content
+is written now. Ask for it in your own words ("give me a document listing every
+remark", "write the script as a file"); the Assistant then replies with a short
+recap and the document holds the detailed answer. A short text you will copy
+and use elsewhere (an email or a message, a short letter or paragraph, a
+command, a short function) is not saved as a document: the Assistant writes it
+in its reply, in a block with a **Copy** button. Ask for a file ("as a file",
+"save it") when you want one. Writing up
 existing mathematical material (the conversation's results, your notes, a draft)
 as a text typeset in your style (an article, a note or write-up of results or
 proofs, lecture notes, an exercise sheet) remains a **Write-up**.
