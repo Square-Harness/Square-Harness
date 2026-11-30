@@ -1034,8 +1034,8 @@ def delete_chat(root, chat_id):
     """Remove one saved conversation, preserving jobs and workspace sources.
 
     Chat calls have no separate disk streams: their transcript and Assistant
-    checkpoint live in this JSON. Its worker answers and investigation records
-    go with it. Proof/research stream files belong to jobs.
+    checkpoint live in this JSON. Its worker answers, investigation records and
+    Office deliverables go with it. Proof/research stream files belong to jobs.
     The Hub guards active work before calling this storage operation.
     """
     if not isinstance(chat_id, str) or not _ID.fullmatch(chat_id):
@@ -1062,10 +1062,14 @@ def delete_chat(root, chat_id):
     answers = private / 'answers'
     if answers.is_symlink():
         raise ValueError('Refusing symlink in answer storage')
-    folder = answers / chat_id
-    if folder.exists() or folder.is_symlink():
-        _directory(folder)
-        shutil.rmtree(folder)
+    office = private / 'office'
+    if office.is_symlink():
+        raise ValueError('Refusing symlink in Office storage')
+    # Worker answers, and the Office files made in the conversation with their saved templates.
+    for folder in (answers / chat_id, office / chat_id):
+        if folder.exists() or folder.is_symlink():
+            _directory(folder)
+            shutil.rmtree(folder)
     from ..investigation import delete_records
     delete_records(root, chat_id)
     path.unlink()
@@ -1884,9 +1888,9 @@ def view_file(base, relative, *, sheet=None, offset=0):
     result = {'path': relative.strip('/'), 'name': path.name, 'kind': kind, 'size': size,
               'updated_at': datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()}
     if path.suffix.lower() in OFFICE_SUFFIXES:
-        from ..office import inspect_file
+        from ..office import VIEW_ROWS, inspect_file
         try:
-            preview = inspect_file(path, sheet=sheet, offset=offset) if kind == 'xlsx' else inspect_file(path)
+            preview = inspect_file(path, offset=offset, rows=VIEW_ROWS, **({'sheet': sheet} if kind == 'xlsx' and sheet else {}))
         except OSError:
             return {**result, 'note': 'This Office file could not be opened.'}
         except ValueError as exc:

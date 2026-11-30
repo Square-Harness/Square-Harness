@@ -311,6 +311,9 @@ class Workspace:
             raise ValueError('Project notebooks are supplied through the chat’s project or an explicit request to inspect one.')
         suffix = source_suffix(p)
         if suffix not in TEXT and not (pdf and suffix == '.pdf') and not (office and suffix in OFFICE_SUFFIXES):
+            if suffix in OFFICE_SUFFIXES:
+                raise ValueError('Word and Excel files are read by the Assistant in an ordinary message, '
+                                 'without a selected worker. Other tasks read text, LaTeX, Markdown, code and PDF sources.')
             raise ValueError('Unsupported extension; use text, LaTeX, Markdown or code files, or a TeX source archive (.tar.gz/.tgz/.tar/.gz)')
         return p
 

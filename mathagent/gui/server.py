@@ -682,6 +682,17 @@ def chat_answer(h, body, id, answer_id):
     return store.saved_chat_answer(h.server.hub.root, id, answer_id)
 
 
+def _offset(h):
+    """The first row (or Word paragraph) of an Office viewer page."""
+    try:
+        offset = int((h.query.get('offset') or ['0'])[0])
+    except ValueError:
+        offset = -1
+    if offset < 0:
+        raise ValueError('The preview offset must be a nonnegative integer')
+    return offset
+
+
 @route('GET', '/api/chats/' + UUID + r'/office/(?P<artifact>[0-9a-f]{32})')
 def chat_office(h, body, id, artifact):
     from . import office
@@ -693,6 +704,15 @@ def chat_office(h, body, id, artifact):
     h.send_bytes(200, data, mime, [('Content-Disposition', disposition), ('Cache-Control', 'private, no-store')],
                  csp=not inline, frame=inline)
     return Streamed
+
+
+@route('GET', '/api/chats/' + UUID + r'/office/(?P<artifact>[0-9a-f]{32})/view')
+def chat_office_view(h, body, id, artifact):
+    """A page of a Word or Excel deliverable for the viewer: the rows after `offset` of one sheet."""
+    from . import office
+    root = h.server.hub.root
+    store.load_chat(root, id)
+    return {'office': office.view(root, id, artifact, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))}
 
 
 @route('GET', '/api/chats/' + UUID)
@@ -946,12 +966,9 @@ def preview_upload(h, body, id):
 def files_view(h, body):
     """A file for the viewer (path relative to the interface root) and any supported preview."""
     hub = h.server.hub
-    offset = int((h.query.get('offset') or ['0'])[0])
-    if offset < 0:
-        raise ValueError('Workbook preview offset must be nonnegative')
     with hub.uploads.publication:
         return store.view_file(hub.base, (h.query.get('path') or [''])[0],
-                               sheet=(h.query.get('sheet') or [None])[0], offset=offset)
+                               sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))
 
 
 @route('GET', '/api/documents/(?P<id>' + DOC_ID.pattern + ')')

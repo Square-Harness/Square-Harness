@@ -196,8 +196,9 @@ Version 1.1.0. The source of truth for the machine-readable version is
 ### Dependencies
 
 - Runtime dependencies are `rich`, `prompt-toolkit` and `markdown-it-py` (also used by Rich). The optional extras are
-  `research` (`pypdf`) and `math` (`numpy`, `sympy`, used only by
-  `--allow-python`). The CLI runs without any of them.
+  `research` (`pypdf`), `math` (`numpy`, `sympy`, used only by
+  `--allow-python`) and `office` (`python-docx`, `openpyxl`, `XlsxWriter`, `defusedxml`,
+  used only for Office files in the interface). The CLI runs without any of them.
 - The web server is standard library only.
 - Adding a runtime dependency needs the maintainers' agreement. Python ≥ 3.10:
   CI tests 3.10 and 3.14 on Ubuntu and 3.12 on macOS.
@@ -2054,6 +2055,26 @@ The optional `office` extra installs the structured file libraries. Poppler
 and Tesseract run locally for OCR. The Assistant receives bounded, source
 labelled excerpts and structured previews. Use the existing Markdown renderer
 for answer text and typed preview fields for tables and charts.
+
+`OfficeTurn.active` changes the routing, the file listing and the workspace
+view of a turn, so it needs explicit evidence: an attached Word or Excel file,
+a named earlier result, or wording that names the file type or the application
+as an application. Mathematical requests also say "in word-hyperbolic groups",
+"students who excel", "the pdf form of the density" and "un formulaire de
+trigonométrie". Check a change to these patterns against such requests.
+`follow_up` covers the message right after a deliverable ("the taxi was 32"):
+the operations are on offer, and the turn is otherwise an ordinary one.
+A PDF or CSV stays readable with `read_file` in an Office turn.
+
+Every value in a preview is a JSON scalar (`_short`): a workbook also holds
+dates, times and durations. The recorded dimension of a sheet is a hint, and
+the reader takes the rows from the requested window. A model often sends
+`null` for the optional arguments it does not use, and `execute` drops them.
+A result's `record.json` is read by every chat view and stays small. The rows
+a workbook revision edits are in `workbook.json` beside it. The viewer reads
+further pages of a result through `office.view` (`VIEW_ROWS` rows at a time;
+the model reads `PAGE_ROWS`). `store.delete_chat` removes the chat's Office
+folder with its conversation.
 
 ### Change how a skill works
 

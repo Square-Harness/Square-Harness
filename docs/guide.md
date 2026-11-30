@@ -428,25 +428,37 @@ Attach the files in an ordinary Assistant conversation and name the output you
 want. Ask for a workbook with an amount column and a checked total, a copy of
 a Word minutes template with its placeholders filled, or a completed copy of a
 fillable PDF. The file appears in the conversation and under **Results**, with
-a preview and a native download. Open **Sources** in a result to return to
-the inspected files.
+a preview and a native download. Open **Files read for this result** in a
+preview to return to the inspected files.
 
 - **Excel.** Read selected sheets and ranges from an .xlsx workbook or CSV.
   Create an .xlsx workbook with a table and SUM formulas for selected numeric
-  columns. The preview shows checked totals and, for compatible two-column
-  tables, a bar chart. Formula values read from an existing workbook are its
-  saved values.
+  columns. The preview shows the sheet as a spreadsheet does, with its header
+  in row 1 and the checked total in its own row, and for compatible two-column
+  tables a bar chart. **Show all rows** reads the rest of a long table.
+  Formula values read from an existing workbook are its saved values.
 - **Word.** Read paragraphs and tables from .docx. To generate a document,
   attach a template with placeholders such as {{meeting_date}}. The finished
-  file keeps the template's styles. The preview shows its text and tables.
+  file keeps the template's styles. The preview shows its text and tables in
+  the order of the document. A placeholder left without a value stays visible
+  and is listed on the result.
 - **PDF.** Read native text by page, and use local OCR for scanned pages when
   Poppler and Tesseract are installed. For a standard AcroForm with text fields
   or checkboxes, ask the Assistant to fill the supplied form and check the
-  result in the PDF viewer.
+  result in the PDF viewer. Forms with scripts, radio buttons or lists, and
+  encrypted PDFs, are not filled.
 
-Name a result in a follow-up to save a new revision. Both versions are
-available in the conversation. Office extraction runs in SH. Your configured
-model can receive the selected excerpts used to answer the request.
+To change a result, say so in your next message ("the taxi was 32, and add a
+row for the poster"), or name the file later in the conversation. Each change
+is saved as a new version, and the earlier ones stay available. A template or
+form is attached to the message that uses it. A later message can reuse the
+one saved with an earlier result. Deleting a conversation deletes its Office
+files.
+
+Word and Excel files are read in an ordinary message. A selected worker
+(`@explore`, `@review`…) reads text, LaTeX and PDF sources. Office extraction
+runs in SH. Your configured model can receive the selected excerpts used to
+answer the request.
 
 ### The web app
 

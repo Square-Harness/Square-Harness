@@ -80,6 +80,8 @@ export function conversationAnswers(chat: Chat) {
 
 export type JobFormats = Record<string, NonNullable<ResearchDetail['outputs']>>
 export const officeOutputId = (id: string) => 'office:' + id
+/** "Version 2" for a revision: each version stays in the conversation, under the same file name. */
+export const officeVersion = (office: OfficeOutput) => (office.version ?? 1) > 1 ? 'Version ' + office.version : ''
 
 export function literatureReviewState(job?: ResearchListItem, cardOutputs?: TranscriptItem['outputs']) {
   const outputs = { ...cardOutputs, ...job?.outputs }
@@ -107,7 +109,8 @@ export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: 
   for (const office of chat.office_outputs || []) {
     const id = officeOutputId(office.id)
     const message = office.message_index === undefined ? undefined : chat.transcript[office.message_index]
-    outputs.set(id, { id, aliases: [], job: id, kind: 'office', name: office.name, mode: 'office', producer: 'Assistant',
+    outputs.set(id, { id, aliases: [], job: id, kind: 'office', name: office.name, mode: 'office',
+      producer: ['Assistant', officeVersion(office)].filter(Boolean).join(' · '),
       status: office.status || 'saved', time: office.created_at || message?.time || '', objective: '',
       download: office.url, fileName: office.name, office })
   }

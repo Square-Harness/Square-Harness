@@ -7,6 +7,7 @@
   an Excel workbook with checked totals. Office files have a preview and
   native download in the conversation and Results. With Poppler and
   Tesseract installed, selected scanned PDF pages can be read using local OCR.
+  A change asked in the next message is saved as a new version of the file.
 
 - Retired the A10 and V100S Qwen experiment launchers, benchmark scripts and
   their smoke check. Removed superseded documentation and the November 2 bug

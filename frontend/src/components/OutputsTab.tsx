@@ -323,8 +323,9 @@ export function ResultDocument({ output, chat }: { output: WorkOutput; chat: str
   const issues = useMemo(() => research ? [...new Set([...research.citation_issues, ...research.review_context_issues, ...research.warnings])] : [], [research])
   const display = output.file ? displayOf(output.file.mime_type) : null
   if (output.office) {
-    const { format, name, preview, preview_url, warnings, sources } = output.office
-    return <OfficeFilePreview format={format} name={name} preview={preview} pdfUrl={preview_url} warnings={warnings} sources={sources} />
+    const { format, name, preview, preview_url, warnings, sources, url } = output.office
+    return <OfficeFilePreview format={format} name={name} preview={preview} pdfUrl={preview_url} warnings={warnings} sources={sources}
+      load={format === 'pdf' ? undefined : async (offset, sheet) => (await api.officeView(url, { sheet, offset })).office} />
   }
   if (output.kind === 'pdf' || display === 'document')
     return <iframe className="file-view-frame" title={output.fileName || output.name} src={output.url + (output.kind === 'pdf' ? PDF_FIT : '')} />

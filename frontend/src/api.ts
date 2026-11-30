@@ -617,7 +617,7 @@ export type RecordEntry = {
 export type ResearchIndex = { revision?: string; scope: string; entries: RecordEntry[]; scopes: { key: string; count: number }[] }
 export type OfficeFormat = 'docx' | 'xlsx' | 'pdf'
 export type OfficeCell = string | number | boolean | null
-export type OfficeTable = { headers?: string[]; rows: OfficeCell[][]; range?: string; start_row?: number }
+export type OfficeTable = { headers?: string[]; rows: OfficeCell[][]; range?: string; start_row?: number; block?: number }
 export type OfficePreview = {
   kind?: OfficeFormat
   next_offset?: number | null
@@ -625,10 +625,12 @@ export type OfficePreview = {
   warnings?: string[]
   sheets?: (OfficeTable & { name: string })[]
   sheet_names?: string[]
-  totals?: { label: string; value: string | number }[]
+  totals?: { label: string; value: string | number; cell?: string; formula?: string }[]
   formulas?: { cell: string; formula: string; cached_value: OfficeCell }[]
   paragraphs?: string[]
   paragraph_styles?: string[]
+  paragraph_blocks?: number[]
+  placeholders?: { name: string; count: number; fillable?: boolean }[]
   tables?: OfficeTable[]
   fields?: { name: string; value: OfficeCell; type?: string }[]
   pages?: { number: number; text: string; method: 'native' | 'ocr' | 'missing' }[]
@@ -636,7 +638,7 @@ export type OfficePreview = {
 }
 export type OfficeSource = { path: string; page?: number; sheet?: string; range?: string }
 export type OfficeOutput = {
-  id: string; name: string; format: OfficeFormat; url: string
+  id: string; name: string; format: OfficeFormat; url: string; version?: number
   message_index?: number; created_at?: string; status?: 'ready' | 'draft'
   preview?: OfficePreview; preview_url?: string; warnings?: string[]; sources?: OfficeSource[]
 }
@@ -832,8 +834,11 @@ export const api = {
     return get<DocumentCitation>('/api/documents/' + encodeURIComponent(id) + query)
   },
   documentContent: (id: string) => get<CitedDocument>('/api/documents/' + encodeURIComponent(id) + '?content=1'),
-  viewFile: (path: string, page?: { sheet: string; offset: number }) => get<ViewedFile>(
-    '/api/files/view?' + new URLSearchParams({ path, ...(page && { sheet: page.sheet, offset: String(page.offset) }) })),
+  viewFile: (path: string, page?: { sheet?: string; offset: number }) => get<ViewedFile>(
+    '/api/files/view?' + new URLSearchParams({ path, ...(page && { offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) }) })),
+  /** More of a Word or Excel deliverable than the preview kept with it: the rows (or paragraphs) after `offset`. */
+  officeView: (url: string, page: { sheet?: string; offset: number }) => get<{ office: OfficePreview }>(
+    url + '/view?' + new URLSearchParams({ offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) })),
   /** Save a text file edited in the viewer; refused (409) if it changed since `sha256` was read. */
   saveFile,
   previewImages: (files: string[]) => post<{ images: ImageRef[] }>('/api/images/preview', { files }),

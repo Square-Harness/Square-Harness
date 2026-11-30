@@ -941,7 +941,7 @@ class ModeOrchestrator(Orchestrator):
                                              known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
                                              web_context={'as_of_utc': state.get('as_of'),
                                                           'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
-                                             **({'office_context': True} if office is not None and office.active else {}))
+                                             **({'office_context': True} if office is not None and office.offered else {}))
             except AgentError as exc:
                 if not provider_busy(exc):
                     state['proof_routing'] = {'status': 'error', 'error': str(exc)}

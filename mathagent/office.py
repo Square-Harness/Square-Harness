@@ -9,7 +9,7 @@ This module deals with file formats only and writes to caller-owned staging path
 
 from collections import Counter
 import csv
-from datetime import date, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, localcontext
 import importlib
 import io
@@ -34,13 +34,16 @@ MAX_EXPANDED_BYTES = 64 * 1024 * 1024
 MAX_MEMBERS = 1024
 PAGE_CHARS = 6000
 PAGE_ROWS = 16
+VIEW_ROWS = 50  # a page of the file viewer; the model reads PAGE_ROWS at a time
 PAGE_COLUMNS = 16
 PREVIEW_ROWS = 8
 MAX_FIELDS = 40
+MAX_FORM_VALUES = 200
 MAX_ROWS = 1000
 MAX_COLUMNS = 32
 MAX_CELL_CHARS = 2000
 MAX_TOTAL_CHARS = 150_000
+SAVED_RESULTS = 'Formula results are the values saved by the source workbook and may be stale or missing.'
 OOXML_MAIN = {
     '.docx': ('word/document.xml', b'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'),
     '.xlsx': ('xl/workbook.xml', b'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'),
@@ -104,8 +107,15 @@ def _check_file(path):
 
 
 def _short(value, size=240):
+    """A cell, paragraph or field value as a bounded JSON scalar."""
+    if isinstance(value, datetime) and value.time() == time():
+        value = value.date()  # Excel stores a plain date as midnight
     if isinstance(value, (date, time)):
         value = value.isoformat()
+    elif isinstance(value, timedelta):
+        value = str(value)  # an Excel duration, for example 1:30:00
+    elif isinstance(value, float) and not math.isfinite(value) or not isinstance(value, (str, int, float, type(None))):
+        value = str(value)
     if isinstance(value, str) and len(value) > size:
         return value[:size - 1] + '…'
     return value
@@ -121,8 +131,8 @@ def _fields(data, *, pdf=False):
     if not isinstance(data, dict) or set(data) != {'fields'}:
         raise ValueError('Supply a fields object with the names and values to fill.')
     fields = data['fields']
-    if not isinstance(fields, dict) or not 1 <= len(fields) <= MAX_FIELDS:
-        raise ValueError(f'Supply between 1 and {MAX_FIELDS} named fields.')
+    if not isinstance(fields, dict) or not 1 <= len(fields) <= MAX_FORM_VALUES:
+        raise ValueError(f'Supply between 1 and {MAX_FORM_VALUES} named fields.')
     for name, value in fields.items():
         if not isinstance(name, str) or not name or len(name) > 160 or CONTROL.search(name):
             raise ValueError('Field names must be printable and no more than 160 characters.')
@@ -130,6 +140,8 @@ def _fields(data, *, pdf=False):
             raise ValueError(f'Invalid Word placeholder name {name!r}.')
         if not (pdf and type(value) is bool):
             _text(value, f'The value for {name}')
+    if sum(len(value) for value in fields.values() if isinstance(value, str)) > MAX_TOTAL_CHARS:
+        raise ValueError('The field values contain too much text for one document.')
     return fields
 
 
@@ -152,6 +164,39 @@ def _word_paragraphs(document):
             if not container.is_linked_to_previous and container.part.partname not in seen_parts:
                 seen_parts.add(container.part.partname)
                 yield from _paragraphs(container, seen_cells)
+
+
+# Word leaves these markers between the runs of one typed word. They carry no text.
+_WORD_MARKERS = {'proofErr', 'bookmarkStart', 'bookmarkEnd', 'permStart', 'permEnd', 'commentRangeStart', 'commentRangeEnd'}
+
+
+def _run_groups(paragraph):
+    """The paragraph's own runs, grouped as uninterrupted text: a placeholder is filled within one group.
+
+    A hyperlink, a field, a tracked change or a content control holds runs of its own and ends a group."""
+    from docx.text.run import Run
+
+    runs = []
+    for child in paragraph._p:
+        kind = child.tag.rsplit('}', 1)[-1]
+        if kind == 'r':
+            runs.append(Run(child, paragraph))
+        elif kind not in _WORD_MARKERS and runs:
+            yield runs
+            runs = []
+    if runs:
+        yield runs
+
+
+def _word_placeholders(document):
+    """Every placeholder of the document, headers and footers included, and whether each can be filled."""
+    seen, fillable = Counter(), Counter()
+    for paragraph in _word_paragraphs(document):
+        seen.update(match[1] for match in PLACEHOLDER.finditer(paragraph.text))
+        for runs in _run_groups(paragraph):
+            fillable.update(match[1] for match in PLACEHOLDER.finditer(''.join(run.text for run in runs)))
+    return [{'name': name, 'count': count, **({} if fillable[name] else {'fillable': False})}
+            for name, count in list(seen.items())[:MAX_FORM_VALUES]]
 
 
 def _replace_word_runs(runs, fields):
@@ -196,11 +241,11 @@ def _word_blocks(document):
                 yield location, row_number, row.cells
 
 
-def _word_preview(document, offset):
+def _word_preview(document, offset, page=PAGE_ROWS):
     paragraphs, locations, styles, tables = [], [], [], {}
-    selected = list(islice(_word_blocks(document), offset, offset + PAGE_ROWS + 1))
+    selected = list(islice(_word_blocks(document), offset, offset + page + 1))
     wide = False
-    for location, row_number, value in selected[:PAGE_ROWS]:
+    for location, row_number, value in selected[:page]:
         if row_number is None:
             paragraphs.append(_short(value.text, 800))
             locations.append(location)
@@ -213,39 +258,40 @@ def _word_preview(document, offset):
               'tables': list(tables.values())}
     if wide:
         result['warnings'] = [f'Tables show up to {PAGE_COLUMNS} columns in this preview.']
-    if len(selected) > PAGE_ROWS:
-        result['next_offset'] = offset + PAGE_ROWS
+    if len(selected) > page:
+        result['next_offset'] = offset + page
     return result
 
 
-def _read_word(path, offset):
+def _read_word(path, offset, page):
     validate_ooxml(path, '.docx')
-    return _word_preview(_library('docx').Document(path), offset)
+    document = _library('docx').Document(path)
+    result = _word_preview(document, offset, page)
+    if not offset and (placeholders := _word_placeholders(document)):
+        # A template: its fields, wherever they are in the document.
+        result['placeholders'] = placeholders
+    return result
 
 
 def _write_word(destination, template, fields):
     validate_ooxml(template, '.docx')
     docx = _library('docx')
-    from docx.text.run import Run
-
     document = docx.Document(template)
     counts, expected = Counter(), {}
     for index, paragraph in enumerate(_word_paragraphs(document)):
-        runs = []
         changes = Counter()
-        for child in paragraph._p:
-            if child.tag.endswith('}r'):
-                runs.append(Run(child, paragraph))
-            elif runs:
-                changes.update(_replace_word_runs(runs, fields))
-                runs.clear()
-        changes.update(_replace_word_runs(runs, fields))
+        for runs in _run_groups(paragraph):
+            changes.update(_replace_word_runs(runs, fields))
         if changes:
             expected[index] = paragraph.text
             counts.update(changes)
     missing = fields.keys() - counts.keys()
     if missing:
-        raise ValueError('Word placeholders not found: ' + ', '.join(sorted(missing)) + '.')
+        locked = {item['name'] for item in _word_placeholders(document) if item.get('fillable') is False}
+        raise ValueError('Word placeholders not found: ' + ', '.join(sorted(missing - locked)) + '. '
+                         'Use the exact names the template lists.' if missing - locked else
+                         'These placeholders are inside a hyperlink, a field or a tracked change and cannot be '
+                         'filled: ' + ', '.join(sorted(missing)) + '. Leave them out and report them.')
     document.save(destination)
     validate_ooxml(destination, '.docx')
     reopened = docx.Document(destination)
@@ -304,24 +350,36 @@ def _table_preview(name, rows, left, start, width):
     return view
 
 
-def _read_workbook(path, sheet, cell_range, offset):
+def _read_workbook(path, sheet, cell_range, offset, page):
     validate_ooxml(path, '.xlsx')
     openpyxl = _library('openpyxl')
     book = openpyxl.load_workbook(path, read_only=True, keep_links=False)
     try:
-        names = book.sheetnames
+        names = [worksheet.title for worksheet in book.worksheets]  # chart sheets have no cells
+        if not names:
+            raise ValueError('This workbook has no worksheet to read.')
         name = names[0] if sheet is None else sheet
         if name not in names:
             raise ValueError('Workbook sheet not found. Available sheets: ' + ', '.join(names[:30]) + '.')
         worksheet = book[name]
-        top, left, bottom, right = _table_range(cell_range, worksheet.max_column or PAGE_COLUMNS,
-                                                worksheet.max_row or 1_048_576)
+        # Some exporters record a wrong sheet dimension. Read the requested window
+        # itself and use the recorded size only to keep trailing blank columns.
+        declared = min(worksheet.max_column or 1, PAGE_COLUMNS)
+        top, left, bottom, right = _table_range(cell_range, PAGE_COLUMNS, 1_048_576)
         start = top + offset
+        raw = list(worksheet.iter_rows(min_row=start, max_row=min(start + page, bottom), min_col=left,
+                                       max_col=right + (cell_range is None))) if start <= bottom else []
+        wide = False
+        if cell_range is None:
+            wide = (worksheet.max_column or 0) > PAGE_COLUMNS or any(
+                len(row) > PAGE_COLUMNS and row[PAGE_COLUMNS].value is not None for row in raw[:page])
+            used = max((index for row in raw[:page] for index, cell in enumerate(row[:PAGE_COLUMNS], 1)
+                        if cell.value is not None), default=1)
+            right = max(used, declared)
+            raw = [row[:right] for row in raw]
         width = right - left + 1
-        raw = list(worksheet.iter_rows(min_row=start, max_row=min(start + PAGE_ROWS, bottom),
-                                       min_col=left, max_col=right)) if start <= bottom else []
         rows, formulas = [], []
-        for row_number, row in enumerate(raw[:PAGE_ROWS], start):
+        for row_number, row in enumerate(raw[:page], start):
             values = []
             for column, cell in enumerate(row, left):
                 if cell.data_type == 'f':
@@ -346,30 +404,45 @@ def _read_workbook(path, sheet, cell_range, offset):
                             field['cached_value'] = values[index] = _short(cell.value, 120)
             finally:
                 cached.close()
-            warnings.append('Formula results are the values saved by the source workbook and may be stale or missing.')
-        if cell_range is None and (worksheet.max_column or 0) > PAGE_COLUMNS:
+            warnings.append(SAVED_RESULTS)
+        if wide:
             warnings.append(f'Showing the first {PAGE_COLUMNS} columns. Request a cell range to read other columns.')
         result = {'sheet_names': names[:100], 'sheets': [_table_preview(name, rows, left, start, width)]}
         if formulas:
             result['formulas'] = formulas
         if warnings:
             result['warnings'] = warnings
-        if len(raw) > PAGE_ROWS:
-            result['next_offset'] = offset + PAGE_ROWS
+        if len(raw) > page:
+            result['next_offset'] = offset + page
         return result
     finally:
         book.close()
 
 
-def _read_csv(path, cell_range, offset):
+def _csv_delimiter(text):
+    """The separator that splits the first lines into the same number (at least two) of columns.
+
+    csv.Sniffer also guesses the quote character and takes apostrophes in ordinary
+    text for quotes; CSV files quote with the double quote.
+    """
+    sample = text[:16_384].splitlines()[:25]
+    best = (0, 0), ','
+    for delimiter in ',;\t':
+        try:
+            widths = Counter(len(row) for row in csv.reader(sample, delimiter=delimiter) if row)
+        except csv.Error:
+            continue
+        columns, lines = max(widths.items(), key=lambda item: (item[1], item[0]), default=(1, 0))
+        if columns > 1 and (lines, columns) > best[0]:
+            best = (lines, columns), delimiter
+    return best[1]
+
+
+def _read_csv(path, cell_range, offset, page):
     from .tools import decode_text
 
     text, _ = decode_text(path.read_bytes(), path.name)
-    try:
-        dialect = csv.Sniffer().sniff(text[:4096], delimiters=',;\t')
-    except csv.Error:
-        dialect = csv.excel
-    reader = csv.reader(io.StringIO(text, newline=''), dialect, strict=True)
+    reader = csv.reader(io.StringIO(text, newline=''), delimiter=_csv_delimiter(text), strict=True)
     top, left, bottom, right = _table_range(cell_range, PAGE_COLUMNS, 1_048_576)
     start = top + offset
     rows, width, more, wide = [], 1, False, False
@@ -379,7 +452,7 @@ def _read_csv(path, cell_range, offset):
                 continue
             if number > bottom:
                 break
-            if len(rows) >= PAGE_ROWS:
+            if len(rows) >= page:
                 more = True
                 break
             values = [_short(value, 120) for value in row[left - 1:right]]
@@ -387,10 +460,10 @@ def _read_csv(path, cell_range, offset):
             width = max(width, len(values))
             wide |= len(row) > PAGE_COLUMNS
     except csv.Error as exc:
-        raise ValueError('The CSV is malformed or contains an oversized field.') from exc
+        raise ValueError('The CSV has unbalanced quotes or an oversized field. read_file shows its raw lines.') from exc
     result = {'sheets': [_table_preview(path.stem, rows, left, start, width)]}
     if more:
-        result['next_offset'] = offset + PAGE_ROWS
+        result['next_offset'] = offset + page
     if wide and cell_range is None:
         result['warnings'] = [f'Showing the first {PAGE_COLUMNS} columns. Request a cell range to read other columns.']
     return result
@@ -410,7 +483,8 @@ def _workbook_data(data):
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_ROWS:
         raise ValueError(f'Supply between 1 and {MAX_ROWS} workbook rows.')
     _text(name, 'Sheet name', 31)
-    if not name.strip() or re.search(r'[\[\]:*?/\\]', name) or name.startswith("'") or name.endswith("'"):
+    if (not name.strip() or re.search(r'[\[\]:*?/\\]', name) or name.startswith("'") or name.endswith("'")
+            or name.casefold() == 'history'):
         raise ValueError('Supply a valid Excel sheet name.')
     if not isinstance(sums, list) or any(not isinstance(header, str) or header not in headers for header in sums):
         raise ValueError('Each sum column must be an exact column header.')
@@ -492,7 +566,10 @@ def _write_workbook(destination, data):
             reopened.close()
     result = {'sheet_names': [name], 'sheets': [{'name': name, 'headers': headers,
               'rows': [[_short(value, 120) for value in row] for row in rows[:PREVIEW_ROWS]], 'start_row': 2}],
-              'totals': [{'label': headers[column], 'value': str(total)} for column, total in totals.items()],
+              'totals': [{'label': headers[column], 'value': format(total.normalize(), 'f'),
+                          'cell': f'{_column_name(column + 1)}{len(rows) + 2}',
+                          'formula': f'=SUM({_column_name(column + 1)}2:{_column_name(column + 1)}{len(rows) + 1})'}
+                         for column, total in totals.items()],
               'row_count': len(rows)}
     return result
 
@@ -537,6 +614,23 @@ def _pdf_fields(reader):
             details[name] = {'name': name, 'type': 'checkbox', 'value': current == active[0]}
             states[name] = active[0]
     return details, states
+
+
+def _page_fields(page):
+    """Full names of the form fields drawn on one page, in page order."""
+    names = []
+    for annotation in page.get('/Annots') or ():
+        node = annotation.get_object()
+        if node.get('/Subtype') != '/Widget':
+            continue
+        parts = []
+        while node is not None and len(parts) < 32:
+            if '/T' in node:
+                parts.append(str(node['/T']))
+            node = node.get('/Parent')
+            node = node.get_object() if node is not None else None
+        names.append('.'.join(reversed(parts)))
+    return names
 
 
 def _check_pdf_form_actions(reader):
@@ -603,9 +697,15 @@ def _pdf_child(request):
         source_text = ''
         if request['extract']:
             source_text = reader.pages[page - 1].extract_text() or ''
+        listed = list(fields.values())
         preview = {'page_count': page_count, 'native_text': source_text[:MAX_TOTAL_CHARS], 'form_supported': bool(fields),
-                   'fields': [{**field, 'value': _short(field['value'])} for field in list(fields.values())[:MAX_FIELDS]],
                    'field_count': len(fields)}
+        if len(listed) > MAX_FIELDS:
+            # A long form is read page by page, like its text.
+            on_page = _page_fields(reader.pages[page - 1])
+            listed = [fields[name] for name in dict.fromkeys(on_page) if name in fields]
+            preview['fields_page'] = page
+        preview['fields'] = [{**field, 'value': _short(field['value'])} for field in listed[:MAX_FIELDS]]
         return preview
 
     if not fields:
@@ -632,8 +732,24 @@ def _pdf_child(request):
     saved, _ = _pdf_fields(reopened)
     if len(reopened.pages) != page_count or any(saved.get(name, {}).get('value') != value for name, value in values.items()):
         raise ValueError('The filled PDF did not preserve the page count and requested field values.')
-    return {'page_count': page_count, 'form_supported': True,
-            'fields': [{**saved[name], 'value': _short(saved[name]['value'])} for name in values]}
+    result = {'page_count': page_count, 'form_supported': True,
+              'fields': [{**saved[name], 'value': _short(saved[name]['value'])} for name in values]}
+    # The value is saved as given. Its drawn appearance uses the form's own font,
+    # which for an ordinary form covers Western European text only.
+    unusual = sorted({character for value in values.values() if isinstance(value, str) for character in value
+                      if not _western(character)})
+    if unusual:
+        result['warnings'] = ['The form\'s font may not display these characters: ' + ' '.join(unusual[:20])
+                              + '. Open the PDF to check the fields that use them.']
+    return result
+
+
+def _western(character):
+    try:
+        character.encode('cp1252')
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _pdf_process(path, directory, **request):
@@ -674,11 +790,11 @@ def _ocr_page(path, page, directory):
         key = (row.get('block_num'), row.get('par_num'), row.get('line_num'))
         lines.setdefault(key, []).append(word)
     text = '\n'.join(' '.join(words) for words in lines.values())[:MAX_TOTAL_CHARS]
+    if not text:
+        return '', ['This page has no text, and OCR found none in its image.']
     warnings = ['OCR text is an estimate. Check important dates and amounts against the original page.']
     if uncertain:
         warnings.append(f'{uncertain} low-confidence OCR words are marked [? …].')
-    if not text:
-        warnings.append('OCR found no readable text on this page.')
     return text, warnings
 
 
@@ -701,12 +817,17 @@ def _read_pdf(path, page, offset):
                 text = _pdf_process(path, directory, operation='inspect', page=page, extract=True)['native_text']
         text = text.strip().replace('\x0c', '\n')
         warnings, method = [], 'native'
-        if sum(character.isalnum() for character in text[:2000]) < 12:
-            ocr_text, warnings = _ocr_page(path, page, directory)
-            if ocr_text:
-                text, method = ocr_text, 'ocr'
-        if info['field_count'] > MAX_FIELDS:
-            warnings.append(f'The preview lists the first {MAX_FIELDS} editable fields.')
+        letters = sum(character.isalnum() for character in text[:2000])
+        if letters < 12:
+            # Probably a scan. A page that really holds a few words keeps its own text.
+            ocr_text, ocr_warnings = _ocr_page(path, page, directory)
+            if sum(character.isalnum() for character in ocr_text[:2000]) > letters:
+                text, method, warnings = ocr_text, 'ocr', ocr_warnings
+            elif not text:
+                warnings = ocr_warnings
+        if 'fields_page' in info:
+            warnings.append(f"This form has {info['field_count']} editable fields. Listed here: the "
+                            f"{len(info['fields'])} on page {page}. Read the other pages for their fields.")
         if not text:
             method = 'missing'
         info['pages'] = [{'number': page, 'text': text[offset:offset + PAGE_CHARS], 'method': method,
@@ -718,13 +839,24 @@ def _read_pdf(path, page, offset):
         return info
 
 
-def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0):
-    """Return a bounded preview and continuation for an authorized local source."""
+def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0, rows=PAGE_ROWS):
+    """Return a bounded preview and continuation for an authorized local source.
+
+    rows is the number of table rows, or Word paragraphs and table rows, in one preview."""
     path = Path(path).absolute()
     _check_file(path)
     suffix = path.suffix.lower()
     if type(offset) is not int or not 0 <= offset <= 1_048_576:
         raise ValueError('Office preview offset must be a nonnegative integer.')
+    if rows not in (PAGE_ROWS, VIEW_ROWS):
+        raise ValueError('Unsupported Office preview size.')
+    if suffix == '.xlsx' and isinstance(cell_range, str) and '!' in cell_range:
+        # Excel's own notation, Sheet1!B2:F20, names the sheet with the range.
+        named, _, cell_range = cell_range.rpartition('!')
+        named = named.strip().removeprefix("'").removesuffix("'").replace("''", "'")
+        if sheet not in (None, named):
+            raise ValueError('The cell range names a different sheet from the sheet argument.')
+        sheet = named
     if sheet is not None and (not isinstance(sheet, str) or not sheet or len(sheet) > 31):
         raise ValueError('Supply a valid workbook sheet name.')
     if (page is not None and suffix != '.pdf' or sheet is not None and suffix != '.xlsx'
@@ -732,11 +864,11 @@ def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0
         raise ValueError('Pages select PDFs, while sheet names and cell ranges select spreadsheets.')
     try:
         if suffix == '.docx':
-            result = _read_word(path, offset)
+            result = _read_word(path, offset, rows)
         elif suffix == '.xlsx':
-            result = _read_workbook(path, sheet, cell_range, offset)
+            result = _read_workbook(path, sheet, cell_range, offset, rows)
         elif suffix == '.csv':
-            result = _read_csv(path, cell_range, offset)
+            result = _read_csv(path, cell_range, offset, rows)
         elif suffix == '.pdf':
             result = _read_pdf(path, page, offset)
         else:

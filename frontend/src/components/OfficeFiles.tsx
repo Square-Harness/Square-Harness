@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { fileRawUrl, PDF_FIT, type OfficeCell, type OfficeFormat, type OfficeOutput, type OfficePreview, type OfficeSource, type OfficeTable } from '../api'
 import { displayPath } from '../format'
-import { officeOutputId } from '../outputs'
+import { officeOutputId, officeVersion } from '../outputs'
 import { openFile, openResult, useRoute, viewHref } from '../router'
 import { useApp } from '../store'
 import { DownloadIcon, FileIcon, PanelRightIcon } from './Icons'
 import './OfficeFiles.css'
 
-const FORMAT_NAME: Record<OfficeFormat, string> = { docx: 'Word document', xlsx: 'Excel workbook', pdf: 'PDF document' }
+/** A deliverable PDF is always a filled copy of the form the user attached. */
+const FORMAT_NAME: Record<OfficeFormat, string> = { docx: 'Word document', xlsx: 'Excel workbook', pdf: 'Filled PDF form' }
 
 export function OfficeOutputCards({ outputs }: { outputs: OfficeOutput[] }) {
-  return <ul className="office-files" aria-label="Generated files">{outputs.map(output => (
-    <li key={output.id} className={'office-file office-file-' + output.format}>
+  return <ul className="office-files" aria-label="Generated files">{outputs.map(output => {
+    const notice = output.preview?.warnings?.[0] || output.warnings?.[0]
+    return <li key={output.id} className={'office-file office-file-' + output.format}>
       <span className="office-file-mark"><FileIcon size={20} /></span>
       <div className="office-file-title">
         <strong>{output.name}</strong>
-        <small>{FORMAT_NAME[output.format]}{output.status === 'draft' ? ' · Draft' : ''}</small>
+        <small>{[FORMAT_NAME[output.format], officeVersion(output), output.status === 'draft' ? 'Draft' : ''].filter(Boolean).join(' · ')}</small>
       </div>
       <div className="office-file-actions">
         <button type="button" className="btn btn-quiet btn-small" aria-label={'Preview ' + output.name}
@@ -27,8 +29,9 @@ export function OfficeOutputCards({ outputs }: { outputs: OfficeOutput[] }) {
           <DownloadIcon size={16} /> Download
         </a>
       </div>
+      {notice && <p className="office-file-notice">To check: {notice}</p>}
     </li>
-  ))}</ul>
+  })}</ul>
 }
 
 function cellText(value: OfficeCell | undefined) {
@@ -43,27 +46,78 @@ function columnName(index: number) {
   return name
 }
 
-function SheetTable({ table, label, spreadsheet = false }: { table: OfficeTable; label: string; spreadsheet?: boolean }) {
-  const { headers = [], rows, range } = table
-  const width = Math.max(headers.length, ...rows.map(row => row.length))
+function columnIndex(name: string) {
+  return Array.from(name.toUpperCase()).reduce((column, letter) => column * 26 + letter.charCodeAt(0) - 64, 0) - 1
+}
+
+/** A table of a Word document: its rows as they are, the first one not assumed to be a header. */
+function DocumentTable({ table, label }: { table: OfficeTable; label: string }) {
+  const width = Math.max(0, ...table.rows.map(row => row.length))
   if (!width) return null
-  const firstColumn = range?.match(/^([A-Z]+)\d/i)?.[1]?.toUpperCase() || 'A'
-  const start = Array.from(firstColumn).reduce((column, letter) => column * 26 + letter.charCodeAt(0) - 64, 0) - 1
-  const columns = Array.from({ length: width }, (_, index) => headers[index] || columnName(start + index))
-  const startRow = table.start_row ?? (range ? Number(range.match(/\d+/)?.[0] || 1) : headers.length ? 2 : 1)
   return <div className="office-table-scroll" role="region" aria-label={label} tabIndex={0}>
     <table className="office-table">
       <caption className="sr-only">{label}</caption>
-      {(spreadsheet || headers.length > 0) && <thead><tr>
-        {spreadsheet && <td className="office-row-number" />}
-        {columns.map((column, index) => <th key={index} scope="col">{column}</th>)}
-      </tr></thead>}
-      <tbody>{rows.map((row, index) => <tr key={index}>
-        {spreadsheet && <th scope="row" className="office-row-number">{startRow + index}</th>}
-        {columns.map((_, column) => <td key={column} className={typeof row[column] === 'number' ? 'office-number' : undefined}>
-          {cellText(row[column])}
-        </td>)}
+      <tbody>{table.rows.map((row, index) => <tr key={index}>
+        {Array.from({ length: width }, (_, column) => <td key={column}>{cellText(row[column])}</td>)}
       </tr>)}</tbody>
+    </table>
+  </div>
+}
+
+type GridCell = { value: OfficeCell | undefined; formula?: string }
+type GridRow = { number: number; cells: GridCell[]; strong?: boolean } | { gap: string }
+
+/**
+ * The sheet as a spreadsheet shows it: lettered columns, numbered rows, the header in row 1 and the total in the
+ * row the file has it. A preview kept with a generated workbook holds its first data rows and its totals; a page
+ * read from a file holds the cells themselves.
+ */
+function sheetGrid(sheet: OfficeTable, preview: OfficePreview): { first: number; width: number; rows: GridRow[] } {
+  const first = sheet.range ? columnIndex(sheet.range.match(/^([A-Z]+)\d/i)?.[1] || 'A') : 0
+  const start = sheet.start_row ?? (sheet.range ? Number(sheet.range.match(/\d+/)?.[0] || 1) : sheet.headers?.length ? 2 : 1)
+  const formulas = new Map((preview.formulas || []).map(item => [item.cell.toUpperCase(), item.formula]))
+  const rows: GridRow[] = []
+  if (sheet.headers?.length) rows.push({ number: start - 1, strong: true, cells: sheet.headers.map(value => ({ value })) })
+  sheet.rows.forEach((row, index) => rows.push({ number: start + index, cells: row.map((value, column) => (
+    { value, formula: value == null ? formulas.get(columnName(first + column) + (start + index)) : undefined })) }))
+  if (sheet.headers?.length && preview.row_count !== undefined) {
+    const hidden = preview.row_count - sheet.rows.length
+    if (hidden > 0) rows.push({ gap: hidden === 1 ? '1 more row' : hidden + ' more rows' })
+    const totals = preview.totals || []
+    if (totals.length) {
+      const cells: GridCell[] = sheet.headers.map(() => ({ value: null }))
+      const label = sheet.headers.findIndex(header => !totals.some(total => total.label === header))
+      if (label >= 0) cells[label] = { value: 'Total' }
+      for (const total of totals) {
+        const column = sheet.headers.indexOf(total.label)
+        if (column >= 0) cells[column] = { value: Number.isFinite(Number(total.value)) ? Number(total.value) : total.value }
+      }
+      rows.push({ number: preview.row_count + 2, strong: true, cells })
+    }
+  }
+  const width = Math.max(1, ...rows.map(row => 'cells' in row ? row.cells.length : 0))
+  return { first, width, rows }
+}
+
+function SheetGrid({ sheet, preview }: { sheet: OfficeTable & { name: string }; preview: OfficePreview }) {
+  const { first, width, rows } = sheetGrid(sheet, preview)
+  return <div className="office-table-scroll" role="region" aria-label={sheet.name} tabIndex={0}>
+    <table className="office-table office-grid">
+      <caption className="sr-only">{sheet.name}</caption>
+      <thead><tr>
+        <td className="office-row-number" />
+        {Array.from({ length: width }, (_, index) => <th key={index} scope="col">{columnName(first + index)}</th>)}
+      </tr></thead>
+      <tbody>{rows.map((row, index) => 'gap' in row
+        ? <tr key={index} className="office-grid-gap"><th scope="row" className="office-row-number">⋮</th><td colSpan={width}>{row.gap}</td></tr>
+        : <tr key={index} className={row.strong ? 'office-grid-strong' : undefined}>
+          <th scope="row" className="office-row-number">{row.number}</th>
+          {Array.from({ length: width }, (_, column) => {
+            const cell = row.cells[column]
+            if (cell?.formula) return <td key={column} className="office-formula" title="The file holds no saved result for this formula">{cell.formula}</td>
+            return <td key={column} className={typeof cell?.value === 'number' ? 'office-number' : undefined}>{cellText(cell?.value)}</td>
+          })}
+        </tr>)}</tbody>
     </table>
   </div>
 }
@@ -92,66 +146,77 @@ function WorkbookChart({ sheet }: { sheet: OfficeTable }) {
   </figure>
 }
 
-type LoadSheet = (sheet: string, offset: number) => Promise<OfficePreview>
+/** A page of the file read again: the rows (or Word paragraphs) after `offset`, of one sheet for a workbook. */
+export type LoadOfficePage = (offset: number, sheet?: string) => Promise<OfficePreview>
 
-function WorkbookPreview({ preview, loadSheet }: { preview: OfficePreview; loadSheet?: LoadSheet }) {
-  const [selected, setSelected] = useState('')
+function PageError({ children }: { children: ReactNode }) {
+  return <p className="error-note" role="alert">{children}</p>
+}
+
+function WorkbookPreview({ preview, load }: { preview: OfficePreview; load?: LoadOfficePage }) {
   const [page, setPage] = useState<{ preview: OfficePreview; offsets: number[] } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const current = page?.preview || preview
   const offsets = page?.offsets || [0]
-  const sheets = current.sheets || []
-  const sheet = sheets.find(item => item.name === selected) || sheets[0]
-  const names = loadSheet && current.sheet_names?.length ? current.sheet_names : sheets.map(item => item.name)
+  const sheet = current.sheets?.[0]
+  const names = (load && current.sheet_names?.length ? current.sheet_names : current.sheets?.map(item => item.name)) || []
   const next = current.next_offset
-  const truncated = current.row_count !== undefined && !!sheet && sheet.rows.length < current.row_count
+  const totals = preview.totals || []
+  // The preview kept with a generated workbook holds its first rows; the file itself is read for the rest.
+  const partial = !page && current.row_count !== undefined && !!sheet && sheet.rows.length < current.row_count
   const open = async (name: string, sequence: number[]) => {
-    if (!loadSheet) { setSelected(name); return }
+    if (!load) return
     setBusy(true)
     setError('')
-    try {
-      setPage({ preview: await loadSheet(name, sequence[sequence.length - 1]), offsets: sequence })
-      setSelected(name)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The worksheet preview could not be opened.') }
+    try { setPage({ preview: await load(sequence[sequence.length - 1], name), offsets: sequence }) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The worksheet could not be opened.') }
     finally { setBusy(false) }
   }
+  if (!sheet) return <p className="muted">No worksheet preview is available.</p>
   return <>
-    {!!current.totals?.length && <dl className="office-totals" aria-label="Workbook totals">{current.totals.map(({ label, value }, index) => (
-      <div key={index}><dt>{label}</dt><dd className="office-number">{value}</dd></div>
+    {totals.length > 0 && <dl className="office-totals" aria-label="Workbook totals">{totals.map(({ label, value }, index) => (
+      <div key={index}><dt>Total · {label}</dt><dd className="office-number">{value}</dd></div>
     ))}</dl>}
-    {sheet ? <>
-      <div className="office-sheet-head">
-        {names.length > 1 ? <label>Sheet <select disabled={busy} value={sheet.name} onChange={event => void open(event.target.value, [0])}>
-          {names.map(name => <option key={name}>{name}</option>)}
-        </select></label> : <h3>{sheet.name}</h3>}
-        {sheet.range && <span className="muted small">{sheet.range}</span>}
-      </div>
-      {error && <p className="error-note" role="alert">{error}</p>}
-      {sheet.rows.length ? <SheetTable table={sheet} label={sheet.name} spreadsheet /> : <p className="muted">This sheet has no rows in the preview.</p>}
-      {!!current.formulas?.length && <details className="work-fold">
-        <summary>Formulas in this range</summary>
-        <FormValues fields={current.formulas.map(({ cell, formula }) => ({ name: cell, value: formula }))} />
-      </details>}
-      {loadSheet && !!current.warnings?.length && <ul className="warning-note office-warnings">
-        {current.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
-      </ul>}
-      {!truncated && next == null && offsets.length === 1 && <WorkbookChart sheet={sheet} />}
-      {truncated && <p className="muted small">Showing {sheet.rows.length} of {current.row_count} rows.</p>}
-      {loadSheet && (offsets.length > 1 || next != null) && <div className="office-file-actions">
+    <div className="office-sheet-head">
+      {names.length > 1 ? <label>Sheet <select disabled={busy} value={sheet.name} onChange={event => void open(event.target.value, [0])}>
+        {names.map(name => <option key={name}>{name}</option>)}
+      </select></label> : <h3>{sheet.name}</h3>}
+      {sheet.range && <span className="muted small">{sheet.range}</span>}
+    </div>
+    {error && <PageError>{error}</PageError>}
+    {sheet.rows.length || sheet.headers?.length ? <SheetGrid sheet={sheet} preview={current} /> : <p className="muted">This sheet has no rows here.</p>}
+    {!page && totals.some(total => total.formula) && <p className="muted small office-caption">
+      {totals.length === 1 ? 'The total is a live formula' : 'The totals are live formulas'} in the file
+      ({totals.filter(total => total.formula).map(total => `${total.cell} ${total.formula}`).join(', ')}).
+      {' '}The displayed {totals.length === 1 ? 'value was' : 'values were'} checked when the file was written.
+    </p>}
+    {!!current.formulas?.length && <details className="work-fold">
+      <summary>Formulas in these rows</summary>
+      <FormValues fields={current.formulas.map(({ cell, formula }) => ({ name: cell, value: formula }))} />
+    </details>}
+    {!!current.warnings?.length && <ul className="warning-note office-warnings">
+      {current.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+    </ul>}
+    {!partial && !page && <WorkbookChart sheet={sheet} />}
+    {(partial || offsets.length > 1 || next != null) && <div className="office-file-actions office-pager">
+      {partial ? <>
+        <span className="muted small">Showing the first {sheet.rows.length} of {current.row_count} rows.</span>
+        {load && <button type="button" className="btn btn-quiet btn-small" disabled={busy} onClick={() => void open(sheet.name, [0])}>Show all rows</button>}
+      </> : load && <>
         <button type="button" className="btn btn-quiet btn-small" disabled={busy || offsets.length === 1}
           onClick={() => void open(sheet.name, offsets.slice(0, -1))}>Previous rows</button>
         <button type="button" className="btn btn-quiet btn-small" disabled={busy || next == null}
           onClick={() => { if (next != null) void open(sheet.name, [...offsets, next]) }}>Next rows</button>
-      </div>}
-      {busy && <p className="muted small" role="status">Loading worksheet…</p>}
-    </> : <p className="muted">No worksheet preview is available.</p>}
+      </>}
+      {busy && <span className="muted small" role="status">Loading…</span>}
+    </div>}
   </>
 }
 
 function FormValues({ fields }: { fields: NonNullable<OfficePreview['fields']> }) {
   return <dl className="office-fields">{fields.map(({ name, value }, index) => <div key={index}>
-    <dt>{name}</dt><dd>{value == null || value === '' ? <span className="muted">Blank</span> : cellText(value)}</dd>
+    <dt>{name}</dt><dd>{value == null || value === '' ? <span className="muted">Blank</span> : value === true ? 'Checked' : value === false ? 'Not checked' : cellText(value)}</dd>
   </div>)}</dl>
 }
 
@@ -169,6 +234,56 @@ function WordParagraph({ text, style }: { text: string; style?: string }) {
   return <p>{text}</p>
 }
 
+/** Paragraphs and tables in the order of the document (each carries the number of its block). */
+function wordBlocks(preview: OfficePreview, page: number) {
+  const blocks: { order: number; key: string; node: ReactNode }[] = []
+  preview.paragraphs?.forEach((text, index) => {
+    if (text.trim()) blocks.push({ order: preview.paragraph_blocks?.[index] ?? index, key: `${page}p${index}`,
+      node: <WordParagraph text={text} style={preview.paragraph_styles?.[index]} /> })
+  })
+  preview.tables?.forEach((table, index) => blocks.push({ order: table.block ?? Number.MAX_SAFE_INTEGER, key: `${page}t${index}`,
+    node: <DocumentTable table={table} label={'Document table ' + (index + 1)} /> }))
+  return blocks.sort((a, b) => a.order - b.order)
+}
+
+function WordPreview({ preview, load }: { preview: OfficePreview; load?: LoadOfficePage }) {
+  const [pages, setPages] = useState<OfficePreview[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const all = [preview, ...pages]
+  const next = all[all.length - 1].next_offset
+  const blocks = all.flatMap(wordBlocks)
+  const fields = preview.fields || []
+  const more = async () => {
+    if (!load || next == null) return
+    setBusy(true)
+    setError('')
+    try { const page = await load(next); setPages(loaded => [...loaded, page]) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The rest of the document could not be opened.') }
+    finally { setBusy(false) }
+  }
+  return <>
+    {blocks.length > 0 && <div className="office-paper" aria-label="Document content">
+      {blocks.map(block => <Fragment key={block.key}>{block.node}</Fragment>)}
+    </div>}
+    {error && <PageError>{error}</PageError>}
+    {next != null && <div className="office-file-actions office-pager">
+      <span className="muted small">This is the beginning of the document.</span>
+      {load ? <button type="button" className="btn btn-quiet btn-small" disabled={busy} onClick={() => void more()}>{busy ? 'Loading…' : 'Show more'}</button>
+        : <span className="muted small">Download it to read the rest.</span>}
+    </div>}
+    {fields.length > 0 && <details className="work-fold" open={!blocks.length}>
+      <summary>Filled template fields</summary><FormValues fields={fields} />
+    </details>}
+    {!fields.length && !!preview.placeholders?.length && <details className="work-fold">
+      <summary>Placeholders of this template</summary>
+      <FormValues fields={preview.placeholders.map(({ name, count, fillable }) => ({ name: `{{${name}}}`,
+        value: fillable === false ? 'Inside a link or a field: cannot be filled' : count === 1 ? 'Once' : count + ' times' }))} />
+    </details>}
+    {!blocks.length && !fields.length && <p className="muted">This document has no text to show.</p>}
+  </>
+}
+
 function OfficeSources({ sources }: { sources: OfficeSource[] }) {
   const workspace = useApp().status?.workspace_path
   const route = useRoute()
@@ -181,7 +296,7 @@ function OfficeSources({ sources }: { sources: OfficeSource[] }) {
     links.set(path + '\0' + locator, { label, path, page })
   }
   return <details className="work-fold office-sources">
-    <summary>Sources</summary>
+    <summary>Files read for this result</summary>
     <ul>{[...links].map(([key, { path, label, page }]) => <li key={key}>{page
       ? <a href={fileRawUrl(path) + '#page=' + page} target="_blank" rel="noopener noreferrer">{label}</a>
       : <a href={viewHref(route, path)} onClick={event => {
@@ -192,38 +307,31 @@ function OfficeSources({ sources }: { sources: OfficeSource[] }) {
   </details>
 }
 
-export function OfficeFilePreview({ format, name, preview, pdfUrl, warnings = [], loadSheet, sources }: {
-  format: OfficeFormat; name: string; preview?: OfficePreview; pdfUrl?: string; warnings?: string[]; loadSheet?: LoadSheet; sources?: OfficeSource[]
+/**
+ * A Word, Excel or PDF file read for the viewer. `preview` is its first page; `load` reads the following ones
+ * (more rows, another sheet, the rest of a document) from the file. A PDF is shown by the browser's viewer.
+ */
+export function OfficeFilePreview({ format, name, preview, pdfUrl, warnings = [], load, sources }: {
+  format: OfficeFormat; name: string; preview?: OfficePreview; pdfUrl?: string; warnings?: string[]; load?: LoadOfficePage; sources?: OfficeSource[]
 }) {
-  const notices = [...new Set([...warnings, ...(loadSheet ? [] : preview?.warnings || [])])]
-  const paragraphs = preview?.paragraphs?.flatMap((text, index) => text.trim() ? [{ text, style: preview.paragraph_styles?.[index] }] : [])
+  // A workbook's warnings belong to the rows shown, and change with the sheet and the page.
+  const notices = [...new Set([...warnings, ...(format === 'xlsx' ? [] : preview?.warnings || [])])]
   const fields = preview?.fields || []
-  const tables = preview?.tables || []
   const pdfInformation = format === 'pdf' && (fields.length > 0 || (!pdfUrl && !!preview?.pages?.length))
   return <>
     {(preview || notices.length > 0 || !!sources?.length) && <div className={'office-preview' + (pdfUrl ? ' office-preview-pdf' : '')}>
       {notices.length > 0 && <ul className="warning-note office-warnings">{notices.map(notice => <li key={notice}>{notice}</li>)}</ul>}
-      {format === 'xlsx' && preview && <WorkbookPreview preview={preview} loadSheet={loadSheet} />}
-      {format === 'docx' && preview && <>
-        {!!(paragraphs?.length || tables.length) && <div className="office-paper" aria-label="Document content">
-          {paragraphs?.map((paragraph, index) => <WordParagraph key={index} {...paragraph} />)}
-          {tables.map((table, index) => <SheetTable table={table} label={'Document table ' + (index + 1)} key={index} />)}
-        </div>}
-        {fields.length > 0 && <details className="work-fold" open={!paragraphs?.length && !tables.length}>
-          <summary>Template fields</summary><FormValues fields={fields} />
-        </details>}
-        {!paragraphs?.length && !fields.length && !tables.length && <p className="muted">No document text is available for preview.</p>}
-      </>}
+      {format === 'xlsx' && preview && <WorkbookPreview preview={preview} load={load} />}
+      {format === 'docx' && preview && <WordPreview preview={preview} load={load} />}
       {pdfInformation && <>
         {fields.length > 0 && <details className="work-fold" open={!pdfUrl}>
-          <summary>Form fields</summary><FormValues fields={fields} />
+          <summary>Filled form fields</summary><FormValues fields={fields} />
         </details>}
         {!pdfUrl && preview?.pages?.map(page => <div key={page.number} className="office-paper">
           <h3>Page {page.number}{page.method === 'ocr' && <small className="muted"> · OCR</small>}</h3>
           <p>{page.text || 'No readable text on this page.'}</p>
         </div>)}
       </>}
-      {preview?.next_offset != null && !pdfUrl && !loadSheet && <p className="muted small">The preview shows part of this file.</p>}
       {!!sources?.length && <OfficeSources sources={sources} />}
     </div>}
     {pdfUrl && <iframe className="file-view-frame" title={name} src={pdfUrl + PDF_FIT} />}
