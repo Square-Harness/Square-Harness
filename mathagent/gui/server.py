@@ -674,8 +674,11 @@ def chat_revision(h, body, id, revision):
 @route('POST', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>') + '/revert')
 def chat_revision_revert(h, body, id, revision):
     """Put the file back as it was before the revision, right after its turn; refused (409) if the file changed
-    since, unless force is true."""
-    return h.server.hub.revert_revision(id, revision, force=body.get('force') is True)
+    since, unless force is true. With block (a number from the diff's rows), only that changed block."""
+    block = body.get('block')
+    if block is not None and type(block) is not int:
+        raise ValueError('block is the number of a changed block')
+    return h.server.hub.revert_revision(id, revision, force=body.get('force') is True, block=block)
 
 
 @route('GET', '/api/chats/' + UUID)

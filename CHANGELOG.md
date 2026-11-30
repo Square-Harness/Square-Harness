@@ -25,7 +25,10 @@
   to fix typos ("fix the typos in notes.md"), the Typo check finds and checks them first and the revision applies
   what it confirmed (planned by the routing step, enforced for its revise tasks, and asked of the Assistant for an
   explicit @revise); a list of typos stays a Typo check, and "check, then fix if needed" plans the revision after
-  the check. The Revise and Document workers only write: their tools read the user's files (no search, literature,
+  the check. **View changes** shows the whole document, removed lines struck in red and added ones in green, with
+  marks beside the scroll bar where the changes are; each changed block has **Revert this change** on hover (one
+  block put back, the others kept; a LaTeX file is recompiled), beside **Revert all**. The reply explains the changes
+  in plain words (what a new exercise asks, what a proof argues) rather than listing changed lines. The Revise and Document workers only write: their tools read the user's files (no search, literature,
   computation or reference tools), and the planning stays with the routing step and the Assistant, which route the
   content to write as they would route the same request asked in the conversation. A proof (Prove, inserted only if
   its review found no issue), a computed result (Python Lab), a reference (Literature check), an account of the

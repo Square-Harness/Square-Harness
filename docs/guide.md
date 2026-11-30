@@ -1700,16 +1700,20 @@ Markdown and plain text.
 
 The worker edits a working copy of the file and changes only what you asked
 for; the rest of the file is kept as it is, with its encoding and line endings.
-When it finishes, the file is saved in place and the reply lists every change,
-written from the actual difference between the two versions. Nothing is saved
-if the worker does not finish, or if the file changes on disk while it works.
+When it finishes, the file is saved in place and the reply explains the
+changes in plain words, from the actual difference between the two versions:
+what the document now says (what a new exercise asks and how it is solved, what
+a proof argues), so that you can check the substance without reading the
+source. Nothing is saved if the worker does not finish, or if the file changes
+on disk while it works.
 
 - **Code, LaTeX and data** (every format except Markdown and plain text): the
-  box has **View changes**, which opens the changes in the viewer beside the
-  conversation as in a code review: the list of changes, then each changed line
-  with its number before and after, removed lines in red, added lines in green,
-  the changed words marked, and unchanged lines folded (**Show N unchanged
-  lines** unfolds them). Python is parsed and JSON is read after the changes. A
+  box has **View changes**, which opens the viewer beside the conversation with
+  that explanation, then the whole document: removed lines struck through in
+  red, added lines in green, the changed words marked, each line with its
+  number before and after. Marks beside the scroll bar show where the changes
+  are (green added, red removed, both for a replacement); click one to go
+  there. Python is parsed and JSON is read after the changes. A
   LaTeX document is compiled with the files beside it (`\input` files,
   packages, bibliography, figures) and its PDF is saved beside it; if the
   changes broke a check that passed before, the worker fixes the errors (at
@@ -1720,9 +1724,12 @@ if the worker does not finish, or if the file changes on disk while it works.
 
 **Revert** puts the file back as it was before the changes (and the PDF of a
 LaTeX file). It is offered right after the turn that made them, while you have
-not sent another message: in **View changes**, or in the box itself for a note.
-If you edited the file since, reverting asks first, since your edits would go
-too. The changes stay viewable in the conversation and in the notebook's
+not sent another message: **Revert all** in **View changes**, or **Revert** in
+the box itself for a note. If you edited the file since, reverting asks first,
+since your edits would go too. In **View changes**, pointing at a block of
+changed lines also shows **Revert this change**: it puts back that block alone
+and keeps the others (a LaTeX file is recompiled); a reverted block stays shown,
+greyed. It works while the file is as the changes left it. The changes stay viewable in the conversation and in the notebook's
 **Results** afterwards. Later, ask for it in words ("undo your change to the
 notes"): the worker is given this conversation's earlier changes to the file
 and undoes or redoes one exactly, as a new revision.

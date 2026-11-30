@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
-/* The changes a Revise worker made to a file, as a code review shows them: the list of changes, then the diff with
-   the numbers of each line before and after, removed lines in red, added lines in green, changed words marked. */
+/* The changes a Revise worker made to a file: the account of the changes, then the whole document with the numbers of
+   each line before and after, removed lines struck in red, added lines in green, changed words marked. */
 .changes-view { display: flex; flex-direction: column; gap: 14px; }
 .changes-state { margin: 0; padding: 8px 12px; border-radius: 6px; background: var(--ochre-soft); color: var(--text); font-size: 14px; }
 .changes-summary { padding: 4px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); }
@@ -32,5 +32,31 @@
 .diff-del .diff-word { background: color-mix(in srgb, var(--red) 26%, transparent); }
 .diff-fold td { padding: 3px 12px; background: var(--ink-soft); font: 12.5px/1.5 var(--font-ui); }
 .diff-fold .link-btn { font: inherit; }
+
+/* The whole document: removed lines are struck through. */
+.diff-del .diff-text { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--red) 60%, transparent); }
+.diff-del .diff-sign { text-decoration: none; }
+
+/* A changed block: its Revert appears at the top right of its first line on hover (or keyboard focus). */
+.diff-text { position: relative; }
+.diff-block-action { position: absolute; top: 1px; right: 6px; text-decoration: none; visibility: hidden;
+  font: 12.5px/1.4 var(--font-ui); box-shadow: var(--shadow-sm); }
+.diff-block:hover .diff-block-action, .diff-block:focus-within .diff-block-action { visibility: visible; }
+.diff-block-tag { padding: 1px 8px; border-radius: 5px; background: var(--sheet); color: var(--text-3); box-shadow: none; border: 1px solid var(--line); }
+/* A block already put back: greyed, with its "Reverted" tag always shown. */
+.diff-block-reverted .diff-line { filter: grayscale(1); color: var(--text-3); }
+.diff-block-reverted .diff-block-tag { visibility: visible; }
+
+/* The panel scrolls the account and the document together; the ruler beside its scroll bar marks the changes. */
+.changes-body { flex: 1; min-height: 0; display: flex; }
+.changes-body > .file-view { flex: 1; min-width: 0; }
+/* The document keeps its full height (only long lines scroll sideways): the panel is the one vertical scroller. */
+.changes-view > * { flex: none; }
+.diff-ruler { position: relative; flex: none; width: 12px; margin: 10px 2px 16px 0; overflow: hidden; border-radius: 6px; background: var(--ink-soft); }
+.diff-ruler-mark { position: absolute; left: 2px; right: 2px; min-height: 5px; border-radius: 3px; cursor: pointer; }
+.diff-ruler-add { background: var(--green); }
+.diff-ruler-del { background: var(--red); }
+.diff-ruler-both { background: linear-gradient(90deg, var(--red) 50%, var(--green) 50%); }
+.diff-ruler-reverted { opacity: 0.35; }
 
 .revision-reverted { align-self: center; }

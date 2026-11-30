@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { api, type Chat, type DiffRow, type Revision, type TranscriptItem } from '../api'
 import { ago, plural } from '../format'
 import { closeFile, openFile, openResult } from '../router'
@@ -51,30 +51,46 @@ function stateNote(revision: Revision): ReactNode {
   if (revision.current === 'missing') return <p className="changes-state">The file is no longer in the folder.</p>
   if (revision.current === 'changed') return <p className="changes-state">The file was changed after these changes were made: they are shown as the revision saved them.</p>
   if (revision.current === 'before') return <p className="changes-state">The file is back to its version before these changes.</p>
+  const back = revision.reverted_blocks?.length || 0
+  if (back) return <p className="changes-state">{back === 1 ? 'One change was' : `${back} changes were`} reverted: {back === 1 ? 'it is' : 'they are'} shown faded below.</p>
   return null
 }
 
 /**
- * The changes a Revise worker made to a file, in the viewer beside the conversation: the list of changes, then
- * (for code, LaTeX and data) the diff, line by line as in a code review, with the changed words marked and the
- * unchanged runs folded. Right after the turn that made them, Revert puts the file back.
+ * The changes a Revise worker made to a file, in the viewer beside the conversation: the account of the changes, then
+ * (for code, LaTeX and data) the whole document, removed lines struck in red and added ones in green, with marks
+ * beside the scroll bar where the changes are. Right after the turn that made them, Revert puts the file back, and
+ * each changed block has its own Revert on hover.
  */
 export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: string; card: number | null }) {
   const item = card != null ? chat.transcript[card] : undefined
   const reverted = item?.outputs?.reverted || ''
-  const { data, error } = useLoad(() => api.revision(chat.id, revision), [chat.id, revision, reverted])
+  const [version, setVersion] = useState(0)
+  const { data, error } = useLoad(() => api.revision(chat.id, revision), [chat.id, revision, reverted, version])
   const status = useApp().status
   const folder = status?.workspace_path ? status.workspace_path + '/' : ''
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
+  const [note, setNote] = useState('')
+  const scroller = useRef<HTMLDivElement>(null)
   const path = data?.path || item?.outputs?.document || ''
   const name = path.split('/').pop() || 'the file'
   const revertable = canRevert(chat, card) && !data?.reverted
   const revert = async () => {
-    setBusy(true); setFailure('')
+    setBusy(true); setFailure(''); setNote('')
     try { await revertRevision(chat.id, revision, path) } catch (reason) { setFailure((reason as Error).message) }
     finally { setBusy(false) }
   }
+  const revertBlock = async (block: number) => {
+    setBusy(true); setFailure(''); setNote('')
+    try {
+      const result = await api.revertRevision(chat.id, revision, false, block)
+      setNote(result.note || '')
+      setVersion((n) => n + 1)
+    } catch (reason) { setFailure((reason as Error).message) }
+    finally { setBusy(false) }
+  }
+  const back = data?.reverted ? 'all' : data?.reverted_blocks || []
   const meta = data ? <><span className="changes-added">+{data.added}</span> <span className="changes-removed">−{data.removed}</span>
     {' · '}{plural(data.added + data.removed, 'line')} changed · {ago(data.created)}</> : ''
   return <ViewerPanel label={'Changes to ' + name}>
@@ -82,19 +98,65 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
       {data && data.current !== 'missing' && <button type="button" className="btn btn-quiet btn-small"
         onClick={() => openFile(folder + data.path)}>View file</button>}
       {revertable && <button type="button" className="btn btn-small" disabled={busy} onClick={() => void revert()}
-        title="Put the file back as it was before these changes">Revert</button>}
+        title="Put the file back as it was before all these changes">Revert all</button>}
     </>} />
-    <div className="file-view changes-view">
-      <ErrorNote>{error || failure}</ErrorNote>
-      {!data && !error && <Loading />}
-      {data && <>
-        {stateNote(data)}
-        {data.summary && <section className="changes-summary" aria-label="List of changes"><Markdown>{data.summary}</Markdown></section>}
-        {data.diff && data.rows && <DiffTable rows={data.rows} />}
-        {data.truncated && <p className="muted small">The diff stops here: the changes are too long to show in full.</p>}
-      </>}
+    <div className="changes-body">
+      <div ref={scroller} className="file-view changes-view">
+        <ErrorNote>{error || failure}</ErrorNote>
+        {note && <p className="changes-state">{note}</p>}
+        {!data && !error && <Loading />}
+        {data && <>
+          {stateNote(data)}
+          {data.summary && <section className="changes-summary" aria-label="What changed"><Markdown>{data.summary}</Markdown></section>}
+          {data.diff && data.rows && <DiffTable rows={data.rows} reverted={back}
+            onRevert={revertable && data.current === 'after' ? (block) => void revertBlock(block) : undefined} busy={busy} />}
+          {data.truncated && <p className="muted small">The document stops here: it is too long to show in full.</p>}
+        </>}
+      </div>
+      {data?.diff && data.rows && <OverviewRuler scroller={scroller} rows={data.rows} reverted={back} />}
     </div>
   </ViewerPanel>
+}
+
+type Mark = { block: number; top: number; height: number; kind: 'add' | 'del' | 'both' }
+
+/** Beside the scroll bar, a mark where each changed block is (green added, red removed, both for a replacement), at its
+ * place in the whole panel; a click scrolls to it. */
+function OverviewRuler({ scroller, rows, reverted }: { scroller: RefObject<HTMLDivElement | null>; rows: DiffRow[]; reverted: number[] | 'all' }) {
+  const [marks, setMarks] = useState<Mark[]>([])
+  useLayoutEffect(() => {
+    const box = scroller.current
+    if (!box) return
+    const measure = () => {
+      const total = box.scrollHeight
+      if (!total) return
+      const origin = box.getBoundingClientRect().top - box.scrollTop
+      const found = new Map<number, { top: number; bottom: number; add: boolean; del: boolean }>()
+      box.querySelectorAll<HTMLElement>('tr[data-block]').forEach((row) => {
+        const block = Number(row.dataset.block)
+        const rect = row.getBoundingClientRect()
+        const mark = found.get(block) || { top: rect.top - origin, bottom: rect.bottom - origin, add: false, del: false }
+        mark.top = Math.min(mark.top, rect.top - origin)
+        mark.bottom = Math.max(mark.bottom, rect.bottom - origin)
+        if (row.classList.contains('diff-add')) mark.add = true
+        else mark.del = true
+        found.set(block, mark)
+      })
+      setMarks([...found].map(([block, mark]) => ({ block, top: Math.min(1, Math.max(0, mark.top / total)), height: (mark.bottom - mark.top) / total,
+        kind: mark.add && mark.del ? 'both' : mark.add ? 'add' : 'del' })))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(box)
+    for (const child of Array.from(box.children)) observer.observe(child)
+    return () => observer.disconnect()
+  }, [scroller, rows, reverted])
+  const go = (block: number) => scroller.current?.querySelector(`tr[data-block="${block}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  return <div className="diff-ruler" aria-hidden="true">
+    {marks.map((mark) => <span key={mark.block} title={mark.kind === 'add' ? 'Added' : mark.kind === 'del' ? 'Removed' : 'Changed'}
+      className={'diff-ruler-mark diff-ruler-' + mark.kind + (reverted === 'all' || reverted.includes(mark.block) ? ' diff-ruler-reverted' : '')}
+      style={{ top: `${mark.top * 100}%`, height: `max(5px, ${mark.height * 100}%)` }} onClick={() => go(mark.block)} />)}
+  </div>
 }
 
 const SIGN = { context: ' ', del: '−', add: '+' } as const
@@ -114,29 +176,51 @@ function marked(text: string, spans?: [number, number][]) {
   return parts
 }
 
-function Line({ row }: { row: Exclude<DiffRow, { type: 'skip' }> }) {
-  return <tr className={'diff-line diff-' + row.type}>
+function Line({ row, action }: { row: Exclude<DiffRow, { type: 'skip' }>; action?: ReactNode }) {
+  return <tr className={'diff-line diff-' + row.type} data-block={row.block}>
     <td className="diff-number">{row.old ?? ''}</td>
     <td className="diff-number">{row.new ?? ''}</td>
     <td className="diff-text"><span className="diff-sign" aria-hidden="true">{SIGN[row.type]}</span>
-      {SAID[row.type] && <span className="sr-only">{SAID[row.type]}</span>}{marked(row.text, row.spans)}</td>
+      {SAID[row.type] && <span className="sr-only">{SAID[row.type]}</span>}{marked(row.text, row.spans)}{action}</td>
   </tr>
 }
 
-function DiffTable({ rows }: { rows: DiffRow[] }) {
+/** The document with its changes: unchanged lines, then each changed block (its removed and added lines) as one group,
+ * whose Revert appears on hover while the changes can be reverted; a block already put back is faded. */
+function DiffTable({ rows, reverted, onRevert, busy }: {
+  rows: DiffRow[]; reverted: number[] | 'all'; onRevert?: (block: number) => void; busy: boolean
+}) {
   const [unfolded, setUnfolded] = useState<Set<number>>(new Set())
+  const groups: { block?: number; start: number; rows: DiffRow[] }[] = []
+  rows.forEach((row, i) => {
+    const block = row.type === 'skip' ? undefined : row.block
+    const last = groups[groups.length - 1]
+    if (last && last.block === block) last.rows.push(row)
+    else groups.push({ block, start: i, rows: [row] })
+  })
+  const plain = (row: DiffRow, i: number) => {
+    if (row.type !== 'skip') return [<Line key={i} row={row} />]
+    if (unfolded.has(i) && row.lines) return row.lines.map((text, k) =>
+      <Line key={i + ':' + k} row={{ type: 'context', old: row.old + k, new: row.new + k, text }} />)
+    return [<tr key={i} className="diff-fold"><td colSpan={3}>{row.lines
+      ? <button type="button" className="link-btn" onClick={() => setUnfolded(open => new Set(open).add(i))}>
+          Show {plural(row.count, 'unchanged line')}</button>
+      : <span className="muted">{plural(row.count, 'unchanged line')}</span>}</td></tr>]
+  }
   return <div className="diff-scroll">
     <table className="diff-table">
       <thead className="sr-only"><tr><th>Line before</th><th>Line after</th><th>Text</th></tr></thead>
-      <tbody>{rows.flatMap((row, i) => {
-        if (row.type !== 'skip') return [<Line key={i} row={row} />]
-        if (unfolded.has(i) && row.lines) return row.lines.map((text, k) =>
-          <Line key={i + ':' + k} row={{ type: 'context', old: row.old + k, new: row.new + k, text }} />)
-        return [<tr key={i} className="diff-fold"><td colSpan={3}>{row.lines
-          ? <button type="button" className="link-btn" onClick={() => setUnfolded(open => new Set(open).add(i))}>
-              Show {plural(row.count, 'unchanged line')}</button>
-          : <span className="muted">{plural(row.count, 'unchanged line')}</span>}</td></tr>]
-      })}</tbody>
+      {groups.map((group) => {
+        if (group.block === undefined) return <tbody key={group.start}>{group.rows.flatMap((row, k) => plain(row, group.start + k))}</tbody>
+        const back = reverted === 'all' || reverted.includes(group.block)
+        const block = group.block
+        const action = back ? <span className="diff-block-action diff-block-tag">Reverted</span>
+          : onRevert && <button type="button" className="btn btn-small diff-block-action" disabled={busy}
+              title="Put this change back as it was before, and keep the others" onClick={() => onRevert(block)}>Revert this change</button>
+        return <tbody key={group.start} className={'diff-block' + (back ? ' diff-block-reverted' : '')}>
+          {group.rows.map((row, k) => row.type === 'skip' ? null : <Line key={k} row={row} action={k === 0 ? action : undefined} />)}
+        </tbody>
+      })}
     </table>
   </div>
 }

@@ -332,36 +332,20 @@ def fix_prompt(message):
             'Reply in one sentence when it is fixed.')
 
 
-def summary_prompt(name, request, diff, notes):
-    return ('These are the changes just made to the file ' + name + " at the user's request:\n" + request.strip() +
-            '\n\nList every change for the user, so that they can follow them: one bullet per change, in the order of '
-            'the file, saying where it is (a section, a function, or line numbers of the new version) and what changed'
-            + (' in plain words' if notes else ' (before → after when it is short)') +
-            '. Leave no change out, even a small one (a fixed typo, a renamed variable, a repaired LaTeX error), and '
-            'describe only what the diff shows. No introduction and no conclusion.\n\n'
-            'DIFF: each line starts with its number, in the version after for an unchanged (space) or added (+) line '
-            'and in the version before for a removed (-) one; ... marks unchanged lines left out.\n' + diff)
-
-
-def numbered(before, after, limit=40000, context=2):
-    """The changes with the number of each line (in the new version, or the old one for a removed line), for the
-    model that lists them: line numbers it reads rather than counts."""
-    out, size = [], 0
-    for row in rows(before, after, context=context)[0]:
-        if row['type'] == 'skip':
-            line = '...'
-        else:
-            number = row['old'] if row['type'] == 'del' else row['new']
-            line = f"{SIGNS[row['type']]}{number:>6} | {row['text']}"
-        if size + len(line) + 1 > limit:
-            out.append('[... the diff continues]')
-            break
-        out.append(line)
-        size += len(line) + 1
-    return '\n'.join(out)
-
-
-SIGNS = {'context': ' ', 'del': '-', 'add': '+'}
+def summary_prompt(name, request, diff):
+    """The model call that explains a revision to the user: what the document now says, not its source lines (the
+    changes view shows those)."""
+    return ('The file ' + name + " was just changed at the user's request:\n" + request.strip() +
+            '\n\nExplain these changes to the user in plain words, so that they can check the substance of the work '
+            'without reading the source. Say what the document now contains that it did not, or no longer contains, as '
+            'its reader understands it: what a new exercise asks and how its solution goes, what a new or changed proof '
+            'argues and the steps it rests on, what a function now does, which statement changed and how. Group the '
+            'changes by what they do and say where each one is (its section, exercise or function), never line by '
+            'line. Mention minor edits (a fixed typo, a renamed variable, a repaired compilation error) together in '
+            'one short sentence. Write no source: no LaTeX commands, environments or labels, no code markup, no line '
+            'numbers; write a formula in plain $...$ only where the point needs it. Describe only what the changes '
+            'show. One short paragraph per change, or a few bullets; no introduction and no conclusion.\n\n'
+            'THE CHANGES (a unified diff: lines starting with - are the version before, + the version now):\n' + diff)
 
 
 def unified(before, after, name, limit=40000, labels=('before', 'after')):
@@ -436,22 +420,48 @@ def _spans(old, new):
     return old_spans, new_spans
 
 
-def rows(before, after, context=CONTEXT):
-    """The diff as rows for the interface: unchanged lines around each change ('context'), removed ('del') and added
-    ('add') lines with their numbers in the old and the new version (and the changed words of a modified line), and
-    runs of unchanged lines folded into one 'skip' row, which carries them while they fit so that they can be unfolded.
-    Returns (rows, truncated)."""
+def _ops(before, after):
+    """The two versions' lines and their opcodes: the changed blocks the interface shows and reverts one by one are
+    the opcodes other than 'equal', numbered in order from 0."""
     a, b = before.split('\n'), after.split('\n')
-    matcher = difflib.SequenceMatcher(None, a, b, autojunk=len(a) + len(b) > 40000)
-    ops = matcher.get_opcodes()
-    out, budget = [], EXPANDABLE_CHARS
+    return a, b, difflib.SequenceMatcher(None, a, b, autojunk=len(a) + len(b) > 40000).get_opcodes()
+
+
+def blocks(before, after):
+    """The number of changed blocks."""
+    return sum(tag != 'equal' for tag, *_ in _ops(before, after)[2])
+
+
+def compose(before, after, reverted=()):
+    """The text after the revision with the blocks numbered in `reverted` put back as they were before it."""
+    a, b, ops = _ops(before, after)
+    out, block = [], 0
+    for tag, i1, i2, j1, j2 in ops:
+        if tag == 'equal':
+            out += a[i1:i2]
+            continue
+        out += a[i1:i2] if block in reverted else b[j1:j2]
+        block += 1
+    return '\n'.join(out)
+
+
+def rows(before, after, context=CONTEXT):
+    """The diff as rows for the interface: unchanged lines ('context'), removed ('del') and added ('add') lines with
+    their numbers in the old and the new version (and the changed words of a modified line), each changed line with
+    the number of its block. With `context` None the whole document is shown; otherwise only `context` unchanged lines
+    around each change, the runs between them folded into one 'skip' row, which carries them while they fit so that
+    they can be unfolded. Returns (rows, truncated)."""
+    a, b, ops = _ops(before, after)
+    out, budget, block = [], EXPANDABLE_CHARS, -1
 
     def context_rows(i1, j1, n):
         for k in range(n):
             out.append({'type': 'context', 'old': i1 + k + 1, 'new': j1 + k + 1, 'text': a[i1 + k]})
 
     for index, (tag, i1, i2, j1, j2) in enumerate(ops):
-        if tag == 'equal':
+        if tag == 'equal' and context is None:
+            context_rows(i1, j1, i2 - i1)
+        elif tag == 'equal':
             head = 0 if index == 0 else context
             tail = 0 if index == len(ops) - 1 else context
             if i2 - i1 <= head + tail + 1:
@@ -467,18 +477,19 @@ def rows(before, after, context=CONTEXT):
             out.append(skip)
             context_rows(i2 - tail, j2 - tail, tail)
         else:
+            block += 1
             removed, added = a[i1:i2], b[j1:j2]
             pairs = {}
             if tag == 'replace':
                 for k in range(min(len(removed), len(added))):
                     pairs[k] = _spans(removed[k], added[k])
             for k, line in enumerate(removed):
-                row = {'type': 'del', 'old': i1 + k + 1, 'new': None, 'text': line}
+                row = {'type': 'del', 'old': i1 + k + 1, 'new': None, 'text': line, 'block': block}
                 if pairs.get(k, (None,))[0] is not None:
                     row['spans'] = pairs[k][0]
                 out.append(row)
             for k, line in enumerate(added):
-                row = {'type': 'add', 'old': None, 'new': j1 + k + 1, 'text': line}
+                row = {'type': 'add', 'old': None, 'new': j1 + k + 1, 'text': line, 'block': block}
                 if k in pairs and pairs[k][1] is not None:
                     row['spans'] = pairs[k][1]
                 out.append(row)
@@ -533,7 +544,8 @@ def update(root, chat_id, rev_id, **fields):
 
 
 def blob(root, chat_id, rev_id, name):
-    """A kept version's bytes ('before', 'after', 'before.pdf'), or None."""
+    """A kept version's bytes ('before', 'after', 'before.pdf', or 'partial': the file after some blocks were put
+    back), or None."""
     path = _folder(root, chat_id, rev_id) / name
     _regular(path, optional=True)
     if not path.exists():
@@ -638,15 +650,17 @@ def view(root, chat_id, rev_id):
     except FileNotFoundError:
         current = None
     state = ('missing' if current is None else 'before' if current == record['before_sha'] else
-             'after' if current == record['after_sha'] else 'changed')
+             'after' if current in (record['after_sha'], record.get('partial_sha')) else 'changed')
     result = {key: record.get(key) for key in ('id', 'path', 'format', 'created', 'request', 'summary', 'added',
                                                  'removed', 'reverted', 'pdf')}
-    result.update(diff=shows_diff(record['path']), current=state)
+    result.update(diff=shows_diff(record['path']), current=state, reverted_blocks=record.get('reverted_blocks') or [])
     if result['diff']:
         name = Path(record['path']).name
         before = decode_text(blob(root, chat_id, rev_id, 'before') or b'', name)[0].replace('\r\n', '\n')
         after = decode_text(blob(root, chat_id, rev_id, 'after') or b'', name)[0].replace('\r\n', '\n')
-        result['rows'], result['truncated'] = rows(before, after)
+        # The whole document, unless it is too long to show at once: then the unchanged runs are folded.
+        whole = before.count('\n') + after.count('\n') < DIFF_ROWS
+        result['rows'], result['truncated'] = rows(before, after, context=None if whole else CONTEXT)
     return result
 
 
@@ -662,7 +676,7 @@ def revert(root, chat_id, rev_id, *, force=False):
     if not path.is_file():
         raise ValueError(f'{path.name} no longer exists in the folder: nothing was reverted')
     current = sha256(path.read_bytes())
-    if current != record['after_sha'] and not force:
+    if current not in (record['after_sha'], record.get('partial_sha')) and not force:
         raise FileExistsError(f'{path.name} {CHANGED_SINCE}: reverting would also discard those later changes')
     before = blob(root, chat_id, rev_id, 'before')
     if before is None or sha256(before) != record['before_sha']:
@@ -671,13 +685,48 @@ def revert(root, chat_id, rev_id, *, force=False):
     if record.get('pdf'):
         pdf = _workspace_file(root, record['pdf'], pdf=True)
         now = sha256(pdf.read_bytes()) if pdf.is_file() else None
-        if now is not None and (now == record.get('after_pdf_sha') or force):
+        if now is not None and (now in (record.get('after_pdf_sha'), record.get('partial_pdf_sha')) or force):
             previous = blob(root, chat_id, rev_id, 'before.pdf')
             if previous is not None:
                 replace_file(pdf, previous, now)
-            elif now == record.get('after_pdf_sha'):
+            elif now in (record.get('after_pdf_sha'), record.get('partial_pdf_sha')):
                 pdf.unlink()  # there was no PDF before: the one this revision compiled goes
     return update(root, chat_id, rev_id, reverted=_now())
+
+
+def revert_block(root, chat_id, rev_id, block):
+    """Put back one changed block of a revision (numbered as `rows` numbers them), leaving the others: only while the
+    file is as the revision, or its earlier block reverts, left it. Putting back the last block reverts the whole
+    revision (with the PDF before it). Returns (record, text): the file's text now, for a LaTeX file to recompile."""
+    record = load(root, chat_id, rev_id)
+    if record.get('kind') != 'revise':
+        raise ValueError('This version is not a revision')
+    if record.get('reverted'):
+        raise ValueError('These changes were already reverted')
+    path = _workspace_file(root, record['path'])
+    if not path.is_file():
+        raise ValueError(f'{path.name} no longer exists in the folder: nothing was reverted')
+    name = path.name
+    original, written = blob(root, chat_id, rev_id, 'before'), blob(root, chat_id, rev_id, 'after')
+    if original is None or written is None:
+        raise ValueError('The versions of these changes are missing')
+    before = decode_text(original, name)[0].replace('\r\n', '\n')
+    after = decode_text(written, name)[0].replace('\r\n', '\n')
+    done = set(record.get('reverted_blocks') or [])
+    if type(block) is not int or not 0 <= block < blocks(before, after) or block in done:
+        raise ValueError('This change cannot be reverted')
+    current = sha256(path.read_bytes())
+    if current != (record.get('partial_sha') if done else record['after_sha']):
+        raise FileExistsError(f'{name} {CHANGED_SINCE}: revert the whole revision instead, or edit the file')
+    done.add(block)
+    if len(done) == blocks(before, after):
+        record = revert(root, chat_id, rev_id, force=False)
+        return update(root, chat_id, rev_id, reverted_blocks=sorted(done)), before
+    text = compose(before, after, done)
+    data = encode_as(text, original, name)
+    replace_file(path, data, current)
+    _atomic_write(_folder(root, chat_id, rev_id) / 'partial', data)
+    return update(root, chat_id, rev_id, reverted_blocks=sorted(done), partial_sha=sha256(data)), text
 
 
 class Versions:
@@ -697,6 +746,8 @@ class Versions:
     def _baseline(self, record):
         """The version the file had when the conversation left it: after the change, or before it once reverted."""
         reverted = record.get('kind') == 'revise' and record.get('reverted')
+        if not reverted and record.get('partial_sha'):
+            return 'partial', record['partial_sha']  # some of its changes were put back
         return ('before' if reverted else 'after'), record['before_sha' if reverted else 'after_sha']
 
     def _current(self, record):
@@ -716,6 +767,8 @@ class Versions:
             made = ('created by a worker' if record.get('kind') == 'create' else 'modified by a worker')
             if record.get('kind') == 'revise' and record.get('reverted'):
                 made += ', and the user reverted that change'
+            elif record.get('kind') == 'revise' and record.get('reverted_blocks'):
+                made += ', and the user reverted part of that change'
             state = ('it no longer exists' if current is None else 'unchanged since' if sha256(current) == digest
                      else 'the user changed it since: file_changes shows how')
             lines.append(f"- {record['path']}: {made} ({record.get('created', '')[:16].replace('T', ' ')} UTC); {state}.")
@@ -741,7 +794,8 @@ class Versions:
         old = decode_text(blob(self.root, self.chat_id, record['id'], which) or b'', name)[0].replace('\r\n', '\n')
         new = decode_text(current, name)[0].replace('\r\n', '\n')
         added, removed = counts(old, new)
-        head = (f'{path} changed since the version this conversation left it in ({"after the revert" if which == "before" else "written by a worker"}): '
+        left = {'before': 'after the revert', 'partial': 'after the user reverted part of it'}.get(which, 'written by a worker')
+        head = (f'{path} changed since the version this conversation left it in ({left}): '
                 f'{added} lines added, {removed} removed. Lines starting with - are that version, + the file now.\n')
         return head + unified(old, new, name, limit=max(1000, room - len(head)),
                               labels=('this conversation\'s version', 'now'))

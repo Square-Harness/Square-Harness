@@ -1133,10 +1133,10 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     old = revisions.decode_text(before, name)[0].replace('\r\n', '\n')
     new = revisions.decode_text(after, name)[0].replace('\r\n', '\n')
     diff = revisions.shows_diff(target)
-    agent.workspace.schemas = lambda: []  # the list of changes is written from the diff alone
+    agent.workspace.schemas = lambda: []  # the account of the changes is written from the diff alone
     try:
-        summary = agent.run(revisions.summary_prompt(target, action['request'], revisions.numbered(old, new),
-                                                     notes=not diff), emit, fresh=True).strip()
+        summary = agent.run(revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name)),
+                            emit, fresh=True).strip()
     except (AgentError, ValueError, OSError):
         summary = ''
     summary = summary or revisions.fallback_summary(old, new)
@@ -1149,8 +1149,8 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     answer = (f'{target} was modified in place ({added} lines added, {removed} removed)'
               + ('; its PDF was recompiled' if record.get('pdf') else '') + '. The user sees the file and '
               + ('its changes line by line' if diff else 'its list of changes') + ' with this result, and can revert '
-              'them until their next message. ' + ' '.join(warnings) + ' In your reply, give the user this list of '
-              'changes as it is; add only what they must check, and claim no change that is not in it.\n\nCHANGES:\n'
+              'them until their next message. ' + ' '.join(warnings) + ' In your reply, give the user this account of '
+              'the changes as it is; add only what they must check, and claim no change that is not in it.\n\nCHANGES:\n'
               + summary)
     result = {'status': 'complete', 'answer': answer, 'job_id': None, 'warnings': warnings, 'document': target,
               'outputs': outputs, 'revision': record['id'], 'reply': reply}

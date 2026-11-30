@@ -685,7 +685,9 @@ Version 1.1.0. The source of truth for the machine-readable version is
     the reading tools of `workers.WRITER_TOOLS` and the folder index), and the controller writes once,
     atomically, keeping the file's encoding, byte-order mark and line endings, and
     only if its SHA-256 is still the one read at the start
-    (`revisions.replace_file`). The versions before and after are kept first in
+    (`revisions.replace_file`). A block revert (`revisions.revert_block`) writes
+    the composed text only if the file is exactly as the revision, or its last
+    block revert, left it (`after_sha`, then `partial_sha`). The versions before and after are kept first in
     `.mathagent/revisions/<chat>/<revision>/`, deleted with the conversation;
     `POST /api/chats/<id>/revisions/<revision>/revert` restores the version before
     only right after that turn (idle conversation, no later user message), and
