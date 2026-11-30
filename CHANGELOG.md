@@ -63,9 +63,11 @@
   (an extension: md, py, csv, tex...), or chosen by the worker: Markdown for a document of many separate points.
   A `.tex` document is compiled, and LaTeX's errors are repaired passage by passage (at most three rounds) before
   it is saved with its PDF. The Assistant replies with a short recap: the document holds the detailed answer.
-  Write-up stays the choice for writing up existing mathematical material (the conversation's results, notes, a
-  draft) as a mathematical text in the user's style; the routing step and the Assistant choose between the two by
-  what the document is, Document taking every other case, LaTeX documents composed from scratch included. The card,
+  Write-up stays the choice for any mathematical text, whatever its form (an article, lecture notes, an exercise
+  sheet, slides or a Beamer talk), never Document; when its material is not given, the routing step plans the task
+  that produces it first ("write lecture notes on the explicit Euler method": Explore, then the Write-up). The
+  routing step and the Assistant choose between the two by what the document is, Document taking the documents that
+  are not mathematical texts, LaTeX included. The card,
   the worker's box and the notebook's Results have View (the file viewer) and Download.
 
 - Write-Up reports a failed build as a draft. Asking to remove the reported

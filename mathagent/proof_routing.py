@@ -103,7 +103,9 @@ Use writeup when the user asks for a mathematical write-up: a LaTeX note, a writ
 or PDF file of results. It writes the file from the results of the conversation,
 so it waits (after_results) for the tasks whose results it states or cites. Any mathematical
 text, whatever its form (an article, lecture notes, an exercise sheet, slides or a Beamer talk),
-is a writeup, never a document.
+is a writeup, never a document. A writeup needs its material: when neither the conversation nor
+the files give it, plan the task that produces it first ("write lecture notes on the explicit Euler
+method" is an explore task now and a writeup with after_results).
 Use document for any other new file the user asks for that is not a mathematical text (a report or
 a list of remarks, a table, a plan, long code, data), with its extension in "format" (md, py, csv, tex...). A short text to copy and
 use elsewhere is route=direct, even when the user says "write": an email, a message, a short letter or
