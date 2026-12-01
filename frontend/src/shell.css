@@ -771,6 +771,8 @@ select {
 }
 /* The viewer beside a conversation (a .work-panel): one header line (name, tools, Download, Close), then the file. */
 .file-panel .file-view { padding: 10px 16px 16px; }
+/* Markdown notes on their page have the background they have beside a conversation (the panel's). */
+.file-view-notes { background: var(--sheet); }
 .file-panel-head h2, .file-panel-head .notebook-head-status { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-panel-head { gap: 8px; }
 .file-panel-head > .btn { flex: none; }

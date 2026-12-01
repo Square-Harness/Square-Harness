@@ -1956,7 +1956,10 @@ at a block and click **Ask** in the margin: a writing zone opens under it. Write
 a question or a request about that block ("complete this proof", "what does
 this mean?", "turn this into a checklist") and press Enter (Shift+Enter for a
 new line, Escape to close). **Ask** appears only on the rendered notes, not in
-the editor.
+the editor, in the colours of **New conversation**. Notes are shown on the
+background of the side panel, with lines 20% longer than other text, and beside
+a conversation their panel opens at 54% of the window, not 45%. Notes remember
+their own panel width once you resize it.
 
 Each such file has a conversation of its own, named after it, at the reasoning
 level you chose (High by default), and always in a project, so that the

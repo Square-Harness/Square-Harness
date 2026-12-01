@@ -65,15 +65,16 @@ export function rememberWorkPanel(change: WorkPreference) {
   catch { /* Navigation and resizing still work without browser storage. */ }
 }
 
-/** The file viewer's width beside a conversation, in pixels, once the reader has set it. */
-export function filePanelWidth(): number | undefined {
+/** The file viewer's width beside a conversation, in pixels, once the reader has set it: Markdown notes (`notes`),
+    wider by default, keep their own. */
+export function filePanelWidth(notes = false): number | undefined {
   try {
-    const value = JSON.parse(localStorage.getItem('square-file-panel') || '{}')?.width
+    const value = JSON.parse(localStorage.getItem(notes ? 'square-notes-panel' : 'square-file-panel') || '{}')?.width
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined
   } catch { return undefined }
 }
 
-export function rememberFilePanelWidth(width: number) {
-  try { localStorage.setItem('square-file-panel', JSON.stringify({ width })) }
+export function rememberFilePanelWidth(width: number, notes = false) {
+  try { localStorage.setItem(notes ? 'square-notes-panel' : 'square-file-panel', JSON.stringify({ width })) }
   catch { /* Resizing still works without browser storage. */ }
 }

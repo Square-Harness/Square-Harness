@@ -2,16 +2,18 @@
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
 /* Markdown notes in the viewer, block by block: Ask in the left margin on hover, the question zone under its block. */
-.notes { max-width: var(--measure); padding: 6px 4px 28px 52px; }
+/* Notes are worked on beside a conversation: a measure 20% wider than prose (ViewerPanel opens them wider too). */
+.notes { max-width: calc(var(--measure) * 1.2); padding: 6px 4px 28px 52px; }
 .notes-empty { margin: 12px 0; cursor: text; }
 .notes-block { position: relative; margin: 0 -10px 0.55em; padding: 3px 10px; border-radius: 6px; }
 .notes-block:hover, .notes-block-asking { background: var(--hover); }
 .notes-heading:not(:first-child) { margin-top: 1em; }
 /* A block's heading starts at the block's top (beside its Ask), in the page and in the panel beside a conversation. */
 .notes .notes-block .prose > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
+/* Ask has the colours of the main actions (New conversation, Send), so it stands out from the notes. */
 .notes-ask { position: absolute; top: 4px; left: -50px; min-height: 24px; padding: 0 9px; opacity: 0; cursor: pointer;
-  border: 1px solid var(--line-strong); border-radius: 6px; background: var(--sheet); color: var(--ink); font: 600 12.5px/1 var(--font-ui); }
-.notes-ask:hover { border-color: var(--ink); background: var(--ink-soft); }
+  border: 1px solid var(--ink); border-radius: 6px; background: var(--ink); color: var(--on-ink); font: 600 12.5px/1 var(--font-ui); }
+.notes-ask:hover { border-color: var(--ink-strong); background: var(--ink-strong); }
 /* Hidden until the block is hovered, but still reached with Tab (then shown). */
 .notes-block:hover > .notes-ask, .notes-ask:focus-visible { opacity: 1; }
 .notes-ask:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }

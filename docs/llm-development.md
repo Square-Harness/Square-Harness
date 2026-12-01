@@ -2243,6 +2243,10 @@ path (`store._cites`), otherwise copied, and the copy's conversation keeps
 conversations that wrote them join the project through `join`, which
 `Hub.notes_chat` refuses for a busy conversation, and a `notice` item says what
 happened. The viewer follows the notes to the path the conversation returns.
+Notes use a measure of `1.2 × --measure` (`Notes.css`) and the `--sheet`
+background on their page (`file-view-notes`). Their panel opens at 54% of the
+window instead of 45% (`ViewerPanel` `notes`) and remembers its width under its
+own key (`filePanelWidth(true)`).
 When Ask opens a new viewer, `notesPlaces` (`FileView.tsx`) carries the asked
 block's distance from the top of the view, and the new viewer scrolls that block
 back to the same height. In a notes conversation `ChatView` shows `NotesRail`

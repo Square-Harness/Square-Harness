@@ -39,7 +39,7 @@ export function FileView({ target }: { target?: ViewerTarget }) {
 /** A workspace file in the viewer beside a conversation. */
 export function FilePanel({ target }: { target: ViewerTarget }) {
   const label = target.kind === 'document' ? 'Cited document' : 'File ' + target.path.split('/').pop()
-  return <ViewerPanel label={label}><FileViewer target={target} onClose={closeFile} /></ViewerPanel>
+  return <ViewerPanel label={label} notes={target.kind === 'file' && /\.md$/i.test(target.path)}><FileViewer target={target} onClose={closeFile} /></ViewerPanel>
 }
 
 /**
@@ -47,9 +47,10 @@ export function FilePanel({ target }: { target: ViewerTarget }) {
  * file, or a document an agent produced (ResultPanel). It is resized like the notebook, up to 75% of the window,
  * so that the reader can write a message while reading.
  */
-export function ViewerPanel({ label, children }: { label: string; children: ReactNode }) {
+export function ViewerPanel({ label, notes = false, children }: { label: string; notes?: boolean; children: ReactNode }) {
   const wide = useWide()
-  const [width, setWidth] = usePanelWidth(() => filePanelWidth() ?? Math.round(window.innerWidth * 0.45))
+  // Markdown notes are read at a measure 20% wider (Notes.css): their panel opens 20% wider too.
+  const [width, setWidth] = usePanelWidth(() => filePanelWidth(notes) ?? Math.round(window.innerWidth * (notes ? 0.54 : 0.45)))
   const [dragging, setDragging] = useState(false)
   const pane = useRef<HTMLElement>(null)
   usePublishedWidth(pane, width)
@@ -65,7 +66,7 @@ export function ViewerPanel({ label, children }: { label: string; children: Reac
     <aside ref={pane} className={'work-panel file-panel' + (dragging ? ' file-panel-dragging' : '')}
       role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined} aria-label={label}
       style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
-      {wide && <PanelGrip label="File viewer width" width={width} onWidth={setWidth} onCommit={rememberFilePanelWidth} onDragging={setDragging} />}
+      {wide && <PanelGrip label="File viewer width" width={width} onWidth={setWidth} onCommit={(value) => rememberFilePanelWidth(value, notes)} onDragging={setDragging} />}
       {children}
     </aside>
   </>
@@ -454,7 +455,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         </>}
         download={file ? fileDownloadUrl(path) : undefined} downloadName={file?.name}
         downloadTitle={dirty ? 'Download the file as last saved; save first to include your changes' : 'Download this file'} />}
-      <div ref={view} className={'file-view' + (file?.kind === 'pdf' ? ' file-view-pdf' : '')}>
+      <div ref={view} className={'file-view' + (file?.kind === 'pdf' ? ' file-view-pdf' : file?.kind === 'markdown' ? ' file-view-notes' : '')}>
         {!panel && (
           <header className="file-view-head">
             <FileIcon size={18} />

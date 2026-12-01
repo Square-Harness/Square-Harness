@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Markdown notes are easier to read: **Ask** has the colours of New conversation, notes lines are 20% longer, their
+  panel beside a conversation opens 20% wider (54% of the window) and remembers its own width, and on their page the
+  notes have the side panel's background.
 - A notes conversation is marked with a document icon in the sidebar and opens with its notes beside it. Closed, the
   notes wait behind a **Notes** tab in the notebook's place, which opens them again; the notebook opens only from a
   link in the conversation. Asking from the notes keeps the block asked about at the same height in the viewer that
