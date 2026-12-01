@@ -131,8 +131,10 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
       pre: ({ node, children: code }) => {
       const source = chartFence(node)
       if (source !== undefined) return <ChartBlock source={source} live={live} />
-      const email = emailFence(node)
-      if (email !== undefined) return <EmailDraft source={email} />
+      if (!quiet) {
+        const draft = emailFence(node)
+        if (draft !== undefined) return <EmailDraft source={draft} live={live} />
+      }
       return <div className="md-code">
         <pre>{code}</pre>
         <CopyButton className="code-copy" label="Copy" title="Copy this code" text={() => hastText(node as HastNode | undefined)} />
@@ -158,7 +160,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         </button>
       )
     },
-  }), [onCite, flagged, inline, live])
+  }), [onCite, flagged, inline, live, quiet])
   const source = useMemo(() => normalizeMath(children || '', mathProse), [children, mathProse])
   const plugins = useMemo<PluggableList>(() => {
     const list: PluggableList = [remarkGfm, remarkMath]

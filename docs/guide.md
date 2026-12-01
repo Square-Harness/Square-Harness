@@ -482,8 +482,9 @@ or the effect of a parameter. Proofs and arguments stay in prose and formulas.
 - **Email drafts.** Ask for an email, a reply or a letter and the message comes
   as a draft with its recipient, subject and text, apart from what the
   Assistant says to you about it. Copy each part on its own or all at once, or
-  open the draft in your mail program. SH sends nothing itself. An address
-  appears only when you gave it or it is in your files.
+  open the draft in your mail program. If an address is missing or the draft
+  is too long for the link, the card tells you what to enter or copy. You send
+  the message from your mail program.
 
 A chart is not carried into a LaTeX conversion of the answer: ask for a
 write-up, which works from the run's figures.

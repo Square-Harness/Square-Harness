@@ -16,34 +16,41 @@ export function emailFence(pre?: Element): string | undefined {
   if (code?.type !== 'element' || code.tagName !== 'code') return
   const classes = code.properties.className
   if (Array.isArray(classes) && classes.includes('language-email')) {
-    return code.children.map(child => child.type === 'text' ? child.value : '').join('')
+    // Markdown appends a newline to the rendered code node.
+    return code.children.map(child => child.type === 'text' ? child.value : '').join('').replace(/\n$/, '')
   }
 }
 
-export function EmailDraft({ source }: { source: string }) {
+export function EmailDraft({ source, live = false }: { source: string; live?: boolean }) {
   const draft = useMemo(() => parseEmail(source), [source])
-  const link = useMemo(() => mailto(draft), [draft])
+  const link = useMemo(() => live ? null : mailto(draft), [draft, live])
   const fields = ([['To', draft.to], ['Cc', draft.cc], ['Bcc', draft.bcc], ['Subject', draft.subject]] as const).filter(([, value]) => value)
+  const blank = link && !link.whole && link.href === 'mailto:'
   return <article className="email-draft" aria-label={'Email draft' + (draft.subject ? ': ' + draft.subject : '')}>
     <header className="email-draft-head">
       <span className="email-draft-mark"><MailIcon size={17} /></span>
       <strong>Email draft</strong>
-      <span className="email-draft-actions">
+      {link && <span className="email-draft-actions">
         <a className="btn btn-quiet btn-small" href={link.href}
-          title={link.whole ? 'Open this draft in your mail program' : 'Open a new message with the recipient and subject. The text is too long for a link: copy it.'}>
-          <ExternalIcon size={14} /> Open in mail
+          title="Open a draft in your mail program">
+          <ExternalIcon size={14} /> {blank ? 'Open blank email' : 'Open in mail'}
         </a>
         <CopyButton label="Copy all" title="Copy the recipient, the subject and the message" text={() => emailText(draft)} />
-      </span>
+      </span>}
     </header>
+    {link && (!link.whole || link.incompleteRecipients) && <p className="email-draft-note">
+      {blank ? 'This draft is too long for a mail link. Use Copy all and paste it into a new message.'
+        : [!link.whole && 'The message is too long for a mail link. Copy its text into your mail program.',
+          link.incompleteRecipients && 'Add the remaining recipient addresses in your mail program.'].filter(Boolean).join(' ')}
+    </p>}
     {fields.length > 0 && <dl className="email-draft-fields">{fields.map(([name, value]) => <div key={name}>
       <dt>{name}</dt>
       <dd className={name === 'Subject' ? 'email-draft-subject' : undefined}>{value}</dd>
-      <CopyButton className="email-draft-copy" label="Copy" title={'Copy the ' + (name === 'Subject' ? 'subject' : 'address')} text={value} />
+      {link && <CopyButton className="email-draft-copy" label="Copy" title={'Copy ' + name} text={value} />}
     </div>)}</dl>}
     {draft.body && <div className="email-draft-message">
       <p className="email-draft-body">{draft.body}</p>
-      <CopyButton className="email-draft-copy" label="Copy" title="Copy the message" text={draft.body} />
+      {link && <CopyButton className="email-draft-copy" label="Copy" title="Copy the message" text={draft.body} />}
     </div>}
   </article>
 }

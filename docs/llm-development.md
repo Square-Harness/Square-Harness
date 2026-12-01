@@ -2118,10 +2118,12 @@ A message the user will send goes in a fenced `email` block: header lines
 `orchestrator.POLICY_EMAIL` tells the Assistant when to write one, under the
 same `draws_charts` flag. `frontend/src/email.ts` parses the block (it also
 reads header names translated into the language of the message) and
-`components/EmailDraft.tsx` draws it. The text is untrusted: it is shown as
-text only, and the one link made from it is a `mailto:` address, cut to the
-recipient and subject when the message is too long for a link. The interface
-never sends mail.
+`components/EmailDraft.tsx` draws it in private and shared answers. The
+body is plain text. Copy and compose controls become available when the answer
+finishes. The `mailto:` link includes complete, recognized addresses and
+the subject. If the full link exceeds the length limit, the card asks the
+reader to copy the body. If the headers alone exceed the limit, it offers
+a blank message and keeps all fields available to copy.
 
 Numeric table columns are set flush right by `rehypeNumericColumns` in
 `Markdown.tsx`. `markdown_tex.py` refuses a `chart` block as it refuses an

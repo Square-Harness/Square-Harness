@@ -14,6 +14,7 @@
 .email-draft-actions { margin-inline-start: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
 .email-draft-actions .btn { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 8px; font-size: 12.5px; color: var(--text-3); text-decoration: none; }
 .email-draft-actions .btn:hover { color: var(--ink); }
+.prose .email-draft-note { margin: 0; padding: 8px 16px; color: var(--text-2); background: var(--paper-2); }
 
 .email-draft-fields { margin: 0; }
 .email-draft-fields > div {

@@ -11,6 +11,7 @@ import 'katex/contrib/copy-tex'
 import { ChevronIcon, CommentIcon, DownloadIcon, FileIcon, NotebookIcon } from '../components/Icons'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ChartBlock, chartFence, hasChartImage } from '../components/Chart'
+import { EmailDraft, emailFence } from '../components/EmailDraft'
 import { KATEX, MathMacros, MathMacrosProvider } from '../components/MathMacros'
 import { bytes } from '../format'
 import { normalizeMath } from '../mathtext'
@@ -34,10 +35,10 @@ const fileFromMarkdown = (url: string, files: FileIndex) => {
 
 // The private Markdown renderer resolves document citations and images against a workspace.
 // Here published file IDs are the only source for embedded content.
-function SharedText({ text, files }: { text: string; files: FileIndex }) {
+function SharedText({ entry, files }: { entry: Message | Entry; files: FileIndex }) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros } }), [macros])
-  const source = useMemo(() => normalizeMath(text), [text])
+  const source = useMemo(() => normalizeMath(entry.text), [entry.text])
   const isChart = (url: string) => fileFromMarkdown(url, files)?.name.endsWith('.chart.json') ?? false
   return <div className="prose"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm, remarkMath]}
     rehypePlugins={[[rehypeKatex, katex]]}
@@ -49,7 +50,12 @@ function SharedText({ text, files }: { text: string; files: FileIndex }) {
       p: ({ node, children }) => hasChartImage(node, isChart) ? <div>{children}</div> : <p>{children}</p>,
       pre: ({ node, children }) => {
         const source = chartFence(node)
-        return source === undefined ? <pre>{children}</pre> : <ChartBlock source={source} />
+        if (source !== undefined) return <ChartBlock source={source} />
+        if ('role' in entry && entry.role === 'assistant') {
+          const draft = emailFence(node)
+          if (draft !== undefined) return <EmailDraft source={draft} />
+        }
+        return <pre>{children}</pre>
       },
       a: ({ href, children }) => {
         if (!href) return <>{children}</>
@@ -150,7 +156,7 @@ function FileLinks({ files }: { files: SharedFile[] }) {
 function EntryBody({ entry, files }: { entry: Message | Entry; files: FileIndex }) {
   const attachments = (entry.files || []).map(id => files.get(id)).filter((file): file is SharedFile => !!file)
   return <>
-    {entry.text && <SharedText text={entry.text} files={files} />}
+    {entry.text && <SharedText entry={entry} files={files} />}
     <FileLinks files={attachments} />
   </>
 }
