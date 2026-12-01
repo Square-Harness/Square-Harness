@@ -2246,7 +2246,8 @@ class Hub:
                 # An empty record is a valid answer, even if other projects share this folder.
                 selected_only = True
             main.workspace.pin_files(text_files, selected_only=selected_only)
-            main.draws_charts = True  # this interface draws ```chart blocks and chart files of sandbox runs
+            # This interface draws ```chart blocks, chart files of sandbox runs and ```email blocks.
+            main.draws_charts = True
             if selected_mode is None:
                 main.office = office.OfficeTurn(main.workspace, chat_id, self._turn_start(root, chat_id),
                                                source_request, text_files, task.cancel.is_set)

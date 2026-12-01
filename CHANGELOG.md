@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An email, a reply or a letter you ask for comes as a draft with its
+  recipient, subject and text. Copy each part or the whole draft, or open it in
+  your mail program.
+
 - The tilde in prose such as `~10` now sits at the center of the text line.
 
 - Answers in the web app show their numbers. The Assistant states its

@@ -18,6 +18,7 @@ import { normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, 
 import type { PluggableList } from 'unified'
 import { experimentChart, experimentImage } from '../artifacts'
 import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
+import { EmailDraft, emailFence } from './EmailDraft'
 import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
 import { citationChat, citationTarget, openViewer, useRoute, viewerHref } from '../router'
 import { CopyButton, useLoad } from './common'
@@ -125,11 +126,13 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
       ? <img className="experiment-inline" src={src} alt={alt || 'Sandbox figure'} loading="lazy" />
       // An image with no source is a slip of the writer, not something the reader should be told about.
       : src ? <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span> : null),
-    // A ```chart block is drawn; any other code block keeps its exact text one click away.
+    // A ```chart block is drawn and an ```email block is a letter; any other code block keeps its exact text one click away.
     ...(inline ? {} : { p: ({ node, children }) => hasChartImage(node, url => !!experimentChart(url)) ? <div>{children}</div> : <p>{children}</p>,
       pre: ({ node, children: code }) => {
       const source = chartFence(node)
       if (source !== undefined) return <ChartBlock source={source} live={live} />
+      const email = emailFence(node)
+      if (email !== undefined) return <EmailDraft source={email} />
       return <div className="md-code">
         <pre>{code}</pre>
         <CopyButton className="code-copy" label="Copy" title="Copy this code" text={() => hastText(node as HastNode | undefined)} />

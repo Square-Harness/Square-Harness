@@ -2113,6 +2113,16 @@ more than eight series, and its values stay reachable without colour or hover
 through the legend and the **Data** table. Keep these properties when changing
 the palette or the marks.
 
+A message the user will send goes in a fenced `email` block: header lines
+(`To`, `Cc`, `Bcc`, `Subject`), a blank line, then the message as plain text.
+`orchestrator.POLICY_EMAIL` tells the Assistant when to write one, under the
+same `draws_charts` flag. `frontend/src/email.ts` parses the block (it also
+reads header names translated into the language of the message) and
+`components/EmailDraft.tsx` draws it. The text is untrusted: it is shown as
+text only, and the one link made from it is a `mailto:` address, cut to the
+recipient and subject when the message is too long for a link. The interface
+never sends mail.
+
 Numeric table columns are set flush right by `rehypeNumericColumns` in
 `Markdown.tsx`. `markdown_tex.py` refuses a `chart` block as it refuses an
 image: a formatting-only conversion cannot carry a figure.

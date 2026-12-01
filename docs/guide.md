@@ -479,6 +479,11 @@ or the effect of a parameter. Proofs and arguments stay in prose and formulas.
   supports. Figures that need more than lines, points or bars (heat maps,
   contours, error bars) are Matplotlib images, placed the same way.
 - A file of a run that the answer does not place is shown with the run.
+- **Email drafts.** Ask for an email, a reply or a letter and the message comes
+  as a draft with its recipient, subject and text, apart from what the
+  Assistant says to you about it. Copy each part on its own or all at once, or
+  open the draft in your mail program. SH sends nothing itself. An address
+  appears only when you gave it or it is in your files.
 
 A chart is not carried into a LaTeX conversion of the answer: ask for a
 write-up, which works from the run's figures.
