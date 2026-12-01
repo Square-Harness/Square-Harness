@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The tilde in prose such as `~10` now sits at the center of the text line.
+
 - Answers in the web app show their numbers. The Assistant states its
   conclusion first, uses a table for values to look up and a chart for
   comparisons, trends and rates. Charts in private and shared conversations
