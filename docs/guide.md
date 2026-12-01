@@ -1984,6 +1984,14 @@ answered, and in the conversation with **Asked in** and the place, which opens
 the notes. You can also write in that conversation directly, about the notes as
 a whole.
 
+When your question opens the conversation, the notes beside it show the block
+you asked about at the same height, not the top of the file. In the sidebar, a
+notes conversation has a document mark before its title. Opening it opens its
+notes beside it on a wide screen. You can close them to read the conversation: a
+**Notes** tab then takes the notebook's place at the right edge and opens them
+again. The notebook of a notes conversation opens only from a link in the
+conversation, such as an agent's activity.
+
 The Assistant reads the notes with your question placed where you asked it, so
 "this" and "here" mean that block, and plans the work as for any message: a
 missing proof starts a Proof, a reference a Literature Check, a requested

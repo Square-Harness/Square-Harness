@@ -5,18 +5,32 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } f
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
 import { rememberWorkPanel, workPreferences } from '../panels'
-import { closeWorkPanel, openWorkPanel, useRoute, WORK_TABS, type WorkTab } from '../router'
+import { closeWorkPanel, openViewer, openWorkPanel, useRoute, WORK_TABS, type WorkTab } from '../router'
 import { AgentSquares, AgentsTab } from './AgentGroup'
 import { OutputsTab } from './OutputsTab'
 import { PlanTab } from './PlanTab'
 import { RecordTab } from './RecordTab'
-import { CloseIcon, NotebookIcon } from './Icons'
+import { CloseIcon, FileIcon, NotebookIcon } from './Icons'
 import { Glyph } from './Glyph'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from './PanelResize'
 import './WorkPanel.css'
 
 const DEFAULT_WIDTH = 380
 const LABELS = { agents: 'Agents', outputs: 'Results', record: 'Findings', plan: 'Plan' }
+
+/** In the conversation of Markdown notes the right side belongs to the notes, in the notebook's place: closed, they
+    wait here and open again in one click (the notebook opens only from a link of the conversation, such as an agent's
+    activity). `path` is the notes' path in the viewer. */
+export function NotesRail({ path }: { path: string }) {
+  const name = path.split('/').pop() || path
+  return <nav className="notebook-rail" aria-label="Notes">
+    <button className="notebook-pull" type="button" data-work-trigger aria-expanded={false}
+      aria-label={'Show the notes: ' + name} title={'Show the notes: ' + name} onClick={() => openViewer({ kind: 'file', path })}>
+      <span className="notebook-pull-cover"><FileIcon size={19} /></span>
+      <span className="notebook-pull-label">Notes</span>
+    </button>
+  </nav>
+}
 
 export function WorkPanel({ chat }: { chat: Chat }) {
   const route = useRoute()

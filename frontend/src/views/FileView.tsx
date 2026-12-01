@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useCallback, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { api, fileDownloadUrl, fileRawUrl, PDF_FIT, REFRESH_CITATIONS, type CitedDocument, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
@@ -23,6 +23,10 @@ const drafts = new Map<string, { sha256: string; text: string }>()
 // the PDF, a compile that failed, a place that is only estimated), shown once there.
 const switchNotes = new Map<string, string>()
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl'
+// Where the reader was in some notes when Ask opened their conversation in a new viewer (beside it, or the notes in
+// their project's folder): the block asked about and its distance from the top of the view, for the next viewer of
+// those notes, which shows that block at the same height.
+const notesPlaces = new Map<string, { line: number; top: number; at: number }>()
 // A project's notebook is the project's, edited from the project: it has no notes conversation.
 const PROJECT_NOTEBOOK = /(^|\/)projects\/[0-9a-f-]{36}\/project(-deleted)?\.md$/i
 
@@ -329,6 +333,9 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     && /\.md$/i.test(path) && !PROJECT_NOTEBOOK.test(path) ? path.slice(prefix.length) : null
   const asked = useAsked(path)
   const ask = async (block: NoteBlock, question: string) => {
+    const box = view.current
+    const element = box?.querySelector<HTMLElement>(`.notes-block[data-line="${block.start}"]`)
+    const top = box && element ? element.getBoundingClientRect().top - box.getBoundingClientRect().top : null
     const id = Math.random().toString(36).slice(2)
     const entry: AskedQuestion = { id, start: block.start, source: block.source, question, state: 'sending', sent: Date.now() }
     updateAsked(path, (list) => [...list, entry])
@@ -347,12 +354,28 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
       updateAsked(shown, (list) => list.map((item) => item.id === id ? { ...item, state: 'working', task: sent.task?.id } : item))
       // The conversation opens beside the notes, which stay open.
       const route = parse(window.location.hash)
-      if (route.id !== chat.id || shown !== path) window.location.hash = href('free', chat.id, null, null, undefined, { kind: 'file', path: shown })
+      if (route.id !== chat.id || shown !== path) {
+        if (top !== null) notesPlaces.set(shown, { line: block.start, top, at: Date.now() })
+        window.location.hash = href('free', chat.id, null, null, undefined, { kind: 'file', path: shown })
+      }
     } catch (reason) {
       updateAsked(shown, (list) => list.filter((item) => item.id !== id))
       throw reason
     }
   }
+  // A new viewer of notes just asked about shows the block asked about where it was (not the top of the notes).
+  useLayoutEffect(() => {
+    const place = notesPlaces.get(path)
+    const box = view.current
+    if (!place || !box || file?.kind !== 'markdown' || editing) return
+    notesPlaces.delete(path)
+    if (Date.now() - place.at > 30_000) return
+    const blocks = Array.from(box.querySelectorAll<HTMLElement>('.notes-block'))
+    const element = blocks.filter((item) => Number(item.dataset.line) <= place.line).at(-1) || blocks[0]
+    if (!element) return
+    const top = Math.max(0, Math.min(place.top, box.clientHeight - 80))
+    box.scrollTop += element.getBoundingClientRect().top - box.getBoundingClientRect().top - top
+  }, [path, file, editing])
   // A question is shown under its block until the turn that answers it ends (or, never seen running, after a while).
   useEffect(() => {
     const settle = () => updateAsked(path, (list) => {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A notes conversation is marked with a document icon in the sidebar and opens with its notes beside it. Closed, the
+  notes wait behind a **Notes** tab in the notebook's place, which opens them again; the notebook opens only from a
+  link in the conversation. Asking from the notes keeps the block asked about at the same height in the viewer that
+  opens beside the conversation, instead of the top of the file.
 - The composer's controls (folder, project, Project notes, Attach files, reasoning level) stay on one row at any
   width: short of room, "Reasoning:" goes first, then Project notes and Attach files keep only their icons, then the
   folder and project names are shortened. The project selector is as wide as the chosen project's name.

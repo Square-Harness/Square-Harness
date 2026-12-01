@@ -2243,6 +2243,14 @@ path (`store._cites`), otherwise copied, and the copy's conversation keeps
 conversations that wrote them join the project through `join`, which
 `Hub.notes_chat` refuses for a busy conversation, and a `notice` item says what
 happened. The viewer follows the notes to the path the conversation returns.
+When Ask opens a new viewer, `notesPlaces` (`FileView.tsx`) carries the asked
+block's distance from the top of the view, and the new viewer scrolls that block
+back to the same height. In a notes conversation `ChatView` shows `NotesRail`
+(`WorkPanel.tsx`) in the notebook's place while the viewer is closed. The
+notebook itself appears only when the route asks for it (`route.panel`, from a
+link in the conversation). `ChatView` also opens the notes once when the
+conversation opens on a wide screen. Sidebar rows carry `notes` (the path) and
+show a document mark.
 
 ### Change how a skill works
 

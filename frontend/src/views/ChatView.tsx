@@ -27,7 +27,8 @@ import { ago, count, displayPath, duration } from '../format'
 import { MODES } from '../modes'
 import { FIXED_EFFORT } from '../review'
 import { WorkspaceSwitch } from '../components/Shell'
-import { WorkPanel } from '../components/WorkPanel'
+import { NotesRail, WorkPanel } from '../components/WorkPanel'
+import { useWide } from '../components/PanelResize'
 import { FilePanel } from './FileView'
 import { ResultPanel } from '../components/ResultPanel'
 import { OfficeOutputCards } from '../components/OfficeFiles'
@@ -107,7 +108,8 @@ const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isL
 
 export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   const app = useApp()
-  const { viewer: viewing, result } = useRoute()
+  const { viewer: viewing, result, panel: workSelection } = useRoute()
+  const wide = useWide()
   const tick = useTick(id)
   const personalizationTick = useTick('personalization')
   // Reloaded when a turn ends too: its last save may have arrived before the turn was marked done.
@@ -217,6 +219,15 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   const composer = useRef<HTMLFormElement>(null)
   const pinned = useRef(true)
 
+  // The conversation of Markdown notes opens with its notes beside it, once: closed, they stay closed while it is open.
+  const notesShown = useRef(false)
+  const notesPath = data?.notes && app.status ? (app.status.workspace_path ? app.status.workspace_path + '/' : '') + data.notes.path : null
+  useEffect(() => {
+    if (!id || !data || data.id !== id || !notesPath || notesShown.current) return
+    notesShown.current = true
+    const route = parse(window.location.hash)
+    if (wide && !route.viewer && !route.result && !route.panel) openViewer({ kind: 'file', path: notesPath }, { replace: true })
+  }, [id, data?.id, notesPath, wide])
   // The sidebar follows the open conversation: it opens the conversation's project (its conversations are listed only
   // there), or returns to all conversations from a project that does not contain it.
   useEffect(() => {
@@ -527,8 +538,10 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
     </div>
-    {/* An open file takes the notebook's place; the notebook comes back when it closes. */}
+    {/* An open file takes the notebook's place; the notebook comes back when it closes (in the conversation of
+        Markdown notes, the notes do, and the notebook opens only from one of its links). */}
     {viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} /> : data && result ? <ResultPanel key={result} chat={data} id={result} />
+      : notesPath && !workSelection ? <NotesRail path={notesPath} />
       : data && <WorkPanel key={data.id} chat={data} />}
     </div>
     </MathMacrosProvider>

@@ -16,7 +16,7 @@ import { PersonalizationSettings } from './Personalization'
 import { FolderBrowser } from './FolderBrowser'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { Glyph } from './Glyph'
-import { AutoIcon, ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoonIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, ProjectIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, SunIcon, TrashIcon } from './Icons'
+import { AutoIcon, ChevronIcon, CloseIcon, FileIcon, FolderIcon, InfoIcon, MenuIcon, MoonIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, ProjectIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, SunIcon, TrashIcon } from './Icons'
 import { clearDrafts } from '../drafts'
 import { proofLook, researchLook, reviewStatusLook, Square } from './Square'
 import { VARIANT_NAMES, VERDICTS } from '../review'
@@ -304,6 +304,7 @@ function ChatSideList({ route, app }: { route: Route; app: AppState }) {
               {agentActivity && <AgentSquares agents={agents} />}
               {!agentActivity && work.active && <Square variant="running" size={12} label="Active conversation" />}
               {work.queued && <Square variant="ready" size={12} label="Queued conversation" />}
+              {chat.notes && <span className="side-notes-mark" title={'The conversation of the notes ' + chat.notes}><FileIcon size={15} /></span>}
               <span className="side-body">
                 <span className="side-name">{searching && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
                 {searching && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}

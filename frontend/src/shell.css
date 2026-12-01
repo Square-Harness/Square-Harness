@@ -97,6 +97,8 @@
 .side-item:hover { background: var(--hover); }
 .side-item-active { background: var(--sheet); box-shadow: 0 0 0 1px var(--line), var(--shadow-sm); }
 .side-item > .sq { margin-top: 3px; }
+/* The conversation of Markdown notes: a document mark before its title. */
+.side-notes-mark { display: grid; flex: none; margin-top: 2px; color: var(--ink); }
 .side-chat-row { display: flex; align-items: center; border-radius: 7px; margin-bottom: 2px; }
 .side-chat-row:hover { background: var(--hover); }
 .side-chat-row.side-item-active:hover { background: var(--sheet); }
