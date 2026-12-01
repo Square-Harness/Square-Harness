@@ -30,6 +30,8 @@
   files. A matching SyncTeX map gives exact links. An imported or externally
   replaced PDF opens at an estimated position. **Recompile PDF** asks before
   replacing it. An unsaved source draft is kept when switching views.
+- Delete one file from its row in **My files** or from the header of the file
+  viewer, after a confirmation.
 - In **My files**, **Delete files…** selects files across folders or search
   results. **Delete N files** removes the selection and closes an open viewer
   of a deleted file. A project's notebook remains with the project.

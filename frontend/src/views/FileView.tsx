@@ -6,14 +6,14 @@ import { api, fileDownloadUrl, fileRawUrl, PDF_FIT, REFRESH_CITATIONS, type Cite
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { ErrorNote, Loading, Modal } from '../components/common'
-import { CloseIcon, DownloadIcon, FileIcon } from '../components/Icons'
+import { CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
 import { Markdown } from '../components/Markdown'
 import { OfficeFilePreview } from '../components/OfficeFiles'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../components/PanelResize'
 import { ago, bytes, displayPath } from '../format'
 import { useTick } from '../store'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
-import { citationChat, citationTarget, closeFile, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRoute, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
+import { citationChat, citationTarget, closeFile, dropUnsavedFile, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRoute, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
 // brings them back while the file on disk is unchanged.
@@ -196,7 +196,9 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
 
   // A files event (a save, a worker's document, a compile) reads the open file's facts again: its PDF pair, its date,
   // and its text while nothing is unsaved. The place, the notices and the editing state stay as the reader has them.
-  const openPath = useEffectEvent(() => original?.path)
+  // While its deletion is under way the file is not read again.
+  const leaving = useRef(false)
+  const openPath = useEffectEvent(() => leaving.current ? undefined : original?.path)
   const refreshFile = useEffectEvent((value: ViewedFile) => {
     if (!original || original.path !== value.path || saving) return
     if (value.sha256 !== original.sha256 && dirty && draft !== value.text) { setError('The file changed since it was opened.'); return }
@@ -334,6 +336,23 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           title={`Show the LaTeX source at this place (or ${MOD_KEY}+click the page)`}>{switching || 'View source'}</button>
       : null)
 
+  // Deleting the file shown: asked for here, confirmed in a dialog, and the viewer closes with the file.
+  const [deleting, setDeleting] = useState<'ask' | 'busy' | null>(null)
+  const [deleteError, setDeleteError] = useState('')
+  const remove = async () => {
+    setDeleting('busy'); setDeleteError(''); leaving.current = true
+    try {
+      const { files } = await api.deleteFiles([path])
+      if (!files[0]?.deleted) throw new Error(files[0]?.error || 'The file was not deleted.')
+      // Its unsaved changes go with it, so closing asks nothing.
+      drafts.delete(path); dropUnsavedFile(path)
+      closeFile()
+    } catch (reason) {
+      leaving.current = false; setDeleteError((reason as Error).message); setDeleting('ask')
+    }
+  }
+  const deletable = !!file && !snapshot && kind === 'file'
+
   const reload = () => {
     setError('')
     drafts.delete(path)
@@ -363,6 +382,8 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
       title={dirty ? 'Download the file as last saved; save first to include your changes' : 'Download this file'}>
       <DownloadIcon size={14} /> Download</a>}
     {switchButton}
+    {deletable && <button type="button" className="btn btn-quiet btn-small" onClick={() => { setDeleteError(''); setDeleting('ask') }}
+      title="Delete this file from its folder"><TrashIcon size={14} /> Delete</button>}
     {file?.editable && <>
       <span className="muted small file-view-state" role="status">{state}</span>
       <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>
@@ -377,6 +398,8 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           {file?.kind === 'markdown' && <button type="button" className="btn btn-quiet btn-small" onClick={() => setEditing((on) => !on)}>{editing ? 'Preview' : 'Edit'}</button>}
           {switchButton}
           {file?.editable && <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>}
+          {deletable && <button type="button" className="icon-btn" aria-label={'Delete ' + name} title="Delete this file from its folder"
+            onClick={() => { setDeleteError(''); setDeleting('ask') }}><TrashIcon size={17} /></button>}
         </>}
         download={file ? fileDownloadUrl(path) : undefined} downloadName={file?.name}
         downloadTitle={dirty ? 'Download the file as last saved; save first to include your changes' : 'Download this file'} />}
@@ -419,6 +442,17 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}
         {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'}</p>}
       </div>
+      {deleting && file && <Modal title="Delete this file?" icon={<TrashIcon />} tone="danger" onClose={deleting === 'busy' ? undefined : () => setDeleting(null)}>
+        <p><strong>{file.name}</strong> is deleted from {folder || 'the open folder'} and cannot be recovered.
+          {dirty ? ' Your unsaved changes are lost with it.' : ''}
+          {file.pair ? ` ${file.pair.split('/').pop()} stays in the folder.` : ''}</p>
+        <ErrorNote>{deleteError}</ErrorNote>
+        <div className="modal-actions">
+          <button type="button" className="btn" disabled={deleting === 'busy'} onClick={() => setDeleting(null)}>Cancel</button>
+          <button type="button" className="btn btn-delete" disabled={deleting === 'busy'} onClick={() => void remove()}>
+            <TrashIcon size={15} /> {deleting === 'busy' ? 'Deleting…' : 'Delete file'}</button>
+        </div>
+      </Modal>}
       {rebuilding && file && <Modal title="Recompile this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setRebuilding(null)}>
         <p><strong>{file.name}</strong> is replaced with a PDF compiled from the saved source{parked ? `; the unsaved changes in ${parked} are not compiled` : ''}. If the compilation fails, this PDF stays.</p>
         <div className="modal-actions">
