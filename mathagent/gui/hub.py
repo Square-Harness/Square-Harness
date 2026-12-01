@@ -1192,6 +1192,26 @@ class Hub:
         self.bus.publish('projects')
         return {'ok': True, 'moved': len(members)}
 
+    def notes_chat(self, relative):
+        """The conversation of a notes file (store.notes_chat), created in the notes' project on first use. A
+        conversation that wrote the notes joins a new project only while idle."""
+        def join(chat_id, project_id):
+            with self._lock:
+                pending = list(self._tasks.values()) + list(self.queue)
+                if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id for t in pending):
+                    return False
+                store.set_chat_project(self.root, chat_id, project_id)
+                return True
+        chat, settled = store.notes_chat(self.root, relative, not self.args.no_think, self.args.model, join=join)
+        if settled:
+            self.bus.publish('projects')
+            for path in settled['files']:
+                self.bus.publish('files', path=(Path(self.root) / path).relative_to(self.base).as_posix())
+            for chat_id in settled['joined']:
+                self.bus.publish('chat_saved', chat=chat_id)
+        self.bus.publish('chat_saved', chat=chat['id'])
+        return chat
+
     def set_chat_project(self, chat_id, project_id):
         with self._lock:
             pending = list(self._tasks.values()) + list(self.queue)

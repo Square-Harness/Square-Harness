@@ -7,7 +7,7 @@ import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { ErrorNote, Loading } from '../components/common'
 import { CloseIcon, DownloadIcon, FileIcon } from '../components/Icons'
-import { NotesDocument, updateAsked, useAsked } from '../components/Notes'
+import { NotesDocument, updateAsked, useAsked, type AskedQuestion } from '../components/Notes'
 import { OfficeFilePreview } from '../components/OfficeFiles'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../components/PanelResize'
 import { ago, bytes, displayPath } from '../format'
@@ -330,17 +330,26 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const asked = useAsked(path)
   const ask = async (block: NoteBlock, question: string) => {
     const id = Math.random().toString(36).slice(2)
-    updateAsked(path, (list) => [...list, { id, start: block.start, source: block.source, question, state: 'sending', sent: Date.now() }])
+    const entry: AskedQuestion = { id, start: block.start, source: block.source, question, state: 'sending', sent: Date.now() }
+    updateAsked(path, (list) => [...list, entry])
+    let shown = path
     try {
       const chat = await api.notesChat(notesPath!)
+      // Notes outside a project go into a new project's folder on their first question: the viewer follows them.
+      const bound = prefix + (chat.notes?.path || notesPath!)
+      if (bound !== path) {
+        updateAsked(path, (list) => list.filter((item) => item.id !== id))
+        updateAsked(bound, (list) => [...list, entry])
+        shown = bound
+      }
       const sent = await api.route(chat.id, { content: question, files: [], upload_ids: [],
         notes: { start: block.start, end: block.end, text: block.source } }, undefined, true)
-      updateAsked(path, (list) => list.map((item) => item.id === id ? { ...item, state: 'working', task: sent.task?.id } : item))
+      updateAsked(shown, (list) => list.map((item) => item.id === id ? { ...item, state: 'working', task: sent.task?.id } : item))
       // The conversation opens beside the notes, which stay open.
       const route = parse(window.location.hash)
-      if (route.id !== chat.id) window.location.hash = href('free', chat.id, null, null, undefined, { kind: 'file', path })
+      if (route.id !== chat.id || shown !== path) window.location.hash = href('free', chat.id, null, null, undefined, { kind: 'file', path: shown })
     } catch (reason) {
-      updateAsked(path, (list) => list.filter((item) => item.id !== id))
+      updateAsked(shown, (list) => list.filter((item) => item.id !== id))
       throw reason
     }
   }

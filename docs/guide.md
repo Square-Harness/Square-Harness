@@ -1948,10 +1948,25 @@ this mean?", "turn this into a checklist") and press Enter (Shift+Enter for a
 new line, Escape to close). **Ask** appears only on the rendered notes, not in
 the editor.
 
-Each such file has a conversation of its own, named after it, in the open
-folder (outside any project), at the reasoning level you chose (High by
-default). Your first question creates it, and it opens beside the notes, which
-stay open in the viewer. The question is shown under its block while it is
+Each such file has a conversation of its own, named after it, at the reasoning
+level you chose (High by default), and always in a project, so that the
+conversations about some notes stay together. Your first question creates it,
+and it opens beside the notes, which stay open in the viewer:
+
+- notes in a project's folder get their conversation in that project;
+- notes that a conversation of a project wrote or changed (with Document or
+  Revise) get their conversation in that project, and stay where they are;
+- other notes (written by a conversation outside any project, or put in the
+  folder by you) get a new project, named after their first heading or the
+  file name. The notes go into its folder, with copies of the files they link
+  to (their links are corrected). When no conversation refers to the notes,
+  they are moved there. When one does, they are copied, so that this
+  conversation keeps its links and versions; the original stays where it was,
+  the new conversation works on the copy, and a question asked from the
+  original goes to it too. The conversations whose workers wrote or changed
+  the notes join the new project (one still working stays where it is: move it
+  from its options when it is done). A line at the top of the new conversation
+  says what was moved or copied. The question is shown under its block while it is
 answered, and in the conversation with **Asked in** and the place, which opens
 the notes. You can also write in that conversation directly, about the notes as
 a whole.

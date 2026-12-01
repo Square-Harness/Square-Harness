@@ -645,12 +645,10 @@ def chat_create(h, body):
 
 @route('POST', '/api/notes/chat')
 def notes_chat(h, body):
-    """The conversation of a Markdown file of the open folder (`path`, relative to it), created on first use: the
-    file viewer's Ask sends its questions there."""
+    """The conversation of a Markdown file of the open folder (`path`, relative to it), created on first use in the
+    notes' project (a new one for notes outside any project): the file viewer's Ask sends its questions there."""
     hub = h.server.hub
-    chat = store.notes_chat(hub.root, body.get('path'), not hub.args.no_think, hub.args.model)
-    hub.bus.publish('chat_saved', chat=chat['id'])
-    return _chat_view(chat, hub.root)
+    return _chat_view(hub.notes_chat(body.get('path')), hub.root)
 
 
 @route('GET', '/api/chats/' + UUID + r'/experiments/(?P<experiment>exp-\d{8}-\d{6}-[0-9a-f]{6})')

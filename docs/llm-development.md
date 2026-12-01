@@ -867,7 +867,9 @@ the document storage limit. `project_id` is optional in old chat records, so
 existing conversations remain unassigned and usable. The GUI can filter chats
 and suggest a project's file folder without changing the process-wide Hub root.
 Projects are context organization, not additional file-access sandboxes.
-The project selector remains available in every conversation. A project move
+A notes conversation is the one conversation the harness puts in a project by
+itself, creating the project when needed (`gui/notes_projects.py`, see the
+notes conversation below). The project selector remains available in every conversation. A project move
 is refused while that conversation is active, queued or routing. New project
 navigation does not cancel other jobs. Keep upload destinations bound to the
 drop target captured before I/O; changing views must not attach those files to
@@ -1098,6 +1100,7 @@ documented together when releasing these features.
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
 | | `gui/inference.py`, `gui/store.py`, `gui/watch.py`, `gui/effort.py` | Fair model-request admission; read-only job views, chats, settings, uploads, templates; watching `.mathagent/`; effort budgets |
+| | `gui/projects.py`, `gui/notes_projects.py` | Project notebooks and their folders; the project of a notes conversation (its own, or a new one with the notes moved or copied into its folder) |
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
 | Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
 
@@ -2196,8 +2199,9 @@ block's line (`CodeEditor` `caret`), **Save and view** saves before going back,
 and a task box is ticked in the file text (`toggleTask`) and saved at once.
 
 **Ask** sends a question about a block to the file's own conversation:
-`POST /api/notes/chat` finds or creates it (`store.notes_chat`; `chat['notes']`
-holds the path in the open folder), then `POST /api/chats/<id>/route` carries
+`POST /api/notes/chat` finds or creates it (`Hub.notes_chat`, `store.notes_chat`;
+`chat['notes']` holds the path in the open folder, and `origin`, the path of the
+file it was copied from), then `POST /api/chats/<id>/route` carries
 `notes: {start, end, text}`. `Hub._notes_turn` finds the block in the file as it
 is when the turn starts (`notes.place`; a block no longer there is quoted). It
 also builds `notes.source`: the numbered notes with the request inserted after
@@ -2209,6 +2213,20 @@ the user's data, never the user's words: `query` stays the typed question, so
 permissions read from the user's own words (Python Lab) never come from the
 notes. A worker that writes a file publishes `files`, and an open viewer
 without unsaved changes loads the file again.
+
+A notes conversation is always in a project (`gui/notes_projects.py`, settled
+once, when the conversation is created): the project whose folder holds the
+notes; else the project of a conversation that wrote or changed them (its kept
+versions, `revisions.records`, of kind `create` or `revise`); else a new project
+named after the notes. The notes then go into the new project's folder with
+copies of the files they link to (relative Markdown links outside code, at most
+40 files and 50 MB; links that would no longer point to their file are
+rewritten). They are moved only when no conversation's record contains their
+path (`store._cites`), otherwise copied, and the copy's conversation keeps
+`origin` so that a question asked from the original reaches it. The
+conversations that wrote them join the project through `join`, which
+`Hub.notes_chat` refuses for a busy conversation, and a `notice` item says what
+happened. The viewer follows the notes to the path the conversation returns.
 
 ### Change how a skill works
 

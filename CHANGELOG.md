@@ -5,7 +5,11 @@
 - Markdown notes are worked on in place. The file viewer shows a `.md` file block by block (each top-level block of
   the file with its lines, `frontend/src/notes.ts`); **Ask** beside a block opens a writing zone under it, on the
   rendered notes only. The question goes to the file's own conversation (`POST /api/notes/chat`, created on first
-  use, outside any project), which opens beside the notes. The routing step and the Assistant read the notes with
+  use), which opens beside the notes. That conversation is always in a project (`mathagent/gui/notes_projects.py`):
+  the project whose folder holds the notes, else the project of a conversation that wrote or changed them, else a
+  new project named after them. A new project receives the notes (moved, or copied when a conversation refers to
+  them; the copy's conversation also takes questions asked from the original) with copies of the files they link
+  to, and the idle conversations that wrote them; the viewer follows the notes there. The routing step and the Assistant read the notes with
   the request inserted where it was asked, flagged as the user's request (`mathagent/notes.py`), and plan the work
   as for any message: Prove, Literature Check, Python Lab and the other workers run in that conversation. A question
   is answered there, code in blocks with a Copy button. A change to the notes is written by a hidden writer (mode

@@ -684,7 +684,7 @@ export type Chat = {
   title_source?: string | null
   project_id?: string | null
   /** The conversation of Markdown notes (notes.py): their path in the open folder. */
-  notes?: { path: string }
+  notes?: { path: string; origin?: string }
   id: string
   mode: 'critic' | 'explore' | 'free'
   title: string
