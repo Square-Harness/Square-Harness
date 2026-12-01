@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// Write the licences of every production dependency next to the built bundle.
+// Write the licences of the browser production dependencies next to the built bundle.
 // The minified bundle keeps no licence comments, and MIT/ISC/OFL require the notices.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -10,7 +10,9 @@ import { join } from 'node:path'
 const tree = JSON.parse(execFileSync('npm', ['ls', '--omit=dev', '--all', '--json', '--long'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
 const found = new Map()
 ;(function walk(node) {
-  for (const dependency of Object.values(node.dependencies || {})) {
+  for (const [name, dependency] of Object.entries(node.dependencies || {})) {
+    // PDF.js uses this optional native backend only under Node. The browser renders into its own canvas.
+    if (node.name === 'pdfjs-dist' && name === '@napi-rs/canvas') continue
     if (dependency.path && !found.has(dependency.path)) {
       found.set(dependency.path, dependency)
       walk(dependency)
