@@ -381,16 +381,17 @@ export function withMarks(html: string, ranges: [number, number][], className: s
   const cuts = new Set(ranges.flat())
   let out = '', at = 0, marking = false
   for (const piece of pieces) {
+    const chars = Array.from(piece.text)  // server spans count Unicode code points
     let from = 0
-    for (let k = 1; k <= piece.text.length; k++) {
-      if (k < piece.text.length && !cuts.has(at + k)) continue
-      const text = piece.text.slice(from, k)
+    for (let k = 1; k <= chars.length; k++) {
+      if (k < chars.length && !cuts.has(at + k)) continue
+      const text = chars.slice(from, k).join('')
       const marked = inside(at + from)
       if (marked !== marking) { out += marked ? `<mark class="${className}">` : '</mark>'; marking = marked }
       out += piece.kind ? span(piece.kind, text) : escape(text)
       from = k
     }
-    at += piece.text.length
+    at += chars.length
   }
   return out + (marking ? '</mark>' : '')
 }

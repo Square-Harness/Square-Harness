@@ -18,7 +18,7 @@ from .agent import AgentError
 from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
-from .documents import valid_format
+from .documents import composed_text_format, valid_format
 from . import notes
 from .router import DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
 from .refcheck import standalone_reference_request, precise_reference_request
@@ -107,12 +107,16 @@ text, whatever its form (an article, lecture notes, an exercise sheet, slides or
 is a writeup, never a document. A writeup needs its material: when neither the conversation nor
 the files give it, plan the task that produces it first ("write lecture notes on the explicit Euler
 method" is an explore task now and a writeup with after_results).
-Use document for any other new file the user asks for that is not a mathematical text (a report or
+Use route=direct for a requested Word document, Excel workbook, or fillable PDF so the Assistant can use its Office tools.
+Use document for another new text file the user asks for that is not a mathematical text (a report or
 a list of remarks, a table, a plan, long code, data), with its extension in "format" (md, py, csv, tex...). A short text to copy and
 use elsewhere is route=direct, even when the user says "write": an email, a message, a short letter or
 paragraph, a command, a function or a script of a few dozen lines ("write a Python script that plots
 data.csv"). The Assistant gives it in its reply, ready to copy. document is for a file the user asks
-for ("as a file", "save it", "a .py file I can import") or for content too long for a reply. Use revise when the user
+for ("as a file", "save it", "a .py file I can import") or for content too long for a reply. A request
+to save or create the new text under a file name is always a document, however short the content:
+"write a Python script that plots data.csv; save it as plot.py" and "a CSV file primes.csv with the
+first ten primes" are document tasks, with the format of that name. Use revise when the user
 asks to change an existing file of the folder (add to, complete, fix, edit, reorganise or translate
 it or a part of it): "target" is that file, by its path in the folder. A change to a file is never
 route=direct. Like writeup, document and revise only write: they never produce the mathematics
@@ -221,9 +225,9 @@ still use route=prove and add "open_problem": true; the application then asks
 the user before starting a long Proof. Omit open_problem otherwise.
 
 A request to save text given in the conversation (the user's words or an
-earlier answer) unchanged to a named file is not a document request: use
-route=direct; the assistant writes the file after the user approves it. Use
-writeup only when a document has to be composed.
+earlier answer) verbatim to a named file uses route=direct and the approved copy tool. Facts, rows, or bullet
+points to organize into a requested file require a document worker. A request to create a Markdown, CSV, JSON
+or plain-text file is a file deliverable even when it is short and all its material is in the message.
 
 Use route=direct for ordinary questions answerable from the conversation or
 elementary reasoning. If a mathematical explanation depends on what published
@@ -386,6 +390,65 @@ def _own_words(query):
     return _REPORTED.sub(' ', instruction_prose(query))
 
 
+def writer_needs_proof(query):
+    """An explicit request to supply missing mathematics, as opposed to inserting or formatting a supplied proof:
+    one the message gives (pasted, "the proof below") or points to ("that I gave above", "from appendix.tex")."""
+    prose = _fold(_own_words(query))
+    pasted = re.search(r"(?m)^\s*(?:\\begin\{proof\}|\**(?:proof|preuve|demonstration)\**\s*[.:])", prose)
+    if pasted:
+        prose = prose[:pasted.start()]  # a pasted proof is material: its own sentences ask for nothing
+    supplied = re.compile(r"\b(?:use|using|copy|insert|paste|format|translate|recopy|utilis\w*|copi\w*|inser\w*|tradui\w*)\s+"
+                 r"(?:(?:the|my|our|la|ma|notre)\s+)?(?:(?:attached|given|provided|supplied|following|existing|above|previous)"
+                 r"\s+proof|(?:proof|preuve|demonstration)\s+(?:below|above|provided|supplied|from\b|ci-dessous|fournie|ci-dessus))"
+                 r"|\b(?:proof (?:already (?:given|proved|written)|from (?:my|our|the) (?:earlier|previous) (?:message|answer))"
+                 r"|proof (?:I|we|you) (?:already )?(?:gave|provided|wrote)|here is (?:the|my|our) proof|"
+                 r"voici (?:la|ma|notre) (?:preuve|demonstration))\b", re.I)
+    needed = re.compile(r"\b(?P<verb>complete|supply|fill(?: in)?|provide|find|derive|develop|write|add|give|construct|establish)"
+                     r"\s+(?:(?:the|a|an|its|this|that|new|short|rigorous|missing|omitted|full|complete)\s+)*proof\b(?!-)"
+                     r"(?!\s+(?:reading|environments?|styles?|headings?|labels?|symbols?|macros?)\b)"
+                     r"(?!\s+of\s+(?:concept|identity|address|residence|purchase|payment|delivery|funds|insurance)\b)"
+                     r"|\b(?:prove|establish)\s+(?:that|the (?:lemma|theorem|proposition|claim)|it)\b"
+                     r"|\b(?:path|outline|strategy)\s+to\s+prove\b"
+                     r"|\b(?P<verbe>complet\w*|etabl\w*|donn\w*|redig\w*|trouv\w*|ajout\w*)\s+"
+                     r"(?:(?:une?|la|sa|cette|nouvelle|courte)\s+)*(?:preuve|demonstration)\b"
+                     r"|\b(?:prouv\w*|demontr\w*)\s+(?:que|le lemme|la proposition|le theoreme)\b")
+    # A verb that only places a proof (write, add, give) asks for none when the message gives or points to that proof,
+    # or says how an existing one is to be presented ("write the proof in the passive voice").
+    places = re.compile(r"write|add|give|provide|donn|redig|ajout")
+    pointed = re.compile(r"\b(?:this|that|my|our|cette|ma|notre)\s+(?:proof|preuve|demonstration)\b"
+                         r"|\b(?:proof|preuve|demonstration)\s+(?:(?:given|written|pasted|attached)\s+)?"
+                         r"(?:below|above|here|ci-dessous|ci-dessus|suivante|jointe)\b"
+                         r"|\b(?:proof|preuve|demonstration)\b[^.;\n]*?(?:\b(?:i|we|you)\s+(?:(?:already|just|have)\s+)*"
+                         r"(?:gave|provided|wrote|pasted|sent|given|written)\b|\bque\s+(?:j.ai|nous avons|tu as|vous avez)\b"
+                         r"|\b(?:from|depuis|tiree? de)\s+(?:[\w/-]+\.[a-z]{1,5}\b|(?:my|our|your|the|mon|ma|notre|le|la)\s+"
+                         r"(?:(?:earlier|previous|last|precedente?|derniere?)\s+)?(?:message|answer|reply|reponse)\b)"
+                         r"|\b(?:in|into|dans)\s+(?:(?:the|a|an|its|un|une|la|le)\s+)?(?:\w+\s+)?"
+                         r"(?:voice|tense|environments?|environnement|style)\b)")
+    # "Do not add a proof", "we could not find a proof", "the referee asks whether to add a proof": no request.
+    unasked = re.compile(r"(?:\b(?:do|does|did|could|can|would|should|will|must)\s*(?:not|n.t)|\b(?:cannot|can.t|won.t|never|"
+                         r"without|avoid|unable to|failed to|sans|ne pas|pas pu|n.(?:a|ai|avons|ont|avez) pas))\s+"
+                         r"(?:(?:attempt|try|need|have|to|actually|yourself|been able|able|manage|managed)\s+)*$"
+                         r"|\b(?:says?|said|states?|stated|asks?|asked|suggest(?:s|ed)?|claims?|claimed|whether|dit|disent|"
+                         r"demande|suggere)\b[^;]*$")
+    for clause in _CLAUSE.split(re.sub(r'\b(?:but|mais)\b', ';', prose)):
+        if supplied.search(clause):
+            continue
+        for ask in needed.finditer(clause):
+            verb = ask['verb'] or ask['verbe'] or ''
+            if places.match(verb) and (pasted or pointed.search(clause)):
+                continue
+            if not unasked.search(clause[:ask.start()]):
+                return True
+    return False
+
+
+def writer_proof_objective(query):
+    """The source-bound objective shared by the planned Proof and the writer's admission check."""
+    return ('Establish the missing mathematical argument requested below, with the exact hypotheses in the '
+            'request and its sources. Return the proof for the editor. The editor will make the file changes.\n\n'
+            + query)
+
+
 def _python_requests(query):
     """The clauses of the user's own message that ask for a run, in their original words."""
     prose = _own_words(query)
@@ -532,6 +595,29 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), notes_path
     for source in reading:
         if not any(a['mode'] == source['mode'] and set(source['files']) <= set(a['files']) for a, _ in validated):
             validated.append((source, False))
+    writers = [a for a, _ in validated if a['mode'] in ('revise', 'document')]
+    if writers and writer_needs_proof(query):
+        # A writer cannot supply an unwritten argument. Bind the prerequisite to the user's original objective.
+        proof_files = list(dict.fromkeys(f for a in writers for f in a['files']))
+        proof = {'mode': 'prove', 'files': proof_files or list(files), 'request': writer_proof_objective(query)}
+        # Preserve separately requested Proof objectives. Only coalesce a simple proof+writer pair whose
+        # proof addresses the same file and has no competing statement or independent proof directive.
+        proofs = [i for i, (a, _) in enumerate(validated) if a['mode'] == 'prove']
+        previous = None
+        if len(validated) == 2 and len(proofs) == len(writers) == 1:
+            candidate = validated[proofs[0]][0]
+            numbered = r'\b(?:lemma|theorem|proposition|lemme|theoreme)\s+\d+(?:\.\d+)*'
+            named = set(re.findall(numbered, _fold(query)))
+            if (len(named) <= 1 and not re.search(r'\b(?:separately|independently|also prove|also show|'
+                                                  r'separ[eé]ment|ind[eé]pendamment)\b', query, re.I)
+                    and set(candidate['files']) <= set(proof['files'])):
+                previous = proofs[0]
+        if previous is None:
+            validated.append((proof, False))
+        else:
+            proof['files'] = list(dict.fromkeys([*proof['files'], *validated[previous][0]['files']]))
+            validated[previous] = (proof, False)
+        validated = [(a, waits or a['mode'] in ('revise', 'document')) for a, waits in validated]
     for index, (assignment, waits) in enumerate(list(validated)):
         # Typos to correct in a file are found by the typo check, which finds and verifies them far better than
         # the revising model reading alone: the revision waits for it and applies what it confirmed.
@@ -775,6 +861,11 @@ it asks to look at files before deciding (route "inspect"), while inspections su
                     'reason': 'Public web retrieval is unavailable under the source settings for this request.'}
     if decision['route'] == 'suggested' and suggested_mode not in JOB_MODES:
         raise AgentError('The router selected an unavailable suggested specialist')
+    if decision['route'] == 'direct' and not reading and not files:
+        fmt = composed_text_format(query)
+        if fmt:
+            decision = {**decision, 'route': 'workers', 'reason': 'The user requested a new text file.',
+                        'tasks': [{'mode': 'document', 'format': fmt, 'request': query, 'files': []}]}
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}
     return {'route': decision['route'], **_validated_tasks(decision, query, files, reading, known_files, notes_path), 'effort': decision['effort'], 'reason': decision['reason'].strip(), **flags, 'stats': stats, 'allocation': allocation,
             'model': model, 'policy_version': POLICY_VERSION,

@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 import re
+from pathlib import Path
 import shutil
 import threading
 import uuid
@@ -101,24 +102,25 @@ do not read hidden storage paths or put generated figures in the files argument.
 Before you delegate document, decide what the user will do with the text. A short text they will copy
 and use elsewhere is your reply, never a document: an email or a message, a short letter or paragraph, a
 command, a function or a script of a few dozen lines ("write me an email to…", "write a short Python
-function that…"); writing up mathematical material stays a writeup (below). Write it in one fenced code block (a message
-the user will send as an email draft, when the email format is described below; ```text for other prose; the
+function that…"); writing up mathematical material stays a writeup (below). Use the email draft format for correspondence. For other short text use one fenced block (```text for prose, the
 language's name for code), which the interface shows with a Copy button, with at most a sentence before
 or after it. Delegate a document only when the user asks for a document or a file to keep ("a document",
 "a report", "as a file", "save it"), or when the content is too long for a reply (pages of text, many
-separate points, a program of hundreds of lines, data).
+separate points, a program of hundreds of lines, data). New text the user asks to save or create under a
+file name ("write a script that…; save it as stats.py") is always a document, however short.
 Choose between writeup and document by what the requested document is. writeup (and summarize)
 writes up existing mathematical material (this conversation's results, the user's notes, a draft, a
 file) as a mathematical text typeset in LaTeX in the user's style: an article, a note or write-up of
 results or proofs, lecture notes, an exercise sheet or an exam, slides or a Beamer talk; it needs that
 material, and any mathematical text the user asks for, whatever its form, is a writeup. document is
-for every other document or file the user asks for, in any format, LaTeX included, when it is not a
-mathematical text: a report or a list
+for text files, LaTeX included. Use the Assistant Office tools for Word, Excel and PDF forms. A general text file can be a
+report or a list
 of remarks (for example on something they asked you to check), a table, a reference sheet, a plan, long
 code that would not read well in a reply, data, and any document whose content is composed now rather
 than written up from existing material (see above for when it is your reply instead). Delegate
 a writeup only when the user asks for one; a question is answered in the conversation. A document worker writes the whole file
-and saves it in the user's folder as a new file: give it the full content to put in it (your findings
+and saves a new file. If the requested name is taken, the controller keeps the original and numbers the new file
+automatically. Delegate it without checking whether the name is free. Give it the full content (your findings
 and this turn's results, every point in full) and what it must contain, and set format to the format
 that suits the request: md for a document made of many separate points (one heading or item per
 point), the code's extension for code, csv or json for data, tex when the user asks for LaTeX or a
@@ -806,7 +808,10 @@ class Orchestrator:
                                     lookup, ['request']))
             # write_file only when the user's own message asks to save a file; each write still needs approval. A notes
             # conversation changes its notes only, through the notes worker.
-            writable = {'write_file'} if write_requested(self.state['query']) and not self.state.get('notes') else set()
+            from .documents import composed_text_format
+            from .proof_routing import writer_needs_proof
+            writable = ({'write_file'} if write_requested(self.state['query']) and not self.state.get('notes')
+                        and not composed_text_format(self.state['query']) and not writer_needs_proof(self.state['query']) else set())
             reads = READ_ONLY_TOOLS
             if declines_lookup(self.state['query']) or only_assigned_sources(self.state['query']):
                 reads = reads - WEB_TOOLS
@@ -1326,6 +1331,21 @@ class Orchestrator:
         self.state['pending_calls'] = pending
         self._save()
 
+    def _writer_proof_child(self):
+        from .proof_routing import writer_proof_objective
+        objective = writer_proof_objective(self.state['query'])
+        return next((child for child in reversed(self.state['children']) if child['action']['mode'] == 'prove'
+                     and child['action']['request'] == objective), None)
+
+    @staticmethod
+    def _writer_proof_text(child):
+        result = (child or {}).get('result') or {}
+        if (child and child.get('status') == 'complete' and not result.get('error') and result.get('status') == 'candidate_complete'
+                and result.get('review_status') == 'no_issue_found' and result.get('outcome') == 'proved'
+                and isinstance(result.get('answer'), str)):
+            return result['answer'].strip()
+        return ''
+
     def _validate_delegate(self, args):
         keys = set(args) - {'format', 'target'}
         if args.get('mode') == 'web_research' and type(args.get('continues_web_topic')) is bool:
@@ -1423,6 +1443,28 @@ class Orchestrator:
             args['files'] = [f for f in files if f not in sandbox_files]
         if target is not None:
             args['files'] = list(dict.fromkeys([target, *args['files']]))  # the worker reads the file it changes
+        if args['mode'] in ('document', 'revise'):
+            from .proof_routing import writer_needs_proof
+            if writer_needs_proof(self.state['query']):
+                objective = self.state['query']
+                route = self.state.get('proof_routing') or {}
+                planned = [t for t in [*route.get('tasks', []), *route.get('later', [])]
+                           if t['mode'] in ('revise', 'document')]
+                if len(planned) > 1:
+                    same = [t for t in planned if t['mode'] == args['mode'] and t.get('target') == target
+                            and (args['mode'] != 'document' or not t.get('format') or t.get('format') == args.get('format'))]
+                    if len(same) != 1:
+                        raise ValueError('Identify the particular planned document for this writing assignment.')
+                    objective = same[0]['request']  # Preserve the separate file's assigned objective.
+                    if (not re.search(r'\b(?:proof|prove|preuve|demonstration)\b', objective, re.I)
+                            and any(writer_needs_proof(t['request']) for t in planned if t is not same[0])):
+                        return  # A separate, explicitly non-proof deliverable.
+                proof = self._writer_proof_text(self._writer_proof_child())
+                if not proof:
+                    raise ValueError('This document needs an original proof. Delegate to Proof first. Only its '
+                                     'completed, positively reviewed proof of this request can be inserted.')
+                args['request'] = (objective + '\n\nUse the following reviewed argument for the requested '
+                                   'proof, preserving its statement, hypotheses and reasoning:\n\n' + proof)
 
     def _revision_target(self, args):
         """The file a revise delegation modifies: one existing text file of the folder (the user identifies it; the
@@ -1433,14 +1475,38 @@ class Orchestrator:
             raise ValueError('revise requires target: the one file of the folder to modify')
         if workspace is None or not hasattr(workspace, 'path'):
             raise ValueError('No folder is open: there is no file to modify')
-        from .revisions import is_revisable
-        path = workspace.path(target.strip())
-        if not path.is_file():
-            raise ValueError(target + ' is not a file in this folder')
+        from .revisions import is_revisable, named_target, supporting_file
+        from .source_tasks import named_explore_sources
+        query, attached = self.state['query'], self.state['files']
+        # A file the message names is the file to change. Its only attachment is the default, not the only choice.
+        stated = named_target(query, attached, workspace, explicit=True)
+        binding = stated or named_target(query, attached, workspace) or (self.state.get('write_prepare') or {}).get('target')
+        proposed = target.strip()
+        if binding in attached and proposed == Path(binding).name and proposed != binding:
+            if isinstance(args.get('files'), list):
+                args['files'] = [binding if name == proposed else name for name in args['files']]
+            proposed = binding
+        path = workspace.path(proposed)
         if not is_revisable(path):
-            raise ValueError(target + ' cannot be modified here (a source archive, or a file larger than 20 MB)')
-        args['target'] = path.relative_to(workspace.root).as_posix()
-        return args['target']
+            raise ValueError(f'{target} must be an existing workspace text file of at most 20 MiB.')
+        relative = path.relative_to(workspace.root).as_posix()
+        if relative != Path(proposed).as_posix():
+            raise ValueError('Choose the actual file to edit, rather than a symbolic link.')
+        known = [*self.state.get('workspace_paths', []), *attached, relative]
+        named, excluded = named_explore_sources(workspace, query, known)
+        if relative in excluded or path in workspace.excluded_files or supporting_file(query, relative, known):
+            raise ValueError(f'{relative} is excluded or is supporting material for this request.')
+        if stated and relative != stated:
+            raise ValueError(f'The request identifies {stated} as the file to change.')
+        if relative not in named:
+            workspace._readable(path)
+            if relative not in attached:
+                versions = getattr(self.agent, 'file_versions', None)
+                earlier = versions is not None and any(r['path'] == relative for r in versions.latest())
+                if (attached and not binding) or not (earlier or self._identified(relative)):
+                    raise ValueError('Identify the file the user asked to change, or ask which file they mean.')
+        args['target'] = relative
+        return relative
 
     def _child(self, pending, args, *, shared_proof_objective=None):
         child = next((item for item in self.state['children'] if item['id'] == pending['child_id']), None)
@@ -1900,7 +1966,8 @@ class Orchestrator:
             self.state['force_final'] = True
             # An earlier hand-back's "needs more material" is no longer true once a document is written.
             self.state['warnings'] = [w for w in self.state['warnings'] if w != WRITEUP_NEEDS]
-        if result.get('mode') == 'document' and isinstance(value, dict) and value.get('document'):
+        if (result.get('mode') == 'document' and isinstance(value, dict) and value.get('document')
+                and not (self.state.get('proof_routing') or {}).get('later')):
             # A saved document holds the detailed answer: the reply is a short recap of it, written now,
             # with no further work and no second version.
             self.state['force_final'] = True

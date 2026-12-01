@@ -173,9 +173,10 @@ export function fileHref(path: string, from?: string | null) {
   return '#/file?' + new URLSearchParams({ path, ...(from && UUID.test(from) && { from }) }).toString()
 }
 
-/** Citations keep the current conversation or job visible beside the source. */
+/** Citations keep the current conversation or job visible beside the source, and so does whatever replaces a viewer
+ * already open beside a job (the switch between a LaTeX source and its PDF). */
 export function viewerHref(route: Route, target: ViewerTarget) {
-  if (CHAT_MODES.includes(route.mode) || (route.id && (target.lines || target.kind === 'document'))) {
+  if (CHAT_MODES.includes(route.mode) || (route.id && (target.lines || target.kind === 'document' || route.viewer))) {
     return href(route.mode, route.id, route.tab, route.from, route.panel, target, target.lines ? route.result : undefined)
   }
   const params = new URLSearchParams()

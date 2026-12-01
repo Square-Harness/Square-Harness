@@ -8,6 +8,8 @@
 .pdf-view-tools { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--sheet); }
 .pdf-view-tools .btn { min-width: 32px; justify-content: center; font-variant-numeric: tabular-nums; }
 .pdf-view-hint { margin-left: auto; }
+/* No modifier click on a touch screen: View source in the header does it. */
+@media (hover: none) { .pdf-view-hint { display: none; } }
 /* The page tops the component computes are PAD (12px) and then each page's height plus GAP (12px). */
 .pdf-view-pages { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 12px 12px 0; outline: none; }
 .pdf-view-pages:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }

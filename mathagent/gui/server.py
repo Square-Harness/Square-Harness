@@ -1005,7 +1005,8 @@ def files_sync_forward(h, body):
     """From a line of a LaTeX source to its place in the PDF beside it; the saved source is compiled first (with
     SyncTeX) when needed, unless the viewer holds unsaved changes."""
     hub = h.server.hub
-    result = texsync.forward(hub.base, hub.root, body.get('path'), body.get('line'), unsaved=body.get('unsaved') is True)
+    result = texsync.forward(hub.base, hub.root, body.get('path'), body.get('line'),
+                             unsaved=body.get('unsaved') is True, rebuild=body.get('rebuild') is True)
     if result['compiled']:
         hub.bus.publish('files', path=result['pdf'])
     return result

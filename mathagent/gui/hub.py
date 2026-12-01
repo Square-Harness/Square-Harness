@@ -152,6 +152,8 @@ class _ChatWorkerHost:
     def update_card(self, child, **changes):
         store.update_item(self.root, self.chat_id, child['card_index'], child_id=child['id'],
                           turn_id=child.get('turn_id'), batch_id=child.get('batch_id'), **changes)
+        if (changes.get('outputs') or {}).get('document'):
+            self.hub.bus.publish('files', path=changes['outputs']['document'])
 
     def activity(self, mode, job, item):
         event = {**item, **self.producer(), 'job': mode, 'id': job}
@@ -1350,11 +1352,16 @@ class Hub:
             ok, message = checker(text)
             if not ok or checker.pdf is None:
                 return 'The PDF was not recompiled' + (': ' + message.splitlines()[0] if message else '.')
-            now = revisions.sha256(pdf_path.read_bytes()) if pdf_path.is_file() else None
-            if now != (record.get('partial_pdf_sha') or record.get('after_pdf_sha')):
-                return f'{pdf_path.name} changed meanwhile, so it was left as it is.'
-            revisions.replace_file(pdf_path, checker.pdf, now)
-            revisions.update(self.root, chat_id, record['id'], partial_pdf_sha=revisions.sha256(checker.pdf))
+            with self._lock:
+                latest = revisions.load(self.root, chat_id, record['id'])
+                if (latest.get('reverted') or latest.get('partial_sha') != record['partial_sha']
+                        or revisions.sha256(path.read_bytes()) != record['partial_sha']):
+                    return 'The source changed again during compilation. The newer revision was preserved.'
+                expected = record.get('partial_pdf_sha') or record['after_pdf_sha']
+                revisions.replace_file(pdf_path, checker.pdf, expected)
+                revisions.update(self.root, chat_id, record['id'], partial_pdf_sha=revisions.sha256(checker.pdf))
+                from . import texsync
+                texsync.remember(self.base, self.root, path, path.read_bytes(), checker.pdf, checker.synctex_result)
         except (OSError, ValueError) as exc:
             return f'The PDF was not recompiled: {exc}'
         return ''
@@ -2349,7 +2356,7 @@ class Hub:
                 check_assistant_transport(previous['transport'], destination)
             main.review_reference = review_reference
             main.scope_chat_id = chat_id
-            main.file_versions = revisions.Versions(root, chat_id)  # the files its workers wrote (file_changes)
+            main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
             main.index_view = (previous.get('index_view') if previous is not None else
                                briefs.freeze_view(root, fresh, workspace=getattr(self.args, 'terminal_investigation', False)))
             if main.index_view and (project_snapshot or main.index_view.get('entries') or main.index_view.get('pages')):

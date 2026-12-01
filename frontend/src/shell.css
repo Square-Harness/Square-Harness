@@ -735,10 +735,11 @@ select {
 /* "View file" on a file row of the explorer: shown on hover or keyboard focus. */
 .ws-file-view { flex: none; gap: 5px; min-height: 26px; padding: 0 8px; visibility: hidden; }
 .ws-file-row:hover .ws-file-view, .ws-file-row:focus-within .ws-file-view, .ws-file-row-selected .ws-file-view { visibility: visible; }
+.ws-file-delete:hover { color: var(--red); background: var(--red-soft); }
 /* My files' delete mode: a check box on each file, a click selects it. */
 .ws-file-row-checking { cursor: pointer; }
 .ws-file-check { flex: none; display: inline-grid; place-items: center; width: 15px; height: 15px; box-sizing: border-box;
-  border: 1.5px solid var(--line-strong); border-radius: 4px; background: var(--sheet); color: #fff; }
+  border: 1.5px solid var(--line-strong); border-radius: 4px; background: var(--sheet); color: var(--sheet); }
 .ws-file-check-on { border-color: var(--red); background: var(--red); }
 .ws-file-row-checking.ws-file-row-selected, .ws-file-row-checking.ws-file-row-selected:hover { background: var(--red-soft); box-shadow: inset 3px 0 0 var(--red); }
 .chip-viewable { cursor: default; user-select: none; }

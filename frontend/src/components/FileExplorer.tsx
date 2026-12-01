@@ -8,6 +8,7 @@ import { useApp, useTick } from '../store'
 import { closeFile, dropUnsavedFile, openFile, useRoute } from '../router'
 import { BackIcon, CheckIcon, ChevronIcon, DownloadIcon, ExternalIcon, FileIcon, FolderIcon, TrashIcon } from './Icons'
 import { ErrorNote, Loading, Modal } from './common'
+import { dropDraft } from '../views/FileView'
 import { isImagePath } from './ImageAttachments'
 
 /** A file's name and extension, the extension kept whole for archives (.tar.gz). */
@@ -79,13 +80,15 @@ function compare(sort: Sort) {
  * file calls `onOpen`; both dialogs attach the file with it. With `checking` (My files' delete mode), a plain
  * click selects or unselects a file, each file shows a check box, and the Download and View buttons are hidden.
  */
-export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onView, unavailable, badge, startFolder, folderNote, checking = false }: {
+export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onView, onDelete, unavailable, badge, startFolder, folderNote, checking = false }: {
   selected: string[]
   onSelect: (paths: string[]) => void
   multiple?: boolean
   onOpen?: (file: WorkspaceFile) => void
   /** View file: the dialogs close first. */
   onView?: (file: WorkspaceFile) => void
+  /** Where files can be deleted: each row offers it, and the caller asks for confirmation. */
+  onDelete?: (file: WorkspaceFile) => void
   /** Why a file cannot be selected here (for instance an image the model cannot read), or nothing. */
   unavailable?: (file: WorkspaceFile) => string | undefined
   /** A short label shown after a file's name (for instance "Attached"). */
@@ -168,7 +171,7 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
       if (event.key === 'ArrowUp' && event.altKey) { event.preventDefault(); up(); return }
       event.preventDefault()
       const target = move(event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : focus + (event.key === 'ArrowDown' ? 1 : -1))
-      if (target?.type === 'file' && !unavailable?.(target.file) && !mod) pick(target.file.path, { toggle: false, range: event.shiftKey })
+      if (target?.type === 'file' && !unavailable?.(target.file) && !mod && !checking) pick(target.file.path, { toggle: false, range: event.shiftKey })
       else if (target?.type === 'folder') setActiveFolder(target.folder.path)
     } else if (event.key === 'Enter' && row) {
       event.preventDefault(); open(row)
@@ -266,6 +269,9 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
               </span>
               {label && <span className="pill">{label}</span>}
               {!checking && <>
+              {onDelete && <button type="button" className="btn btn-quiet btn-small ws-file-view ws-file-delete" aria-label={'Delete ' + (file.path.split('/').pop() || part.name)}
+                title="Delete this file…" onClick={(event) => { event.stopPropagation(); onDelete(file) }} onDoubleClick={(event) => event.stopPropagation()}>
+                <TrashIcon size={13} /></button>}
               <a className="btn btn-quiet btn-small ws-file-view" href={fileDownloadUrl(file.path)} download={part.name}
                 title="Download the file" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
                 <DownloadIcon size={13} /> Download</a>
@@ -340,7 +346,8 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
     try {
       const { files } = await api.deleteFiles(selected)
       const gone = files.filter((item) => item.deleted).map((item) => item.path)
-      // A deleted file open in the viewer closes, its unsaved changes with it.
+      // A deleted file's unsaved changes go with it; open in the viewer, it closes.
+      gone.forEach(dropDraft)
       if (route.viewer?.kind === 'file' && gone.includes(route.viewer.path)) { dropUnsavedFile(route.viewer.path); closeFile() }
       const failed = files.filter((item) => !item.deleted)
       if (!failed.length) { mode(false); return }
@@ -357,8 +364,10 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
     <Modal title="My files" icon={<FileIcon />} onClose={busy ? undefined : onClose} wide>
       <p className="modal-lede">{removing
         ? 'Select the files to delete: click each one (Shift-click selects a range). You can open other folders or search; the selection is kept.'
-        : 'Your folders and their files, starting in the open folder, whose files the model can be given. Double-click a file to attach it to your next message; point at it to view or download it.'}</p>
+        : 'Your folders and their files, starting in the open folder, whose files the model can be given. Double-click a file to attach it to your next message; point at it to view, download or delete it.'}</p>
       <FileExplorer selected={selected} onSelect={setSelected} multiple checking={removing}
+        // A row's bin starts the deletion with that file selected: the red button below confirms it, and more files can be added first.
+        onDelete={(file) => { setRemoving(true); setSelected([file.path]); setError('') }}
         onOpen={removing ? undefined : (file) => void attach(file)} onView={(file) => { onClose(); openFile(file.path) }} />
       <ErrorNote>{error}</ErrorNote>
       {removing ? <div className="modal-actions">

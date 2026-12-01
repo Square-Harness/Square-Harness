@@ -951,7 +951,7 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
               {item.orchestrated && running ? <PauseIcon size={14} /> : <CloseIcon size={14} />} {item.orchestrated && running ? 'Pause assistant' : 'Cancel'}
             </button>
           )}
-          {item.outputs?.revision ? <RevisionActions chatId={chatId} outputs={item.outputs} revertable={false} />
+          {item.outputs?.revision ? <RevisionActions outputs={item.outputs} />
             : item.outputs?.document ? <DocumentActions outputs={item.outputs} />
             : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
           {link && <a className="btn btn-small btn-quiet" href={link.url}>{link.label}</a>}

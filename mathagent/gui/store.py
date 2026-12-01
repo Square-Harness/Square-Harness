@@ -2162,16 +2162,11 @@ def save_text(base, relative, content, sha256):
                          'remove them or save the file as UTF-8 elsewhere') from None
     if len(data) > VIEW_TEXT_BYTES:
         raise ValueError(too_large)
-    mode = stat.S_IMODE(path.stat().st_mode)
-    fd, temporary = tempfile.mkstemp(prefix='.edit-', dir=path.parent)
+    from ..revisions import replace_file
     try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-        os.chmod(temporary, mode)
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+        replace_file(path, data, sha256)
+    except FileExistsError:
+        raise FileExistsError('The file changed since it was opened; reload it before saving') from None
     return {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
 
 
@@ -2183,7 +2178,8 @@ def delete_file(base, relative):
     parts = path.relative_to(root).parts
     if not _listable(path) or any(part in SKIP for part in parts[:-1]):
         raise ValueError('Only the files the file explorer lists can be deleted')
-    if path.name in ('PROJECT.md', projects.DELETED) and projects.folder_label(path.parent):
+    # By folded name: a file system that ignores case opens the notebook under any spelling.
+    if path.name.casefold() in ('project.md', projects.DELETED.casefold()) and projects.folder_label(path.parent):
         raise ValueError("A project's notes are deleted with the project")
     path.unlink()
     return path.relative_to(root).as_posix()

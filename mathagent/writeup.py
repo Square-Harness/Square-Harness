@@ -1073,7 +1073,8 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
     if exe is None:
         return {'available': False, 'ok': False, 'errors': [], 'log': '', 'pdf': None}
     with tempfile.TemporaryDirectory(prefix='square-writeup-') as folder:
-        for name, data in _compile_files(tex, files, assets).items():
+        contents = _compile_files(tex, files, assets)
+        for name, data in contents.items():
             target = Path(folder, name)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
@@ -1118,6 +1119,15 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
                and pdf_path.stat().st_size < 20_000_000 else None)
         sync_path = Path(folder, 'document.synctex.gz')
         sync = sync_path.read_bytes() if synctex and pdf is not None and sync_path.is_file() else None
+        if sync:
+            # latexmk's recorder lists the workspace inputs that contributed to this PDF.
+            recorder = Path(folder, 'document.fls')
+            entries = recorder.read_text(errors='replace').splitlines() if recorder.is_file() else []
+            used = {str(Path(line[6:]).relative_to(folder)) if Path(line[6:]).is_relative_to(folder)
+                    else str(Path(line[6:])) for line in entries if line.startswith('INPUT ')}
+            # Bibliography files can be opened by BibTeX outside TeX's recorder.
+            inputs = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()
+                      if name != 'document.tex' and (not entries or name in used or Path(name).suffix in ('.bib', '.bst'))}
     errors = [{'file': name, 'line': int(line), 'message': message.strip()[:300]}
               for name, line, message in texcheck.file_line_errors(log)]
     if not errors:
@@ -1130,7 +1140,7 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
     return {'available': True, 'ok': pdf is not None, 'errors': errors[:20], 'log': log, 'pdf': pdf,
             'references': reference_diagnostics(log) if pdf else {}, 'hyperref': hyperref,
             'pages': dict(list(pages.items())[:500]), 'page_count': int(written.group(1)) if written else None,
-            **({'synctex': sync} if synctex else {})}
+            **({'synctex': sync, 'input_digests': inputs if sync else {}} if synctex else {})}
 
 
 # -- the outline: what kind of document, what the material holds, what is missing --------------

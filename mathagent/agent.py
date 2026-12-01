@@ -402,7 +402,10 @@ class Agent:
                     name = fn.get('name', '')
                     args = fn.get('arguments', {})
                     emit('tool', name + ' ' + json.dumps(args, ensure_ascii=False)[:240])
-                    result = tasks.execute(name, args) if tasks else self.workspace.execute(name, args)
+                    if name not in {tool['function']['name'] for tool in tools}:
+                        result = 'Tool error: this tool is unavailable for the current task.'
+                    else:
+                        result = tasks.execute(name, args) if tasks else self.workspace.execute(name, args)
                     if open_ended and not result.startswith('Tool error'):
                         signature = hashlib.sha256(json.dumps([name, args, result], sort_keys=True).encode()).digest()
                         progress |= signature not in seen_tools

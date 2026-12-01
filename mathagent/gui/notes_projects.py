@@ -22,7 +22,6 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
 from .. import revisions
-from ..documents import save
 from ..ledger import _ID, _atomic_write
 from ..reporting import one_line
 from ..tools import decode_text, is_project_notebook
@@ -37,6 +36,23 @@ _INLINE = re.compile(r'(\]\(\s*)(<[^<>\n]*>|[^\s()<>]+)')
 _DEFINITION = re.compile(r'^( {0,3}\[[^\]\n]+\]:[ \t]*)(<[^<>\n]*>|\S+)')
 _SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
 _HEADING = re.compile(r'^ {0,3}#{1,3}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$')
+
+
+def save(folder, name, data):
+    """Write `data` to a new file in `folder` named `name`, or `name-2`, `name-3`... when it exists: an existing file
+    is never replaced. Returns the file's path."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    stem, dot, suffix = name.rpartition('.')
+    for number in range(1, 1000):
+        candidate = folder / (name if number == 1 else f'{stem}-{number}{dot}{suffix}' if dot else f'{name}-{number}')
+        try:
+            with open(candidate, 'xb') as handle:
+                handle.write(data)
+            return candidate
+        except FileExistsError:
+            continue
+    raise ValueError(f'Too many files named {name} in {folder.name}')
 
 
 def project_of(root, relative):

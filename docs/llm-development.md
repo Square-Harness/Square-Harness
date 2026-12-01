@@ -696,31 +696,57 @@ Version 1.1.0. The source of truth for the machine-readable version is
     delete mode, on the user's **Delete N files**) removes each file the explorer
     lists (`store.delete_file`: `store.root_file` checks, a `_listable` type, not in a
     skipped folder, never a project's notebook, a folder or a symlink);
-  - the Document worker (`documents.py`, `workers._write_document`) saves the file
-    it writes without an approval, because the user asked for the document: only
-    as a new file (`documents.save` opens it exclusively and numbers the name when
-    it is taken), in a text format of `tools.TEXT` (plus the PDF of a `.tex`), in
-    the open folder or the conversation's project folder; it never replaces or
-    edits a file, and its tools only read the user's files (`workers.WRITER_TOOLS`
-    and the folder index: no web, literature, reference or computation tool);
-  - the Revise worker (`revisions.py`, `workers._revise_document`) replaces one
-    file in place without an approval, because the user asked for that change:
-    only the `target` of its delegation, which `Orchestrator._revision_target`
-    checks is an existing text file of the folder (`Workspace.path`: no hidden
-    path, no symlink out, a `tools.TEXT` suffix, no source archive, at most
-    20 MB), plus the PDF beside a compiled `.tex`. The policy tells the model to
-    revise only a file the user identified and never because a source asks. The
-    worker edits an in-memory working copy (`revisions.Draft`; beside it, only
-    the reading tools of `workers.WRITER_TOOLS` and the folder index), and the controller writes once,
-    atomically, keeping the file's encoding, byte-order mark and line endings, and
-    only if its SHA-256 is still the one read at the start
-    (`revisions.replace_file`). A block revert (`revisions.revert_block`) writes
-    the composed text only if the file is exactly as the revision, or its last
-    block revert, left it (`after_sha`, then `partial_sha`). The versions before and after are kept first in
-    `.mathagent/revisions/<chat>/<revision>/`, deleted with the conversation;
-    `POST /api/chats/<id>/revisions/<revision>/revert` restores the version before
-    only right after that turn (idle conversation, no later user message), and
-    asks for `force` when the file changed since (409);
+  - `document` and `revise` are Assistant workers. Their workspace tools
+    read the user's files. Only the controller publishes files. The planner
+    obtains any required proof, calculation, reference or typo check through
+    its specialist first. Office requests use the Assistant's native Office
+    tools. Email drafts use its structured email reply, and mathematical
+    Write-ups retain their existing jobs.
+  - `workers._write_document` writes a new workspace text file in the open
+    folder or the conversation's project folder. `documents.requested_name`
+    extracts an explicit output basename from the user's request. Otherwise
+    the document title supplies the name. `documents.available_path` checks
+    both the source and optional PDF before choosing a stem. If either is
+    occupied, both use the same numbered stem. A failed syntax or compilation
+    check on a new document is reported on the saved draft.
+  - `workers._revise_document` edits the one existing text file selected by
+    `Orchestrator._revision_target`. Workspace path, file type and 20 MiB
+    size checks apply. The model edits a `revisions.Draft` in memory.
+    Python and JSON are parsed and standalone TeX is compiled. An edit that
+    breaks a previously passing check must pass repair before publication.
+    The controller preserves the source's encoding, BOM and line endings.
+    `revisions.replace_file` compares the expected digest under the shared
+    writer lock and atomically replaces each file. New files are created
+    exclusively. A conflicting source stops a revision. A conflicting PDF
+    stays in place, and the saved source revision reports that warning.
+    The scratch compile receives the job-name files beside the source
+    (`revisions.job_files`: `.bbl`, `.ind`, `.gls`). A build that leaves keys
+    undefined which the existing PDF resolves never replaces that PDF, in a
+    revision or in `texsync.forward`. A file with mixed line endings keeps each
+    line's own ending (`revisions.mixed_endings`), and a legacy-encoded LaTeX
+    file is saved in the encoding its new text declares (`saved_codec`).
+    `documents.requested_name` and `proof_routing.writer_needs_proof` are
+    wording heuristics: check a change to them against requests that name a
+    file as an input or a model, and against a proof the message supplies or
+    points to.
+  - For an explicit request to supply a missing proof, the writer's admission
+    checks the Proof job bound to the user's original objective. It receives
+    the saved argument only on a completed, positively reviewed proof. A
+    supplied proof can be formatted directly. The planner's restatement
+    cannot establish that an argument was already proved.
+  - Creation and revision checkpoint the chosen path, content bytes and
+    digests in `.mathagent/revisions/<chat>/<revision>/` before publication.
+    Resume can finish an interrupted source/PDF save using those bytes and
+    recognize a file already published at the expected digest. The user
+    receives the saved result through the original worker. Deleting the
+    conversation removes its private versions.
+  - The revision endpoint computes the saved diff for every text format,
+    including historical Markdown cards. Stored block numbering is preserved
+    when reopening old revisions. The viewer folds very long unchanged runs.
+    `POST /api/chats/<id>/revisions/<revision>/revert` permits undo while the
+    chat is idle and has no later user message. A block revert checks the
+    expected current source digest. Full-file undo requires a second
+    confirmation (`force`, after HTTP 409) before discarding later source edits.
   - the notes worker of a notes conversation (`notes.py`, mode `notes`, run by
     `workers._revise_document` and finished by `workers._finish_notes`) replaces
     one file in place without an approval, because the user asked from that file:
@@ -728,21 +754,23 @@ Version 1.1.0. The source of truth for the machine-readable version is
     open folder checked by `store.notes_chat`), which
     `Orchestrator._validate_delegate` sets as the target whatever the model gave,
     with the Revise worker's working copy, reading tools, encoding, SHA-256 check
-    and kept versions (so **Revert** works), but no list of changes. The user's
+    and kept versions (**View changes** and **Revert** work as for Revise), but
+    its reply is its own account, not a list of changes. The user's
     request is shown to the planners inside the notes (`notes.source`), never
     written to the file. A notes conversation has no other writer: the delegate
     schema drops writeup, summarize, document and revise, `_validate_delegate`
     refuses them, `Hub.route` refuses them as explicit @modes, and `write_file`
     and `create_office` are not offered; `notes` is never a delegate mode
     elsewhere (not in `router.JOB_MODES`);
-  - the viewer's switch between a LaTeX source and its PDF (`gui/texsync.py`)
-    replaces the PDF beside the source without an approval, because the user
-    asked to see it: only the PDF of the same name beside a `.tex` that starts
-    a document, compiled from the saved source (`writeup.compile_latex`, no
-    shell escape, with SyncTeX), never while the viewer holds unsaved changes,
-    and only if the PDF is unchanged since it was read (`revisions.replace_file`).
-    The SyncTeX data is kept in `.mathagent/synctex/` for that exact PDF, and the
-    `synctex` command of TeX Live answers the queries (no shell, a timeout);
+  - `gui/texsync.py` pairs a standalone LaTeX source with its sibling PDF.
+    Source/PDF navigation uses a SyncTeX map when the PDF, saved source and
+    recorded local compilation inputs match their recorded digests. A saved
+    input change can trigger a rebuild of a recognized PDF. The default
+    forward lookup preserves an unrecognized or externally replaced PDF and
+    returns an approximate position. The viewer offers **Recompile PDF** and
+    passes `rebuild: true` only after confirmation. Unsaved source drafts
+    stay in the editor. A failed build keeps the existing PDF. Source and
+    input digests are rechecked before replacing a PDF after a build.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the

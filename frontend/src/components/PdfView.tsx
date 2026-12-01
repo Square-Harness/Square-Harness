@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { fileRawUrl } from '../api'
@@ -47,26 +47,34 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
   const [flash, setFlash] = useState<{ page: number; box: [number, number, number, number]; key: number } | null>(null)
   // The reader's point while they have not scrolled away from it: where the switch landed, or the last click.
   const focus = useRef<{ page: number; y: number } | null>(null)
+  // Where the reader was (a fraction of the scroll range) when the PDF shown was replaced by a new build.
+  const resume = useRef<number | null>(null)
 
-  // The document and the size of each page (PDF points at scale 1).
+  // The document and the size of each page (PDF points at scale 1). A new build of the PDF shown opens where the
+  // reader was; a point of the old pages is not one of the new ones.
   useEffect(() => {
-    let live = true
+    const controller = new AbortController()
     let task: ReturnType<Pdfjs['getDocument']> | null = null
-    setDoc(null); setFailed('')
+    const box = scroller.current
+    if (box && box.scrollHeight > box.clientHeight) resume.current = box.scrollTop / (box.scrollHeight - box.clientHeight)
+    focus.current = null
+    setDoc(null); setFailed(''); setFlash(null)
     ;(async () => {
       const lib = await pdfjs()
-      const response = await fetch(fileRawUrl(path), { credentials: 'same-origin' })
+      const response = await fetch(fileRawUrl(path), { credentials: 'same-origin', signal: controller.signal })
       if (!response.ok) throw new Error(`The PDF could not be read (${response.status})`)
-      task = lib.getDocument({ data: new Uint8Array(await response.arrayBuffer()), useWasm: false })
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      if (controller.signal.aborted) return
+      task = lib.getDocument({ data: bytes, useWasm: false })
       const pdf = await task.promise
       const sizes: Size[] = []
       for (let n = 1; n <= pdf.numPages; n++) {
         const viewport = (await pdf.getPage(n)).getViewport({ scale: 1 })
         sizes.push({ width: viewport.width, height: viewport.height })
       }
-      if (live) setDoc({ pdf, lib, sizes })
-    })().catch((reason: Error) => { if (live) setFailed(reason.message || 'pdf.js could not open this PDF') })
-    return () => { live = false; void task?.destroy() }
+      if (!controller.signal.aborted) setDoc({ pdf, lib, sizes })
+    })().catch((reason: Error) => { if (!controller.signal.aborted) setFailed(reason.message || 'pdf.js could not open this PDF') })
+    return () => { controller.abort(); void task?.destroy() }
   }, [path, version])
 
   // The panel's width, for the fit-to-width scale.
@@ -79,11 +87,18 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
     return () => observer.disconnect()
   }, [doc])
 
-  const widest = doc ? Math.max(...doc.sizes.map((size) => size.width)) : 1
+  const widest = useMemo(() => doc?.sizes.reduce((max, page) => Math.max(max, page.width), 1) ?? 1, [doc])
   // Fit to the width, a pixel short of it: a fractional overflow would add a horizontal scroll bar, shrink the
   // panel's height, and so on. (The vertical scroll bar's room is kept free: scrollbar-gutter in PdfView.css.)
   const scale = zoom === 'fit' ? Math.max(0.2, Math.floor(width - 2 * PAD - 2) / widest) : zoom
-  const tops = doc ? doc.sizes.reduce<number[]>((all, _size, i) => [...all, i ? all[i - 1] + doc.sizes[i - 1].height * scale + GAP : PAD], []) : []
+  const tops = useMemo(() => {
+    let next = PAD
+    return doc?.sizes.map((size) => {
+      const top = next
+      next += size.height * scale + GAP
+      return top
+    }) ?? []
+  }, [doc, scale])
 
   // A zoom keeps the point at the top of the panel where it was.
   const previous = useRef(scale)
@@ -93,13 +108,19 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
     previous.current = scale
   }, [scale, width])
 
-  // The place asked for: scrolled to a third of the way down the panel, its SyncTeX box flashing.
+  // The place asked for: scrolled to a third of the way down the panel, its SyncTeX box flashing. A new build without
+  // a new place stays where the reader was.
   const placed = useRef('')
   useLayoutEffect(() => {
     const box = scroller.current
-    if (!box || !doc || !width || !place) return
-    const key = path + JSON.stringify(place)
-    if (placed.current === key) return
+    if (!box || !doc || !width) return
+    const back = resume.current
+    resume.current = null
+    const key = place ? path + JSON.stringify(place) : ''
+    if (!place || placed.current === key) {
+      if (back !== null) box.scrollTop = back * (box.scrollHeight - box.clientHeight)
+      return
+    }
     placed.current = key
     if ('fraction' in place) {
       box.scrollTop = place.fraction * (box.scrollHeight - box.clientHeight)
@@ -118,7 +139,8 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
         const box = scroller.current
         if (!box || !doc) return null
         if (focus.current) {
-          const { page, y } = focus.current
+          const { y } = focus.current
+          const page = Math.min(focus.current.page, doc.sizes.length)
           return { page, x: doc.sizes[page - 1].width / 2, y, fraction: (tops[page - 1] + y * scale) / Math.max(1, box.scrollHeight) }
         }
         const at = box.scrollTop + box.clientHeight / 3
@@ -131,7 +153,7 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
     return () => { handle.current = null }
   }, [handle, doc, tops, scale])
 
-  // Scrolling (wheel, keys, the scroll bar) leaves the reader's point: the view's third then stands for it.
+  // Scrolling (wheel, touch, keys, the scroll bar) leaves the reader's point: the view's third then stands for it.
   useEffect(() => {
     const box = scroller.current
     if (!box) return
@@ -139,9 +161,13 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
     const keys = (event: KeyboardEvent) => { if (/^(Arrow|Page|Home|End| )/.test(event.key)) leave() }
     const bar = (event: PointerEvent) => { if (event.target === box) leave() }
     box.addEventListener('wheel', leave, { passive: true })
+    box.addEventListener('touchmove', leave, { passive: true })
     box.addEventListener('keydown', keys)
     box.addEventListener('pointerdown', bar)
-    return () => { box.removeEventListener('wheel', leave); box.removeEventListener('keydown', keys); box.removeEventListener('pointerdown', bar) }
+    return () => {
+      box.removeEventListener('wheel', leave); box.removeEventListener('touchmove', leave)
+      box.removeEventListener('keydown', keys); box.removeEventListener('pointerdown', bar)
+    }
   }, [doc])
 
   const click = (event: ReactMouseEvent<HTMLDivElement>, page: number) => {
@@ -196,7 +222,12 @@ function PdfPage({ doc, number, size, scale, root, flash, onClick }: {
     return () => observer.disconnect()
   }, [root])
   useEffect(() => {
-    if (!near) return
+    if (!near) {
+      // The page keeps its layout, while the bitmap and selectable text only occupy memory near the viewport.
+      if (canvas.current) { canvas.current.width = 0; canvas.current.height = 0 }
+      frame.current?.querySelector(':scope > .textLayer')?.remove()
+      return
+    }
     let task: RenderTask | null = null
     let layer: InstanceType<Pdfjs['TextLayer']> | null = null
     let live = true
