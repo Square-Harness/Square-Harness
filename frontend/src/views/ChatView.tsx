@@ -34,7 +34,7 @@ import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
 import { go, href, openFile, parse, useRoute, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
-import { getState, refreshLists, setProjectFilter, useApp, useTick } from '../store'
+import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
@@ -274,9 +274,10 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   const paused = free && assistantResumable(data)
   const pausedInvestigation = paused && !!data?.investigation?.current
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
+  const thinking = currentThinking(app)
   const canQueue = free && !!id && (!!work.active || work.routing) && !work.queued
   const send = async (text?: string) => {
-    const reasoning = app.pendingThinking ?? app.status?.thinking ?? undefined
+    const model = app.selectedModel?.id
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
     if (hasImages) {
@@ -305,8 +306,8 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
     setBusyError(false)
     try {
       let chatId = id || createdChat.current
-      if (!chatId) { chatId = (await api.createChat(mode, think, newProject)).id; createdChat.current = chatId }
-      const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: reasoning }
+      if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
+      const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: thinking ?? undefined, model }
       if (free) await api.route(chatId, message, modeCall, queue)
       else await api.send(chatId, message)
       if (text === undefined) rememberMessage(content)
@@ -456,7 +457,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
             </AttachedChip>
           ))}
         </div>
-        {app.status?.thinking && <ReasoningMenu level={app.status.thinking} />}
+        {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
         </div>
         <PinnedImages paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
@@ -819,7 +820,7 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
   const start = (activeMode: RouteMode) => act(() => {
     const effort = effortKind(activeMode)
     const limits = effort && app.status ? effortLimits(effort, app.status.defaults, !!FIXED_EFFORT[activeMode]) : undefined
-    return api.startRoute(chatId, index, { mode: activeMode, request: item.request || '', files: item.files || [], limits: limits as Record<string, number> | undefined })
+    return api.startRoute(chatId, index, { model: app.selectedModel?.id, mode: activeMode, request: item.request || '', files: item.files || [], limits: limits as Record<string, number> | undefined })
   })
 
   const task = taskById(app.snapshot, item.task)?.task

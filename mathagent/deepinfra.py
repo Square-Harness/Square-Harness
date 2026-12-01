@@ -666,8 +666,7 @@ class DeepInfra(OpenAICompatible):
 
     def _payload(self, payload, *, include_images=True):
         if payload.get('model') not in self.model_ids:
-            raise AgentError(f'The {self.display} test profile requires model ' + MODEL +
-                             (' (or ' + LEGACY_MODEL + ' for saved work)' if LEGACY_MODEL in self.model_ids else ''))
+            raise AgentError(f'Unsupported model for {self.display}. Choose one of: ' + ', '.join(self.model_ids))
         refs = getattr(self, 'image_refs', [])
         if refs and '_sh_bounded_title' in payload:
             raise AgentError('A bounded conversation-title call cannot include images')
@@ -854,14 +853,15 @@ class DeepInfra(OpenAICompatible):
             nonlocal accounting_warning
             try:
                 if stats is not None:
-                    quota.charge(stats['prompt_eval_count'], stats['eval_count'], stats.get('cost_usd'))
+                    quota.charge(stats['prompt_eval_count'], stats['eval_count'], stats.get('cost_usd'),
+                                 fallback_prices=fallback_prices)
                 else:
                     # Never count base64 transport as input tokens. Unknown usage stays out of the measured totals.
                     data = self._payload(payload, include_images=False)
                     inputs = self._bytes(data['messages']) + 1024 + 128 * len(data['messages'])
                     inputs += images.input_allowance(getattr(self, 'image_refs', []), payload['messages'])
                     quota.charge(min(CONTEXT_TOKENS, inputs), min(data['max_tokens'], sum(progress.values()) + 256),
-                                 estimated=True)
+                                 estimated=True, fallback_prices=fallback_prices)
             except AgentError:
                 accounting_warning = 'The tester allowance could not record this call.'
             return accounting_warning
@@ -870,7 +870,9 @@ class DeepInfra(OpenAICompatible):
             if quota is None:
                 yield from super().stream(payload)
             else:
-                yield from self._stream(self._payload(payload), output_char_limit=payload.get('_output_char_limit'),
+                request = self._payload(payload)
+                fallback_prices = request.get('provider', {}).get('max_price')
+                yield from self._stream(request, output_char_limit=payload.get('_output_char_limit'),
                                         start_seconds=payload.get('_start_seconds'), before_send=quota.admit,
                                         on_usage=record_usage)
         except (AgentError, MeasuredStreamCancellation, _RejectedRetryCancelled) as exc:

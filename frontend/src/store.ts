@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from 'react'
 import {
   api, ApiError, onUnauthorized,
-  type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
+  type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
 } from './api'
 import { reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
@@ -17,6 +17,7 @@ export type Connection = 'connecting' | 'open' | 'reconnecting'
 export type AppState = {
   auth: 'checking' | 'ok' | 'needed'
   status: Status | null
+  selectedModel?: ModelChoice
   pendingThinking?: ThinkingLevel
   connection: Connection
   snapshot: TaskSnapshot
@@ -204,6 +205,31 @@ function leaveWorkspace(path?: string) {
   window.location.reload()
 }
 
+const MODEL_KEY = 'square-preferred-model'
+let preferredModel: string | null = null
+try { preferredModel = localStorage.getItem(MODEL_KEY) } catch { /* private browsing */ }
+
+function modelState(status: Status) {
+  const choices = status.model_choices
+  const selectedModel = choices?.find(choice => choice.id === preferredModel)
+    ?? choices?.find(choice => choice.id === status.model) ?? choices?.[0]
+  return { selectedModel, status: selectedModel ? { ...status, image_support: selectedModel.image_support } : status }
+}
+
+export function selectModel(id: string) {
+  if (!state.status?.model_choices?.some(choice => choice.id === id)) return
+  preferredModel = id
+  try { localStorage.setItem(MODEL_KEY, id) } catch { /* still applies in this tab */ }
+  set(modelState(state.status))
+}
+
+export function currentThinking(app: AppState) {
+  const level = app.pendingThinking ?? app.status?.thinking
+  const allowed = app.selectedModel?.reasoning_efforts
+  if (!level || !allowed?.length || allowed.includes(level)) return level
+  return level === 'max' && allowed.includes('high') ? 'high' : allowed[0]
+}
+
 let statusGeneration = 0
 export async function saveThinking(level: ThinkingLevel) {
   set({ pendingThinking: level })
@@ -225,7 +251,7 @@ export async function refreshStatus() {
       leaveWorkspace(status.workspace)
       return
     }
-    set({ status })
+    set(modelState(status))
   } catch {
     /* connection state already tells the user */
   }
@@ -419,7 +445,7 @@ export async function start() {
       leaveWorkspace(status.workspace)
       return
     }
-    set({ status, auth: 'ok' })
+    set({ ...modelState(status), auth: 'ok' })
     connect()
     refreshLists()
     refreshSnapshot()

@@ -19,14 +19,14 @@ the terminal. The current release is version 1.1.0.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
-uses DeepSeek V4.1 Flash 1017 through DeepInfra, and `--api-profile openrouter`
-uses the same model through OpenRouter, which routes each call among a fixed list
-of providers that keep no data (Cohere first, then DeepInfra, Crusoe, Parasail,
-CoreWeave, based on a comparison using citation lookups; change the order with
-`SH_OPENROUTER_PROVIDERS`), so a busy provider is replaced
-by the next one. The provider is only a setting: `scripts/start-deepinfra.py
---provider openrouter` (or `deepinfra`, the default), each with its own key
-(`scripts/setup-deepinfra.py`, `scripts/setup-openrouter.py`). The harness and
+uses DeepSeek V4.1 Flash 1017. With `--api-profile openrouter`, choose
+**DeepSeek V4.1 Flash 1017**, **Mistral Large 4**, **Amazon Ergo 1.0** or
+**Kimi K3.1 Pro** from the model menu in the sidebar. A turn keeps the model
+you selected when you sent or queued it, including its routing and worker
+calls. You can choose a different model for the next turn. Each model has its
+own list of eligible endpoints and input/output price caps. The setup commands
+are `scripts/setup-deepinfra.py` and `scripts/setup-openrouter.py`.
+The harness and
 saved jobs run on the computer or server hosting SH; model prompts, selected source
 text and tool context are sent to the provider. Its retention policy applies to that
 processing: with OpenRouter, every request asks for zero data retention and no
@@ -39,7 +39,7 @@ confirm the destination before sending its saved conversation. The provider
 credential stays on the backend.
 Use `--allow-remote-model` to authorize a non-loopback model endpoint. See the hosted-API setup in [llm-install.md](llm-install.md).
 
-The current hosted checkpoint is `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
+The default DeepSeek checkpoint is `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
 Existing V4 Flash 0731 jobs keep their saved model and allowances; resuming
 them requires a credential that also permits that older checkpoint.
 
@@ -74,19 +74,20 @@ new link. Deleting the conversation also revokes its link. Copies a reader
 has already downloaded remain on their device.
 
 Hosted testers may have a separate allowance shared across their conversations.
-Its meter counts output-equivalent tokens, including thinking, with input
-weighted by the configured input/output price ratio. At conservative Standard
-list prices of $0.20/M input and $0.60/M output, a $2 allowance is 3.333M
-output-equivalent tokens; each input token consumes one third of an output token.
-Each call is charged when it ends: on OpenRouter the price OpenRouter reports for
-it, on DeepInfra its reported tokens at these rates (cached input uses the uncached
-price, so the real bill may be lower). Nothing is set aside before a call: any number
+The account menu shows spending in dollars and expresses the same amount
+in output-equivalent tokens using the installation’s reference output price.
+For example, at $0.60 per million output tokens, $2 corresponds to 3.333M
+output-equivalent tokens. OpenRouter charges the price it reports for each call,
+including reasoning. The cost of the same number of tokens can vary with the
+selected model, endpoint and cache hits. On DeepInfra the ledger uses reported
+token counts at the configured input and output rates. Nothing is set aside before a call: any number
 of calls can run at once while the allowance is not spent, and a new call is refused
 only once it is. Calls already running at that moment finish and are charged.
 The overshoot depends on their combined cost. A request the provider refuses before
 streaming (HTTP 429 or 5xx) costs nothing. A stream that fails without reporting its
 usage (a silent, stalled or broken stream) is charged an estimate: its whole input
-and every streamed character plus a margin. This pilot limit is separate from each
+and every streamed character plus a margin. When OpenRouter omits the price, the
+estimate uses the selected model’s configured price caps. This pilot limit is separate from each
 Proof job's existing solve/review budgets.
 The account menu shows used and remaining amounts, with actual input/output counts
 and the same output-equivalent token meter.

@@ -961,7 +961,7 @@ def claim_auto_title(root, chat_id):
     query = first['content'].strip()
     if markdown_conversion_request(query, first.get('files') or []):
         return None
-    return title_material(root, query, first.get('files') or [])
+    return title_material(root, query, first.get('files') or []), first.get('model')
 
 
 TITLE_WORDS_BYTES, TITLE_DOCUMENTS_BYTES, TITLE_JSON_BYTES = 1400, 900, 2500
@@ -1220,7 +1220,7 @@ def save_direct_reading(root, chat_id, record):
 @_locked_chat
 def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=None, *, files=(), attached_files=(), user_content=None,
                 project_snapshot=None, image_refs=(), job_id=None, source_coverage=None, display_answer=None,
-                readings=None, reasoning_effort=None):
+                readings=None, reasoning_effort=None, model=None):
     """Save a completed turn: exact model context plus an append-only transcript."""
     chat = load_chat(root, chat_id)
     start = max(i for i, m in enumerate(history) if m.get('role') == 'user')
@@ -1237,6 +1237,8 @@ def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=Non
         if message['role'] == 'user':
             item['files'] = list(files)
             item['attached_files'] = list(attached_files)
+            if model is not None:
+                item['model'] = model
             if reasoning_effort is not None:
                 item['reasoning_effort'] = reasoning_effort
             if image_refs:

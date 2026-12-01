@@ -320,7 +320,7 @@ class ProofRunner:
     def state(self):
         return self.store.state
 
-    def _provenance(self):
+    def _provenance(self, model=None):
         value = {
             'model': self.agent.model, 'ctx': self.agent.ctx, 'think': True,
             'seed': self.agent.seed, 'temperature': self.agent.temperature, 'top_p': self.agent.top_p,
@@ -344,8 +344,8 @@ class ProofRunner:
             modules = {'deepinfra': ('deepinfra.py',), 'openrouter': ('deepinfra.py', 'openrouter.py')}.get(profile, ('api_profiles.py',))
             value['profile_transport_sha256'] = hashlib.sha256(b''.join(Path(__file__).with_name(m).read_bytes()
                                                                          for m in modules)).hexdigest()
-            if getattr(self.agent.client, 'routing', None) is not None:
-                value['provider_routing'] = copy.deepcopy(self.agent.client.routing)
+            if routing_for := getattr(self.agent.client, 'routing_for', None):
+                value['provider_routing'] = routing_for(model or self.agent.model)
         if profile in HOSTED_DS4:
             value['reasoning_effort'] = self.agent.client.reasoning_effort
             value['model_limits_sha256'] = hashlib.sha256(Path(__file__).with_name('model_limits.py').read_bytes()).hexdigest()
@@ -530,17 +530,17 @@ class ProofRunner:
         elif evidence is None and self.state['status'] in TERMINAL and not (budget_stop(self.state) and unsettled_interrupts(self.state)):
             return self._run()  # Viewing a finished run never needs its model server.
         saved = self.state['settings']
-        current_provenance = self._provenance()
-        if saved.get('api_profile', 'default') != current_provenance.get('api_profile', 'default'):
+        if saved.get('api_profile', 'default') != getattr(self.agent.client, 'profile', 'default'):
             raise ProviderChanged(f'This proof was started with --api-profile {saved.get("api_profile", "default")}; '
                                   'select it again to resume. Saved artifacts remain readable.')
+        current_provenance = self._provenance(saved['model'])
         for key in ('host', 'backend'):
             if saved.get(key) != current_provenance[key]:
                 raise ProviderChanged(f'Cannot resume with changed {key}; use the original model endpoint. Saved artifacts remain readable.')
         if 'provider_routing' in saved and saved['provider_routing'] != current_provenance.get('provider_routing'):
             order = ', '.join(saved['provider_routing'].get('order', ()))
             raise ProviderChanged('Resume this proof with the original OpenRouter routing settings '
-                                  f'(SH_OPENROUTER_PROVIDERS={order}).')
+                                  f'({order}).')
         for key in ('model', 'ctx', 'seed', 'temperature', 'top_p'):
             setattr(self.agent, key, saved[key])
         images.restore(self.agent, self.state)

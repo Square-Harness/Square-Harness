@@ -6,6 +6,15 @@ saved work, the web app or the guarantees users rely on. Human contributors
 follow the same rules. For what the product does, read [guide.md](guide.md); for
 setting up a machine, [llm-install.md](llm-install.md).
 
+## Hosted model selection
+
+The OpenRouter catalog in `mathagent/openrouter.py` supplies the model menu,
+request capacities, provider allowlists, quantizations and price caps. Validate
+the model at admission and carry it on the task into the router, workers and
+title call. A queued turn captures its own choice. Resumed work uses its saved
+model. OpenRouter settlement uses the reported cost when available and the
+request’s price caps when it must estimate a charge.
+
 ## Worker limits
 
 An explicit `sanity.max_runs: null` allows unlimited automatic Python runs.
@@ -2345,11 +2354,10 @@ transport; its provider values are class attributes (`display`, `origin_host`, `
 `public_routes`, `tokenize_path`, `key_file_env`/`key_env`/`loopback_env`, `model_ids` mapping Square Harness's
 model name to the wire name, `tolerate_repeated_finish`) and its provider wording sits in `_refusal` (HTTP refusals:
 unavailable, rate_limit or fatal), `_stream_error` (errors inside an accepted stream) and `_read_service_tier`.
-`openrouter.OpenRouter` overrides them: wire model `deepseek/deepseek-v4.1-flash-1017`; no tokenizer (byte
-estimate); `_payload` adds `provider` (`routing()`: order/only from `SH_OPENROUTER_PROVIDERS`, default
-`DEFAULT_PROVIDERS`; allow_fallbacks, require_parameters, data_collection deny, zdr, fp8, `max_price` = `MAX_PRICE`,
-also under the tester ledger), `service_tier: default`, `usage: {include}`,
-and the context-compression plugin disabled. A 402 is a transient rate limit (its message omits the status, since
+`openrouter.OpenRouter` uses the selected catalog entry’s wire model and a byte
+estimate for tokenization. Its payload specifies the endpoint order and allowlist,
+required parameters, ZDR, denied data collection, precision filters, price caps,
+standard tier and reported usage. It disables context compression. A 402 is a transient rate limit (its message omits the status, since
 referee.provider_refused stops a review on `HTTP 402`) only when `error.metadata.limit_source` is
 `openrouter_in_flight_budget` (the wording decides only when no source is given); a 403/404/503 naming routing
 rules, data policy or guardrails is fatal with a routing hint. Inside an accepted stream, an error chunk is a busy

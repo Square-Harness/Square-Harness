@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Choose DeepSeek V4.1 Flash 1017, Mistral Large 4, Amazon Ergo 1.0 or
+  Kimi K3.1 Pro in the OpenRouter sidebar. Each turn keeps its model through
+  queuing, routing and worker calls. Each model has a ZDR endpoint allowlist
+  and input/output price caps.
+
 - Use **Document** (`@document`) to create a report, plan, script or data
   file. The conversation and Results link to the saved file. An explicit
   output filename is used when available. A collision gives the new document

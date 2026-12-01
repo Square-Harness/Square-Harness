@@ -33,6 +33,7 @@ writeFileSync(out, [
   'Third-party software bundled in the Square Harness visual interface.',
   'The interface also bundles Square Concrete and Square Typewriter, subset and renamed from',
   'Computer Modern Unicode (SIL Open Font License 1.1): see fonts/OFL-square-concrete.txt.',
+  readFileSync('src/model-logos/LICENSE.txt', 'utf8').trim(),
   '', ...sections, '',
 ].join('\n\n'))
 console.log(`notices: ${sections.length} packages → ${out}`)

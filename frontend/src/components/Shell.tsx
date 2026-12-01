@@ -10,6 +10,7 @@ import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
 import { href, notebook, type Mode, type Route } from '../router'
 import { applyTheme, deleteConversation, readTheme, refreshLists, refreshStatus, useApp, type AppState, type Theme } from '../store'
+import { ModelPicker } from './ModelPicker'
 import { ProjectNav } from './Projects'
 import { ErrorNote, Meter, Modal } from './common'
 import { PersonalizationSettings } from './Personalization'
@@ -412,9 +413,7 @@ export function WorkspaceSwitch() {
 function PilotAllowance({ allowance, detailed = false }: { allowance: TesterAllowance; detailed?: boolean }) {
   const outputUnit = 1000 * Number(allowance.output_per_million)
   if (!Number.isFinite(outputUnit) || outputUnit <= 0) return null
-  const inputWeight = Number(allowance.input_per_million) / Number(allowance.output_per_million)
-  const inputShare = Math.abs(inputWeight - 1 / 3) < 1e-9 ? 'one third' : inputWeight.toLocaleString('en-US', { maximumFractionDigits: 3 })
-  const hint = `Across all conversations. Each call is charged what the provider bills for it, or its tokens at the listed rates (each input token counts as ${inputShare} of an output token; output includes thinking). New calls stop once the allowance is spent; calls already running finish.`
+  const hint = `Spending across all conversations, converted to output-equivalent tokens at the reference rate of $${allowance.output_per_million} per million. Charges depend on the model and provider. New calls stop once the allowance is spent.`
   const money = (nanos: number) => '$' + (nanos / 1e9).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
   return (
     <div className={detailed ? 'account-allowance' : undefined} title={hint}>
@@ -541,12 +540,14 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
   const queued = app.snapshot.queue.length
   return (
     <footer className="workspace">
-      <div className="model-card" title={`${status.model} at ${status.host}: ${modelNote}`}>
-        <span className={'model-dot' + (ready ? ' model-ok' : ' model-bad')} aria-hidden="true" />
-        <span className="model-text">
-          <span className="model-name">{!reachable && status.model_default ? 'No model connected' : status.model.split('/').pop()}</span>
-          <span className={'model-state' + (ready ? '' : ' model-state-bad')}>{modelNote}</span>
-        </span>
+      <div className="model-card">
+        {app.selectedModel && status.model_choices ? <ModelPicker choices={status.model_choices} selected={app.selectedModel} /> : <>
+          <span className={'model-dot' + (ready ? ' model-ok' : ' model-bad')} aria-hidden="true" />
+          <span className="model-text" title={`${status.model} at ${status.host}: ${modelNote}`}>
+            <span className="model-name">{!reachable && status.model_default ? 'No model connected' : status.model.split('/').pop()}</span>
+            <span className={'model-state' + (ready ? '' : ' model-state-bad')}>{modelNote}</span>
+          </span>
+        </>}
         <ThemeButton />
         {status.lan && (
           <button type="button" className="icon-btn" title="Connect a phone" aria-label="Connect a phone" onClick={() => setPairing(true)}>
