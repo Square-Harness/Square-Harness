@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { canRevert } from './revisions'
 import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, TranscriptItem } from './api'
 import { proofLook, researchLook, type Variant } from './components/Square'
 import { conversationAnswers, literatureReviewLink, literatureReviewState, researchModeName } from './outputs'
@@ -32,7 +31,6 @@ export type AgentLane = Agent & {
   /** The document a write-up, summary or literature review produced (its card's downloads), once saved. */
   documents: { job: string | null; outputs: NonNullable<TranscriptItem['outputs']> } | null
   /** A Revision whose changes can still be reverted (right after its turn). */
-  revertable: boolean
 }
 
 /** The durable child identity survives card creation, resume and chat reload. */
@@ -83,7 +81,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     // A write-up's or a review's downloads belong to its job; a Document's file has none (outputs.document).
     const documents = outputs && (documentJob || outputs.document) ? { job: documentJob || null, outputs } : null
     return { ...agent, step, notebook, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
-      result: { ...look, outputId }, documents, revertable: canRevert(chat, agent.card_index) }
+      result: { ...look, outputId }, documents }
   })
 }
 

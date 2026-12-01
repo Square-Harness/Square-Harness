@@ -18,7 +18,7 @@ from .agent import AgentError
 from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
-from .documents import valid_format
+from .documents import composed_text_format, valid_format
 from .router import DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
 from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
@@ -106,7 +106,8 @@ text, whatever its form (an article, lecture notes, an exercise sheet, slides or
 is a writeup, never a document. A writeup needs its material: when neither the conversation nor
 the files give it, plan the task that produces it first ("write lecture notes on the explicit Euler
 method" is an explore task now and a writeup with after_results).
-Use document for any other new file the user asks for that is not a mathematical text (a report or
+Use route=direct for a requested Word document, Excel workbook, or fillable PDF so the Assistant can use its Office tools.
+Use document for another new text file the user asks for that is not a mathematical text (a report or
 a list of remarks, a table, a plan, long code, data), with its extension in "format" (md, py, csv, tex...). A short text to copy and
 use elsewhere is route=direct, even when the user says "write": an email, a message, a short letter or
 paragraph, a command, a function or a script of a few dozen lines ("write a Python script that plots
@@ -220,9 +221,9 @@ still use route=prove and add "open_problem": true; the application then asks
 the user before starting a long Proof. Omit open_problem otherwise.
 
 A request to save text given in the conversation (the user's words or an
-earlier answer) unchanged to a named file is not a document request: use
-route=direct; the assistant writes the file after the user approves it. Use
-writeup only when a document has to be composed.
+earlier answer) verbatim to a named file uses route=direct and the approved copy tool. Facts, rows, or bullet
+points to organize into a requested file require a document worker. A request to create a Markdown, CSV, JSON
+or plain-text file is a file deliverable even when it is short and all its material is in the message.
 
 Use route=direct for ordinary questions answerable from the conversation or
 elementary reasoning. If a mathematical explanation depends on what published
@@ -385,6 +386,40 @@ def _own_words(query):
     return _REPORTED.sub(' ', instruction_prose(query))
 
 
+def writer_needs_proof(query):
+    """An explicit request to supply missing mathematics, as opposed to inserting or formatting a supplied proof."""
+    prose = _fold(_own_words(query))
+    supplied = re.compile(r"\b(?:use|using|copy|insert|paste|format|translate|recopy|utilis\w*|copi\w*|inser\w*|tradui\w*)\s+"
+                 r"(?:(?:the|my|our|la|ma|notre)\s+)?(?:(?:attached|given|provided|supplied|following|existing|above|previous)"
+                 r"\s+proof|(?:proof|preuve|demonstration)\s+(?:below|above|provided|supplied|from\b|ci-dessous|fournie|ci-dessus))"
+                 r"|\b(?:proof (?:already (?:given|proved|written)|from (?:my|our|the) (?:earlier|previous) (?:message|answer))"
+                 r"|proof (?:I|we|you) (?:already )?(?:gave|provided|wrote)|here is (?:the|my|our) proof|"
+                 r"voici (?:la|ma|notre) (?:preuve|demonstration))\b", re.I)
+    needed = re.compile(r"\b(?:complete|supply|fill(?: in)?|provide|find|derive|develop|write|add|give|construct|establish)"
+                     r"\s+(?:(?:the|a|an|its|this|that|new|short|rigorous|missing|omitted|full|complete)\s+)*proof\b"
+                     r"(?!\s+of\s+(?:concept|identity|address|residence|purchase|payment|delivery|funds|insurance)\b)"
+                     r"|\b(?:prove|establish)\s+(?:that|the (?:lemma|theorem|proposition|claim)|it)\b"
+                     r"|\b(?:path|outline|strategy)\s+to\s+prove\b"
+                     r"|\b(?:complet\w*|etabl\w*|donn\w*|redig\w*|trouv\w*|ajout\w*)\s+"
+                     r"(?:(?:une?|la|sa|cette|nouvelle|courte)\s+)*(?:preuve|demonstration)\b"
+                     r"|\b(?:prouv\w*|demontr\w*)\s+(?:que|le lemme|la proposition|le theoreme)\b")
+    for clause in _CLAUSE.split(re.sub(r'\b(?:but|mais)\b', ';', prose)):
+        if supplied.search(clause):
+            continue
+        for ask in needed.finditer(clause):
+            if not re.search(r"\b(?:do not|don.t|never|without|avoid|sans|ne pas)\s+"
+                             r"(?:(?:attempt|try|need|have|to|actually|yourself)\s+)*$", clause[:ask.start()]):
+                return True
+    return False
+
+
+def writer_proof_objective(query):
+    """The source-bound objective shared by the planned Proof and the writer's admission check."""
+    return ('Establish the missing mathematical argument requested below, with the exact hypotheses in the '
+            'request and its sources. Return the proof for the editor. The editor will make the file changes.\n\n'
+            + query)
+
+
 def _python_requests(query):
     """The clauses of the user's own message that ask for a run, in their original words."""
     prose = _own_words(query)
@@ -524,6 +559,29 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
     for source in reading:
         if not any(a['mode'] == source['mode'] and set(source['files']) <= set(a['files']) for a, _ in validated):
             validated.append((source, False))
+    writers = [a for a, _ in validated if a['mode'] in ('revise', 'document')]
+    if writers and writer_needs_proof(query):
+        # A writer cannot supply an unwritten argument. Bind the prerequisite to the user's original objective.
+        proof_files = list(dict.fromkeys(f for a in writers for f in a['files']))
+        proof = {'mode': 'prove', 'files': proof_files or list(files), 'request': writer_proof_objective(query)}
+        # Preserve separately requested Proof objectives. Only coalesce a simple proof+writer pair whose
+        # proof addresses the same file and has no competing statement or independent proof directive.
+        proofs = [i for i, (a, _) in enumerate(validated) if a['mode'] == 'prove']
+        previous = None
+        if len(validated) == 2 and len(proofs) == len(writers) == 1:
+            candidate = validated[proofs[0]][0]
+            numbered = r'\b(?:lemma|theorem|proposition|lemme|theoreme)\s+\d+(?:\.\d+)*'
+            named = set(re.findall(numbered, _fold(query)))
+            if (len(named) <= 1 and not re.search(r'\b(?:separately|independently|also prove|also show|'
+                                                  r'separ[eé]ment|ind[eé]pendamment)\b', query, re.I)
+                    and set(candidate['files']) <= set(proof['files'])):
+                previous = proofs[0]
+        if previous is None:
+            validated.append((proof, False))
+        else:
+            proof['files'] = list(dict.fromkeys([*proof['files'], *validated[previous][0]['files']]))
+            validated[previous] = (proof, False)
+        validated = [(a, waits or a['mode'] in ('revise', 'document')) for a, waits in validated]
     for index, (assignment, waits) in enumerate(list(validated)):
         # Typos to correct in a file are found by the typo check, which finds and verifies them far better than
         # the revising model reading alone: the revision waits for it and applies what it confirmed.
@@ -609,7 +667,7 @@ def _inspection(inspect, request):
 
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
-                  temperature=DEFAULT_TEMPERATURE, web_context=None):
+                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -640,6 +698,12 @@ it asks to look at files before deciding (route "inspect"), while inspections su
                 'workspace_files': overview or '(no listing)'}
     if web_context is not None:
         material['public_web'] = web_context
+    if office_context:
+        material['office_files'] = ('Use route direct for an Office-only request. The Assistant has dedicated tools to '
+                                    'inspect selected documents and write actual DOCX, XLSX and fillable PDF outputs. '
+                                    'Line-based routing inspection does not read DOCX or XLSX. '
+                                    'Keep genuine proof, manuscript review, scholarly checks and numerical tasks '
+                                    'routed to their usual specialists when also requested.')
     if prior_objective := previous_web_objective(history):
         material['previous_public_objective'] = prior_objective
     if notebook_inspection:
@@ -749,6 +813,11 @@ it asks to look at files before deciding (route "inspect"), while inspections su
                     'reason': 'Public web retrieval is unavailable under the source settings for this request.'}
     if decision['route'] == 'suggested' and suggested_mode not in JOB_MODES:
         raise AgentError('The router selected an unavailable suggested specialist')
+    if decision['route'] == 'direct' and not reading and not files:
+        fmt = composed_text_format(query)
+        if fmt:
+            decision = {**decision, 'route': 'workers', 'reason': 'The user requested a new text file.',
+                        'tasks': [{'mode': 'document', 'format': fmt, 'request': query, 'files': []}]}
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}
     return {'route': decision['route'], **_validated_tasks(decision, query, files, reading, known_files), 'effort': decision['effort'], 'reason': decision['reason'].strip(), **flags, 'stats': stats, 'allocation': allocation,
             'model': model, 'policy_version': POLICY_VERSION,

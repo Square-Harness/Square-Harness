@@ -12,6 +12,8 @@ Write-Up remains the skill for mathematics typeset as a mathematical text in the
 note, a write-up of results); a document is every other requested file: drafts, reports made of many points,
 remarks on something the user had checked, long code, data, plans.
 """
+import csv
+import io
 import re
 import time
 import unicodedata
@@ -52,7 +54,9 @@ def instructions(fmt):
              'with standard packages (amsmath, amssymb, amsthm, ...) and a definition for every command you use; '
              'the harness compiles it and repairs reported errors. ') if fmt in (None, 'tex') else ''
     return ('\n\nDOCUMENT TO WRITE: the user asked for a document. Write it as a file that the harness saves in their '
-            'folder. ' + chosen + latex +
+            'folder. The controller handles names and preserves existing files by numbering new ones. An existing output '
+            'filename is not an input source or an obstacle. Never put file-management notes in the file. '
+            + chosen + latex +
             'It is the detailed version of the answer: give everything the objective asks for, in full (every point, '
             'every remark, the whole code), never "etc." or a reference to the conversation for the details. Read the '
             'files you need first. You only write: you cannot search, prove or compute. The results the document '
@@ -107,25 +111,99 @@ def file_name(text, fmt):
     return (slug or 'document') + '.' + fmt
 
 
-def save(folder, name, data):
-    """Write `data` to a new file in `folder` named `name`, or `name-2`, `name-3`... when it exists: an existing file
-    is never replaced. Returns the file's path."""
+def requested_name(query, objective=None):
+    """Keep an explicit output basename, including a quoted name with spaces."""
+    from .conversation_sources import _instruction
+    extensions = '|'.join(FORMATS)
+    token = rf'[`"“](?P<long>[\w][\w .()-]*\.(?:{extensions}))[`"”]|(?P<plain>[\w][\w.-]*\.(?:{extensions}))'
+    cues = (r'\b(?:named|called|filename(?:\s+is)?|file\s+name(?:\s+is)?|save(?:\s+(?:it|this|the\s+\w+))?\s+(?:as|to)|'
+            r'write(?:\s+it)?\s+to|as|create|generate|write|crée[rz]?|nomm[ée]+|intitul[ée]+|sous le nom)\s*[:=]?\s*')
+    kind = (r'(?:(?:a|an|the|un|une|le|la)\s+)?(?:new\s+)?'
+            r'(?:(?:Markdown|LaTeX|Python|JSON|CSV|plain text)\s+)?(?:(?:file|document|report|script|fichier)\s+)?')
+    matches = re.finditer(cues + kind + '(?:' + token + r')(?![\w/-]|\.\w)',
+                          _instruction(query), re.I)
+    names = {m['long'] or m['plain'] for m in matches}
+    if len(names) > 1 and objective:
+        names = {name for name in names if re.search(r'(?<![\w./-])' + re.escape(name) + r'(?![\w/-]|\.\w)', objective)}
+    if len(names) == 1:
+        name = names.pop()
+        if len(name.encode('utf-8')) <= 225:
+            return name
+    return None
+
+
+# A literal output request that the routing model can mistake for an ordinary copyable reply.
+_NEW_TEXT_FILE = re.compile(
+    r"^(?:(?:please|can you|could you|would you|peux-tu|pouvez-vous)\s+)*"
+    r"(?:create|draft|compose|generate|write|prepare|cree[rz]?|redige[rz]?|prepare[rz]?)\s+"
+    r"(?:(?:me|a|an|the|un|une|le|la|new|nouveau|nouvelle|downloadable|standalone|telechargeable)\s+)*"
+    r"(?:(?P<format>markdown|csv|json|plain text)\s+(?:file|document|report|checklist|table|list)\b"
+    r"|(?:file|document|fichier|rapport)\s+(?:in |en )?(?P<suffix>markdown|csv|json|plain text|texte brut)\b)")
+_COPY = re.compile(r'\b(?:verbatim|unchanged|exact copy|word for word|as[- ]is|without chang\w*|exactly (?:this|the following) (?:text|content)|'
+                   r'identique|mot pour mot|tel quel|sans modifi\w*|(?:previous|earlier|last) (?:answer|response))\b')
+_SPECIALIST = re.compile(r'\b(?:proof|prove|theorem|lemma|demonstration|theoreme|preuve|literature|bibliograph\w*|'
+                         r'citation|references?|research|compute|calculate|simulate|verif(?:y|ier)|look up|'
+                         r'lecture notes|exercises?|article|write-up|https?)\b')
+
+
+def composed_text_format(query):
+    """Recognize straightforward text-file composition when the planner sees no independent research task."""
+    from .source_tasks import _instruction_text
+    text = _instruction_text(query).strip()
+    match = _NEW_TEXT_FILE.match(text)
+    if (not match or _COPY.search(text) or _SPECIALIST.search(text)
+            or re.search(r"\b(?:only if|seulement si|ask me first|attends? ma confirmation|"
+                         r"(?:do not|don.t|never) (?:create|save|write)|(?:and|then|also|et|puis) "
+                         r"(?:create|write|generate|send|run|envoie|cree|redige))\b", text)):
+        return None
+    fmt = match['format'] or match['suffix']
+    return {'markdown': 'md', 'plain text': 'txt', 'texte brut': 'txt'}.get(fmt, fmt)
+
+
+def available_path(folder, name, with_pdf):
+    """Choose one available stem for all the outputs of a document."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    stem, dot, suffix = name.rpartition('.')
     for number in range(1, 1000):
-        candidate = folder / (name if number == 1 else f'{stem}-{number}{dot}{suffix}')
-        try:
-            with open(candidate, 'xb') as handle:
-                handle.write(data)
+        candidate = folder / name
+        if number > 1:
+            candidate = candidate.with_name(f'{candidate.stem}-{number}{candidate.suffix}')
+        paths = (candidate, candidate.with_suffix('.pdf')) if with_pdf else (candidate,)
+        if all(not p.exists() and not p.is_symlink() for p in paths):
             return candidate
-        except FileExistsError:
-            continue
     raise ValueError('Too many documents with this name in the folder')
+
+
+def csv_shape(text):
+    """Check record framing, including quoted separators and multiline fields."""
+    first = text.split('\n', 1)[0]
+    try:
+        dialect = csv.Sniffer().sniff(first, delimiters=',;\t|')
+    except csv.Error:
+        dialect = csv.excel
+    reader = csv.reader(io.StringIO(text, newline=''), delimiter=dialect.delimiter, strict=True)
+    width = count = 0
+    try:
+        for record in reader:
+            if not record:
+                continue
+            if count and len(record) != width:
+                raise ValueError(f'CSV record ending on line {reader.line_num} has {len(record)} fields. '
+                                 f'The first record has {width}.')
+            width = len(record)
+            count += 1
+    except csv.Error as exc:
+        raise ValueError(f'CSV line {reader.line_num}: {exc}') from exc
+    if not count:
+        raise ValueError('The CSV contains no records.')
+    return count, width
 
 
 def outline(text, fmt, room=1500):
     """What the parent sees of a saved document: its headings (or first lines), within `room` characters."""
+    if fmt == 'csv':
+        count, width = csv_shape(text)
+        return f'{count} records in total, {width} fields per record. First record: ' + text.split('\n', 1)[0][:room]
     if fmt == 'tex':
         heads = re.findall(r'\\(?:title|section|subsection)\*?\s*\{([^{}\n]*)\}', text)
     elif fmt == 'md':
@@ -226,7 +304,7 @@ def compile_document(text, call, emit=lambda kind, value: None, cancel=None, dea
         if remaining <= 0:
             break
         emit('notice', 'Compiling the document with latexmk' if not round_no else f'Compiling the repaired document ({round_no})')
-        result = compile_latex(text, timeout=remaining, cancel=cancel)
+        result = compile_latex(text, timeout=remaining, cancel=cancel, synctex=True)
         if not result['available'] or result['ok'] or round_no == REPAIR_ROUNDS:
             break
         emit('notice', 'Repairing the LaTeX errors')

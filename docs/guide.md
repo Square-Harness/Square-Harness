@@ -422,6 +422,73 @@ mkdir -p ~/research/my-paper
 
 ## Using it
 
+### Office files
+
+Attach the files in an ordinary Assistant conversation and name the output you
+want. Ask for a workbook with an amount column and a checked total, a copy of
+a Word minutes template with its placeholders filled, or a completed copy of a
+fillable PDF. The file appears in the conversation and under **Results**, with
+a preview and a native download. Open **Files read for this result** in a
+preview to return to the inspected files.
+
+- **Excel.** Read selected sheets and ranges from an .xlsx workbook or CSV.
+  Create an .xlsx workbook with a table and SUM formulas for selected numeric
+  columns. The preview shows the sheet as a spreadsheet does, with its header
+  in row 1 and the checked total in its own row, and for compatible two-column
+  tables a bar chart. **Show all rows** reads the rest of a long table.
+  Formula values read from an existing workbook are its saved values.
+- **Word.** Read paragraphs and tables from .docx. To generate a document,
+  attach a template with placeholders such as {{meeting_date}}. The finished
+  file keeps the template's styles. The preview shows its text and tables in
+  the order of the document. A placeholder left without a value stays visible
+  and is listed on the result.
+- **PDF.** Read native text by page, and use local OCR for scanned pages when
+  Poppler and Tesseract are installed. For a standard AcroForm with text fields
+  or checkboxes, ask the Assistant to fill the supplied form and check the
+  result in the PDF viewer. Forms with scripts, radio buttons or lists, and
+  encrypted PDFs, are not filled.
+
+To change a result, say so in your next message ("the taxi was 32, and add a
+row for the poster"), or name the file later in the conversation. Each change
+is saved as a new version, and the earlier ones stay available. A template or
+form is attached to the message that uses it. A later message can reuse the
+one saved with an earlier result. Deleting a conversation deletes its Office
+files.
+
+Word and Excel files are read in an ordinary message. A selected worker
+(`@explore`, `@review`…) reads text, LaTeX and PDF sources. Office extraction
+runs in SH. Your configured model can receive the selected excerpts used to
+answer the request.
+
+### Tables, charts and figures in an answer
+
+An answer in the web app is Markdown with LaTeX, and it can show its numbers.
+The Assistant states its conclusion first. It uses a table for values you will
+look up, and a chart when the point is a comparison of sizes, a trend, a rate
+or the effect of a parameter. Proofs and arguments stay in prose and formulas.
+
+- **Charts** are drawn by the interface: lines, points or bars, in both themes.
+  Hover a mark to read its value. Use the arrow keys on a line or scatter plot,
+  or Tab between bars. Open **Data** for the exact values, with **Show more rows**
+  for longer series. Shared conversations also display their charts. Some charts have a selector to switch between cases, for
+  example two modes or two parameter values, on the same axes.
+- **Where the numbers come from.** A chart of values you gave is drawn from your
+  message. A chart of computed values is saved by the Python run that computed
+  them, so the numbers shown are the run's own. Ask for a computation to be
+  checked or plotted and the figure appears in the answer, at the step it
+  supports. Figures that need more than lines, points or bars (heat maps,
+  contours, error bars) are Matplotlib images, placed the same way.
+- A file of a run that the answer does not place is shown with the run.
+- **Email drafts.** Ask for an email, a reply or a letter and the message comes
+  as a draft with its recipient, subject and text, apart from what the
+  Assistant says to you about it. Copy each part on its own or all at once, or
+  open the draft in your mail program. If an address is missing or the draft
+  is too long for the link, the card tells you what to enter or copy. You send
+  the message from your mail program.
+
+A chart is not carried into a LaTeX conversion of the answer: ask for a
+write-up, which works from the run's figures.
+
 ### The web app
 
 `square-harness --gui --workspace <folder>` serves the interface at
@@ -519,15 +586,17 @@ one with a message.
   source opens the PDF there, and ⌘+click (Ctrl+click) the PDF opens the source
   at that line, in an `\input` file of the same folder when the text comes from
   one. The place you land on flashes. The buttons appear only for such a pair.
-  Going to the PDF compiles the saved source first (with SyncTeX, which maps
-  lines to places) when the PDF was not compiled from it here, and replaces the
-  PDF beside it; with unsaved changes nothing is compiled, the PDF says so, and
-  your changes are still in the source when you come back. When LaTeX cannot
-  compile the source (or is not installed), the PDF stays as it was and the
-  place is estimated from its proportion of the document. That PDF is drawn by
-  pdf.js inside the interface (zoom with − and +, the percentage fits the width
-  again; its text can be selected); other PDFs open in the browser's viewer. Closing the viewer, opening another file or leaving the conversation
-  with unsaved changes asks first. Text files are best saved as UTF-8; older files in Latin-1 or
+  **View PDF** uses SyncTeX to match a source line to its page. For a PDF
+  previously built here, changing the saved source or a local input triggers
+  a new compile. An imported or externally replaced PDF opens as it stands,
+  at an estimated position. Choose **Recompile PDF** and confirm to replace
+  it with a new build. If compilation fails, the previous PDF stays available.
+  An unsaved source draft stays in the editor when you switch to the PDF and
+  back. If another edit is saved in the meantime, you can copy your draft or
+  reload the saved version. Use the − and + buttons to zoom and the percentage
+  button to fit the width. Other PDFs open in the browser's viewer.
+  Closing or leaving an editor with unsaved changes asks first.
+  Text files are best saved as UTF-8. Older files in Latin-1 or
   Windows-1252 (accents saved by an older editor) are read too, in the encoding
   their `\usepackage[…]{inputenc}` declares when they declare one. UTF-16 files
   with a byte-order mark (as some Windows editors save them) are accepted and
@@ -700,8 +769,8 @@ app and the other way round: both use the same saved files.
 | Typo check | The typos and presentation problems of a manuscript, each correction checked | `@typo_check`, New review | `/typo_check` |
 | Explain | A result and its proof, a passage or a whole paper explained from its source | `@explain` | `/explain` |
 | Write-up | Your notes or results as LaTeX in your own style, or a summary of the conversation | `@writeup`, New write-up | `/writeup` |
-| Document | Any other document you ask for, saved as a file in your folder, when it is not a mathematical text: a report of many points, remarks, a plan, long code, data (LaTeX is compiled) | `@document`, automatic | web app only |
-| Revise | A change you ask for to a file of your folder, saved in place, with every change listed (LaTeX is compiled) and a revert right after | `@revise`, automatic | web app only |
+| Document | A new workspace text file, such as a report, plan, script or data table | `@document`, automatic | web app only |
+| Revise | An in-place edit to a workspace text file, with a saved diff and whole or per-change undo after the turn | `@revise`, automatic | web app only |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
 
 Two skills are not in this table because you do not call them by name:
@@ -786,7 +855,11 @@ pinned source text, so "prove the lemma you stated above" reaches both with its
 statement. Pinned sources are the files attached to or named in your message (a
 PDF as extracted text, which can damage formulas) and the passages that a
 reference check or a literature review of the same message read; both can
-inspect the cited theorem and check its hypotheses. The solver can also use
+inspect the cited theorem and check its hypotheses. The Assistant can add
+another file of the open folder on its own. If such a file cannot be read, for
+example a scanned PDF without text, it is left out and a notice in the
+conversation names it and gives the reason. A file you attached or named that
+cannot be read still stops the proof with that error. The solver can also use
 labelled ideas from earlier work, including results obtained earlier in the
 same message and earlier proof attempts with their objections. The independent
 reviewer receives none of these, nor an answer that reported an earlier proof
@@ -1735,21 +1808,14 @@ applied, and the write-up says so. Styles and the active style are kept in the
 
 ### Document
 
-Saves a document you ask for as a file in your folder, when it is not a
-mathematical write-up: a report or a list of remarks (for example on something
-you asked the Assistant to check), a table, a reference sheet, a plan, a long
-script that would not read well in a reply, data, or any document whose content
-is written now. Ask for it in your own words ("give me a document listing every
-remark", "write the script as a file"); the Assistant then replies with a short
-recap and the document holds the detailed answer. A short text you will copy
-and use elsewhere (an email or a message, a short letter or paragraph, a
-command, a short function) is not saved as a document: the Assistant writes it
-in its reply, in a block with a **Copy** button. Ask for a file ("as a file",
-"save it") when you want one. Writing up
-existing mathematical material (the conversation's results, your notes, a draft)
-as a text typeset in your style (an article, a note or write-up of results or
-proofs, lecture notes, an exercise sheet, slides or a Beamer talk) remains a
-**Write-up**: any mathematical text you ask for is one, never a Document.
+Ask for a report, plan, script or data file in your own words, or select
+`@document`. For example, “save a report of the reviewer's remarks as
+`review-notes.md`” produces a file and a short recap in the conversation.
+Short messages, paragraphs, commands and functions can be copied straight
+from the reply. Email requests open a draft with copy controls for the
+recipient, subject and message. Requests for Word documents, Excel workbooks
+and fillable PDF forms use the Office tools. Mathematical articles, lecture
+notes, exercise sheets and slides use **Write-up**.
 
 The Document worker only writes: it reads your files but cannot search, prove
 or compute. A proof, a reference or a computed result that the document is to
@@ -1758,16 +1824,19 @@ the conversation (see the table under Revise), and the worker writes from that
 result; where one is still missing, it puts a TODO note instead of writing it
 unchecked.
 
-The format is chosen for what you asked: Markdown for a document made of many
-separate points (one heading or item for each), the language's own extension
-for code, CSV or JSON for data, LaTeX when you ask for it. A LaTeX document is
-compiled, and the errors LaTeX reports are repaired passage by passage (at most
-three rounds), as in a write-up; its PDF is saved beside it. The file is named
-after its title and saved where your uploads go (the project's folder in a
-project's conversation, otherwise the open folder). It is always a new file:
-an existing file is never replaced (a name already taken gets `-2`, `-3`...).
-Its box in the conversation, and the notebook's **Results**, have **View**
-(the file viewer) and **Download**.
+You can request a particular filename and format, including a quoted name
+with spaces. Otherwise the worker derives the name from the title and chooses
+a format appropriate to the content, such as Markdown, Python, CSV or JSON.
+A LaTeX document is compiled with up to three repair attempts. A successful
+build saves the source and PDF with the same stem. If compilation fails, the
+source is available with a warning. A Python or JSON draft that fails its
+syntax check also carries a warning. CSV output is checked for consistent record widths and quoting. If a repair still fails that check, the worker reports the error before publishing the table.
+
+Files are saved in the open folder or, for a project conversation, the
+project's folder. If the requested name or its companion PDF is taken, the
+new files use a numbered name such as `review-notes-2.tex` and
+`review-notes-2.pdf`. Select **View** beside the result to open the file, or
+**Download** to save a copy.
 
 ### Revise
 
@@ -1791,34 +1860,29 @@ a proof argues), so that you can check the substance without reading the
 source. Nothing is saved if the worker does not finish, or if the file changes
 on disk while it works.
 
-- **Code, LaTeX and data** (every format except Markdown and plain text): the
-  box has **View changes**, which opens the viewer beside the conversation with
-  that explanation, then the whole document in the file's syntax colours (as
-  in the file viewer's editor, adjusted to stay readable on the red and green
-  backgrounds): removed lines struck through in red, added lines in green, the
-  changed words underlined, each line with its number before and after. A strip beside the scroll bar marks where the
-  changes are (green added, red removed, both for a replacement) and boxes the
-  part on screen: click anywhere on it to jump to that point of the document,
-  or drag along it to scroll. Python is parsed and JSON is read after the changes. A
-  LaTeX document is compiled with the files beside it (`\input` files,
-  packages, bibliography, figures) and its PDF is saved beside it; if the
-  changes broke a check that passed before, the worker fixes the errors (at
-  most two rounds). A file that did not compile or parse before is not repaired
-  unless you ask.
-- **Notes** (Markdown and plain text): the changes are listed in words, with no
-  line-by-line view.
+Select **View changes** beside the revision to compare the saved versions,
+including Markdown and plain text. The viewer shows deleted and added lines,
+highlights the changed words, and displays the line numbers before and after.
+Use the strip beside the scroll bar to jump between changes in a long file.
+Long unchanged stretches are folded. When their text is available, the button
+opens up to 250 more lines at a time.
 
-**Revert** puts the file back as it was before the changes (and the PDF of a
-LaTeX file). It is offered right after the turn that made them, while you have
-not sent another message: **Revert all** in **View changes**, or **Revert** in
-the box itself for a note. If you edited the file since, reverting asks first,
-since your edits would go too. In **View changes**, pointing at a block of
-changed lines also shows **Revert this change**: it puts back that block alone
-and keeps the others (a LaTeX file is recompiled); a reverted block stays shown,
-greyed. It works while the file is as the changes left it. The changes stay viewable in the conversation and in the notebook's
-**Results** afterwards. Later, ask for it in words ("undo your change to the
-notes"): the worker is given this conversation's earlier changes to the file
-and undoes or redoes one exactly, as a new revision.
+Once the turn finishes, **Revert this change** restores a single block and
+keeps the other edits. Point at the block, tab to its button or use the
+visible control on a touch screen. **Revert all** restores the original file.
+If the file has since been edited, this asks for confirmation before replacing
+those later edits. These controls are available until your next message.
+The saved comparison stays in **Results** afterwards. You can also ask for a
+new revision using the earlier changes, for example “undo the change to the
+conclusion and keep the new introduction”.
+
+Python and JSON revisions are checked for syntax. A standalone LaTeX
+document is compiled with its local inputs. If the original passed its check
+and the revision still fails after repair, the original file is kept. When
+the original already failed, the revision can be saved with a warning.
+A successful LaTeX revision saves the compiled PDF beside its source.
+If the PDF changes during the revision, the newer PDF is preserved and the
+reply reports this. Reverting a LaTeX block attempts to rebuild its PDF.
 
 "Fix the typos in notes.md" corrects the file: the Typo check finds the typos
 and checks each correction first, then a revision applies the corrections it

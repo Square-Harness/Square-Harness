@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { fileRawUrl } from '../api'
@@ -50,23 +50,25 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
 
   // The document and the size of each page (PDF points at scale 1).
   useEffect(() => {
-    let live = true
+    const controller = new AbortController()
     let task: ReturnType<Pdfjs['getDocument']> | null = null
     setDoc(null); setFailed('')
     ;(async () => {
       const lib = await pdfjs()
-      const response = await fetch(fileRawUrl(path), { credentials: 'same-origin' })
+      const response = await fetch(fileRawUrl(path), { credentials: 'same-origin', signal: controller.signal })
       if (!response.ok) throw new Error(`The PDF could not be read (${response.status})`)
-      task = lib.getDocument({ data: new Uint8Array(await response.arrayBuffer()), useWasm: false })
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      if (controller.signal.aborted) return
+      task = lib.getDocument({ data: bytes, useWasm: false })
       const pdf = await task.promise
       const sizes: Size[] = []
       for (let n = 1; n <= pdf.numPages; n++) {
         const viewport = (await pdf.getPage(n)).getViewport({ scale: 1 })
         sizes.push({ width: viewport.width, height: viewport.height })
       }
-      if (live) setDoc({ pdf, lib, sizes })
-    })().catch((reason: Error) => { if (live) setFailed(reason.message || 'pdf.js could not open this PDF') })
-    return () => { live = false; void task?.destroy() }
+      if (!controller.signal.aborted) setDoc({ pdf, lib, sizes })
+    })().catch((reason: Error) => { if (!controller.signal.aborted) setFailed(reason.message || 'pdf.js could not open this PDF') })
+    return () => { controller.abort(); void task?.destroy() }
   }, [path, version])
 
   // The panel's width, for the fit-to-width scale.
@@ -79,11 +81,18 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
     return () => observer.disconnect()
   }, [doc])
 
-  const widest = doc ? Math.max(...doc.sizes.map((size) => size.width)) : 1
+  const widest = useMemo(() => doc?.sizes.reduce((max, page) => Math.max(max, page.width), 1) ?? 1, [doc])
   // Fit to the width, a pixel short of it: a fractional overflow would add a horizontal scroll bar, shrink the
   // panel's height, and so on. (The vertical scroll bar's room is kept free: scrollbar-gutter in PdfView.css.)
   const scale = zoom === 'fit' ? Math.max(0.2, Math.floor(width - 2 * PAD - 2) / widest) : zoom
-  const tops = doc ? doc.sizes.reduce<number[]>((all, _size, i) => [...all, i ? all[i - 1] + doc.sizes[i - 1].height * scale + GAP : PAD], []) : []
+  const tops = useMemo(() => {
+    let next = PAD
+    return doc?.sizes.map((size) => {
+      const top = next
+      next += size.height * scale + GAP
+      return top
+    }) ?? []
+  }, [doc, scale])
 
   // A zoom keeps the point at the top of the panel where it was.
   const previous = useRef(scale)
@@ -196,7 +205,12 @@ function PdfPage({ doc, number, size, scale, root, flash, onClick }: {
     return () => observer.disconnect()
   }, [root])
   useEffect(() => {
-    if (!near) return
+    if (!near) {
+      // The page keeps its layout, while the bitmap and selectable text only occupy memory near the viewport.
+      if (canvas.current) { canvas.current.width = 0; canvas.current.height = 0 }
+      frame.current?.querySelector(':scope > .textLayer')?.remove()
+      return
+    }
     let task: RenderTask | null = null
     let layer: InstanceType<Pdfjs['TextLayer']> | null = null
     let live = true

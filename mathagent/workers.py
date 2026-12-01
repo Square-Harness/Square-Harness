@@ -41,6 +41,7 @@ from .writeup import WriteupRunner
 FAILED_RUN_OUTPUT = 1000
 # The tools of the Document and Revise workers, beside the folder index: they read the user's files, nothing else.
 WRITER_TOOLS = ('list_files', 'search_text', 'read_file')
+_DOCUMENT_SAVE_LOCK = threading.Lock()
 
 REPAIR_REQUEST = re.compile(r"\A(?=.{0,300}\Z)(?=.*\b(?:fix|repair|correct|corrige[rz]?|r[ée]pare[rz]?)\b)"
                             r"(?!.*\b(?:proof|preuve|d[ée]monstration|lemma|lemme|theorem|th[ée]or[èe]me|argument)\b)",
@@ -324,7 +325,8 @@ def run_worker(host, parent, budget, action, child, save):
             '\n\nDELEGATED OBJECTIVE:\n' + action['request'])
     goal += host.project_context(context.get('project_snapshot'))
     if mode == 'document':
-        goal += documents.instructions(documents.valid_format(action.get('format')))
+        name = documents.requested_name(context['query'], action['request'])
+        goal += documents.instructions(documents.valid_format(Path(name).suffix if name else action.get('format')))
     with state_lock:
         pending = [c for c in parent.state['children'] if c.get('status') != 'complete' and 'allocation' not in c]
         if pending:
@@ -409,9 +411,9 @@ def run_worker(host, parent, budget, action, child, save):
                 host.update_card(child, job_id=native)
                 save()
     saved_document = child.get('document_result') if mode == 'document' else child.get('revision_result') if mode == 'revise' else None
-    if saved_document and (mode == 'revise' or (Path(root) / saved_document['outputs']['document']).is_file()):
+    if saved_document:
         # The file was saved before an interruption: it is the result, never written a second time.
-        host.update_card(child, status='done', outcome=saved_document['outcome'], native_status='complete',
+        host.update_card(child, status='done', outcome=saved_document['outcome'], native_status=saved_document['result']['status'],
                          outputs=saved_document['outputs'], job_id=None)
         host.saved()
         return copy.deepcopy(saved_document['result'])
@@ -977,7 +979,11 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     """The Document worker: the model writes the whole file as its answer (continued when it stops at its length
     limit), a LaTeX file is compiled and repaired, and the file is saved as a new file where the user's uploads go.
     Returns (result, outcome). The parent gets the file's name and outline, never its whole text."""
-    fmt = documents.valid_format(action.get('format'))
+    if child.get('creating_document'):
+        record = revisions.load(root, host.chat_id, child['creating_document'])
+        return _publish_document(root, host, child, record, state_lock, save)
+    requested = documents.requested_name(child['context']['query'], action['request'])
+    fmt = documents.valid_format(Path(requested).suffix if requested else action.get('format'))
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
@@ -995,9 +1001,26 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
                                 'repetition and no comment. The document so far ends with:\n\n' + answer[-4000:],
                                 emit, fresh=True)
         truncated = agent.last_stats.get('done_reason') == 'length'
+        if agent.last_stop_reason and not truncated:
+            raise ValueError(agent.last_stop_reason)
         text, fmt = documents.take_document(answer, fmt)
         if not text.strip():
             raise ValueError('The worker returned no document')
+        if fmt == 'csv':
+            try:
+                documents.csv_shape(text)
+            except ValueError as exc:
+                emit('notice', 'Correcting the CSV record structure')
+                prompt = (f'The CSV did not pass its record check: {exc} Return the complete corrected CSV only. '
+                          'Use the requested data, preserve quoted fields and do not add explanations or file notes. '
+                          'The controller saves a fresh numbered file if the name is already taken.\n\n'
+                          'USER REQUEST:\n' + child['context']['query'] + '\n\nASSIGNED CONTENT:\n' +
+                          action['request'] + '\n\nDRAFT CSV:\n' + text)
+                text, _ = documents.take_document(agent.run(prompt, emit, fresh=True), fmt)
+                if agent.last_stop_reason:
+                    raise ValueError('The corrected CSV did not finish. No file was published.')
+                documents.csv_shape(text)
+                truncated = False
         if fmt == 'tex':
             def call(prompt):
                 try:
@@ -1008,18 +1031,74 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
                                                         deadline=time.monotonic() + 300)
     finally:
         agent.workspace.schemas = schemas
+    if host.cancel.is_set():
+        raise KeyboardInterrupt
+    data = text.encode('utf-8')
+    pdf = compiled.get('pdf') if compiled else None
+    warnings = ['The document may be cut short: the model stopped at its length limit.'] if truncated else []
+    if fmt == 'tex' and documents.compile_note(compiled):
+        warnings.append(documents.compile_note(compiled))
+    if fmt in ('py', 'json'):
+        checker = revisions.Checker(requested or f'document.{fmt}', fmt)
+        valid, error = checker(text)
+        if not valid:
+            warnings.append(f'The saved {fmt} draft failed its syntax check: {error}')
     folder = Path(root) / host.document_folder()
-    path = documents.save(folder, documents.file_name(text, fmt), text.encode('utf-8'))
-    outputs = {'document': path.relative_to(root).as_posix(), 'format': fmt}
-    if compiled and compiled.get('pdf'):
-        outputs['pdf'] = documents.save(path.parent, path.stem + '.pdf', compiled['pdf']).relative_to(root).as_posix()
-    try:
-        revisions.record_created(root, host.chat_id, child['id'], outputs['document'], text.encode('utf-8'), fmt,
-                                 action['request'])
-    except (OSError, ValueError):
-        pass  # the file is saved; only file_changes will not know this version of it
-    warnings = (['The document may be cut short: the model stopped at its length limit.'] if truncated else []) + (
-        [documents.compile_note(compiled)] if fmt == 'tex' and documents.compile_note(compiled) else [])
+    with _DOCUMENT_SAVE_LOCK:
+        path = documents.available_path(folder, requested or documents.file_name(text, fmt), pdf is not None)
+        record = {'id': str(uuid.UUID(child['id'].removeprefix('child_'))), 'kind': 'creating', 'chat_id': host.chat_id,
+                  'child_id': child['id'], 'path': path.relative_to(root).as_posix(), 'format': fmt,
+                  'created': _now(), 'request': action['request'], 'after_sha': revisions.sha256(data),
+                  'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None, 'warnings': warnings}
+        revisions.save_version(root, host.chat_id, record, after=data, after_pdf=pdf)
+        with state_lock:
+            child['creating_document'] = record['id']
+            save()
+        result = _publish_document(root, host, child, record, state_lock, save)
+    if pdf is not None and result[0]['outputs'].get('pdf'):
+        from .gui import texsync
+        try:
+            texsync.remember(host.base, root, path, data, pdf, compiled)
+        except (ValueError, OSError):
+            pass  # The map is a cache. The saved source and PDF are already durable.
+    return result
+
+
+def _publish_document(root, host, child, record, state_lock, save):
+    """Finish the durable create transaction. A restart can reuse either already-published file."""
+    from .tools import Workspace
+    path = Workspace(root).path(record['path'])
+    if path != Path(root).resolve() / record['path']:
+        raise ValueError('The destination of the saved document has changed.')
+    outputs = {'document': record['path'], 'format': record['format']}
+    data = revisions.blob(root, host.chat_id, record['id'], 'after')
+    if data is None or revisions.sha256(data) != record['after_sha']:
+        raise ValueError('The saved document version is incomplete.')
+    warnings = list(record['warnings'])
+    pdf = path.with_suffix('.pdf')
+    if record.get('after_pdf_sha'):
+        outputs['pdf'] = pdf.relative_to(root).as_posix()
+    if record['kind'] == 'creating':
+        try:
+            revisions.replace_file(path, data, None)
+        except FileExistsError:
+            if (path.is_symlink() or not path.is_file() or path.stat().st_size != len(data)
+                    or revisions.sha256(path.read_bytes()) != record['after_sha']):
+                raise ValueError(f'{path.name} changed while the document was being saved. Its contents were preserved.') from None
+        if 'pdf' in outputs:
+            content = revisions.blob(root, host.chat_id, record['id'], 'after.pdf')
+            if content is None or revisions.sha256(content) != record['after_pdf_sha']:
+                raise ValueError('The saved PDF version is incomplete.')
+            try:
+                revisions.replace_file(pdf, content, None)
+            except (OSError, ValueError):
+                if (pdf.is_symlink() or not pdf.is_file() or pdf.stat().st_size != len(content)
+                        or revisions.sha256(pdf.read_bytes()) != record['after_pdf_sha']):
+                    warnings.append(f'The source was saved. Its PDF could not be published at {pdf.name}.')
+                    outputs.pop('pdf')
+        revisions.update(root, host.chat_id, record['id'], kind='create', warnings=warnings,
+                         after_pdf_sha=record.get('after_pdf_sha') if 'pdf' in outputs else None)
+    text, fmt = data.decode('utf-8'), record['format']
     lines = text.count('\n')
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
     outcome = 'Saved ' + saved + '.' + (' ' + warnings[-1] if warnings else '')
@@ -1027,11 +1106,12 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
               + ' '.join(warnings) + ' Reply with a short recap of what it contains, from this outline and the '
               'findings you already have; never repeat its content, and state no result, value or formula that '
               'neither gives (the document has them). Its outline:\n' + documents.outline(text, fmt))
-    result = {'status': 'complete', 'answer': answer, 'job_id': None, 'warnings': warnings,
+    result = {'status': 'partial' if warnings else 'complete', 'answer': answer, 'job_id': None, 'warnings': warnings,
               'document': outputs['document'], 'outputs': outputs}
     with state_lock:
         # Saved before the card: an interruption from here on reuses the file instead of writing another.
         child['document_result'] = {'outputs': outputs, 'outcome': outcome, 'result': copy.deepcopy(result)}
+        child.pop('creating_document', None)
         save()
     return result, outcome
 
@@ -1043,33 +1123,33 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     changes listed from their diff. Returns (result, outcome); nothing is written when the run does not finish."""
     target = action['target']
     path = agent.workspace.path(target)
-    if not revisions.is_revisable(path):
-        raise ValueError(f'{target} is not a text file of this folder that can be modified here')
     pending = child.get('revision')
     if pending:
         # The file was being saved when the run stopped: finish saving the kept version, never edit it again.
         record = revisions.load(root, host.chat_id, pending['id'])
         before = revisions.blob(root, host.chat_id, record['id'], 'before')
         after = revisions.blob(root, host.chat_id, record['id'], 'after')
-        current = revisions.sha256(path.read_bytes())
-        if current == record['before_sha']:
-            revisions.replace_file(path, after, current)
-        elif current != record['after_sha']:
-            with state_lock:
-                child.pop('revision', None)
-                save()
-            raise ValueError(f'{target} changed while its revision was being saved, so it was left as it is. '
-                             'Ask again to revise the file as it is now.')
-        compiled = Path(root) / record['pdf'] if record.get('pdf') else None
-        if compiled and (not compiled.is_file() or revisions.sha256(compiled.read_bytes()) != record['after_pdf_sha']):
-            record = revisions.update(root, host.chat_id, record['id'], pdf=None)  # its new PDF was not written
-        return _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after,
-                                list(pending.get('warnings', [])))
+        if (record['path'] != target or before is None or after is None
+                or revisions.sha256(before) != record['before_sha'] or revisions.sha256(after) != record['after_sha']):
+            raise ValueError('The saved revision is incomplete or belongs to a different file.')
+        warnings = list(record.get('warnings', pending.get('warnings', [])))
+        if not record.get('published'):
+            pdf = revisions.blob(root, host.chat_id, record['id'], 'after.pdf') if record.get('pdf') else None
+            record = _publish_revision(root, host.chat_id, record, path, after, pdf, warnings, resume=True)
+        return _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after, warnings)
+    if not revisions.is_revisable(path):
+        raise ValueError(f'{target} is not a text file of this folder that can be modified here')
     original = path.read_bytes()
     name, fmt = path.name, path.suffix.lower().lstrip('.')
     text, encoding = revisions.decode_text(original, name)
     working = text.replace('\r\n', '\n') if revisions.crlf(text) else text
     checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel)
+    pdf_path, before_pdf, writable_pdf = path.with_suffix('.pdf'), None, True
+    if fmt == 'tex' and (pdf_path.exists() or pdf_path.is_symlink()):
+        writable_pdf = (not pdf_path.is_symlink() and pdf_path.is_file()
+                        and pdf_path.stat().st_size <= revisions.PDF_BYTES)
+        if writable_pdf:
+            before_pdf = pdf_path.read_bytes()
     checks = checker.applies(working)
     draft = revisions.Draft(target, working, revisions.codec_of(original, name)[0],
                             check=checker if checks else None, check_note=checker.note if checks else '')
@@ -1093,8 +1173,10 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                  'answer': f'No change was made to {target}. The worker said: {note.strip() or "(nothing)"}'},
                 f'No change made to {target}.')
     warnings, ok = [], None
-    if checks:
+    if checks or checker.applies(draft.text):
         ok, message = checker(draft.text)
+        if checks and fmt == 'tex' and not checker.applies(draft.text):
+            ok, message = False, 'The revision removed the document class from a standalone LaTeX file.'
         if ok is False:
             fixable = checker(working)[0] is True  # broken by these changes, not before them
             if fixable:
@@ -1107,11 +1189,14 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                     if draft.text == working:
                         break
                     ok, message = checker(draft.text)
-                    if ok is not False:
+                    if ok is True:
                         break
-            if ok is False:
-                warnings.append(f'{name} still fails its check: {message}' if fixable else f'{name} did not pass its '
-                                f'check before these changes either, so it was not repaired: {message}')
+                if draft.text != working and ok is not True:
+                    warning = f'The proposed revision failed the check for {name}: {message}'
+                    return ({'status': 'incomplete', 'job_id': None, 'warnings': [warning],
+                             'answer': f'{warning} The original file was kept.'}, f'Revision not saved: {warning}')
+            else:
+                warnings.append(f'{name} did not pass its check before these changes either: {message}')
         elif ok is None and fmt == 'tex':
             warnings.append(message)
         if draft.text == working:
@@ -1119,28 +1204,34 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                      'answer': f'No change was made to {target}: the changes were undone while fixing them.'},
                     f'No change made to {target}.')
     after = revisions.encode_as(draft.text, original, name)
-    pdf, before_pdf, pdf_path = (checker.pdf if fmt == 'tex' and ok is True else None), None, path.with_suffix('.pdf')
-    if pdf is not None and pdf_path.exists():
-        if pdf_path.is_symlink() or not pdf_path.is_file() or pdf_path.stat().st_size > revisions.PDF_BYTES:
-            pdf = None
-            warnings.append(f'{pdf_path.name} was left as it is: it is not a regular file or it is too large to keep.')
-        else:
-            before_pdf = pdf_path.read_bytes()
+    if len(after) > revisions.MAX_BYTES:
+        raise ValueError(f'The revised {name} exceeds {revisions.MAX_BYTES // (1024 * 1024)} MiB in its saved encoding.')
+    pdf = checker.pdf if fmt == 'tex' and ok is True else None
+    if pdf is not None and not writable_pdf:
+        pdf = None
+        warnings.append(f'{pdf_path.name} was left as it is: it is not a regular file or it is too large to keep.')
     added, removed = revisions.counts(working, draft.text)
-    record = {'id': revisions.new_id(), 'kind': 'revise', 'chat_id': host.chat_id, 'child_id': child['id'],
+    record = {'id': revisions.new_id(), 'kind': 'revising', 'diff_version': 2, 'chat_id': host.chat_id, 'child_id': child['id'],
               'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(),
               'request': action['request'], 'before_sha': revisions.sha256(original), 'after_sha': revisions.sha256(after),
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
+              'unfinished': next((line.partition(':')[2].strip() for line in note.splitlines()
+                                  if line.startswith('UNFINISHED:')), ''),
+              'check': ({'py': 'Python syntax check passed.', 'json': 'JSON parsed successfully.',
+                         'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,
               'before_pdf_sha': revisions.sha256(before_pdf) if before_pdf is not None else None,
               'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None}
-    revisions.save_version(root, host.chat_id, record, after=after, before=original, before_pdf=before_pdf)
+    if host.cancel.is_set():
+        raise KeyboardInterrupt
+    revisions.save_version(root, host.chat_id, record, after=after, before=original,
+                           before_pdf=before_pdf if pdf is not None else None, after_pdf=pdf)
     with state_lock:
         # Kept before the file is written: an interruption from here on finishes this save, never edits again.
         child['revision'] = {'id': record['id'], 'warnings': warnings}
         save()
     try:
-        revisions.replace_file(path, after, record['before_sha'])
+        record = _publish_revision(root, host.chat_id, record, path, after, pdf, warnings)
     except FileExistsError:
         revisions.discard(root, host.chat_id, record['id'])  # never written: not a version of the file
         with state_lock:
@@ -1148,37 +1239,61 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             save()
         raise ValueError(f'{target} changed while it was being revised (it was edited meanwhile), so the revision '
                          'was not saved. Ask again to revise the file as it is now.') from None
-    if pdf is not None:
+    if record.get('pdf') and checker.synctex_result:
+        from .gui import texsync
         try:
-            revisions.replace_file(pdf_path, pdf, record['before_pdf_sha'])
+            texsync.remember(host.base, root, path, after, pdf, checker.synctex_result)
         except (OSError, ValueError):
-            record = revisions.update(root, host.chat_id, record['id'], pdf=None)
-            warnings.append(f'{pdf_path.name} changed meanwhile and was left as it is.')
+            pass  # The source and PDF are already saved; the viewer can estimate the position.
     return _finish_revision(host, agent, action, emit, child, state_lock, save, record, original, after, warnings)
+
+
+def _publish_revision(root, chat_id, record, path, after, pdf, warnings, *, resume=False):
+    """Finish the durable source and PDF writes. Resume may find either write already on disk."""
+    if not resume or revisions.sha256(path.read_bytes()) != record['after_sha']:
+        revisions.replace_file(path, after, record['before_sha'])
+    pdf_name = record.get('pdf')
+    if pdf_name:
+        pdf_path = path.with_suffix('.pdf')
+        try:
+            if not resume or not pdf_path.is_file() or revisions.sha256(pdf_path.read_bytes()) != record['after_pdf_sha']:
+                if pdf is None or revisions.sha256(pdf) != record['after_pdf_sha']:
+                    raise ValueError('The compiled PDF was not kept before the interruption.')
+                revisions.replace_file(pdf_path, pdf, record['before_pdf_sha'])
+        except (OSError, ValueError) as exc:
+            pdf_name = None
+            warnings.append(f'{pdf_path.name} was left as it is: {exc}')
+    return revisions.update(root, chat_id, record['id'], kind='revise', published=True, pdf=pdf_name, warnings=warnings)
 
 
 def _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after, warnings):
     """List a saved revision's changes from its diff, and the result the parent and the card get."""
     target, name = record['path'], Path(record['path']).name
-    old = revisions.decode_text(before, name)[0].replace('\r\n', '\n')
-    new = revisions.decode_text(after, name)[0].replace('\r\n', '\n')
-    diff = revisions.shows_diff(target)
+    old, new = revisions.version_texts(before, after, name, legacy=not record.get('diff_version'))
     agent.workspace.schemas = lambda: []  # the account of the changes is written from the diff alone
-    try:
-        summary = agent.run(revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name)),
-                            emit, fresh=True).strip()
-    except (AgentError, ValueError, OSError):
-        summary = ''
-    summary = summary or revisions.fallback_summary(old, new)
+    summary = revisions.literal_summary(old, new)
+    if not summary:
+        try:
+            prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name))
+            summary = agent.run(prompt, emit, fresh=True).strip()
+            if agent.last_stop_reason:
+                summary = ''
+        except (AgentError, ValueError, OSError):
+            summary = ''
+        summary = summary or revisions.fallback_summary(old, new)
+    if record.get('unfinished'):
+        summary += '\n\nUnfinished: ' + record['unfinished']
+    if record.get('check'):
+        summary += '\n\n' + record['check']
     revisions.update(host.root, host.chat_id, record['id'], summary=summary, warnings=warnings)
     added, removed = record['added'], record['removed']
-    outputs = {'document': target, 'format': record['format'], 'revision': record['id'], 'diff': diff,
+    outputs = {'document': target, 'format': record['format'], 'revision': record['id'], 'diff': True,
                'added': added, 'removed': removed, **({'pdf': record['pdf']} if record.get('pdf') else {})}
-    reply = (f'**Changes to `{target}`** (+{added} −{removed} lines{", PDF recompiled" if record.get("pdf") else ""}):'
+    reply = (f'**Changes to `{target}`** (+{added} −{removed} lines)'
              f'\n\n{summary}' + ('\n\n' + ' '.join(warnings) if warnings else ''))
     answer = (f'{target} was modified in place ({added} lines added, {removed} removed)'
               + ('; its PDF was recompiled' if record.get('pdf') else '') + '. The user sees the file and '
-              + ('its changes line by line' if diff else 'its list of changes') + ' with this result, and can revert '
+              + 'its changes line by line with this result, and can revert '
               'them until their next message. ' + ' '.join(warnings) + ' In your reply, give the user this account of '
               'the changes as it is; add only what they must check, and claim no change that is not in it.\n\nCHANGES:\n'
               + summary)

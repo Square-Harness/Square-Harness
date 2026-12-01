@@ -168,7 +168,7 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
       if (event.key === 'ArrowUp' && event.altKey) { event.preventDefault(); up(); return }
       event.preventDefault()
       const target = move(event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : focus + (event.key === 'ArrowDown' ? 1 : -1))
-      if (target?.type === 'file' && !unavailable?.(target.file) && !mod) pick(target.file.path, { toggle: false, range: event.shiftKey })
+      if (target?.type === 'file' && !unavailable?.(target.file) && !mod && !checking) pick(target.file.path, { toggle: false, range: event.shiftKey })
       else if (target?.type === 'folder') setActiveFolder(target.folder.path)
     } else if (event.key === 'Enter' && row) {
       event.preventDefault(); open(row)

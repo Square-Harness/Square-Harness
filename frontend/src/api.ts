@@ -636,8 +636,36 @@ export type RecordEntry = {
   documents?: { document_id: string; title?: string; passages?: { range: string; label?: string }[] }[]
 }
 export type ResearchIndex = { revision?: string; scope: string; entries: RecordEntry[]; scopes: { key: string; count: number }[] }
+export type OfficeFormat = 'docx' | 'xlsx' | 'pdf'
+export type OfficeCell = string | number | boolean | null
+export type OfficeTable = { headers?: string[]; rows: OfficeCell[][]; range?: string; start_row?: number; block?: number }
+export type OfficePreview = {
+  kind?: OfficeFormat
+  next_offset?: number | null
+  row_count?: number
+  warnings?: string[]
+  sheets?: (OfficeTable & { name: string })[]
+  sheet_names?: string[]
+  totals?: { label: string; value: string | number; cell?: string; formula?: string }[]
+  formulas?: { cell: string; formula: string; cached_value: OfficeCell }[]
+  paragraphs?: string[]
+  paragraph_styles?: string[]
+  paragraph_blocks?: number[]
+  placeholders?: { name: string; count: number; fillable?: boolean }[]
+  tables?: OfficeTable[]
+  fields?: { name: string; value: OfficeCell; type?: string }[]
+  pages?: { number: number; text: string; method: 'native' | 'ocr' | 'missing' }[]
+  page_count?: number
+}
+export type OfficeSource = { path: string; page?: number; sheet?: string; range?: string }
+export type OfficeOutput = {
+  id: string; name: string; format: OfficeFormat; url: string; version?: number
+  message_index?: number; created_at?: string; status?: 'ready' | 'draft'
+  preview?: OfficePreview; preview_url?: string; warnings?: string[]; sources?: OfficeSource[]
+}
 export type Chat = {
   agents?: Agent[]
+  office_outputs?: OfficeOutput[]
   waiting_for_results?: { mode: string; objective: string }[]
   agent_concurrency?: number | null
   images?: ImageRef[]
@@ -688,7 +716,7 @@ export type Artifact = {
   stream?: { text: string; thinking: string; tool_calls: ToolCall[]; done: boolean; stats: Record<string, unknown> }
 }
 
-export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'pdf' | 'image'; updated_at?: string }
+export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'image' | OfficeFormat; updated_at?: string }
 /** One folder of the workspace for the file explorer: its subfolders and the files the model can be given. */
 /** A file as the viewer shows it; text and digest only for text kinds (the digest guards a save). */
 export type CitedDocument = {
@@ -698,13 +726,13 @@ export type DocumentCitation = Pick<CitedDocument, 'id' | 'title'> & {
   source?: { path: string; start: number; end: number; sha256: string }
 }
 export const REFRESH_CITATIONS = 'square-refresh-citations'
-export type ViewedFile = { path: string; name: string; kind: 'pdf' | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
-  size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string
+export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
+  size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
   /** The file it switches with: the PDF of the same name beside a LaTeX source that starts a document, or that source. */
   pair?: string }
 /** Where a line of a LaTeX source is in its PDF (SyncTeX: page, point and box in PDF points from the page's top left),
  * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
-export type ForwardSync = { pdf: string; compiled: boolean; note: string; page?: number; x?: number; y?: number
+export type ForwardSync = { pdf: string; compiled: boolean; needs_rebuild?: boolean; note: string; page?: number; x?: number; y?: number
   h?: number; v?: number; W?: number; H?: number; fraction?: number }
 export type InverseSync = { tex: string; line: number; approximate: boolean }
 export type WorkspaceFolder = { name: string; path: string; project: boolean; items: number }
@@ -836,9 +864,13 @@ export const api = {
     return get<DocumentCitation>('/api/documents/' + encodeURIComponent(id) + query)
   },
   documentContent: (id: string) => get<CitedDocument>('/api/documents/' + encodeURIComponent(id) + '?content=1'),
-  viewFile: (path: string) => get<ViewedFile>('/api/files/view?path=' + encodeURIComponent(path)),
+  viewFile: (path: string, page?: { sheet?: string; offset: number }) => get<ViewedFile>(
+    '/api/files/view?' + new URLSearchParams({ path, ...(page && { offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) }) })),
+  /** More of a Word or Excel deliverable than the preview kept with it: the rows (or paragraphs) after `offset`. */
+  officeView: (url: string, page: { sheet?: string; offset: number }) => get<{ office: OfficePreview }>(
+    url + '/view?' + new URLSearchParams({ offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) })),
   /** A LaTeX source's line in its PDF; the saved source is compiled first when needed, unless `unsaved`. */
-  syncForward: (path: string, line: number, unsaved: boolean) => post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved }),
+  syncForward: (path: string, line: number, unsaved: boolean, rebuild = false) => post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved, rebuild }),
   /** The source line at a point of a PDF's page; `fraction` (the point's place in the document) when no SyncTeX data. */
   syncInverse: (path: string, page: number, x: number, y: number, fraction: number) =>
     post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),

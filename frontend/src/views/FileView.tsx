@@ -8,17 +8,22 @@ import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { ErrorNote, Loading } from '../components/common'
 import { CloseIcon, DownloadIcon, FileIcon } from '../components/Icons'
 import { Markdown } from '../components/Markdown'
+import { OfficeFilePreview } from '../components/OfficeFiles'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../components/PanelResize'
 import { ago, bytes, displayPath } from '../format'
+import { useTick } from '../store'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
 import { citationChat, citationTarget, closeFile, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRoute, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
 // brings them back while the file on disk is unchanged.
-const drafts = new Map<string, { sha256: string; text: string }>()
+const drafts = new Map<string, { base: ViewedFile; text: string }>()
+// Switching to a PDF parks the source draft. It still needs protection if the tab closes on the PDF.
+window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
 // What the switch between a LaTeX source and its PDF has to say about the file it opens (unsaved changes left out of
 // the PDF, a compile that failed, a place that is only estimated), shown once there.
-const switchNotes = new Map<string, string>()
+type SwitchNote = { text: string; rebuild?: { tex: string; line: number } }
+const switchNotes = new Map<string, SwitchNote>()
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl'
 
 /** The viewer page (#/file?path=…), for a file opened where no conversation is open; the bar above leads back. */
@@ -103,6 +108,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const docId = kind === 'document' ? requestedPath : target.citation?.id
   const cited = kind === 'document' ? target.lines : target.citation?.lines
   const chat = citationChat(useRoute())
+  const filesChanged = useTick('files')
   const [lines, setLines] = useState<LineRange>()
   const dirty = !!original && original.text !== undefined && draft !== original.text
   const panel = !!onClose
@@ -111,18 +117,20 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const view = useRef<HTMLDivElement>(null)
   const pdfHandle = useRef<PdfHandle | null>(null)
   const [switching, setSwitching] = useState('')
-  const [note, setNote] = useState('')
-  useEffect(() => {
-    setNote(switchNotes.get(target.path) || '')
-    switchNotes.delete(target.path)
-  }, [target.path, target.place, target.lines])
+  const [note, setNote] = useState<SwitchNote | undefined>(() => switchNotes.get(target.path))
+  useEffect(() => { switchNotes.delete(target.path) }, [target.path])
 
   // An in-flight source lookup or a second citation in this file must preserve the reader's live draft.
   const showFile = useEffectEvent((value: ViewedFile) => {
     const kept = drafts.get(value.path)
-    const current = dirty && original?.path === value.path ? { sha256: original.sha256, text: draft } : kept
-    if (docId && current && current.sha256 !== value.sha256) return false
-    const text = current && current.sha256 === value.sha256 ? current.text : value.text ?? ''
+    const current = dirty && original?.path === value.path ? { base: original, text: draft } : kept
+    if (current && current.base.sha256 !== value.sha256 && current.text !== value.text) {
+      if (docId) return false
+      setFile(current.base); setDraft(current.text); setSnapshot(null)
+      setError('The file changed since it was opened.')
+      return true
+    }
+    const text = current?.text ?? value.text ?? ''
     setFile(value); setDraft(text)
     if (target.lines && value.kind === 'markdown') setEditing(true)
     if (!panel) document.title = value.name + ' · Square Harness'
@@ -181,7 +189,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     setError(''); setLines(undefined)
     load().catch((reason: Error) => { if (active) setError(reason.message) })
     return () => { active = false }
-  }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, panel, recheck])
+  }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, panel, recheck, filesChanged])
 
   useEffect(() => {
     if (!docId) return
@@ -209,16 +217,14 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     const keys = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && file?.editable) { event.preventDefault(); void save() }
     }
-    const leave = (event: BeforeUnloadEvent) => { if (dirty) event.preventDefault() }
     window.addEventListener('keydown', keys)
-    window.addEventListener('beforeunload', leave)
-    return () => { window.removeEventListener('keydown', keys); window.removeEventListener('beforeunload', leave) }
-  }, [save, dirty, file?.editable])
+    return () => window.removeEventListener('keydown', keys)
+  }, [save, file?.editable])
   useEffect(() => { if (dirty) setSaved('') }, [dirty])
   // Unsaved changes: kept for a reopening, announced to whatever would replace the viewer.
   useEffect(() => {
     if (!original?.sha256) return
-    if (dirty) drafts.set(path, { sha256: original.sha256, text: draft })
+    if (dirty) drafts.set(path, { base: original, text: draft })
     else drafts.delete(path)
   }, [path, original?.sha256, draft, dirty])
   useEffect(() => {
@@ -257,12 +263,20 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   }
   /** From the source to its PDF at `line`: the saved source is compiled first when needed, never with unsaved changes
    * (they stay as a draft for the switch back). */
-  const toPdf = async (line: number) => {
+  const toPdf = async (line: number, rebuildFrom?: string) => {
     if (!file?.pair || switching) return
-    setSwitching(dirty ? 'Opening…' : 'Compiling…'); setError('')
+    if (rebuildFrom && !window.confirm(`Replace ${file.name} with a PDF compiled from the saved source?`)) return
+    const location = window.location.href
+    setSwitching(rebuildFrom ? 'Compiling…' : 'Opening…'); setError('')
     try {
-      const found = await api.syncForward(path, line, dirty)
-      if (found.note) switchNotes.set(found.pdf, found.note)
+      const tex = rebuildFrom ?? path
+      const found = await api.syncForward(tex, line, dirty, !!rebuildFrom)
+      if (window.location.href !== location) return
+      const message = { text: found.note, rebuild: found.needs_rebuild && !dirty ? { tex, line } : undefined }
+      if (rebuildFrom) {
+        setNote(found.note ? message : undefined)
+        setRecheck((value) => value + 1)
+      } else if (found.note) switchNotes.set(found.pdf, message)
       const place: PdfPlace = found.page && found.y !== undefined
         ? { page: found.page, y: found.y, box: [found.h ?? 0, (found.v ?? found.y) - (found.H ?? 0), found.W ?? 0, found.H ?? 0] }
         : { fraction: found.fraction ?? 0 }
@@ -275,12 +289,14 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   }
   /** From the PDF to its source at the line of `point` (an estimate without SyncTeX data for this PDF). */
   const toSource = async (point: PdfPoint | null | undefined) => {
-    if (!file?.pair || switching || !point) return
+    if (!file?.pair || switching) return
+    if (!point) { openViewer({ kind: 'file', path: file.pair }); return }
+    const location = window.location.href
     setSwitching('Opening…'); setError('')
     try {
       const found = await api.syncInverse(path, point.page, point.x, point.y, point.fraction)
-      if (found.approximate) switchNotes.set(found.tex, 'This place is estimated: this PDF was not compiled here with '
-        + 'SyncTeX. Click View PDF in the source to compile it, then the switch lands on the exact line.')
+      if (window.location.href !== location) return
+      if (found.approximate) switchNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
       openViewer({ kind: 'file', path: found.tex, lines: { start: found.line, end: found.line } }, { keep: true })
     } catch (reason) {
       setError((reason as Error).message)
@@ -349,8 +365,10 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           </header>
         )}
         {!conflict && <ErrorNote>{error}</ErrorNote>}
-        {note && <p className="warning-note file-view-switch-note" role="status">{note}{' '}
-          <button type="button" className="link-btn" onClick={() => setNote('')}>Dismiss</button></p>}
+        {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
+          {note.rebuild && <button type="button" className="btn btn-small" disabled={!!switching}
+            onClick={() => void toPdf(note.rebuild!.line, note.rebuild!.tex)}>Recompile PDF</button>}{' '}
+          <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
         {!file && !snapshot && !error && <Loading />}
         {snapshot && <CodeView name={snapshot.title} text={snapshot.text} syntax={snapshot.syntax} lines={lines} />}
@@ -359,6 +377,13 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
               onSource={(point) => void toSource(point)} />
           : <iframe className="file-view-frame" title={file.name} src={fileRawUrl(path) + PDF_FIT} />)}
         {file?.kind === 'image' && <div className="file-view-image"><img src={fileRawUrl(path)} alt={file.name} /></div>}
+        {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}
+          key={file.path + ':' + file.updated_at} preview={file.office} warnings={file.note ? [file.note] : undefined}
+          load={async (offset, sheet) => {
+            const result = await api.viewFile(path, { sheet, offset })
+            if (!result.office) throw new Error(result.note || 'This part of the file could not be opened.')
+            return result.office
+          }} />}
         {file?.kind === 'markdown' && (editing
           ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} autoFocus />
           : <div className="file-view-markdown" title="Click to edit" role="button" tabIndex={0}
@@ -368,7 +393,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         {file?.kind === 'text' && <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} />}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}
-        {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'} Only PDF, Markdown, text and image files open in the viewer.</p>}
+        {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'}</p>}
       </div>
     </>
   )

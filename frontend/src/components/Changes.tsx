@@ -7,7 +7,7 @@ import { ago, plural } from '../format'
 import { colouredLines, languageOf, withMarks } from '../highlight'
 import { closeFile, openFile, openResult } from '../router'
 import { canRevert, revertRevision } from '../revisions'
-import { useApp } from '../store'
+import { useApp, useTick } from '../store'
 import { ViewerHead, ViewerPanel } from '../views/FileView'
 import { ErrorNote, Loading, useLoad } from './common'
 import { DocumentActions } from './JobDownloads'
@@ -18,40 +18,21 @@ import './Changes.css'
 /** The id of a revision's changes among the conversation's results (outputs.ts). */
 export const changesId = (revision: string) => 'changes:' + revision
 
-/**
- * A file a Revise worker changed, in its box: View and Download (and the PDF of a LaTeX file) as for a document;
- * View changes for a file whose changes are shown line by line (code, LaTeX, data), where they can be reverted;
- * Revert in the box itself for a note, whose changes are only listed. Revert is offered right after the turn.
- */
-export function RevisionActions({ chatId, outputs, revertable }: {
-  chatId?: string; outputs: NonNullable<TranscriptItem['outputs']>; revertable: boolean
-}) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const revision = outputs.revision
-  if (!revision || !outputs.document) return <DocumentActions outputs={outputs} />
-  const revert = async () => {
-    if (!chatId) return
-    setBusy(true); setError('')
-    try { await revertRevision(chatId, revision, outputs.document!) } catch (reason) { setError((reason as Error).message) }
-    finally { setBusy(false) }
-  }
+/** The live file and the exact saved changes, including revisions saved before prose diffs were available. */
+export function RevisionActions({ outputs }: { outputs: NonNullable<TranscriptItem['outputs']> }) {
   return <>
     <DocumentActions outputs={outputs} />
-    {outputs.diff
-      ? <button type="button" className="btn btn-small" onClick={() => openResult(changesId(revision))}>View changes</button>
-      : revertable && chatId && <button type="button" className="btn btn-small" disabled={busy} onClick={() => void revert()}
-          title="Put the file back as it was before these changes">Revert</button>}
+    {outputs.revision && <button type="button" className="btn btn-small"
+      onClick={() => openResult(changesId(outputs.revision!))}>View changes</button>}
     {outputs.reverted && <span className="muted small revision-reverted">Reverted {ago(outputs.reverted)}</span>}
-    <ErrorNote>{error}</ErrorNote>
   </>
 }
 
 /** Where the file stands now, when it is no longer as the revision left it. */
 function stateNote(revision: Revision): ReactNode {
-  if (revision.reverted) return <p className="changes-state">These changes were reverted {ago(revision.reverted)}: the file is back to its version before them.</p>
   if (revision.current === 'missing') return <p className="changes-state">The file is no longer in the folder.</p>
   if (revision.current === 'changed') return <p className="changes-state">The file was changed after these changes were made: they are shown as the revision saved them.</p>
+  if (revision.reverted && revision.current === 'before') return <p className="changes-state">These changes were reverted {ago(revision.reverted)}.</p>
   if (revision.current === 'before') return <p className="changes-state">The file is back to its version before these changes.</p>
   const back = revision.reverted_blocks?.length || 0
   if (back) return <p className="changes-state">{back === 1 ? 'One change was' : `${back} changes were`} reverted: {back === 1 ? 'it is' : 'they are'} shown faded below.</p>
@@ -68,7 +49,8 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   const item = card != null ? chat.transcript[card] : undefined
   const reverted = item?.outputs?.reverted || ''
   const [version, setVersion] = useState(0)
-  const { data, error } = useLoad(() => api.revision(chat.id, revision), [chat.id, revision, reverted, version])
+  const filesChanged = useTick('files')
+  const { data, error } = useLoad(() => api.revision(chat.id, revision), [chat.id, revision, reverted, version], filesChanged)
   const status = useApp().status
   const folder = status?.workspace_path ? status.workspace_path + '/' : ''
   const [busy, setBusy] = useState(false)
@@ -77,10 +59,10 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   const scroller = useRef<HTMLDivElement>(null)
   const path = data?.path || item?.outputs?.document || ''
   const name = path.split('/').pop() || 'the file'
-  const revertable = canRevert(chat, card) && !data?.reverted
+  const revertable = data && !data.reverted && data.current !== 'missing' && data.current !== 'before' && canRevert(chat, card)
   const revert = async () => {
     setBusy(true); setFailure(''); setNote('')
-    try { await revertRevision(chat.id, revision, path) } catch (reason) { setFailure((reason as Error).message) }
+    try { if (await revertRevision(chat.id, revision, path)) setVersion((n) => n + 1) } catch (reason) { setFailure((reason as Error).message) }
     finally { setBusy(false) }
   }
   const revertBlock = async (block: number) => {
@@ -186,7 +168,7 @@ const SAID = { context: '', del: 'Removed: ', add: 'Added: ' } as const
  * The coloured HTML of every row, in the file's syntax colours: the version before (unchanged and removed lines) and
  * the version after (unchanged and added lines) are each coloured as a whole, so that a comment or an environment
  * spanning lines keeps its colour, then cut into lines; a modified line's changed words are marked. Folded lines take
- * their place too; when their text was not sent, blank lines stand in for them.
+ * their place too; when their text was not sent, one blank line separates the visible portions.
  */
 function rowColours(rows: DiffRow[], path: string) {
   const before: string[] = [], after: string[] = []
@@ -196,14 +178,14 @@ function rowColours(rows: DiffRow[], path: string) {
     else if (row.type === 'add') { at.push(after.length); after.push(row.text) }
     else {
       at.push(after.length)
-      const lines = row.type === 'skip' ? row.lines ?? Array<string>(row.count).fill('') : [row.text]
-      before.push(...lines); after.push(...lines)
+      const lines = row.type === 'skip' ? row.lines ?? [''] : [row.text]
+      for (const line of lines) { before.push(line); after.push(line) }
     }
   }
   const language = languageOf(path)
   const old = colouredLines(before.join('\n'), language), now = colouredLines(after.join('\n'), language)
   return rows.map((row, i) => {
-    if (row.type === 'skip') return now.slice(at[i], at[i] + row.count)
+    if (row.type === 'skip') return row.lines ? now.slice(at[i], at[i] + row.lines.length) : []
     const html = (row.type === 'del' ? old : now)[at[i]] ?? ''
     return [row.spans?.length ? withMarks(html, row.spans, 'diff-word') : html]
   })
@@ -224,7 +206,7 @@ function Line({ row, html, action }: { row: Exclude<DiffRow, { type: 'skip' }>; 
 function DiffTable({ rows, path, reverted, onRevert, busy }: {
   rows: DiffRow[]; path: string; reverted: number[] | 'all'; onRevert?: (block: number) => void; busy: boolean
 }) {
-  const [unfolded, setUnfolded] = useState<Set<number>>(new Set())
+  const [expanded, setExpanded] = useState<Record<number, number>>({})
   const colours = useMemo(() => rowColours(rows, path), [rows, path])
   const groups: { block?: number; start: number; rows: DiffRow[] }[] = []
   rows.forEach((row, i) => {
@@ -235,12 +217,17 @@ function DiffTable({ rows, path, reverted, onRevert, busy }: {
   })
   const plain = (row: DiffRow, i: number) => {
     if (row.type !== 'skip') return [<Line key={i} row={row} html={colours[i][0]} />]
-    if (unfolded.has(i) && row.lines) return row.lines.map((text, k) =>
+    const shown = Math.min(row.lines?.length ?? 0, expanded[i] ?? 0)
+    const result = (row.lines?.slice(0, shown) ?? []).map((text, k) =>
       <Line key={i + ':' + k} row={{ type: 'context', old: row.old + k, new: row.new + k, text }} html={colours[i][k] ?? ''} />)
-    return [<tr key={i} className="diff-fold"><td colSpan={3}>{row.lines
-      ? <button type="button" className="link-btn" onClick={() => setUnfolded(open => new Set(open).add(i))}>
-          Show {plural(row.count, 'unchanged line')}</button>
-      : <span className="muted">{plural(row.count, 'unchanged line')}</span>}</td></tr>]
+    const remaining = row.count - shown
+    if (!remaining) return result
+    const step = Math.min(250, remaining)
+    result.push(<tr key={i} className="diff-fold"><td colSpan={3}>{row.lines
+      ? <button type="button" className="link-btn" onClick={() => setExpanded(open => ({ ...open, [i]: shown + step }))}>
+          {remaining > step ? `Show ${step} of ${plural(remaining, 'unchanged line')}` : `Show ${plural(remaining, 'unchanged line')}`}</button>
+      : <span className="muted">{plural(remaining, 'unchanged line')}</span>}</td></tr>)
+    return result
   }
   return <div className="diff-scroll">
     <table className="diff-table">

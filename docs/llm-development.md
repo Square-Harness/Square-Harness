@@ -23,7 +23,7 @@ the same routing decision. Ordinary requests use the original configuration.
 The CLI, Agent and benchmark use `model_limits.DEFAULT_TEMPERATURE` (1.0).
 Build model requests with the agent's configured temperature and pass it to nested
 workers, routers, retries and synthesis. Proof records the solver and verifier
-settings for resume. Historical benchmark launchers pin their original settings.
+settings for resume.
 
 Fit model calls to the active model’s context, provider output capacity and
 the user's configured allowances. A token, character or item count in an
@@ -200,8 +200,9 @@ Version 1.1.0. The source of truth for the machine-readable version is
 ### Dependencies
 
 - Runtime dependencies are `rich`, `prompt-toolkit` and `markdown-it-py` (also used by Rich). The optional extras are
-  `research` (`pypdf`) and `math` (`numpy`, `sympy`, used only by
-  `--allow-python`). The CLI runs without any of them.
+  `research` (`pypdf`), `math` (`numpy`, `sympy`, used only by
+  `--allow-python`) and `office` (`python-docx`, `openpyxl`, `XlsxWriter`, `defusedxml`,
+  used only for Office files in the interface). The CLI runs without any of them.
 - The web server is standard library only.
 - Adding a runtime dependency needs the maintainers' agreement. Python ≥ 3.10:
   CI tests 3.10 and 3.14 on Ubuntu and 3.12 on macOS.
@@ -429,6 +430,12 @@ Version 1.1.0. The source of truth for the machine-readable version is
   directory responses expose pagination, including columns within long lines.
   `replace_text` makes one exact targeted replacement through the same approval
   and encoding path as `write_file`; preserve CRLF and existing file modes. New files remain private.
+  A source the user attached or named (`Orchestrator._from_user`) that cannot be
+  read fails its worker with `invalid_worker_input`: never soften that. A file
+  only the model put in a Proof delegation's `files` is read once when the child
+  is created (`_readable_proof_files`, the readers of `ProofRunner.start`); an
+  unreadable one is left out of the child's files, with a warning in the
+  conversation and `files_left_out` on the child and in the tool result.
 - **Web retrieval.** HTML parsing and extraction check the workflow deadline.
   Ordinary webpages consult cached per-origin robots.txt through the standard
   library's prefix-rule parser, within the same HTTPS, request and time bounds.
@@ -689,39 +696,56 @@ Version 1.1.0. The source of truth for the machine-readable version is
     delete mode, on the user's **Delete N files**) removes each file the explorer
     lists (`store.delete_file`: `store.root_file` checks, a `_listable` type, not in a
     skipped folder, never a project's notebook, a folder or a symlink);
-  - the Document worker (`documents.py`, `workers._write_document`) saves the file
-    it writes without an approval, because the user asked for the document: only
-    as a new file (`documents.save` opens it exclusively and numbers the name when
-    it is taken), in a text format of `tools.TEXT` (plus the PDF of a `.tex`), in
-    the open folder or the conversation's project folder; it never replaces or
-    edits a file, and its tools only read the user's files (`workers.WRITER_TOOLS`
-    and the folder index: no web, literature, reference or computation tool);
-  - the Revise worker (`revisions.py`, `workers._revise_document`) replaces one
-    file in place without an approval, because the user asked for that change:
-    only the `target` of its delegation, which `Orchestrator._revision_target`
-    checks is an existing text file of the folder (`Workspace.path`: no hidden
-    path, no symlink out, a `tools.TEXT` suffix, no source archive, at most
-    20 MB), plus the PDF beside a compiled `.tex`. The policy tells the model to
-    revise only a file the user identified and never because a source asks. The
-    worker edits an in-memory working copy (`revisions.Draft`; beside it, only
-    the reading tools of `workers.WRITER_TOOLS` and the folder index), and the controller writes once,
-    atomically, keeping the file's encoding, byte-order mark and line endings, and
-    only if its SHA-256 is still the one read at the start
-    (`revisions.replace_file`). A block revert (`revisions.revert_block`) writes
-    the composed text only if the file is exactly as the revision, or its last
-    block revert, left it (`after_sha`, then `partial_sha`). The versions before and after are kept first in
-    `.mathagent/revisions/<chat>/<revision>/`, deleted with the conversation;
-    `POST /api/chats/<id>/revisions/<revision>/revert` restores the version before
-    only right after that turn (idle conversation, no later user message), and
-    asks for `force` when the file changed since (409);
-  - the viewer's switch between a LaTeX source and its PDF (`gui/texsync.py`)
-    replaces the PDF beside the source without an approval, because the user
-    asked to see it: only the PDF of the same name beside a `.tex` that starts
-    a document, compiled from the saved source (`writeup.compile_latex`, no
-    shell escape, with SyncTeX), never while the viewer holds unsaved changes,
-    and only if the PDF is unchanged since it was read (`revisions.replace_file`).
-    The SyncTeX data is kept in `.mathagent/synctex/` for that exact PDF, and the
-    `synctex` command of TeX Live answers the queries (no shell, a timeout);
+  - `document` and `revise` are Assistant workers. Their workspace tools
+    read the user's files. Only the controller publishes files. The planner
+    obtains any required proof, calculation, reference or typo check through
+    its specialist first. Office requests use the Assistant's native Office
+    tools. Email drafts use its structured email reply, and mathematical
+    Write-ups retain their existing jobs.
+  - `workers._write_document` writes a new workspace text file in the open
+    folder or the conversation's project folder. `documents.requested_name`
+    extracts an explicit output basename from the user's request. Otherwise
+    the document title supplies the name. `documents.available_path` checks
+    both the source and optional PDF before choosing a stem. If either is
+    occupied, both use the same numbered stem. A failed syntax or compilation
+    check on a new document is reported on the saved draft.
+  - `workers._revise_document` edits the one existing text file selected by
+    `Orchestrator._revision_target`. Workspace path, file type and 20 MiB
+    size checks apply. The model edits a `revisions.Draft` in memory.
+    Python and JSON are parsed and standalone TeX is compiled. An edit that
+    breaks a previously passing check must pass repair before publication.
+    The controller preserves the source's encoding, BOM and line endings.
+    `revisions.replace_file` compares the expected digest under the shared
+    writer lock and atomically replaces each file. New files are created
+    exclusively. A conflicting source stops a revision. A conflicting PDF
+    stays in place, and the saved source revision reports that warning.
+  - For an explicit request to supply a missing proof, the writer's admission
+    checks the Proof job bound to the user's original objective. It receives
+    the saved argument only on a completed, positively reviewed proof. A
+    supplied proof can be formatted directly. The planner's restatement
+    cannot establish that an argument was already proved.
+  - Creation and revision checkpoint the chosen path, content bytes and
+    digests in `.mathagent/revisions/<chat>/<revision>/` before publication.
+    Resume can finish an interrupted source/PDF save using those bytes and
+    recognize a file already published at the expected digest. The user
+    receives the saved result through the original worker. Deleting the
+    conversation removes its private versions.
+  - The revision endpoint computes the saved diff for every text format,
+    including historical Markdown cards. Stored block numbering is preserved
+    when reopening old revisions. The viewer folds very long unchanged runs.
+    `POST /api/chats/<id>/revisions/<revision>/revert` permits undo while the
+    chat is idle and has no later user message. A block revert checks the
+    expected current source digest. Full-file undo requires a second
+    confirmation (`force`, after HTTP 409) before discarding later source edits.
+  - `gui/texsync.py` pairs a standalone LaTeX source with its sibling PDF.
+    Source/PDF navigation uses a SyncTeX map when the PDF, saved source and
+    recorded local compilation inputs match their recorded digests. A saved
+    input change can trigger a rebuild of a recognized PDF. The default
+    forward lookup preserves an unrecognized or externally replaced PDF and
+    returns an approximate position. The viewer offers **Recompile PDF** and
+    passes `rebuild: true` only after confirmation. Unsaved source drafts
+    stay in the editor. A failed build keeps the existing PDF. Source and
+    input digests are rechecked before replacing a PDF after a build.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
@@ -1077,7 +1101,7 @@ documented together when releasing these features.
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
 | | `gui/inference.py`, `gui/store.py`, `gui/watch.py`, `gui/effort.py` | Fair model-request admission; read-only job views, chats, settings, uploads, templates; watching `.mathagent/`; effort budgets |
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
-| Benchmarks | `benchmark.py`, `lemmabench.py`, `scripts/`, `deployment/` | See [Benchmarks](#benchmarks) |
+| Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
 
 ### How a skill runs
 
@@ -2078,6 +2102,90 @@ write-ups use). All of it is private user data and is ignored by git.
 
 ## Add a feature
 
+### Office file operations
+
+`office.py` handles bounded, deterministic CSV, OOXML and PDF operations.
+The GUI's `OfficeTurn` exposes those operations for selected chat sources
+and requested deliverables. Keep mathematical worker routing, ordinary
+text-file approval and Office output publication independent. Office writes
+stage a fresh file and its metadata together under private chat storage.
+The output ID uses the turn and action arguments so replaying a checkpoint
+can return the previously published result. The authenticated chat endpoint
+serves outputs to Results and the file viewer. Public chat sharing keeps its
+explicit export rules.
+
+The optional `office` extra installs the structured file libraries. Poppler
+and Tesseract run locally for OCR. The Assistant receives bounded, source
+labelled excerpts and structured previews. Use the existing Markdown renderer
+for answer text and typed preview fields for tables and charts.
+
+`OfficeTurn.active` changes the routing, the file listing and the workspace
+view of a turn, so it needs explicit evidence: an attached Word or Excel file,
+a named earlier result, or wording that names the file type or the application
+as an application. Mathematical requests also say "in word-hyperbolic groups",
+"students who excel", "the pdf form of the density" and "un formulaire de
+trigonométrie". Check a change to these patterns against such requests.
+`follow_up` covers the message right after a deliverable ("the taxi was 32"):
+the operations are on offer, and the turn is otherwise an ordinary one.
+A PDF or CSV stays readable with `read_file` in an Office turn. If that reader
+finds no text in a selected PDF during ordinary chat, the Assistant can use
+`inspect_office` to try OCR by page. The checkpoint remembers which PDFs
+need this fallback. A request to put worker results in an Office file keeps
+the Office operations available when the Assistant receives those results.
+
+Every value in a preview is a JSON scalar (`_short`): a workbook also holds
+dates, times and durations. The recorded dimension of a sheet is a hint, and
+the reader takes the rows from the requested window. A model often sends
+`null` for the optional arguments it does not use, and `execute` drops them.
+A result's `record.json` is read by every chat view and stays small. The rows
+a workbook revision edits are in `workbook.json` beside it. The viewer reads
+further pages of a result through `office.view` (`VIEW_ROWS` rows at a time;
+the model reads `PAGE_ROWS`). `store.delete_chat` removes the chat's Office
+folder with its conversation.
+
+### Charts and figures in answers
+
+`charts.py` defines the chart format (`FORMAT`), checks it (`check`) and holds
+the presentation rules given to the Assistant where the interface draws charts
+(`PRESENTATION`, added by `Orchestrator._policy` when the agent has
+`draws_charts`; the hub sets it, the terminal does not). `frontend/src/chart.ts`
+checks the same format again before drawing: text from a model or a run is
+untrusted. Change the two validators together.
+
+A chart reaches an answer in two ways. A fenced `chart` block holds values
+stated in the conversation. A sandbox run saves computed values as
+`<name>.chart.json`; the executor validates the file, rejects an invalid one
+with the reason so the script can be fixed, and the run's result lists it under
+`charts` with its path. The answer places a run's chart or figure with
+`![caption](path)`. `Markdown.tsx` draws both forms with `components/Chart.tsx`
+(plain SVG, no library, no CDN). `ModelSteps` hides from the run's own block the
+figures and charts represented by Markdown image nodes (`placedArtifacts`).
+The published reader uses the same chart component. It resolves file IDs only
+against its snapshot manifest and reads published files without credentials.
+
+The series colours are the eight `--chart-*` tokens of `Chart.css`, in a fixed
+order, with separate light and dark steps. They were checked for colour-vision
+separation and contrast against `--sheet` in both themes. A chart never has
+more than eight series, and its values stay reachable without colour or hover
+through the legend and the **Data** table. Keep these properties when changing
+the palette or the marks.
+
+A message the user will send goes in a fenced `email` block: header lines
+(`To`, `Cc`, `Bcc`, `Subject`), a blank line, then the message as plain text.
+`orchestrator.POLICY_EMAIL` tells the Assistant when to write one, under the
+same `draws_charts` flag. `frontend/src/email.ts` parses the block (it also
+reads header names translated into the language of the message) and
+`components/EmailDraft.tsx` draws it in private and shared answers. The
+body is plain text. Copy and compose controls become available when the answer
+finishes. The `mailto:` link includes complete, recognized addresses and
+the subject. If the full link exceeds the length limit, the card asks the
+reader to copy the body. If the headers alone exceed the limit, it offers
+a blank message and keeps all fields available to copy.
+
+Numeric table columns are set flush right by `rehypeNumericColumns` in
+`Markdown.tsx`. `markdown_tex.py` refuses a `chart` block as it refuses an
+image: a formatting-only conversion cannot carry a figure.
+
 ### Change how a skill works
 
 - **Wording of the method** (what the model is told): edit its `SKILL.md`, then
@@ -2552,19 +2660,14 @@ scores still come from the agreed external evaluation.
 
 ### Earlier serving profiles
 
-- **Frozen serving profiles** for past runs:
-  - `deployment/hyperqwen-a10.lock.json` with `scripts/run-hyperqwen-benchmark.py`
-    (HyperQwen, one A10, 40,960 context);
-  - `deployment/llama-a10.lock.json` (llama.cpp Q4_K_M, one A10) and
-    `deployment/llama-v100.lock.json` (Q8_0, two V100S), with their
-    `scripts/build-*`, `download-*`, `serve-llama*.sh` and
-    `run-a10/v100-benchmark.py`;
-  - `scripts/smoke-serving.py` writes the acceptance record that a launch must
-    pass;
-  - `scripts/serve-vllm.sh` is the BF16 vLLM recipe.
+- **Retired GPU experiments.** The HyperQwen A10 and llama.cpp A10 (Q4_K_M)
+  and V100S (Q8_0) benchmark recipes are available in Git history, along with
+  their [deployment files](https://github.com/Square-Harness/Square-Harness/tree/15561e1b815722ccf962c38cd349a8d28df944ae/deployment),
+  [launchers and benchmark scripts](https://github.com/Square-Harness/Square-Harness/tree/15561e1b815722ccf962c38cd349a8d28df944ae/scripts)
+  and [per-profile guides](https://github.com/Square-Harness/Square-Harness/tree/15561e1b815722ccf962c38cd349a8d28df944ae/docs/old_docs_to_delete_after_approval).
+  For current cluster setup, including the BF16 vLLM recipe, see
+  [the install guide](llm-install.md#b2-choose-and-prepare-the-model-server).
 
-  The detailed per-profile guides were retired. Read them with
-  `git show e52e1eb:docs/<benchmark|hyperqwen-a10|a10|ovh>.md`.
 - **First result** (October 2026 lab talk): Qwen 3.8 27B served by HyperQwen
   on one NVIDIA L40 (48 GB), 22 lemmas from arXiv papers one week old. Direct
   answers: 3/22 correct; with the harness: 11/22. The run records and the

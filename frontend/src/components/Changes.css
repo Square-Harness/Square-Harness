@@ -68,13 +68,14 @@
 
 /* A changed block: its Revert appears at the top right of its first line on hover (or keyboard focus). */
 .diff-text { position: relative; }
-.diff-block-action { position: absolute; top: 1px; right: 6px; text-decoration: none; visibility: hidden;
+.diff-block-action { float: right; margin: 0 0 2px 6px; text-decoration: none; opacity: 0;
   font: 12.5px/1.4 var(--font-ui); box-shadow: var(--shadow-sm); }
-.diff-block:hover .diff-block-action, .diff-block:focus-within .diff-block-action { visibility: visible; }
+.diff-block:hover .diff-block-action, .diff-block:focus-within .diff-block-action { opacity: 1; }
+@media (hover: none) { .diff-block-action { opacity: 1; } }
 .diff-block-tag { padding: 1px 8px; border-radius: 5px; background: var(--sheet); color: var(--text-3); box-shadow: none; border: 1px solid var(--line); }
 /* A block already put back: greyed, with its "Reverted" tag always shown. */
 .diff-block-reverted .diff-line { filter: grayscale(1); color: var(--text-3); }
-.diff-block-reverted .diff-block-tag { visibility: visible; }
+.diff-block-reverted .diff-block-tag { opacity: 1; }
 
 /* The panel scrolls the account and the document together; the ruler beside its scroll bar marks the changes. */
 .changes-body { flex: 1; min-height: 0; display: flex; }

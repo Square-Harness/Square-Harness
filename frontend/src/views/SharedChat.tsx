@@ -10,6 +10,8 @@ import 'katex/dist/katex.min.css'
 import 'katex/contrib/copy-tex'
 import { ChevronIcon, CommentIcon, DownloadIcon, FileIcon, NotebookIcon } from '../components/Icons'
 import { Glyph, type Cover } from '../components/Glyph'
+import { ChartBlock, chartFence, hasChartImage } from '../components/Chart'
+import { EmailDraft, emailFence } from '../components/EmailDraft'
 import { KATEX, MathMacros, MathMacrosProvider } from '../components/MathMacros'
 import { bytes } from '../format'
 import { normalizeMath } from '../mathtext'
@@ -33,10 +35,11 @@ const fileFromMarkdown = (url: string, files: FileIndex) => {
 
 // The private Markdown renderer resolves document citations and images against a workspace.
 // Here published file IDs are the only source for embedded content.
-function SharedText({ text, files }: { text: string; files: FileIndex }) {
+function SharedText({ entry, files }: { entry: Message | Entry; files: FileIndex }) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros } }), [macros])
-  const source = useMemo(() => normalizeMath(text), [text])
+  const source = useMemo(() => normalizeMath(entry.text), [entry.text])
+  const isChart = (url: string) => fileFromMarkdown(url, files)?.name.endsWith('.chart.json') ?? false
   return <div className="prose"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm, remarkMath]}
     rehypePlugins={[[rehypeKatex, katex]]}
     urlTransform={(url, key) => {
@@ -44,6 +47,16 @@ function SharedText({ text, files }: { text: string; files: FileIndex }) {
       return key === 'href' && /^(https?:\/\/|mailto:)/i.test(url) ? url : ''
     }}
     components={{
+      p: ({ node, children }) => hasChartImage(node, isChart) ? <div>{children}</div> : <p>{children}</p>,
+      pre: ({ node, children }) => {
+        const source = chartFence(node)
+        if (source !== undefined) return <ChartBlock source={source} />
+        if ('role' in entry && entry.role === 'assistant') {
+          const draft = emailFence(node)
+          if (draft !== undefined) return <EmailDraft source={draft} />
+        }
+        return <pre>{children}</pre>
+      },
       a: ({ href, children }) => {
         if (!href) return <>{children}</>
         const file = fileFromMarkdown(href, files)
@@ -52,6 +65,7 @@ function SharedText({ text, files }: { text: string; files: FileIndex }) {
       },
       img: ({ src, alt }) => {
         const file = typeof src === 'string' && fileFromMarkdown(src, files)
+        if (file && file.name.endsWith('.chart.json')) return <TextPreview key={file.id} file={file} />
         return file && isSharedFigure(file) ? <SharedFigure file={file} url={fileUrl(file)} alt={alt || file.name} />
           : <span className="img-alt">{alt || 'Image'}</span>
       },
@@ -64,10 +78,10 @@ const textFile = (file: SharedFile) => file.mime.startsWith('text/') ||
   /\.(?:tex|sty|cls|bib|md|txt|json|yaml|yml|toml|csv|tsv|py|jl|sage|m|c|cpp|h|hpp|f|f90|r|sh|rs)$/i.test(file.name)
 
 async function readPreview(file: SharedFile, signal: AbortSignal) {
-  const response = await fetch(fileUrl(file), { signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' })
+  const response = await fetch(fileUrl(file), { signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' })
   if (!response.ok || !response.body) throw new Error()
   const stream = response.body.getReader()
-  const length = Math.min(file.size, PREVIEW_BYTES)
+  const length = Math.min(file.size, file.name.endsWith('.chart.json') ? 16_000_000 : PREVIEW_BYTES)
   const data = new Uint8Array(length)
   let offset = 0
   try {
@@ -106,6 +120,7 @@ function TextPreview({ file }: { file: SharedFile }) {
   }, [file])
   if (failed) return <p role="alert">This file preview could not be loaded.</p>
   if (!preview) return <p role="status">Loading file…</p>
+  if (file.name.endsWith('.chart.json') && !preview.partial) return <ChartBlock source={preview.text} />
   return <>
     {preview.text ? <pre tabIndex={0} aria-label={file.name}>{preview.text}</pre> : <p>This file is empty.</p>}
     {preview.partial && <p>Showing the first {bytes(PREVIEW_BYTES)}. Download the file to read the rest.</p>}
@@ -141,7 +156,7 @@ function FileLinks({ files }: { files: SharedFile[] }) {
 function EntryBody({ entry, files }: { entry: Message | Entry; files: FileIndex }) {
   const attachments = (entry.files || []).map(id => files.get(id)).filter((file): file is SharedFile => !!file)
   return <>
-    {entry.text && <SharedText text={entry.text} files={files} />}
+    {entry.text && <SharedText entry={entry} files={files} />}
     <FileLinks files={attachments} />
   </>
 }

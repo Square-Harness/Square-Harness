@@ -54,7 +54,7 @@ from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
 from .. import bibcheck, briefs, images, revisions
-from . import effort, personalization, projects, store, thinking
+from . import effort, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
 from .store import one_line
@@ -152,6 +152,8 @@ class _ChatWorkerHost:
     def update_card(self, child, **changes):
         store.update_item(self.root, self.chat_id, child['card_index'], child_id=child['id'],
                           turn_id=child.get('turn_id'), batch_id=child.get('batch_id'), **changes)
+        if (changes.get('outputs') or {}).get('document'):
+            self.hub.bus.publish('files', path=changes['outputs']['document'])
 
     def activity(self, mode, job, item):
         event = {**item, **self.producer(), 'job': mode, 'id': job}
@@ -1325,11 +1327,16 @@ class Hub:
             ok, message = checker(text)
             if not ok or checker.pdf is None:
                 return 'The PDF was not recompiled' + (': ' + message.splitlines()[0] if message else '.')
-            now = revisions.sha256(pdf_path.read_bytes()) if pdf_path.is_file() else None
-            if now != (record.get('partial_pdf_sha') or record.get('after_pdf_sha')):
-                return f'{pdf_path.name} changed meanwhile, so it was left as it is.'
-            revisions.replace_file(pdf_path, checker.pdf, now)
-            revisions.update(self.root, chat_id, record['id'], partial_pdf_sha=revisions.sha256(checker.pdf))
+            with self._lock:
+                latest = revisions.load(self.root, chat_id, record['id'])
+                if (latest.get('reverted') or latest.get('partial_sha') != record['partial_sha']
+                        or revisions.sha256(path.read_bytes()) != record['partial_sha']):
+                    return 'The source changed again during compilation. The newer revision was preserved.'
+                expected = record.get('partial_pdf_sha') or record['after_pdf_sha']
+                revisions.replace_file(pdf_path, checker.pdf, expected)
+                revisions.update(self.root, chat_id, record['id'], partial_pdf_sha=revisions.sha256(checker.pdf))
+                from . import texsync
+                texsync.remember(self.base, self.root, path, path.read_bytes(), checker.pdf, checker.synctex_result)
         except (OSError, ValueError) as exc:
             return f'The PDF was not recompiled: {exc}'
         return ''
@@ -1348,7 +1355,7 @@ class Hub:
                 ref = images.validate(self.root, cached) if cached else images.snapshot(self.root, [name])[0]
                 checked.append(ref['name'])
                 continue
-            path = workspace.path(name, pdf=pdf)
+            path = workspace.path(name, pdf=pdf, office=True)
             if not path.is_file():
                 raise ValueError(f'{name} is not a file in this folder')
             checked.append(path.relative_to(self.root).as_posix())
@@ -2289,7 +2296,7 @@ class Hub:
                 check_assistant_transport(previous['transport'], destination)
             main.review_reference = review_reference
             main.scope_chat_id = chat_id
-            main.file_versions = revisions.Versions(root, chat_id)  # the files its workers wrote (file_changes)
+            main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
             main.index_view = (previous.get('index_view') if previous is not None else
                                briefs.freeze_view(root, fresh, workspace=getattr(self.args, 'terminal_investigation', False)))
             if main.index_view and (project_snapshot or main.index_view.get('entries') or main.index_view.get('pages')):
@@ -2309,6 +2316,11 @@ class Hub:
                 # An empty record is a valid answer, even if other projects share this folder.
                 selected_only = True
             main.workspace.pin_files(text_files, selected_only=selected_only)
+            # This interface draws ```chart blocks, chart files of sandbox runs and ```email blocks.
+            main.draws_charts = True
+            if selected_mode is None:
+                main.office = office.OfficeTurn(main.workspace, chat_id, self._turn_start(root, chat_id),
+                                               source_request, text_files, task.cancel.is_set)
             self._show_experiments(main.workspace, root, chat_id, task)
             if previous is not None and previous_markdown:
                 previous['previous_markdown'] = previous_markdown
@@ -2376,6 +2388,8 @@ class Hub:
                     name = str(value).split(' ', 1)[0]
                     message = ('Starting the requested task…' if name == 'delegate' else
                                'Waiting for your approval to save a file…' if name == 'write_file' else
+                               'Reading the selected Office file…' if name == 'inspect_office' else
+                               'Preparing the Office download…' if name == 'create_office' else
                                'Searching the web…' if name in ('web_lookup', 'search_web') else
                                'Reading web sources…' if name in ('open_url', 'read_page', 'search_page', 'read_references')
                                else 'Reading earlier results…' if name in briefs.IndexReader.names else 'Reading mathematical sources…')

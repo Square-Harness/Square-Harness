@@ -162,7 +162,7 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
           {lane.step && lane.step !== lane.result.label && activeAgent(lane) && lane.status !== 'waiting' &&
             <span className="agent-step">{lane.step}</span>}
           {lane.notebook && <NotebookAction lane={lane} />}
-          <LaneDocuments lane={lane} chatId={chatId} />
+          <LaneDocuments lane={lane} />
           {active && chatId && lane.status === 'finished' && lane.answer_id && <EarlyAnswer chat={chatId} lane={lane} />}
         </div>
         <span className="agent-state"><Square variant={lane.result.variant} size={13} />
@@ -179,12 +179,12 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
         <span className="agent-chip-outcome"><Square variant={lane.result.variant} size={12} />{lane.result.label}</span></>
       return <li key={lane.id} className={documentOf(lane) ? 'agent-result-document' : undefined}>{lane.notebook
         ? <a className="agent-chip" href={lane.notebook.url}>{content}</a>
-        : <button type="button" className="agent-chip" onClick={() => lane.documents?.outputs.revision && lane.documents.outputs.diff
-          ? openResult(changesId(lane.documents.outputs.revision))  // a Revision of code, LaTeX or data: its changes
+        : <button type="button" className="agent-chip" onClick={() => lane.documents?.outputs.revision
+          ? openResult(changesId(lane.documents.outputs.revision))  // a revision opens its saved changes
           : lane.documents?.outputs.document
           ? openFile(folder + lane.documents.outputs.document)  // a Document's (or a revised note's) file: the file viewer
           : openWorkPanel(lane.result.outputId ? 'outputs' : 'agents', lane.result.outputId || lane.id)}>{content}</button>}
-        <LaneDocuments lane={lane} chatId={chatId} /></li>
+        <LaneDocuments lane={lane} /></li>
     })}</ul>}
   </section>
 }
@@ -194,12 +194,12 @@ const documentOf = (lane: AgentLane) => !activeAgent(lane) && lane.documents && 
 
 /** A finished write-up, summary or review in its box: View opens it in the file viewer beside the conversation;
  * the downloads are the files it was saved as. */
-function LaneDocuments({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
+function LaneDocuments({ lane }: { lane: AgentLane }) {
   const documents = documentOf(lane)
   if (!documents) return null
   // A Document worker's file is in the folder: View opens it in the file viewer. A Revision also shows its changes.
   if (documents.outputs.revision) return <div className="agent-document-actions">
-    <RevisionActions chatId={chatId} outputs={documents.outputs} revertable={lane.revertable} /></div>
+    <RevisionActions outputs={documents.outputs} /></div>
   if (documents.outputs.document) return <div className="agent-document-actions"><DocumentActions outputs={documents.outputs} /></div>
   if (!documents.job) return null
   const output = lane.result.outputId

@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+
+/* Categorical colours of chart series, in a fixed order. Each theme has its own steps of the same
+   eight hues, checked against that theme's sheet for colour-vision separation and contrast. */
+:root {
+  --chart-1: #2a78d6; --chart-2: #eb6834; --chart-3: #1baf7a; --chart-4: #eda100;
+  --chart-5: #e87ba4; --chart-6: #008300; --chart-7: #6250d6; --chart-8: #e34948;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --chart-1: #3987e5; --chart-2: #d95926; --chart-3: #199e70; --chart-4: #c98500;
+    --chart-5: #d55181; --chart-6: #0ca30c; --chart-7: #9085e9; --chart-8: #e66767;
+  }
+}
+:root[data-theme='dark'] {
+  --chart-1: #3987e5; --chart-2: #d95926; --chart-3: #199e70; --chart-4: #c98500;
+  --chart-5: #d55181; --chart-6: #0ca30c; --chart-7: #9085e9; --chart-8: #e66767;
+}
+
+.chart {
+  max-width: min(100%, 760px); margin: 14px 0 18px; padding: 14px 16px 10px; display: grid; gap: 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); font: 14px/1.4 var(--font-ui); color: var(--text);
+}
+.chart figcaption { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
+.chart-control { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--text-2); }
+.chart-control select { min-width: 0; max-width: 100%; }
+.chart-frame { min-width: 0; }
+.chart-plot { position: relative; }
+.chart-plot svg { display: block; overflow: visible; border-radius: 4px; }
+.chart-plot svg:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.chart-grid { stroke: var(--line); stroke-width: 1; shape-rendering: crispEdges; }
+.chart-zero { stroke: var(--text-3); }
+.chart-cross { stroke: var(--text-3); stroke-width: 1; shape-rendering: crispEdges; }
+.chart-tick, .chart-axis, .chart-category, .chart-value { font: 12px var(--font-ui); fill: var(--text-3); font-variant-numeric: tabular-nums; }
+.chart-axis { fill: var(--text-2); }
+.chart-category { font-size: 13px; fill: var(--text-2); }
+.chart-value { font-size: 13px; fill: var(--text); }
+.chart-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-dot { stroke: var(--sheet); stroke-width: 2; }
+.chart-bar { stroke: var(--sheet); stroke-width: 2; paint-order: stroke; outline: none; }
+.chart-bar:hover, .chart-bar:focus-visible { filter: brightness(1.12); }
+.chart-hit { fill: transparent; cursor: crosshair; touch-action: pan-y; }
+
+.chart-tip {
+  position: absolute; z-index: 2; pointer-events: none; display: grid; gap: 2px; max-width: 260px; padding: 7px 10px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); box-shadow: var(--shadow-sm); font-size: 13px;
+}
+.chart-tip p { margin: 0; display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.chart-tip p > span:last-child { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; }
+.chart-tip strong { font-variant-numeric: tabular-nums; }
+.chart-tip .chart-tip-title { color: var(--text-3); font-size: 12px; }
+
+.chart-legend { margin: 0; padding: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 18px; list-style: none; color: var(--text-2); }
+.chart-legend li { display: flex; align-items: center; gap: 7px; }
+.chart-key-line { flex: none; width: 16px; height: 2px; border-radius: 1px; }
+.chart-key-box { flex: none; width: 10px; height: 10px; border-radius: 2px; }
+.chart-key-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+
+.chart-data > summary { font-size: 13px; color: var(--text-2); }
+.chart-data-scroll { max-height: 280px; margin-top: 6px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.chart-data-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.chart-data table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.chart-data :is(th, td) { padding: 4px 10px; text-align: start; border-bottom: 1px solid var(--line); }
+.chart-data thead th { position: sticky; top: 0; background: var(--paper-2); color: var(--text-2); font-weight: 700; }
+.chart-data tbody tr:last-child td { border-bottom: 0; }
+.chart-data .chart-number { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chart-data p { margin: 6px 10px; }
+
+.chart-problem { margin: 10px 0; }
+.chart-problem p { margin: 0 0 4px; }
+.chart-problem pre { max-height: 180px; }

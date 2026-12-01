@@ -2,73 +2,63 @@
 
 ## Unreleased
 
-- A short text to copy and use elsewhere (an email or a message, a short letter or paragraph, a command, a function or
-  a script of a few dozen lines) is answered in the reply, in a fenced block with a Copy button, rather than saved as
-  a document: the routing step routes it direct, and the Assistant decides this before it delegates a document, which
-  stays for an explicit document or file request or for content too long for a reply. A file the message names as an
-  input ("a script that reads data.csv") no longer counts as a request to save a file (`write_requested`).
+- Use **Document** (`@document`) to create a report, plan, script or data
+  file. The conversation and Results link to the saved file. An explicit
+  output filename is used when available. A collision gives the new document
+  a numbered name, including its matching PDF when LaTeX compiles. Short
+  answers stay in chat. Email drafts, Office files and mathematical Write-ups
+  retain their dedicated workflows. A referenced input such as `data.csv`
+  in “give me a short script that reads data.csv” can stay an input.
+- Use **Revise** (`@revise`) to edit an identified workspace text file in place.
+  The reply explains the changes. **View changes** shows the exact saved diff
+  for prose, code, LaTeX and data. Revert one changed block or the whole revision
+  after the turn finishes and before sending another message. Repeated edits
+  keep their own history, and the Assistant can compare them with your later
+  edits. The worker preserves encoding and line endings, checks Python and JSON
+  syntax, and compiles standalone LaTeX. If its edit breaks a previously passing
+  check and repair fails, the original stays on disk.
+- Requests to add a proof, computation, citation or verified typo correction
+  to a document can run the relevant specialist before the writer. Explicit
+  `@document` and `@revise` use the same preparation. A request to run a
+  named script, such as “run solver.py”, can start Python Lab.
+- **View PDF** and **View source** navigate between paired LaTeX and PDF
+  files. A matching SyncTeX map gives exact links. An imported or externally
+  replaced PDF opens at an estimated position. **Recompile PDF** asks before
+  replacing it. An unsaved source draft is kept when switching views.
+- In **My files**, **Delete files…** selects files across folders or search
+  results. **Delete N files** removes the selection and closes an open viewer
+  of a deleted file. A project's notebook remains with the project.
 
-- The file viewer switches between a LaTeX source and the PDF of the same name beside it, at the same place, as a
-  LaTeX editor does: **View PDF** (beside **Save**) and **View source**, and ⌘+click (Ctrl+click) on a line of the
-  source or on the PDF. Going to the PDF compiles the saved source first, with SyncTeX, when the PDF was not compiled
-  from it here (`gui/texsync.py`; the SyncTeX data is kept in `.mathagent/synctex/`), never with unsaved changes,
-  which stay in the source for the way back. Without SyncTeX data the place is estimated. Such a PDF is drawn with
-  pdf.js (`pdfjs-dist` 6.4.299, a new frontend dependency, loaded only there) so that its place and clicks are known.
+- An email, a reply or a letter you ask for comes as a draft with its
+  recipient, subject and text. Copy each part or the whole draft, or open it in
+  your mail program.
 
-- **My files** can delete files: **Delete files…** switches the explorer to a delete mode where a click selects each
-  file (Shift-click a range, in any folder or from a search), and **Delete N files** removes them all at once
-  (`POST /api/files/delete`, for the files the explorer lists only; a project's notes stay with the project). A
-  deleted file open in the viewer closes.
+- The tilde in prose such as `~10` now sits at the center of the text line.
 
-- A Revise worker (`@revise`, mode `revise`) changes a file of the folder that the user names, attaches or
-  describes without ambiguity (the routing step and the Assistant ask when two files could be meant). The
-  delegation names the file in a new `target` field of `delegate` and of the routing step's tasks. The worker edits
-  a working copy with its own tools (read, search, exact replacement, whole rewrite, check); the controller saves it
-  in place, in the file's encoding and line endings, and only if nobody changed the file meanwhile. Python is parsed,
-  JSON read and a LaTeX document compiled with the files beside it; when the changes break a check that passed
-  before, the worker fixes them (two rounds at most), and a compiled `.tex` gets its PDF beside it. Every change is
-  then listed from the diff of the two versions, and that list is the reply when the turn did nothing else. Code,
-  LaTeX and data files have **View changes**: the diff in the viewer, line by line with line numbers and the changed
-  words marked, as in a code review; notes (Markdown, plain text) have the list alone. **Revert** puts the file (and
-  the PDF) back, right after the turn only. The versions before and after, and the version of each file a Document
-  worker creates, are kept in the conversation's private storage (`.mathagent/revisions/`) and deleted with it; the
-  folder only holds the latest version. With them the Assistant has a `file_changes` tool, and a line per file in
-  its instructions, to see what the user changed in such a file since its worker wrote it, and a later revision of
-  the file is given its earlier changes (to undo or redo one in words). A request to correct a file is a revision;
-  to fix typos ("fix the typos in notes.md"), the Typo check finds and checks them first and the revision applies
-  what it confirmed (planned by the routing step, enforced for its revise tasks, and asked of the Assistant for an
-  explicit @revise); a list of typos stays a Typo check, and "check, then fix if needed" plans the revision after
-  the check. **View changes** shows the whole document in the file's syntax colours (the editor's palette, shifted
-  to keep a 4.5:1 contrast on the red and green backgrounds and the changed words' highlight), removed lines struck in red and added ones in green, with
-  a strip beside the scroll bar that marks where the changes are and jumps there on a click (or scrolls on a drag); each changed block has **Revert this change** on hover (one
-  block put back, the others kept; a LaTeX file is recompiled), beside **Revert all**. The reply explains the changes
-  in plain words (what a new exercise asks, what a proof argues) rather than listing changed lines. The Revise and Document workers only write: their tools read the user's files (no search, literature,
-  computation or reference tools), and the planning stays with the routing step and the Assistant, which route the
-  content to write as they would route the same request asked in the conversation. A proof (Prove, inserted only if
-  its review found no issue), a computed result (Python Lab), a reference (Literature check), an account of the
-  literature (Literature), typos (Typo check), where an error is (Proof check) are obtained first, and the writer
-  waits for them (after_results) and writes them in ("complete the missing proof of Lemma 2 in notes.tex", or "add
-  the path to prove Proposition 2", is a Prove task, then a revision); a change to a file is never routed direct. A routed revision also waits for any other work of its turn. An explicit @revise or
-  @document is prepared by the Assistant the same way instead of starting the worker at once. A writer asked for
-  content it was not given leaves it out (a revision) or marks a TODO (a document). "Run solver.py" now
-  counts as an explicit request for a Python Lab run (a named `.py` file is a run object). When several files are versions of one document (notes.md and notes-old.md,
-  report.tex and report-2.tex), a reference to it means its newest version unless the request is about the
-  earlier state; the file listing the planners read now gives each file's time of day as well as its date.
+- Answers in the web app show their numbers. The Assistant states its
+  conclusion first, uses a table for values to look up and a chart for
+  comparisons, trends and rates. Charts in private and shared conversations
+  show values on hover, an exact data table and a selector for multiple cases.
+  A Python run saves the chart of what it computed, and its charts and figures
+  appear inside the answer at the step they support. Tables have a lighter
+  layout with right-aligned numeric columns.
 
-- A Document worker (`@document`, mode `document`): any document the user asks for that is not a mathematical
-  write-up (a report or list of remarks, a plan, notes, long code, data; a short text to copy, such as an email, a
-  message or a short function, is given in the reply in a block with a Copy button instead) is written in full by a worker
-  and saved as a new file in the folder (where uploads go), named after its title; an existing file is never
-  replaced. The format is given in a new optional `format` field of `delegate` and of the routing step's tasks
-  (an extension: md, py, csv, tex...), or chosen by the worker: Markdown for a document of many separate points.
-  A `.tex` document is compiled, and LaTeX's errors are repaired passage by passage (at most three rounds) before
-  it is saved with its PDF. The Assistant replies with a short recap: the document holds the detailed answer.
-  Write-up stays the choice for any mathematical text, whatever its form (an article, lecture notes, an exercise
-  sheet, slides or a Beamer talk), never Document; when its material is not given, the routing step plans the task
-  that produces it first ("write lecture notes on the explicit Euler method": Explore, then the Write-up). The
-  routing step and the Assistant choose between the two by what the document is, Document taking the documents that
-  are not mathematical texts, LaTeX included. The card,
-  the worker's box and the notebook's Results have View (the file viewer) and Download.
+- The Assistant accepts Word templates and Excel workbooks. Use a selected
+  template to produce a Word document or a standard fillable PDF, or create
+  an Excel workbook with checked totals. Office files have a preview and
+  native download in the conversation and Results. With Poppler and
+  Tesseract installed, selected scanned PDF pages can be read using local OCR.
+  A change asked in the next message is saved as a new version of the file.
+
+- A proof no longer fails because the Assistant added an unreadable file of
+  the open folder that the request never mentioned, such as a scanned PDF left
+  by an earlier conversation. The file is left out of the proof's sources and
+  a notice names it and the reason. A file you attached or named that cannot
+  be read still stops the proof with its error.
+
+- Retired the A10 and V100S Qwen experiment launchers, benchmark scripts and
+  their smoke check. Removed superseded documentation and the November 2 bug
+  hunt report. The development guide links to the old benchmark recipes in Git.
 
 - Write-Up reports a failed build as a draft. Asking to remove the reported
   missing package and compile again applies the change to the saved Write-Up.
