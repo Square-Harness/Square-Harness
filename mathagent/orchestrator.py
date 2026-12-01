@@ -106,7 +106,8 @@ function that…"); writing up mathematical material stays a writeup (below). Us
 language's name for code), which the interface shows with a Copy button, with at most a sentence before
 or after it. Delegate a document only when the user asks for a document or a file to keep ("a document",
 "a report", "as a file", "save it"), or when the content is too long for a reply (pages of text, many
-separate points, a program of hundreds of lines, data).
+separate points, a program of hundreds of lines, data). New text the user asks to save or create under a
+file name ("write a script that…; save it as stats.py") is always a document, however short.
 Choose between writeup and document by what the requested document is. writeup (and summarize)
 writes up existing mathematical material (this conversation's results, the user's notes, a draft, a
 file) as a mathematical text typeset in LaTeX in the user's style: an article, a note or write-up of
@@ -1456,7 +1457,9 @@ class Orchestrator:
         from .revisions import is_revisable, named_target, supporting_file
         from .source_tasks import named_explore_sources
         query, attached = self.state['query'], self.state['files']
-        binding = named_target(query, attached, workspace) or (self.state.get('write_prepare') or {}).get('target')
+        # A file the message names is the file to change. Its only attachment is the default, not the only choice.
+        stated = named_target(query, attached, workspace, explicit=True)
+        binding = stated or named_target(query, attached, workspace) or (self.state.get('write_prepare') or {}).get('target')
         proposed = target.strip()
         if binding in attached and proposed == Path(binding).name and proposed != binding:
             if isinstance(args.get('files'), list):
@@ -1472,8 +1475,8 @@ class Orchestrator:
         named, excluded = named_explore_sources(workspace, query, known)
         if relative in excluded or path in workspace.excluded_files or supporting_file(query, relative, known):
             raise ValueError(f'{relative} is excluded or is supporting material for this request.')
-        if binding and relative != binding:
-            raise ValueError(f'The request identifies {binding} as the file to change.')
+        if stated and relative != stated:
+            raise ValueError(f'The request identifies {stated} as the file to change.')
         if relative not in named:
             workspace._readable(path)
             if relative not in attached:

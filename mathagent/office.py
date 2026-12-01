@@ -50,6 +50,7 @@ OOXML_MAIN = {
 }
 CELL = re.compile(r'\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})\Z')
 FIELD = re.compile(r'[\w.-]{1,64}\Z')
+_TYPED_FORMULA = re.compile(r'\s*=\s*(?:SUM|SOMME|SUBTOTAL|AVERAGE|MOYENNE)\s*\(', re.I)
 PLACEHOLDER = re.compile(r'\{\{[ \t]*([\w.-]{1,64})[ \t]*\}\}')
 CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
 
@@ -495,10 +496,15 @@ def _workbook_data(data):
     for row in rows:
         if not isinstance(row, list) or len(row) != len(headers):
             raise ValueError('Every row must have exactly the same number of cells as headers.')
-        if sum_indexes and any(index not in sum_indexes and isinstance(value, str)
-                               and value.strip().casefold() in {'total', 'sum', 'subtotal', 'somme'}
-                               for index, value in enumerate(row)):
-            raise ValueError('Provide only data rows and use sum_columns for totals.')
+        if any(index not in sum_indexes and isinstance(value, str)
+               and value.strip().casefold() in {'total', 'sum', 'subtotal', 'somme'} for index, value in enumerate(row)):
+            # A total typed as a row is a number that no longer follows the cells above it.
+            raise ValueError('Provide only data rows: leave the total row out and name its column in sum_columns, '
+                             'so that the writer adds a live SUM row.')
+        if any(isinstance(value, str) and _TYPED_FORMULA.match(value) for value in row):
+            # Cell text is stored as text, so a formula typed in a row would show as its own characters.
+            raise ValueError('A formula given as a cell value is saved as text and calculates nothing. Provide '
+                             'only data rows and request each total with sum_columns.')
         for value in row:
             if isinstance(value, str):
                 total_chars += len(_text(value, 'Workbook cell'))

@@ -234,6 +234,7 @@ export function toolLine(call: ToolCall): string {
     case 'read_experiment': return 'Read a saved computation'
     case 'execute_python': return 'Ran a computation' + (text('purpose') ? ': ' + short(text('purpose')) : '')
     case 'read_file': return 'Read ' + (text('path') || 'a file')
+    case 'file_changes': return 'Compared ' + (short(text('path')) || 'a file') + ' with the version saved here'
     case 'inspect_office': return 'Read ' + (short(text('path')) || 'an earlier office file')
     case 'create_office': return 'Prepared ' + (short(text('name')) || 'an office file')
     case 'list_files': return 'Listed the files of the folder'

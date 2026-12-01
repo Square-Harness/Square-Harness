@@ -65,6 +65,8 @@ export const ProjectIcon = (p: IconProps) => <Icon {...p}><rect x="4" y="3.5" wi
 export const FolderIcon = (p: IconProps) => <Icon {...p}><path d="M3.5 7.5v10.5a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5V9.5A1.5 1.5 0 0 0 19 8h-7L10 5.5H5A1.5 1.5 0 0 0 3.5 7z" /></Icon>
 // Three squares: more actions, in the notebook's own marks.
 export const MoreIcon = (p: IconProps) => <Icon {...p}><rect x="4.4" y="10.9" width="2.2" height="2.2" rx="0.4" fill="currentColor" /><rect x="10.9" y="10.9" width="2.2" height="2.2" rx="0.4" fill="currentColor" /><rect x="17.4" y="10.9" width="2.2" height="2.2" rx="0.4" fill="currentColor" /></Icon>
+/** An arrow turning back: undo, revert. */
+export const UndoIcon = (p: IconProps) => <Icon {...p}><path d="M9 14L4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 0 12h-3" /></Icon>
 export const PencilIcon = (p: IconProps) => <Icon {...p}><path d="M4 20l1-4.5L16.5 4a1.8 1.8 0 0 1 2.5 0l1 1a1.8 1.8 0 0 1 0 2.5L8.5 19z" /><path d="M14.5 6l3.5 3.5" /></Icon>
 // Sliders with square stops, like the effort scale.
 export const SlidersIcon = (p: IconProps) => <Icon {...p}><path d="M4 7h7M16 7h4M4 17h3M12 17h8" /><rect x="11" y="4.5" width="5" height="5" rx="1" /><rect x="7" y="14.5" width="5" height="5" rx="1" /></Icon>

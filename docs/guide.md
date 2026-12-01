@@ -1814,7 +1814,10 @@ Ask for a report, plan, script or data file in your own words, or select
 Short messages, paragraphs, commands and functions can be copied straight
 from the reply. Email requests open a draft with copy controls for the
 recipient, subject and message. Requests for Word documents, Excel workbooks
-and fillable PDF forms use the Office tools. Mathematical articles, lecture
+and fillable PDF forms use the Office tools, which fill templates and forms
+and build new workbooks. Neither they nor Revise edit the text of a Word
+document or the cells of a workbook you attach in place: for a corrected
+workbook the Assistant builds a new one from the cells it read. Mathematical articles, lecture
 notes, exercise sheets and slides use **Write-up**.
 
 The Document worker only writes: it reads your files but cannot search, prove
@@ -1825,7 +1828,11 @@ result; where one is still missing, it puts a TODO note instead of writing it
 unchecked.
 
 You can request a particular filename and format, including a quoted name
-with spaces. Otherwise the worker derives the name from the title and chooses
+with spaces. A request that names the file to save ("write a script that
+plots data.csv; save it as plot.py", "a CSV file primes.csv with…") produces
+that file however short it is. A file you name as an input or as a model
+("reads data.csv", "the same options as solver.py") is not taken for the
+output name. Otherwise the worker derives the name from the title and chooses
 a format appropriate to the content, such as Markdown, Python, CSV or JSON.
 A LaTeX document is compiled with up to three repair attempts. A successful
 build saves the source and PDF with the same stem. If compilation fails, the
@@ -1836,7 +1843,7 @@ Files are saved in the open folder or, for a project conversation, the
 project's folder. If the requested name or its companion PDF is taken, the
 new files use a numbered name such as `review-notes-2.tex` and
 `review-notes-2.pdf`. Select **View** beside the result to open the file, or
-**Download** to save a copy.
+its download button (the arrow with the file's extension) to save a copy.
 
 ### Revise
 
@@ -1852,7 +1859,11 @@ be meant. Any text format can be revised: code, LaTeX, data and settings,
 Markdown and plain text.
 
 The worker edits a working copy of the file and changes only what you asked
-for; the rest of the file is kept as it is, with its encoding and line endings.
+for; the rest of the file is kept as it is, with its encoding and each line's
+own ending. A file whose bytes cannot be read in its encoding is refused at
+once, with a request to save it as UTF-8. The worker cannot run code: for a
+bug it traces the behaviour you report by hand, and says so when it does not
+find the cause.
 When it finishes, the file is saved in place and the reply explains the
 changes in plain words, from the actual difference between the two versions:
 what the document now says (what a new exercise asks and how it is solved, what
@@ -1863,9 +1874,11 @@ on disk while it works.
 Select **View changes** beside the revision to compare the saved versions,
 including Markdown and plain text. The viewer shows deleted and added lines,
 highlights the changed words, and displays the line numbers before and after.
-Use the strip beside the scroll bar to jump between changes in a long file.
-Long unchanged stretches are folded. When their text is available, the button
-opens up to 250 more lines at a time.
+Use the arrows beside "Change 2 of 7", or the strip beside the scroll bar, to
+jump between changes in a long file. Long unchanged stretches are folded, and
+their buttons open up to 250 more lines at a time from either end. The reply
+in the conversation says what changed in words; the panel keeps that account
+folded under **What changed, in words** so that the changes come first.
 
 Once the turn finishes, **Revert this change** restores a single block and
 keeps the other edits. Point at the block, tab to its button or use the
@@ -1880,9 +1893,12 @@ Python and JSON revisions are checked for syntax. A standalone LaTeX
 document is compiled with its local inputs. If the original passed its check
 and the revision still fails after repair, the original file is kept. When
 the original already failed, the revision can be saved with a warning.
-A successful LaTeX revision saves the compiled PDF beside its source.
-If the PDF changes during the revision, the newer PDF is preserved and the
-reply reports this. Reverting a LaTeX block attempts to rebuild its PDF.
+A successful LaTeX revision saves the compiled PDF beside its source. The
+build uses the bibliography, index and glossary files saved beside the source
+(`paper.bbl`…). If it would still leave citations or references undefined that
+your current PDF resolves, your PDF is kept and the reply says so; the same
+holds for **Recompile PDF**. If the PDF changes during the revision, the newer
+PDF is preserved and the reply reports this. Reverting a LaTeX block attempts to rebuild its PDF.
 
 "Fix the typos in notes.md" corrects the file: the Typo check finds the typos
 and checks each correction first, then a revision applies the corrections it

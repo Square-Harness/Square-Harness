@@ -5,7 +5,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState, type CSSPrope
 import { api, fileDownloadUrl, fileRawUrl, PDF_FIT, REFRESH_CITATIONS, type CitedDocument, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
-import { ErrorNote, Loading } from '../components/common'
+import { ErrorNote, Loading, Modal } from '../components/common'
 import { CloseIcon, DownloadIcon, FileIcon } from '../components/Icons'
 import { Markdown } from '../components/Markdown'
 import { OfficeFilePreview } from '../components/OfficeFiles'
@@ -20,6 +20,8 @@ import { citationChat, citationTarget, closeFile, leaveFile, openViewer, parse, 
 const drafts = new Map<string, { base: ViewedFile; text: string }>()
 // Switching to a PDF parks the source draft. It still needs protection if the tab closes on the PDF.
 window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
+/** A file was deleted: the unsaved edits kept for it go with it. */
+export function dropDraft(path: string) { drafts.delete(path) }
 // What the switch between a LaTeX source and its PDF has to say about the file it opens (unsaved changes left out of
 // the PDF, a compile that failed, a place that is only estimated), shown once there.
 type SwitchNote = { text: string; rebuild?: { tex: string; line: number } }
@@ -118,6 +120,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const pdfHandle = useRef<PdfHandle | null>(null)
   const [switching, setSwitching] = useState('')
   const [note, setNote] = useState<SwitchNote | undefined>(() => switchNotes.get(target.path))
+  const [rebuilding, setRebuilding] = useState<{ tex: string; line: number } | null>(null)
   useEffect(() => { switchNotes.delete(target.path) }, [target.path])
 
   // An in-flight source lookup or a second citation in this file must preserve the reader's live draft.
@@ -189,7 +192,26 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     setError(''); setLines(undefined)
     load().catch((reason: Error) => { if (active) setError(reason.message) })
     return () => { active = false }
-  }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, panel, recheck, filesChanged])
+  }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, panel, recheck])
+
+  // A files event (a save, a worker's document, a compile) reads the open file's facts again: its PDF pair, its date,
+  // and its text while nothing is unsaved. The place, the notices and the editing state stay as the reader has them.
+  const openPath = useEffectEvent(() => original?.path)
+  const refreshFile = useEffectEvent((value: ViewedFile) => {
+    if (!original || original.path !== value.path || saving) return
+    if (value.sha256 !== original.sha256 && dirty && draft !== value.text) { setError('The file changed since it was opened.'); return }
+    const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.editable].join('\n')
+    if (facts(value) === facts(original)) return
+    setFile(value)
+    if (!dirty) setDraft(value.text ?? '')
+  })
+  useEffect(() => {
+    const open = openPath()
+    if (!open) return
+    let active = true
+    api.viewFile(open).then((value) => { if (active) refreshFile(value) }, () => { /* a file that is gone stays as it is shown */ })
+    return () => { active = false }
+  }, [filesChanged])
 
   useEffect(() => {
     if (!docId) return
@@ -262,10 +284,9 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     return seen ? Number(seen.dataset.line) : caret
   }
   /** From the source to its PDF at `line`: the saved source is compiled first when needed, never with unsaved changes
-   * (they stay as a draft for the switch back). */
+   * (they stay as a draft for the switch back). `rebuildFrom` (the reader confirmed it) replaces the PDF with a new build. */
   const toPdf = async (line: number, rebuildFrom?: string) => {
     if (!file?.pair || switching) return
-    if (rebuildFrom && !window.confirm(`Replace ${file.name} with a PDF compiled from the saved source?`)) return
     const location = window.location.href
     setSwitching(rebuildFrom ? 'Compiling…' : 'Opening…'); setError('')
     try {
@@ -324,8 +345,11 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const name = file?.name || snapshot?.title || (kind === 'document' ? 'Cited document' : path.split('/').pop() || 'File')
   const folder = !snapshot && path.includes('/') ? displayPath(path.slice(0, path.lastIndexOf('/'))) : ''
   const lineLabel = lines && (lines.start === lines.end ? 'Line ' + lines.start : `Lines ${lines.start}–${lines.end}`)
+  // The source's draft parked by the switch to this PDF: said here, since nothing else on screen shows it.
+  const parked = file?.kind === 'pdf' && file.pair && drafts.has(file.pair) ? file.pair.split('/').pop() : ''
   const meta = (snapshot ? 'Cited source' : '') + (folder ? folder + ' · ' : '') + (file ? `${bytes(file.size)} · modified ${ago(file.updated_at)}` : '')
     + (lineLabel ? ' · ' + lineLabel : '')
+    + (parked ? ` · Unsaved changes in ${parked}` : '')
     + (file?.encoding && file.encoding !== 'utf-8' ? ` · ${file.encoding}` : '')
   const conflict = error.includes('changed since it was opened')
   const state = saving ? 'Saving…' : dirty ? 'Unsaved changes' : saved
@@ -367,7 +391,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         {!conflict && <ErrorNote>{error}</ErrorNote>}
         {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
           {note.rebuild && <button type="button" className="btn btn-small" disabled={!!switching}
-            onClick={() => void toPdf(note.rebuild!.line, note.rebuild!.tex)}>Recompile PDF</button>}{' '}
+            onClick={() => setRebuilding(note.rebuild!)}>Recompile PDF</button>}{' '}
           <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
         {!file && !snapshot && !error && <Loading />}
@@ -395,6 +419,13 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}
         {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'}</p>}
       </div>
+      {rebuilding && file && <Modal title="Recompile this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setRebuilding(null)}>
+        <p><strong>{file.name}</strong> is replaced with a PDF compiled from the saved source{parked ? `; the unsaved changes in ${parked} are not compiled` : ''}. If the compilation fails, this PDF stays.</p>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={() => setRebuilding(null)}>Cancel</button>
+          <button type="button" className="btn btn-primary" onClick={() => { setRebuilding(null); void toPdf(rebuilding.line, rebuilding.tex) }}>Recompile PDF</button>
+        </div>
+      </Modal>}
     </>
   )
 }

@@ -8,7 +8,7 @@ import { ErrorNote } from './common'
 import './CodeEditor.css'
 
 /** Large uncited files fall back to plain text so that typing stays immediate. */
-const MAX_COLOURED = 400_000
+export const MAX_COLOURED = 400_000
 
 function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false) {
   const language = syntax ?? languageOf(name)

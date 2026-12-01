@@ -62,16 +62,38 @@
 .diff-fold td { padding: 3px 12px; background: var(--ink-soft); font: 12.5px/1.5 var(--font-ui); }
 .diff-fold .link-btn { font: inherit; }
 
+/* The header's status line: the arrows from one change to the next, then the place among the changes. */
+.file-panel-head .changes-nav { display: inline-flex; gap: 2px; vertical-align: middle; }
+.file-panel-head .changes-nav .icon-btn { width: 24px; height: 22px; min-height: 0; border-radius: 5px; }
+.changes-nav .icon-btn:disabled { opacity: 0.4; cursor: default; }
+/* The status line clips what leaves it: the focus ring is drawn inside the button. */
+.changes-nav .icon-btn:focus-visible { outline-offset: -2px; }
+.changes-nav-up svg { transform: rotate(-90deg); }
+.changes-nav-down svg { transform: rotate(90deg); }
+.changes-view:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* The change the arrows went to. */
+.diff-block-current .diff-number:first-child { box-shadow: inset 3px 0 0 var(--ink); }
+
 /* The whole document: removed lines are struck through. */
 .diff-del .diff-text { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--red) 60%, transparent); }
 .diff-del .diff-sign { text-decoration: none; }
 
 /* A changed block: its Revert appears at the top right of its first line on hover (or keyboard focus). */
 .diff-text { position: relative; }
-.diff-block-action { float: right; margin: 0 0 2px 6px; text-decoration: none; opacity: 0;
+.diff-block-action { float: right; display: flex; align-items: center; gap: 4px; margin: 0 0 2px 6px; text-decoration: none; opacity: 0;
   font: 12.5px/1.4 var(--font-ui); box-shadow: var(--shadow-sm); }
 .diff-block:hover .diff-block-action, .diff-block:focus-within .diff-block-action { opacity: 1; }
 @media (hover: none) { .diff-block-action { opacity: 1; } }
+.diff-block-tag:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* A phone's column of text is narrow: the Revert keeps its mark alone (its name stays for a screen reader), the line
+   numbers take less room, and the arrows are large enough for a finger. */
+@media (max-width: 560px) {
+  .diff-block-action-text { display: none; }
+  button.diff-block-action { min-height: 26px; padding: 0 7px; }
+  .diff-number { min-width: 2.4em; padding: 0 4px; }
+  .diff-sign { width: 1.3em; }
+  .file-panel-head .changes-nav .icon-btn { width: 34px; height: 30px; }
+}
 .diff-block-tag { padding: 1px 8px; border-radius: 5px; background: var(--sheet); color: var(--text-3); box-shadow: none; border: 1px solid var(--line); }
 /* A block already put back: greyed, with its "Reverted" tag always shown. */
 .diff-block-reverted .diff-line { filter: grayscale(1); color: var(--text-3); }

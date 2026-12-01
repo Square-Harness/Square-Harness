@@ -14,6 +14,7 @@ conversation deletes the earlier ones.
 import ast
 import codecs
 import difflib
+import errno
 import hashlib
 import json
 import os
@@ -26,7 +27,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .ledger import _ID, _atomic_write, _directory, _read, _regular
-from .tools import FALLBACK, SKIP, TEXT, _WRITE_LOCK, decode_text, is_source_archive, schema, source_suffix, unicode_source
+from .tools import (FALLBACK, SKIP, TEXT, _WRITE_LOCK, _declared_encoding, decode_text, is_source_archive, schema,
+                    source_suffix, unicode_source)
 
 MAX_BYTES = 20 * 1024 * 1024  # the largest file revised, as an upload
 PDF_BYTES = 20_000_000
@@ -37,6 +39,8 @@ COMPILE_SECONDS = 60
 ASSET_SUFFIXES = frozenset({'.tex', '.sty', '.cls', '.bib', '.bst', '.bbx', '.cbx', '.def', '.clo', '.cfg',
                             '.png', '.jpg', '.jpeg', '.pdf', '.eps'})
 ASSET_FILES, ASSET_BYTES, ASSET_DEPTH = 300, 50 * 1024 * 1024, 3
+# What LaTeX reads under the document's own name: a bibliography, index or glossary typeset by an earlier run.
+JOB_SUFFIXES = ('.bbl', '.ind', '.gls')
 DIFF_ROWS = 20000
 EXPANDABLE_CHARS = 1_500_000  # unchanged lines sent with a diff, so that the viewer can unfold them
 CONTEXT = 3
@@ -85,10 +89,40 @@ def version_texts(original, written, name, *, legacy=False):
     return before, after
 
 
-def encode_as(text, original, name):
-    """`text` (with \\n line breaks) as the bytes of the file's new version: the original's encoding, byte-order mark
-    and line breaks."""
+def saved_codec(text, original, name):
+    """How the new version `text` of a file is encoded, as (codec, byte prefix): as the original (codec_of), unless
+    the original was read in a legacy 8-bit encoding and the new source declares another encoding, or none any more.
+    Then it is saved in the one it declares, UTF-8 when none: the bytes always match the declaration LaTeX reads."""
     codec, prefix = codec_of(original, name)
+    if decode_text(original, name)[1] not in (None, 'utf-16'):
+        declared = _declared_encoding(text.encode('utf-8', errors='replace'))
+        if declared != _declared_encoding(original):
+            return declared or 'utf-8', b''
+    return codec, prefix
+
+
+def mixed_endings(text, original):
+    """`text` (with \\n line breaks), a new version of the decoded file `original`, with the line breaks of a file
+    that mixes CRLF and LF: an unchanged line and a line rewritten in place keep their own, an added line takes that
+    of the line before it. Any other file is returned as it is (encode_as gives a uniform CRLF file its breaks)."""
+    if '\r\n' not in original or crlf(original):
+        return text
+    carriage = [line.endswith('\r') for line in original.split('\n')[:-1]]
+    carriage.append(carriage[-1])  # the last line has no break of its own
+    a, b, ops = _ops(original.replace('\r\n', '\n'), text)
+    out, last = [], carriage[0]
+    for tag, i1, i2, j1, j2 in ops:
+        for k in range(j2 - j1):
+            if tag == 'equal' or (tag == 'replace' and i2 - i1 == j2 - j1):
+                last = carriage[i1 + k]
+            out.append(b[j1 + k] + ('\r\n' if last else '\n'))
+    return ''.join(out[:-1]) + b[-1]
+
+
+def encode_as(text, original, name):
+    """`text` (with \\n line breaks) as the bytes of the file's new version: the original's encoding (saved_codec),
+    byte-order mark and line breaks."""
+    codec, prefix = saved_codec(text, original, name)
     if crlf(decode_text(original, name)[0]):
         text = text.replace('\n', '\r\n')
     try:
@@ -108,7 +142,8 @@ class Draft:
     names = frozenset({'read_document', 'search_document', 'edit_document', 'write_document', 'check_document'})
 
     def __init__(self, name, text, codec='utf-8', check=None, check_note=''):
-        self.name, self.text, self.codec = name, text, codec
+        self.name, self.text = name, text
+        self.codec = codec  # the codec the file is saved in, or a function of the working copy's text giving it
         self.check = check  # the working copy's text -> (ok, message), or None for a format without a check
         self.check_note = check_note
         self.result_chars = 6000
@@ -194,11 +229,12 @@ class Draft:
         return '\n'.join(hits) or 'No line of the working copy contains this text.'
 
     def _encodable(self, text):
+        codec = self.codec(text) if callable(self.codec) else self.codec
         try:
-            if len(text) > MAX_BYTES or len(text.encode(self.codec)) > MAX_BYTES:
+            if len(text) > MAX_BYTES or len(text.encode(codec)) > MAX_BYTES:
                 raise ValueError(f'The revised file exceeds {MAX_BYTES // (1024 * 1024)} MiB.')
         except UnicodeEncodeError as exc:
-            raise ValueError(f'{self.name} is saved as {self.codec}, which cannot hold {text[exc.start:exc.end]!r}: write '
+            raise ValueError(f'{self.name} is saved as {codec}, which cannot hold {text[exc.start:exc.end]!r}: write '
                              'it another way (a LaTeX command, an escape) and try again. The working copy is unchanged.') from None
 
     def edit_document(self, old_text, new_text, replace_all=False):
@@ -272,6 +308,26 @@ def assets(folder, exclude=()):
     return found
 
 
+def job_files(path):
+    """The files beside a LaTeX source that LaTeX reads under the document's own name (JOB_SUFFIXES), as assets
+    named after the scratch compile's document.tex: a folder that holds paper.bbl and no .bib keeps its citations."""
+    found = []
+    for suffix in JOB_SUFFIXES:
+        beside = Path(path).with_suffix(suffix)
+        if beside.is_file() and not beside.is_symlink() and beside.stat().st_size <= MAX_BYTES:
+            found.append(('document' + suffix, beside.read_bytes()))
+    return found
+
+
+def unresolved(result):
+    """The citations and references a compile left undefined, by key: a PDF that shows them as question marks."""
+    found = result.get('references') or {}
+    keys = sorted({*found.get('citations', ()), *found.get('labels', ())})
+    if not keys and re.search(r'There were undefined references|undefined citations', result.get('log') or '', re.I):
+        keys = ['not named in the log']  # the kept end of a long log has the summary without the keys
+    return keys
+
+
 def _compile_errors(result):
     lines = []
     for error in result['errors'][:6]:
@@ -284,11 +340,12 @@ def _compile_errors(result):
 
 class Checker:
     """The check of a file's format, run on a version of its text: a LaTeX document is compiled with the files
-    beside it, Python and JSON are parsed; other formats have none. Its last successful compile keeps the PDF."""
+    beside it, Python and JSON are parsed; other formats have none. Its last successful compile keeps the PDF and
+    the citations and references that PDF leaves undefined."""
 
     def __init__(self, path, fmt, encoding=None, cancel=None):
         self.path, self.fmt, self.encoding, self.cancel = Path(path), fmt, encoding, cancel
-        self.pdf, self.synctex_result = None, None
+        self.pdf, self.synctex_result, self.unresolved = None, None, []
         self._assets = None
 
     def applies(self, text):
@@ -302,18 +359,26 @@ class Checker:
         return f'Check that your working copy is valid {"Python" if self.fmt == "py" else "JSON"} (it is parsed, never run).'
 
     def __call__(self, text):
-        """(ok, message): ok is None when the check could not run (no LaTeX here, or a fragment of a document)."""
+        """(ok, message): ok is None when the check could not run (no LaTeX here, a fragment of a document, or a
+        file nested too deeply to parse)."""
+        nested = f'{self.path.name} is too deeply nested for its syntax check here: it was not checked.'
         if self.fmt == 'py':
             try:
                 ast.parse(text)
             except SyntaxError as exc:
                 return False, f'line {exc.lineno}: {exc.msg}'
+            except ValueError as exc:
+                return False, str(exc)
+            except (RecursionError, MemoryError):
+                return None, nested
             return True, ''
         if self.fmt == 'json':
             try:
                 json.loads(text)
             except ValueError as exc:
                 return False, f'line {getattr(exc, "lineno", "?")}: {getattr(exc, "msg", exc)}'
+            except (RecursionError, MemoryError):
+                return None, nested
             return True, ''
         if self.fmt != 'tex':
             return None, 'This format has no check.'
@@ -321,7 +386,8 @@ class Checker:
             return None, 'This file is part of a larger document (it has no \\documentclass): it is not compiled alone.'
         from .writeup import compile_latex
         if self._assets is None:
-            self._assets = assets(self.path.parent, exclude=(self.path, self.path.with_suffix('.pdf')))
+            self._assets = (assets(self.path.parent, exclude=(self.path, self.path.with_suffix('.pdf')))
+                            + job_files(self.path))
         result = compile_latex(unicode_source(text, self.encoding), assets=self._assets, timeout=COMPILE_SECONDS,
                                cancel=self.cancel, synctex=True)
         self.synctex_result = result if result.get('synctex') else None
@@ -329,6 +395,7 @@ class Checker:
             return None, 'LaTeX (latexmk) is not installed here: the file cannot be compiled.'
         if result['ok']:
             self.pdf = result['pdf'] if result['pdf'] and len(result['pdf']) <= PDF_BYTES else None
+            self.unresolved = unresolved(result)
             return True, ''
         self.pdf = None
         return False, _compile_errors(result)
@@ -350,7 +417,11 @@ def instructions(name, lines, check_note=''):
             'results of the workers that ran before you), the conversation and the files. Never write a proof, the '
             'outline of a proof, a computed value or a citation that they do not give; an elementary step, the '
             'details of a proof already in the file, a definition, a rewording, a reorganisation or a translation '
-            'is yours to write. If part of the objective needs content they do not give, leave that part out.'
+            'is yours to write. If part of the objective needs content they do not give, leave that part out. '
+            'You cannot run the file either: never say what running it gives. When the user reports a defect (a bug, '
+            'a wrong result, an error), trace the reported behaviour through the code by hand, on the user\'s own '
+            'example when there is one, before concluding. If you still cannot find its cause, say what you examined '
+            'and that you did not find it. Never answer that the file already works.'
             ' When you have finished, briefly say what you changed. Only if you left a requested content change '
             'out, add a final line "UNFINISHED: " followed by that change and its reason. The controller reports '
             'validation and compilation separately.')
@@ -367,8 +438,9 @@ def summary_prompt(name, request, diff):
     changes view shows those)."""
     return ('The file ' + name + " was changed at the user's request:\n" + request.strip() +
             '\n\nDescribe the substantive edits visible in the diff, in the user’s language. Name the passages and '
-            'what changed in each. Be brief. The controller reports any unfinished work, checks and compilation '
-            'separately.\n\nSAVED DIFF (- before, + after):\n' + diff)
+            'what changed in each. Be brief: no title or heading (the interface already names the file and counts '
+            'the lines), and nothing about how you worked or what you did not check. The controller reports any '
+            'unfinished work, checks and compilation separately.\n\nSAVED DIFF (- before, + after):\n' + diff)
 
 
 def literal_summary(before, after):
@@ -558,9 +630,9 @@ def compose(before, after, reverted=(), *, comparison=None):
 def rows(before, after, context=CONTEXT, *, legacy=False):
     """The diff as rows for the interface: unchanged lines ('context'), removed ('del') and added ('add') lines with
     their numbers in the old and the new version (and the changed words of a modified line), each changed line with
-    the number of its block. With `context` None the whole document is shown; otherwise only `context` unchanged lines
-    around each change, the runs between them folded into one 'skip' row, which carries them while they fit so that
-    they can be unfolded. Returns (rows, truncated)."""
+    the number of its block. Only `context` unchanged lines are shown around each change, the runs between them
+    folded into one 'skip' row, which carries them while they fit so that they can be unfolded. Returns
+    (rows, truncated)."""
     a, b, ops = _ops(before, after, legacy=legacy)
     out, budget, block = [], EXPANDABLE_CHARS, -1
 
@@ -569,9 +641,7 @@ def rows(before, after, context=CONTEXT, *, legacy=False):
             out.append({'type': 'context', 'old': i1 + k + 1, 'new': j1 + k + 1, 'text': a[i1 + k]})
 
     for index, (tag, i1, i2, j1, j2) in enumerate(ops):
-        if tag == 'equal' and context is None:
-            context_rows(i1, j1, i2 - i1)
-        elif tag == 'equal':
+        if tag == 'equal':
             head = 0 if index == 0 else context
             tail = 0 if index == len(ops) - 1 else context
             if i2 - i1 <= head + tail + 1:
@@ -725,6 +795,20 @@ def delete_chat(root, chat_id):
         shutil.rmtree(base)
 
 
+def _create(path, data):
+    """Create a file that must not exist yet, where hard links are unavailable: still exclusive, and removed again
+    if its bytes cannot all be written."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def replace_file(path, data, expected):
     """Compare and replace, create, or delete (data=None) under the workspace writers' shared lock."""
     path = Path(path)
@@ -764,7 +848,12 @@ def replace_file(path, data, expected):
             else:
                 os.chmod(temporary, stat.S_IMODE(info.st_mode) if info else 0o644)
                 if info is None:
-                    os.link(temporary, path)  # Atomic no-clobber creation, even against an external writer.
+                    try:
+                        os.link(temporary, path)  # Atomic no-clobber creation, even against an external writer.
+                    except OSError as exc:
+                        if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+                            raise
+                        _create(path, data)  # a file system without hard links
                 else:
                     os.replace(temporary, path)
     finally:
@@ -797,9 +886,8 @@ def view(root, chat_id, rev_id):
     before, after = version_texts(blob(root, chat_id, rev_id, 'before') or b'',
                                   blob(root, chat_id, rev_id, 'after') or b'', name,
                                   legacy=not record.get('diff_version'))
-    whole = before.count('\n') + after.count('\n') < DIFF_ROWS and len(before) + len(after) < EXPANDABLE_CHARS
-    result['rows'], result['truncated'] = rows(before, after, context=None if whole else CONTEXT,
-                                               legacy=not record.get('diff_version'))
+    # Long unchanged runs are always folded, with their lines while they fit so that the viewer can unfold them.
+    result['rows'], result['truncated'] = rows(before, after, legacy=not record.get('diff_version'))
     return result
 
 
@@ -996,10 +1084,11 @@ def supporting_file(query, name, known=()):
     return bool(mentions) and all(mentions)
 
 
-def named_target(query, files, workspace, limit=5000):
-    """The one file a message selecting @revise asks to change, when that is unambiguous: its only attached text
-    file, or the only file of the folder whose path or name it writes. None otherwise: the main agent identifies
-    the file from the conversation, or asks which one."""
+def named_target(query, files, workspace, limit=5000, *, explicit=False):
+    """The one file a message selecting @revise asks to change, when that is unambiguous: the only file of the folder
+    whose path or name it writes or, unless `explicit`, its only attached text file (a default: the attachment may be
+    material for a change to a file the message describes). None otherwise: the main agent identifies the file from
+    the conversation, or asks which one."""
     from itertools import islice
     attached = []
     for name in files:
@@ -1018,7 +1107,7 @@ def named_target(query, files, workspace, limit=5000):
         for name in explicit:
             try:
                 path = workspace.path(name)
-            except ValueError:
+            except (ValueError, OSError):  # a quoted passage is not a path
                 continue
             if (source_suffix(path) in workspace.allowed_types and path not in workspace.excluded_files
                     and is_revisable(path)):
@@ -1028,10 +1117,13 @@ def named_target(query, files, workspace, limit=5000):
         if targets:
             return targets[0] if len(targets) == 1 and targets[0] in known else None
         attached = [name for name in attached if name not in roles]
-    return attached[0] if len(attached) == 1 else None
+    return attached[0] if len(attached) == 1 and not explicit else None
 
 
 def is_revisable(path):
     """A file the Revise worker can modify: a text file of the folder (not a source archive), of bounded size."""
-    return (path.is_file() and source_suffix(path) in TEXT and not is_source_archive(path)
-            and path.stat().st_size <= MAX_BYTES)
+    try:
+        return (path.is_file() and source_suffix(path) in TEXT and not is_source_archive(path)
+                and path.stat().st_size <= MAX_BYTES)
+    except OSError:  # a name the file system cannot hold names no file
+        return False

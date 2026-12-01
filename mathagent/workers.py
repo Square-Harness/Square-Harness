@@ -33,6 +33,7 @@ from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker, 
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
 from .source_tasks import explore_sources, named_explore_sources, requests_workspace_search
+from .tools import ENCODING_NAMES
 from .worker_errors import WorkerInputError
 from .web_research import run_public_web, turn_date
 from .writeup import WriteupRunner
@@ -1041,8 +1042,8 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     if fmt in ('py', 'json'):
         checker = revisions.Checker(requested or f'document.{fmt}', fmt)
         valid, error = checker(text)
-        if not valid:
-            warnings.append(f'The saved {fmt} draft failed its syntax check: {error}')
+        if valid is not True:
+            warnings.append(error if valid is None else f'The saved {fmt} draft failed its syntax check: {error}')
     folder = Path(root) / host.document_folder()
     with _DOCUMENT_SAVE_LOCK:
         path = documents.available_path(folder, requested or documents.file_name(text, fmt), pdf is not None)
@@ -1142,7 +1143,12 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     original = path.read_bytes()
     name, fmt = path.name, path.suffix.lower().lstrip('.')
     text, encoding = revisions.decode_text(original, name)
-    working = text.replace('\r\n', '\n') if revisions.crlf(text) else text
+    if encoding and '\ufffd' in text:
+        # Bytes its encoding does not define were read as U+FFFD: no edit could be saved without losing them.
+        raise ValueError(f'{target} has bytes that are not valid in its encoding ('
+                         f'{ENCODING_NAMES.get(encoding, encoding)}), so it cannot be changed here without damaging '
+                         'them. Open it in an editor, save it as UTF-8, then ask again.')
+    working = text.replace('\r\n', '\n')  # the worker edits \n lines; the saved file gets its own line breaks back
     checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel)
     pdf_path, before_pdf, writable_pdf = path.with_suffix('.pdf'), None, True
     if fmt == 'tex' and (pdf_path.exists() or pdf_path.is_symlink()):
@@ -1151,7 +1157,10 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         if writable_pdf:
             before_pdf = pdf_path.read_bytes()
     checks = checker.applies(working)
-    draft = revisions.Draft(target, working, revisions.codec_of(original, name)[0],
+    # A file read in a legacy encoding is saved in the one its new text declares (revisions.saved_codec).
+    codec = (revisions.codec_of(original, name)[0] if encoding in (None, 'utf-16') else
+             lambda new: revisions.saved_codec(new, original, name)[0])
+    draft = revisions.Draft(target, working, codec,
                             check=checker if checks else None, check_note=checker.note if checks else '')
     draft.result_chars = agent.workspace.result_chars
     schemas, execute = agent.workspace.schemas, agent.workspace.execute
@@ -1197,19 +1206,28 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                              'answer': f'{warning} The original file was kept.'}, f'Revision not saved: {warning}')
             else:
                 warnings.append(f'{name} did not pass its check before these changes either: {message}')
-        elif ok is None and fmt == 'tex':
+        elif ok is None:
             warnings.append(message)
         if draft.text == working:
             return ({'status': 'complete', 'job_id': None, 'warnings': warnings,
                      'answer': f'No change was made to {target}: the changes were undone while fixing them.'},
                     f'No change made to {target}.')
-    after = revisions.encode_as(draft.text, original, name)
+    after = revisions.encode_as(revisions.mixed_endings(draft.text, text), original, name)
     if len(after) > revisions.MAX_BYTES:
         raise ValueError(f'The revised {name} exceeds {revisions.MAX_BYTES // (1024 * 1024)} MiB in its saved encoding.')
     pdf = checker.pdf if fmt == 'tex' and ok is True else None
     if pdf is not None and not writable_pdf:
         pdf = None
         warnings.append(f'{pdf_path.name} was left as it is: it is not a regular file or it is too large to keep.')
+    if pdf is not None and before_pdf is not None:
+        from .gui import texsync
+        lost = texsync.newly_unresolved(host.base, root, path, before_pdf, checker.unresolved)
+        if lost:
+            # The PDF beside the source may hold what this build could not resolve (its bibliography, say).
+            pdf = None
+            warnings.append(f'{pdf_path.name} was not replaced: compiled here, the revised source leaves these citations '
+                            f'or references undefined: {", ".join(lost[:5])}{", ..." if len(lost) > 5 else ""}. The '
+                            'existing PDF shows the file before this revision.')
     added, removed = revisions.counts(working, draft.text)
     record = {'id': revisions.new_id(), 'kind': 'revising', 'diff_version': 2, 'chat_id': host.chat_id, 'child_id': child['id'],
               'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(),

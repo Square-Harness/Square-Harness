@@ -9,6 +9,11 @@
   answers stay in chat. Email drafts, Office files and mathematical Write-ups
   retain their dedicated workflows. A referenced input such as `data.csv`
   in “give me a short script that reads data.csv” can stay an input.
+- A LaTeX revision or **Recompile PDF** keeps your PDF when the new build would
+  lose citations or references it resolves, and uses the `.bbl` beside the
+  source. A request that names the file to save produces that file. A proof
+  you supply or point to is inserted without starting a Proof. In the changes
+  panel, the changes come first, with arrows to step through them.
 - Use **Revise** (`@revise`) to edit an identified workspace text file in place.
   The reply explains the changes. **View changes** shows the exact saved diff
   for prose, code, LaTeX and data. Revert one changed block or the whole revision

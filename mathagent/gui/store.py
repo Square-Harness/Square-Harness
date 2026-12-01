@@ -2090,7 +2090,8 @@ def delete_file(base, relative):
     parts = path.relative_to(root).parts
     if not _listable(path) or any(part in SKIP for part in parts[:-1]):
         raise ValueError('Only the files the file explorer lists can be deleted')
-    if path.name in ('PROJECT.md', projects.DELETED) and projects.folder_label(path.parent):
+    # By folded name: a file system that ignores case opens the notebook under any spelling.
+    if path.name.casefold() in ('project.md', projects.DELETED.casefold()) and projects.folder_label(path.parent):
         raise ValueError("A project's notes are deleted with the project")
     path.unlink()
     return path.relative_to(root).as_posix()

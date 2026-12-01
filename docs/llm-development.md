@@ -719,6 +719,16 @@ Version 1.1.0. The source of truth for the machine-readable version is
     writer lock and atomically replaces each file. New files are created
     exclusively. A conflicting source stops a revision. A conflicting PDF
     stays in place, and the saved source revision reports that warning.
+    The scratch compile receives the job-name files beside the source
+    (`revisions.job_files`: `.bbl`, `.ind`, `.gls`). A build that leaves keys
+    undefined which the existing PDF resolves never replaces that PDF, in a
+    revision or in `texsync.forward`. A file with mixed line endings keeps each
+    line's own ending (`revisions.mixed_endings`), and a legacy-encoded LaTeX
+    file is saved in the encoding its new text declares (`saved_codec`).
+    `documents.requested_name` and `proof_routing.writer_needs_proof` are
+    wording heuristics: check a change to them against requests that name a
+    file as an input or a model, and against a proof the message supplies or
+    points to.
   - For an explicit request to supply a missing proof, the writer's admission
     checks the Proof job bound to the user's original objective. It receives
     the saved argument only on a completed, positively reviewed proof. A

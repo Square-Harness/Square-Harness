@@ -8,6 +8,7 @@ import { useApp, useTick } from '../store'
 import { closeFile, dropUnsavedFile, openFile, useRoute } from '../router'
 import { BackIcon, CheckIcon, ChevronIcon, DownloadIcon, ExternalIcon, FileIcon, FolderIcon, TrashIcon } from './Icons'
 import { ErrorNote, Loading, Modal } from './common'
+import { dropDraft } from '../views/FileView'
 import { isImagePath } from './ImageAttachments'
 
 /** A file's name and extension, the extension kept whole for archives (.tar.gz). */
@@ -340,7 +341,8 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
     try {
       const { files } = await api.deleteFiles(selected)
       const gone = files.filter((item) => item.deleted).map((item) => item.path)
-      // A deleted file open in the viewer closes, its unsaved changes with it.
+      // A deleted file's unsaved changes go with it; open in the viewer, it closes.
+      gone.forEach(dropDraft)
       if (route.viewer?.kind === 'file' && gone.includes(route.viewer.path)) { dropUnsavedFile(route.viewer.path); closeFile() }
       const failed = files.filter((item) => !item.deleted)
       if (!failed.length) { mode(false); return }

@@ -47,12 +47,18 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
   const [flash, setFlash] = useState<{ page: number; box: [number, number, number, number]; key: number } | null>(null)
   // The reader's point while they have not scrolled away from it: where the switch landed, or the last click.
   const focus = useRef<{ page: number; y: number } | null>(null)
+  // Where the reader was (a fraction of the scroll range) when the PDF shown was replaced by a new build.
+  const resume = useRef<number | null>(null)
 
-  // The document and the size of each page (PDF points at scale 1).
+  // The document and the size of each page (PDF points at scale 1). A new build of the PDF shown opens where the
+  // reader was; a point of the old pages is not one of the new ones.
   useEffect(() => {
     const controller = new AbortController()
     let task: ReturnType<Pdfjs['getDocument']> | null = null
-    setDoc(null); setFailed('')
+    const box = scroller.current
+    if (box && box.scrollHeight > box.clientHeight) resume.current = box.scrollTop / (box.scrollHeight - box.clientHeight)
+    focus.current = null
+    setDoc(null); setFailed(''); setFlash(null)
     ;(async () => {
       const lib = await pdfjs()
       const response = await fetch(fileRawUrl(path), { credentials: 'same-origin', signal: controller.signal })
@@ -102,13 +108,19 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
     previous.current = scale
   }, [scale, width])
 
-  // The place asked for: scrolled to a third of the way down the panel, its SyncTeX box flashing.
+  // The place asked for: scrolled to a third of the way down the panel, its SyncTeX box flashing. A new build without
+  // a new place stays where the reader was.
   const placed = useRef('')
   useLayoutEffect(() => {
     const box = scroller.current
-    if (!box || !doc || !width || !place) return
-    const key = path + JSON.stringify(place)
-    if (placed.current === key) return
+    if (!box || !doc || !width) return
+    const back = resume.current
+    resume.current = null
+    const key = place ? path + JSON.stringify(place) : ''
+    if (!place || placed.current === key) {
+      if (back !== null) box.scrollTop = back * (box.scrollHeight - box.clientHeight)
+      return
+    }
     placed.current = key
     if ('fraction' in place) {
       box.scrollTop = place.fraction * (box.scrollHeight - box.clientHeight)
@@ -127,7 +139,8 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
         const box = scroller.current
         if (!box || !doc) return null
         if (focus.current) {
-          const { page, y } = focus.current
+          const { y } = focus.current
+          const page = Math.min(focus.current.page, doc.sizes.length)
           return { page, x: doc.sizes[page - 1].width / 2, y, fraction: (tops[page - 1] + y * scale) / Math.max(1, box.scrollHeight) }
         }
         const at = box.scrollTop + box.clientHeight / 3
@@ -140,7 +153,7 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
     return () => { handle.current = null }
   }, [handle, doc, tops, scale])
 
-  // Scrolling (wheel, keys, the scroll bar) leaves the reader's point: the view's third then stands for it.
+  // Scrolling (wheel, touch, keys, the scroll bar) leaves the reader's point: the view's third then stands for it.
   useEffect(() => {
     const box = scroller.current
     if (!box) return
@@ -148,9 +161,13 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
     const keys = (event: KeyboardEvent) => { if (/^(Arrow|Page|Home|End| )/.test(event.key)) leave() }
     const bar = (event: PointerEvent) => { if (event.target === box) leave() }
     box.addEventListener('wheel', leave, { passive: true })
+    box.addEventListener('touchmove', leave, { passive: true })
     box.addEventListener('keydown', keys)
     box.addEventListener('pointerdown', bar)
-    return () => { box.removeEventListener('wheel', leave); box.removeEventListener('keydown', keys); box.removeEventListener('pointerdown', bar) }
+    return () => {
+      box.removeEventListener('wheel', leave); box.removeEventListener('touchmove', leave)
+      box.removeEventListener('keydown', keys); box.removeEventListener('pointerdown', bar)
+    }
   }, [doc])
 
   const click = (event: ReactMouseEvent<HTMLDivElement>, page: number) => {

@@ -112,7 +112,10 @@ a list of remarks, a table, a plan, long code, data), with its extension in "for
 use elsewhere is route=direct, even when the user says "write": an email, a message, a short letter or
 paragraph, a command, a function or a script of a few dozen lines ("write a Python script that plots
 data.csv"). The Assistant gives it in its reply, ready to copy. document is for a file the user asks
-for ("as a file", "save it", "a .py file I can import") or for content too long for a reply. Use revise when the user
+for ("as a file", "save it", "a .py file I can import") or for content too long for a reply. A request
+to save or create the new text under a file name is always a document, however short the content:
+"write a Python script that plots data.csv; save it as plot.py" and "a CSV file primes.csv with the
+first ten primes" are document tasks, with the format of that name. Use revise when the user
 asks to change an existing file of the folder (add to, complete, fix, edit, reorganise or translate
 it or a part of it): "target" is that file, by its path in the folder. A change to a file is never
 route=direct. Like writeup, document and revise only write: they never produce the mathematics
@@ -387,28 +390,53 @@ def _own_words(query):
 
 
 def writer_needs_proof(query):
-    """An explicit request to supply missing mathematics, as opposed to inserting or formatting a supplied proof."""
+    """An explicit request to supply missing mathematics, as opposed to inserting or formatting a supplied proof:
+    one the message gives (pasted, "the proof below") or points to ("that I gave above", "from appendix.tex")."""
     prose = _fold(_own_words(query))
+    pasted = re.search(r"(?m)^\s*(?:\\begin\{proof\}|\**(?:proof|preuve|demonstration)\**\s*[.:])", prose)
+    if pasted:
+        prose = prose[:pasted.start()]  # a pasted proof is material: its own sentences ask for nothing
     supplied = re.compile(r"\b(?:use|using|copy|insert|paste|format|translate|recopy|utilis\w*|copi\w*|inser\w*|tradui\w*)\s+"
                  r"(?:(?:the|my|our|la|ma|notre)\s+)?(?:(?:attached|given|provided|supplied|following|existing|above|previous)"
                  r"\s+proof|(?:proof|preuve|demonstration)\s+(?:below|above|provided|supplied|from\b|ci-dessous|fournie|ci-dessus))"
                  r"|\b(?:proof (?:already (?:given|proved|written)|from (?:my|our|the) (?:earlier|previous) (?:message|answer))"
                  r"|proof (?:I|we|you) (?:already )?(?:gave|provided|wrote)|here is (?:the|my|our) proof|"
                  r"voici (?:la|ma|notre) (?:preuve|demonstration))\b", re.I)
-    needed = re.compile(r"\b(?:complete|supply|fill(?: in)?|provide|find|derive|develop|write|add|give|construct|establish)"
-                     r"\s+(?:(?:the|a|an|its|this|that|new|short|rigorous|missing|omitted|full|complete)\s+)*proof\b"
+    needed = re.compile(r"\b(?P<verb>complete|supply|fill(?: in)?|provide|find|derive|develop|write|add|give|construct|establish)"
+                     r"\s+(?:(?:the|a|an|its|this|that|new|short|rigorous|missing|omitted|full|complete)\s+)*proof\b(?!-)"
+                     r"(?!\s+(?:reading|environments?|styles?|headings?|labels?|symbols?|macros?)\b)"
                      r"(?!\s+of\s+(?:concept|identity|address|residence|purchase|payment|delivery|funds|insurance)\b)"
                      r"|\b(?:prove|establish)\s+(?:that|the (?:lemma|theorem|proposition|claim)|it)\b"
                      r"|\b(?:path|outline|strategy)\s+to\s+prove\b"
-                     r"|\b(?:complet\w*|etabl\w*|donn\w*|redig\w*|trouv\w*|ajout\w*)\s+"
+                     r"|\b(?P<verbe>complet\w*|etabl\w*|donn\w*|redig\w*|trouv\w*|ajout\w*)\s+"
                      r"(?:(?:une?|la|sa|cette|nouvelle|courte)\s+)*(?:preuve|demonstration)\b"
                      r"|\b(?:prouv\w*|demontr\w*)\s+(?:que|le lemme|la proposition|le theoreme)\b")
+    # A verb that only places a proof (write, add, give) asks for none when the message gives or points to that proof,
+    # or says how an existing one is to be presented ("write the proof in the passive voice").
+    places = re.compile(r"write|add|give|provide|donn|redig|ajout")
+    pointed = re.compile(r"\b(?:this|that|my|our|cette|ma|notre)\s+(?:proof|preuve|demonstration)\b"
+                         r"|\b(?:proof|preuve|demonstration)\s+(?:(?:given|written|pasted|attached)\s+)?"
+                         r"(?:below|above|here|ci-dessous|ci-dessus|suivante|jointe)\b"
+                         r"|\b(?:proof|preuve|demonstration)\b[^.;\n]*?(?:\b(?:i|we|you)\s+(?:(?:already|just|have)\s+)*"
+                         r"(?:gave|provided|wrote|pasted|sent|given|written)\b|\bque\s+(?:j.ai|nous avons|tu as|vous avez)\b"
+                         r"|\b(?:from|depuis|tiree? de)\s+(?:[\w/-]+\.[a-z]{1,5}\b|(?:my|our|your|the|mon|ma|notre|le|la)\s+"
+                         r"(?:(?:earlier|previous|last|precedente?|derniere?)\s+)?(?:message|answer|reply|reponse)\b)"
+                         r"|\b(?:in|into|dans)\s+(?:(?:the|a|an|its|un|une|la|le)\s+)?(?:\w+\s+)?"
+                         r"(?:voice|tense|environments?|environnement|style)\b)")
+    # "Do not add a proof", "we could not find a proof", "the referee asks whether to add a proof": no request.
+    unasked = re.compile(r"(?:\b(?:do|does|did|could|can|would|should|will|must)\s*(?:not|n.t)|\b(?:cannot|can.t|won.t|never|"
+                         r"without|avoid|unable to|failed to|sans|ne pas|pas pu|n.(?:a|ai|avons|ont|avez) pas))\s+"
+                         r"(?:(?:attempt|try|need|have|to|actually|yourself|been able|able|manage|managed)\s+)*$"
+                         r"|\b(?:says?|said|states?|stated|asks?|asked|suggest(?:s|ed)?|claims?|claimed|whether|dit|disent|"
+                         r"demande|suggere)\b[^;]*$")
     for clause in _CLAUSE.split(re.sub(r'\b(?:but|mais)\b', ';', prose)):
         if supplied.search(clause):
             continue
         for ask in needed.finditer(clause):
-            if not re.search(r"\b(?:do not|don.t|never|without|avoid|sans|ne pas)\s+"
-                             r"(?:(?:attempt|try|need|have|to|actually|yourself)\s+)*$", clause[:ask.start()]):
+            verb = ask['verb'] or ask['verbe'] or ''
+            if places.match(verb) and (pasted or pointed.search(clause)):
+                continue
+            if not unasked.search(clause[:ask.start()]):
                 return True
     return False
 
