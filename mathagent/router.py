@@ -14,9 +14,11 @@ import re
 from .model_limits import DEFAULT_TEMPERATURE, output_limit
 
 JOB_MODES = ('prove', 'explore', 'check', 'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain',
-             'writeup', 'summarize', 'document', 'revise')
+             'writeup', 'summarize', 'document', 'revise', 'tikz')
+# Skills that run only when the user selects them (@tikz): never offered to the routing step or the main agent.
+EXPLICIT_MODES = ('tikz',)
 # detailed_review is the former name of the review: still accepted (saved chats, explicit calls), never offered.
-OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review')
+OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review' and mode not in EXPLICIT_MODES)
 # Old clients and saved jobs can still name the previous levels. New work uses High.
 EFFORTS = ('low', 'medium', 'high')
 LEGACY_EFFORTS = ('xhigh', 'poincare')

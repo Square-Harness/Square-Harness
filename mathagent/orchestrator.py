@@ -1943,7 +1943,7 @@ class Orchestrator:
             self.state['force_final'] = True
             # An earlier hand-back's "needs more material" is no longer true once a document is written.
             self.state['warnings'] = [w for w in self.state['warnings'] if w != WRITEUP_NEEDS]
-        if (result.get('mode') == 'document' and isinstance(value, dict) and value.get('document')
+        if (result.get('mode') in ('document', 'tikz') and isinstance(value, dict) and value.get('document')
                 and not (self.state.get('proof_routing') or {}).get('later')):
             # A saved document holds the detailed answer: the reply is a short recap of it, written now,
             # with no further work and no second version.
@@ -1971,7 +1971,7 @@ class Orchestrator:
         (a review runs beside its literature review: the reply needs both)."""
         required = self.state.get('required_mode')
         if required not in ('explain', 'quick_review', 'referee', 'detailed_review', 'typo_check', 'literature', 'writeup',
-                            'summarize', 'document', 'revise', 'python_lab', 'sanity_check'):
+                            'summarize', 'document', 'revise', 'tikz', 'python_lab', 'sanity_check'):
             return None
         batch = [p for p in self.state['pending_calls']
                  if p is pending or (pending.get('batch_id') and p.get('batch_id') == pending['batch_id'])]

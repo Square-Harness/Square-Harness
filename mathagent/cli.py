@@ -620,7 +620,8 @@ def main():
                     for name in ('check', 'literature', 'review', 'typo-check', 'review-quick', 'writeup'):
                         ui.say(f'{name}: {Path(__file__).parent / "skills" / name / "SKILL.md"}')
                     for skill in skill_catalog.catalog():
-                        how = '/python-lab only' if skill.invocation == 'explicit' else 'automatic in Explore, Proof and /review'
+                        how = ({'tikz': '@tikz in the web app only'}.get(skill.name, '/python-lab only')
+                               if skill.invocation == 'explicit' else 'automatic in Explore, Proof and /review')
                         ui.say(f'{skill.name} ({how}): {Path(__file__).parent / "skills" / skill.name / "SKILL.md"}')
                 elif command == '/experiments':
                     from .numerics.artifacts import ExperimentStore

@@ -581,7 +581,7 @@ export const REVISION_CHANGED = 'changed since these changes were made'
 
 export type ToolCall = { id?: string; function: { name: string; arguments: Record<string, unknown> | string } }
 
-export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize' | 'document' | 'revise'
+export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize' | 'document' | 'revise' | 'tikz'
   | 'python_lab' | 'sanity_check' | 'web_research'
 
 export type TranscriptItem = AgentOrigin & {

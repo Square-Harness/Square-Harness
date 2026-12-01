@@ -4,10 +4,11 @@
 import type { RouteMode } from './api'
 import type { Cover } from './components/Glyph'
 
-/** The cover a mode call is drawn with: the Proof Check, the Review, the Typo check and Explain each have their own mark. */
+/** The cover a mode call is drawn with: the Proof Check, the Review, the Typo check and Explain each have their own mark;
+ *  a TikZ figure is a file in the folder, drawn as a Document's. */
 export const coverOf = (mode: RouteMode): Cover =>
   mode === 'quick_review' ? 'proof_check' : mode === 'typo_check' ? 'typo' : mode === 'detailed_review' ? 'referee'
-    : mode === 'summarize' ? 'writeup' : mode
+    : mode === 'summarize' ? 'writeup' : mode === 'tikz' ? 'document' : mode
 export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidden?: true }[] = [
   { mode: 'prove', label: 'Prove', summary: 'Prove a statement, review the proof, and repair objections.' },
   { mode: 'check', label: 'Literature Check', summary: 'Find or verify a reference for a known result.' },
@@ -21,6 +22,7 @@ export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidd
   { mode: 'summarize', label: 'Summarize', summary: 'Summarize the important results obtained so far as a .tex file.', hidden: true },
   { mode: 'document', label: 'Document', summary: 'Write a document you ask for as a file in your folder, when it is not a mathematical text (that is a Write-Up): a report of many points, remarks, a plan, long code or data. A .tex file is compiled.' },
   { mode: 'revise', label: 'Revise', summary: 'Change a file of your folder that you name or attach, and list every change. Code, LaTeX and data changes are shown line by line; a .tex file is compiled. Revert right after.' },
+  { mode: 'tikz', label: 'TikZ', summary: 'Draw a figure as a standalone TikZ file, in the style of a paper, from a description, an attached picture, or both (a picture with a line saying what it shows works best). It is compiled to PDF and saved in your folder.' },
   { mode: 'investigate', label: 'Investigate', summary: 'Make a research plan, follow several lines of work, and bring the findings together.' },
   { mode: 'explore', label: 'Explore', summary: 'Explore approaches, with heuristics labelled.' },
   // User-only: the Assistant cannot start these itself.

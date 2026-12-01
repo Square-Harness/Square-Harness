@@ -72,7 +72,7 @@ const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] 
 // How a card names what the model started. Explore and saved Critique are both answers here;
 // a literature check also answers here, with its evidence.
 type Kind = 'answer' | 'check' | 'prove' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize'
-  | 'document' | 'revise' | 'python_lab' | 'sanity_check' | 'web_research'
+  | 'document' | 'revise' | 'tikz' | 'python_lab' | 'sanity_check' | 'web_research'
 // `cover` names the mark (components/Glyph.tsx) and its colour class.
 const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   answer: { noun: 'an answer', label: 'Answer', cover: 'free' },
@@ -89,6 +89,7 @@ const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   summarize: { noun: 'a summary', label: 'Summary', cover: 'writeup' },
   document: { noun: 'a document', label: 'Document', cover: 'document' },
   revise: { noun: 'a revision', label: 'Revision', cover: 'revise' },
+  tikz: { noun: 'a TikZ figure', label: 'TikZ figure', cover: 'document' },
   python_lab: { noun: 'a Python Lab run', label: 'Python Lab', cover: 'python_lab' },
   sanity_check: { noun: 'a numerical sanity check', label: 'Numerical Sanity Check', cover: 'sanity_check' },
 }
@@ -97,10 +98,10 @@ const effortKind = (mode: RouteMode): EffortKind | null =>
   mode === 'prove' ? 'proof' : mode === 'writeup' || mode === 'summarize' ? 'writeup' : mode === 'literature' ? 'literature' : ['referee', 'detailed_review', 'typo_check', 'quick_review', 'explain'].includes(mode) ? 'research' : null
 // Quick reviews and explanations are pages of the Review notebook; summaries are write-ups.
 // Python Lab and sanity checks answer in the conversation: they have no notebook page.
-type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check' | 'document' | 'revise' | 'web_research'>
+type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check' | 'document' | 'revise' | 'tikz' | 'web_research'>
 const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
   mode !== 'critic' && mode !== 'free' && mode !== 'investigate' && mode !== 'check' && mode !== 'python_lab' && mode !== 'sanity_check'
-  && mode !== 'document' && mode !== 'revise' && mode !== 'web_research'
+  && mode !== 'document' && mode !== 'revise' && mode !== 'tikz' && mode !== 'web_research'
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
 

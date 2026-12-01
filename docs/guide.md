@@ -512,7 +512,7 @@ one with a message.
   it starts when the current turn ends, and **Cancel** removes it.
 - **Call a skill yourself** by typing `@` in the text box: `@prove`, `@check`,
   `@literature`, `@quick_review`, `@referee`, `@typo_check`, `@explain`,
-  `@writeup`, `@document`, `@revise`, `@explore`, `@python_lab`.
+  `@writeup`, `@document`, `@revise`, `@tikz`, `@explore`, `@python_lab`.
   Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
   selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
   This is for users who know the skills: each one is built for a specific goal,
@@ -773,6 +773,7 @@ app and the other way round: both use the same saved files.
 | Write-up | Your notes or results as LaTeX in your own style, or a summary of the conversation | `@writeup`, New write-up | `/writeup` |
 | Document | A new workspace text file, such as a report, plan, script or data table | `@document`, automatic | web app only |
 | Revise | An in-place edit to a workspace text file, with a saved diff and whole or per-change undo after the turn | `@revise`, automatic | web app only |
+| TikZ | One figure as a standalone TikZ file and its PDF, from a description or a picture | `@tikz` | web app only |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
 
 Two skills are not in this table because you do not call them by name:
@@ -1846,6 +1847,29 @@ project's folder. If the requested name or its companion PDF is taken, the
 new files use a numbered name such as `review-notes-2.tex` and
 `review-notes-2.pdf`. Select **View** beside the result to open the file, or
 its download button (the arrow with the file's extension) to save a copy.
+
+### TikZ
+
+Select `@tikz` and describe the figure, attach a picture of it, or both: a
+sketch from your notebook, a photo of a blackboard or a figure to redraw. For
+example, “@tikz the pullback square of f and g, with the universal arrow from
+T dashed”. The worker draws it in the style of a figure in a mathematics
+paper (thin black lines, labels in the paper's font, at most two muted
+colours, no title or caption inside the figure) and writes one standalone
+file whose `tikzpicture` you can paste into your paper: `tikz-cd` for
+commutative diagrams, `pgfplots` or `plot` for graphs of functions, plain
+TikZ otherwise. From a picture it keeps every object, label and the layout,
+and straightens what is meant to be straight, aligned or symmetric; with a
+text as well, the text names the objects. With a photo, add a line saying what
+the figure is and naming its labels: from a photo alone the model can misread a
+letter or the meaning of a mark, and one line of text prevents most of this.
+
+The file is compiled with up to three repair attempts and saved, with its
+PDF, where a Document is saved; **View PDF** shows the figure and **View
+source** its code. `@tikz` runs only when you select it. The model does not
+look at the compiled figure: to correct a label on a line or a misplaced mark,
+say what to change in your next message (“move the label h to the right of
+its arrow”); Revise then edits the file in place and compiles it again.
 
 ### Revise
 

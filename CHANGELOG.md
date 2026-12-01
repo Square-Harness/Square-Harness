@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Use **TikZ** (`@tikz`) to draw one figure as a standalone TikZ file, from a
+  description or an attached picture (a sketch, a photo of a board, a figure
+  to redraw), in the style of a figure in a mathematics paper. The file is
+  compiled, with up to three repair attempts, and saved with its PDF in the
+  conversation's folder; **View PDF** shows the figure. It runs only when you
+  select it. With a photo, one line saying what the figure is and naming its
+  labels avoids most misreadings. The model does not look at the compiled
+  figure: say what to change in your next message and Revise edits it in place.
 - Use **Document** (`@document`) to create a report, plan, script or data
   file. The conversation and Results link to the saved file. An explicit
   output filename is used when available. A collision gives the new document

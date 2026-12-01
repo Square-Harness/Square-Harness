@@ -154,11 +154,11 @@ export function chatOutputs(chat: Chat, proofs: ProofListItem[] = [], research: 
         name: item.outputs.reverted ? 'Changes (reverted)' : 'Changes' })
       continue
     }
-    if (item.mode === 'document' && item.outputs?.document) {
-      // A file the Document worker saved in the folder.
+    if ((item.mode === 'document' || item.mode === 'tikz') && item.outputs?.document) {
+      // A file the Document worker (or the TikZ worker, a figure) saved in the folder.
       const id = 'document:' + item.outputs.document
       outputs.set(id, { id, aliases: ['card-' + card, ...(agent ? [agent.id] : [])], job: id, kind: 'document',
-        name: item.outputs.document.split('/').pop()!, producer, mode: 'document', status: item.status || 'saved', time,
+        name: item.outputs.document.split('/').pop()!, producer, mode: item.mode, status: item.status || 'saved', time,
         objective: item.request || '', path: item.outputs.document,
         pdfPath: typeof item.outputs.pdf === 'string' ? item.outputs.pdf : undefined })
       continue

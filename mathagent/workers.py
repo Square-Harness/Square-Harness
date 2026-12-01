@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, documents, images, revisions
+from . import bibcheck, briefs, documents, images, revisions, tikz
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -328,6 +328,8 @@ def run_worker(host, parent, budget, action, child, save):
     if mode == 'document':
         name = documents.requested_name(context['query'], action['request'])
         goal += documents.instructions(documents.valid_format(Path(name).suffix if name else action.get('format')))
+    elif mode == 'tikz':
+        goal += tikz.instructions()
     with state_lock:
         pending = [c for c in parent.state['children'] if c.get('status') != 'complete' and 'allocation' not in c]
         if pending:
@@ -411,7 +413,8 @@ def run_worker(host, parent, budget, action, child, save):
                 child['job_id'] = native
                 host.update_card(child, job_id=native)
                 save()
-    saved_document = child.get('document_result') if mode == 'document' else child.get('revision_result') if mode == 'revise' else None
+    saved_document = (child.get('document_result') if mode in ('document', 'tikz')
+                      else child.get('revision_result') if mode == 'revise' else None)
     if saved_document:
         # The file was saved before an interruption: it is the result, never written a second time.
         host.update_card(child, status='done', outcome=saved_document['outcome'], native_status=saved_document['result']['status'],
@@ -425,7 +428,7 @@ def run_worker(host, parent, budget, action, child, save):
     agent.notebook_source = context.get('notebook_source', '')
     if whole_review:
         agent.project_context = host.project_context(context.get('project_snapshot'))
-    if kind in ('explore', 'writeup', 'document', 'revise') or whole_review:
+    if kind in ('explore', 'writeup', 'document', 'revise', 'tikz') or whole_review:
         # A write-up keeps the user's Personalization (standing instructions, macros) in its saved state.
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
     images.bind(agent, image_refs)
@@ -502,7 +505,7 @@ def run_worker(host, parent, budget, action, child, save):
             session.runs = len(child['experiment_ids'])
             goal += ('\nUse these saved results from your interrupted attempt. Repeat a run only if '
                      'its outcome cannot satisfy the objective:\n' + _sandbox_observations(session, child, _packet_room(agent)))
-    if kind in ('explore', 'document', 'revise') + USER_MODES:
+    if kind in ('explore', 'document', 'revise', 'tikz') + USER_MODES:
         # These workers return analysis or a document's text; the controller saves a document, and a revised file
         # (from the Revise worker's working copy). Other file mutation belongs to Write-up,
         # whose durable runner already checkpoints approved tool actions.
@@ -514,7 +517,7 @@ def run_worker(host, parent, budget, action, child, save):
                      'output for your numerical answer. Report finite-sample averages as sample statistics. '
                      'Do not infer moment existence or an asymptotic law from a simulation. If a run errors, '
                      'correct it or report its limitation.')
-        elif mode in ('document', 'revise'):
+        elif mode in ('document', 'revise', 'tikz'):
             # Writers only: they read the user's files and write what the objective gives them. Searching, proving
             # and computing belong to the workers planned before them (the routing step and the main agent plan
             # those), never to a writer on its own. The controller saves the file (a revised one from the working
@@ -848,7 +851,7 @@ def run_worker(host, parent, budget, action, child, save):
                                    for need in runner.state.get('needs') or [] if need.get('blocking')]
             if result_error:
                 result['error'] = result_error
-        elif mode == 'document':
+        elif mode in ('document', 'tikz'):
             result, outcome = _write_document(host, agent, action, goal, emit, child, state_lock, save, root)
         elif mode == 'revise':
             result, outcome = _revise_document(host, agent, action, goal, emit, child, state_lock, save, root)
@@ -952,10 +955,10 @@ def run_worker(host, parent, budget, action, child, save):
                              if answered else {}), outcome=outcome,
                           error=(result.get('error') or {}).get('message') or (outcome if failed else None),
                           native_status=result['status'], error_code=(result.get('error') or {}).get('code'),
-                          job_id=result['job_id'] if kind not in ANSWER_MODES + ('document', 'revise') else None,
+                          job_id=result['job_id'] if kind not in ANSWER_MODES + ('document', 'revise', 'tikz') else None,
                           **({'outputs': runner.state.get('outputs') or {}}
                              if (whole_review or mode in ('writeup', 'summarize', 'literature')) and runner and runner.state else {}),
-                          **({'outputs': result['outputs']} if mode in ('document', 'revise') and result.get('outputs') else {}))
+                          **({'outputs': result['outputs']} if mode in ('document', 'revise', 'tikz') and result.get('outputs') else {}))
         host.saved()
         return result
     except KeyboardInterrupt:
@@ -979,12 +982,16 @@ def run_worker(host, parent, budget, action, child, save):
 def _write_document(host, agent, action, goal, emit, child, state_lock, save, root):
     """The Document worker: the model writes the whole file as its answer (continued when it stops at its length
     limit), a LaTeX file is compiled and repaired, and the file is saved as a new file where the user's uploads go.
-    Returns (result, outcome). The parent gets the file's name and outline, never its whole text."""
+    Returns (result, outcome). The parent gets the file's name and outline, never its whole text. The @tikz worker
+    is this worker with its own instructions: its file is always a standalone LaTeX figure."""
     if child.get('creating_document'):
         record = revisions.load(root, host.chat_id, child['creating_document'])
         return _publish_document(root, host, child, record, state_lock, save)
     requested = documents.requested_name(child['context']['query'], action['request'])
-    fmt = documents.valid_format(Path(requested).suffix if requested else action.get('format'))
+    figure = action['mode'] == 'tikz'
+    if figure and requested and Path(requested).suffix.lower() != '.tex':
+        requested = None
+    fmt = 'tex' if figure else documents.valid_format(Path(requested).suffix if requested else action.get('format'))
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
@@ -1004,9 +1011,9 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         truncated = agent.last_stats.get('done_reason') == 'length'
         if agent.last_stop_reason and not truncated:
             raise ValueError(agent.last_stop_reason)
-        text, fmt = documents.take_document(answer, fmt)
+        text, fmt = (tikz.take_figure(answer), 'tex') if figure else documents.take_document(answer, fmt)
         if not text.strip():
-            raise ValueError('The worker returned no document')
+            raise ValueError('The worker returned no figure' if figure else 'The worker returned no document')
         if fmt == 'csv':
             try:
                 documents.csv_shape(text)
@@ -1103,10 +1110,15 @@ def _publish_document(root, host, child, record, state_lock, save):
     lines = text.count('\n')
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
     outcome = 'Saved ' + saved + '.' + (' ' + warnings[-1] if warnings else '')
-    answer = (f'The document is saved as {saved} ({lines} lines). The user sees it with this result and can open it. '
-              + ' '.join(warnings) + ' Reply with a short recap of what it contains, from this outline and the '
-              'findings you already have; never repeat its content, and state no result, value or formula that '
-              'neither gives (the document has them). Its outline:\n' + documents.outline(text, fmt))
+    if (child.get('action') or {}).get('mode') == 'tikz':
+        answer = (f'The figure is saved as {saved} ({lines} lines of TikZ). The user sees it with this result and can '
+                  'open it. ' + ' '.join(warnings) + ' Reply in one or two sentences: what the figure shows and where '
+                  'it is saved; never repeat its code. What it contains:\n' + tikz.outline(text))
+    else:
+        answer = (f'The document is saved as {saved} ({lines} lines). The user sees it with this result and can open it. '
+                  + ' '.join(warnings) + ' Reply with a short recap of what it contains, from this outline and the '
+                  'findings you already have; never repeat its content, and state no result, value or formula that '
+                  'neither gives (the document has them). Its outline:\n' + documents.outline(text, fmt))
     result = {'status': 'partial' if warnings else 'complete', 'answer': answer, 'job_id': None, 'warnings': warnings,
               'document': outputs['document'], 'outputs': outputs}
     with state_lock:

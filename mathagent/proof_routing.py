@@ -19,7 +19,7 @@ from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
 from .documents import composed_text_format, valid_format
-from .router import DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
+from .router import DELIVERABLE_SCOPE, EXPLICIT_MODES, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
 from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
@@ -33,7 +33,8 @@ SCHEMA = {
         'effort': {'type': 'string', 'enum': ['high']},
         'tasks': {'type': 'array', 'items': {
             'type': 'object', 'properties': {
-                'mode': {'type': 'string', 'enum': [*JOB_MODES, 'web_research', 'python_lab', 'clarify']},
+                'mode': {'type': 'string', 'enum': [*(m for m in JOB_MODES if m not in EXPLICIT_MODES),
+                                                    'web_research', 'python_lab', 'clarify']},
                 'request': {'type': 'string'},
                 'format': {'type': 'string'},
                 'target': {'type': 'string'},
@@ -508,6 +509,7 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
     own_words = _own_words(query)
     for task in tasks:
         if (not isinstance(task, dict) or task.get('mode') not in (*JOB_MODES, 'web_research', 'python_lab', 'clarify')
+                or task.get('mode') in EXPLICIT_MODES
                 or not isinstance(task.get('request'), str) or not task['request'].strip()
                 or type(task.get('after_results', False)) is not bool):
             incomplete = True

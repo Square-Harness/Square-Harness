@@ -17,7 +17,7 @@ from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
                               bounded_json, copied_phrases, literature_goal, manuscript_head, missing_position, own_marks,
                               position_prompt, render_position)
-from .router import JOB_MODES, EFFORTS, LEGACY_EFFORTS, effort_for
+from .router import EXPLICIT_MODES, JOB_MODES, EFFORTS, LEGACY_EFFORTS, effort_for
 from .source_tasks import (access_check_source, automatic_source_action, declines_lookup, excludes_external_sources, _instruction_text,
                            requests_literature_position, simple_manuscript_review, _source_text)
 from .refcheck import standalone_reference_request
@@ -390,6 +390,8 @@ class ModeOrchestrator(Orchestrator):
                                  else f'@{selected} was selected')
                 raise ValueError(f'{selected_note} and its worker did not finish. Retry @{selected} with a '
                                  'narrower objective, or answer with what it saved and say that it did not finish.')
+        if mode in EXPLICIT_MODES and mode != selected:
+            raise ValueError(f'@{mode} runs only when the user selects it')
         if mode in USER_MODES:
             if (mode != (self.required_mode or (self.state or {}).get('required_mode'))
                     and not routed_python_task(self.state, args)):

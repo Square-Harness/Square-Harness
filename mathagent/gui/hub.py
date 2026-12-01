@@ -61,7 +61,7 @@ from .store import one_line
 
 TASK_SLOTS = 10
 RUNNING = ('starting', 'running', 'pausing')
-LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'style': 'Writing style', 'check': 'Literature check',
+LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'tikz': 'TikZ figure', 'style': 'Writing style', 'check': 'Literature check',
           'quick_review': 'Proof check', 'explain': 'Review · explanation', 'typo_check': 'Typo'}
 LABELS['detailed_review'] = 'Review'  # the former detailed review is the review
 VARIANT_LABELS = {'review': 'Review', 'journal': 'Review', 'typos': LABELS['typo_check'], 'quick': LABELS['quick_review'],
@@ -2599,8 +2599,8 @@ class Hub:
             raise store.NotFound('Unknown suggestion')
         if chat['transcript'][index].get('status') not in ('proposed', 'failed', 'cancelled'):
             raise ValueError('This suggestion has already started')
-        if mode not in JOB_MODES or mode in ('document', 'revise'):  # written for the Assistant, from its results
-            raise ValueError('Choose one of these modes: ' + ', '.join(m for m in JOB_MODES if m not in ('document', 'revise')))
+        if mode not in JOB_MODES or mode in ('document', 'revise', 'tikz'):  # written for the Assistant, or called by the user
+            raise ValueError('Choose one of these modes: ' + ', '.join(m for m in JOB_MODES if m not in ('document', 'revise', 'tikz')))
         if not isinstance(request, str) or not request.strip():
             raise ValueError('The request cannot be empty')
         files = self.check_files(list(files))
