@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
@@ -182,6 +182,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   const savedProject = data ? data.project_id || null : app.chats?.find((chat) => chat.id === id)?.project_id || null
   const currentProject = id ? (projectOverride !== undefined ? projectOverride : savedProject) : newProject
   useEffect(() => { if (!id && !createdChat.current) setNewProject(defaultProject) }, [defaultProject, id])
+  const tools = useComposerRoom(`${app.status?.workspace}|${currentProject}|${app.projects?.find((item) => item.id === currentProject)?.name}`)
   const [sendError, setSendError] = useState('')
   // A refusal because this conversation is busy (another tab sent first) clears once its turn ends.
   const [busyError, setBusyError] = useState(false)
@@ -443,13 +444,15 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
         <div className="composer-box">
-        <div className="composer-top-row">
+        <div className={'composer-top-row' + (tools.room ? ' ' + tools.room : '')} ref={tools.row}>
         <div className="composer-top">
-          <WorkspaceSwitch />
-          <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
-          <AttachMenu label="Attach files" disabled={sending || projectSaving || (work.blocked && !canQueue)}
-            attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
-            startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
+          <div className="composer-controls">
+            <WorkspaceSwitch />
+            <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
+            <AttachMenu label="Attach files" disabled={sending || projectSaving || (work.blocked && !canQueue)}
+              attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
+              startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
+          </div>
           {attachments.filter((path) => !isImagePath(path)).map((path) => (
             <AttachedChip key={path} path={path} size={14} upload={staged.current.get(path)}>
               <button type="button" className="chip-remove" disabled={sending} aria-label={`Remove ${displayPath(path)}`}
@@ -533,6 +536,55 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
 }
 
 /** Ends the turn for good, beside Pause or Resume. The square is the notebook's end mark. */
+const ROOM = ['', 'composer-room-tight', 'composer-room-compact']
+
+/** The composer's top row keeps its controls (folder, project, Project notes, Attach files, reasoning) on one line.
+    Short of room, the reasoning setting drops its "Reasoning:" label first, then Project notes and Attach files keep
+    only their icons, and last the folder and project names give way. `content` names what sets the controls' width; a
+    change measures them again with every label. */
+function useComposerRoom(content: string) {
+  const row = useRef<HTMLDivElement>(null)
+  const [level, setLevel] = useState(0)
+  const current = useRef(0)
+  // Measured with every label: the controls, the reasoning setting, and what its label takes.
+  const widths = useRef({ tools: 0, reasoning: 0, label: 0 })
+  const show = (value: number) => { if (current.current !== value) { current.current = value; setLevel(value) } }
+  const measure = useCallback(() => {
+    const box = row.current
+    const top = box?.querySelector<HTMLElement>(':scope > .composer-top')
+    const controls = top?.querySelector<HTMLElement>(':scope > .composer-controls')
+    if (!box || !top || !controls) return
+    const gap = (element: Element) => parseFloat(getComputedStyle(element).columnGap) || 0
+    const width = (element: Element) => element.getBoundingClientRect().width
+    const cap = parseFloat(getComputedStyle(top).maxWidth)
+    const fits = (reasoning: number) => widths.current.tools <= Math.min(box.clientWidth - reasoning - (reasoning ? gap(box) : 0), Number.isNaN(cap) ? Infinity : cap) + 0.5
+    const choose = () => { const { reasoning, label } = widths.current; show(fits(reasoning) ? 0 : fits(reasoning - label) ? 1 : 2) }
+    const drawn = Math.max(0, ROOM.findIndex((name) => !!name && box.classList.contains(name)))
+    if (drawn !== current.current) return  // a change not drawn yet
+    if (drawn) { choose(); return }
+    const items = Array.from(controls.children)
+    const reasoning = box.querySelector(':scope > .reasoning-menu')
+    const label = reasoning?.querySelector('.reasoning-label')
+    widths.current = {
+      tools: items.reduce((sum, item) => sum + width(item), 0) + gap(controls) * Math.max(0, items.length - 1),
+      reasoning: reasoning ? width(reasoning) : 0,
+      label: label && label.parentElement && getComputedStyle(label).display !== 'none' ? width(label) + gap(label.parentElement) : 0,
+    }
+    choose()
+  }, [])
+  useLayoutEffect(() => { show(0) }, [content])
+  useLayoutEffect(() => { measure() }, [content, level, measure])
+  useEffect(() => {
+    const box = row.current
+    if (!box || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => measure())
+    observer.observe(box)
+    void document.fonts?.ready.then(() => measure())
+    return () => observer.disconnect()
+  }, [measure])
+  return { row, room: ROOM[level] }
+}
+
 function StopButton({ disabled, investigation, compact, onClick }: { disabled: boolean; investigation: boolean; compact?: boolean; onClick: () => void }) {
   return <button type="button" className="btn btn-delete composer-send" disabled={disabled} onClick={onClick} aria-label="Stop for good"
     title={investigation ? 'Stop the investigation for good and report on the evidence collected so far'

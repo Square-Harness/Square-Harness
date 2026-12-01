@@ -888,6 +888,12 @@ at successful turn or queue admission, using the original destination and
 the usual collision-safe names. Forms and the workspace browser support
 immediate imports.
 
+The composer's top row (`useComposerRoom` in `ChatView`) measures its controls
+with every label and keeps them on one line: it drops the "Reasoning:" label,
+then the Project notes and Attach files labels (`composer-long-label`), then
+lets the folder and project names shrink. A change of folder or project measures
+again; attached files wrap below the controls.
+
 The composer sends its displayed `reasoning_effort` with each new hosted
 DeepSeek turn. Capture it at admission and pass it to the queued turn and its
 workers. Persist it with the turn so Resume can restore it. A client that

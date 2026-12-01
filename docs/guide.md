@@ -282,7 +282,11 @@ experiments; the sources of the literature reviews share the remaining places.
 An unassigned conversation uses its own
 chat scope. Moving a conversation changes where future turns find its records. You can move an
 idle conversation to a project using the **Project** selector above its message
-box, including conversations that have no project yet. The conversation menu
+box, including conversations that have no project yet. The folder, the project,
+**Project notes**, **Attach files** and the reasoning level stay on one row above
+the message box: when the conversation column is narrow, the reasoning setting
+first drops its “Reasoning:” label, then **Project notes** and **Attach files**
+keep only their icons, and last the folder and project names are shortened. The conversation menu
 also offers this action. The top-level list shows the conversations in no project.
 Opening a project in the sidebar also opens a new conversation in that project;
 an unsent draft is not discarded without confirmation. When you send or queue

@@ -549,7 +549,8 @@
 .workspace-open > span { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
 .composer-chip-label { color: var(--text-3); }
 .composer-chip:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
-.composer-chip select { min-width: 0; max-width: 220px; padding: 0 20px 0 0; border: 0; border-radius: 0; background-color: transparent; background-position: right 0 center; color: var(--text); font: inherit; font-weight: 700; cursor: pointer; text-overflow: ellipsis; }
+/* As wide as the chosen name (not the longest option) where the browser can. */
+.composer-chip select { field-sizing: content; min-width: 0; max-width: 220px; padding: 0 20px 0 0; border: 0; border-radius: 0; background-color: transparent; background-position: right 0 center; color: var(--text); font: inherit; font-weight: 700; cursor: pointer; text-overflow: ellipsis; }
 .composer-chip select:focus { outline: none; }
 .composer-chip select:disabled { cursor: not-allowed; }
 
@@ -697,7 +698,17 @@ select {
   .reasoning-button { padding-inline: 8px; }
   .reasoning-button .attach-chevron { display: none; }
 }
-@container (max-width: 470px) { .composer-top .composer-long-label { display: none; } }
+/* The controls keep one row (useComposerRoom in ChatView). Short of room, the reasoning setting drops "Reasoning:",
+   then Project notes and Attach files keep only their icons, then the folder and project names give way. Attached
+   files wrap below the controls. */
+.composer-controls { display: flex; align-items: center; gap: 6px 14px; min-width: 0; max-width: 100%; }
+.composer-controls > *, .composer-controls .project-selector > * { flex: none; }
+.composer-controls .project-selector { flex-wrap: nowrap; }
+:is(.composer-room-tight, .composer-room-compact) .reasoning-label { display: none; }
+.composer-room-compact .composer-controls { column-gap: 8px; }
+.composer-room-compact .composer-controls .composer-long-label { display: none; }
+.composer-room-compact .composer-controls > :is(.workspace-switch, .project-selector),
+.composer-room-compact .composer-controls :is(.project-selector > .composer-chip, .workspace-open) { flex: 0 1 auto; min-width: 0; }
 @container (max-width: 600px) {
   .reasoning-label { display: none; }
   .composer-top-row > .composer-top { column-gap: 8px; }

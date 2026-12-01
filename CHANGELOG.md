@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The composer's controls (folder, project, Project notes, Attach files, reasoning level) stay on one row at any
+  width: short of room, "Reasoning:" goes first, then Project notes and Attach files keep only their icons, then the
+  folder and project names are shortened. The project selector is as wide as the chosen project's name.
 - A conversation in a project is listed only inside its project: the sidebar's top level shows the projects and the
   conversations in no project. Opening a conversation opens its project in the sidebar, a project row shows a square
   while one of its conversations is working or queued, and a search outside a project also lists the projects whose
