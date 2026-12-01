@@ -4,6 +4,13 @@
 /* Square Harness: a mathematician's notebook. Cool paper with a 5 mm grid
    (petits carreaux), fountain-pen ink, a red margin rule and red-pen objections. */
 
+/* Square Concrete draws ASCII ~ at accent height. Use the centered glyph in prose such as "~10". */
+@font-face {
+  font-family: 'Prose Tilde';
+  src: url('katex/dist/fonts/KaTeX_Main-Regular.woff2') format('woff2');
+  unicode-range: U+007E;
+  font-display: swap;
+}
 @font-face { font-family: 'Square Concrete'; src: url('./fonts/square-concrete-regular.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
 @font-face { font-family: 'Square Concrete'; src: url('./fonts/square-concrete-italic.woff2') format('woff2'); font-weight: 400; font-style: italic; font-display: swap; }
 @font-face { font-family: 'Square Concrete'; src: url('./fonts/square-concrete-bold.woff2') format('woff2'); font-weight: 700; font-style: normal; font-display: swap; }
@@ -46,7 +53,7 @@
   --shadow-lg: 0 2px 6px rgba(30, 34, 51, 0.08), 0 18px 48px rgba(30, 34, 51, 0.16);
 
   --font-ui: 'Atkinson Hyperlegible Next Variable', 'Atkinson Hyperlegible Next', 'Atkinson Hyperlegible', system-ui, sans-serif;
-  --font-text: 'Square Concrete', 'CMU Concrete', 'Latin Modern Roman', Georgia, serif;
+  --font-text: 'Prose Tilde', 'Square Concrete', 'CMU Concrete', 'Latin Modern Roman', Georgia, serif;
   --font-mono: 'Square Typewriter', 'Latin Modern Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
   --font-math: KaTeX_Main, 'Square Concrete', serif;
 

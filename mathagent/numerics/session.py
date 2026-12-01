@@ -18,6 +18,7 @@ from .. import __version__
 from .. import skill_catalog
 from ..tools import result_budget, schema
 from .admission import AdmissionCancelled
+from .. import charts
 from .artifacts import ExperimentStore
 from .executor import DEFAULT_CONCURRENCY, IMAGE, PROTOCOL_BYTES, DockerExecutor, SandboxAdmissionUnavailable, SandboxUnavailable
 from .policy import LAB, REVIEW, SANITY, PolicyError, load_policies, resolve, review_policy
@@ -34,7 +35,9 @@ NOTES = {
                'fix the code and rerun, or say the check is inconclusive.'),
     'memory': (' It reached the {memory_mb} MB memory limit: estimate array sizes first (n x m x 8 bytes), '
                'simulate step by step instead of storing every path, accumulate statistics, or use float32.'),
-    'files': ' The files are shown to the user with this run; describe them instead of pasting links.',
+    'files': (' Place a figure or chart where it supports your answer, on its own line, as ![caption](path) with its '
+              'path above; an interactive chart replaces a static figure of the same data. Files not placed are shown '
+              'to the user with this run. Do not paste other links to them.'),
 }
 
 
@@ -154,7 +157,8 @@ class NumericsSession:
         properties = {
             'code': {'type': 'string', 'description': 'Complete Python 3.12 script (NumPy, SciPy, SymPy, mpmath, '
                      'Matplotlib). Print results or assign a JSON-friendly RESULT. Saved files and open figures '
-                     'are returned.'},
+                     'are returned. For curves, points or bars the reader should explore, save an interactive chart: '
+                     'json.dump(chart, open("<name>' + charts.SUFFIX + '", "w")), where chart is ' + charts.FORMAT},
             'purpose': {'type': 'string', 'description': 'One sentence: the claim tested or the computation requested.'},
             'seed': {'type': 'integer', 'description': 'Seeds random and numpy.random (also SEED).'},
             'parameters': {'type': 'object', 'description': 'Small JSON object available to the code as PARAMS.'},
@@ -265,9 +269,13 @@ class NumericsSession:
         figures = [{'path': a['path'], 'width': a.get('width'), 'height': a.get('height'),
                     **({'summary': a['summary']} if a.get('summary') else {})}
                    for a in record['artifacts'] if a['kind'] == 'figure']
-        files = [{'path': a['path'], 'bytes': a['bytes']} for a in record['artifacts'] if a['kind'] != 'figure']
+        drawn = [a for a in record['artifacts'] if a['name'].endswith(charts.SUFFIX)]
+        files = [{'path': a['path'], 'bytes': a['bytes']} for a in record['artifacts']
+                 if a['kind'] != 'figure' and a not in drawn]
         if figures:
             value['figures'] = figures
+        if drawn:
+            value['charts'] = [{'path': a['path'], **(a.get('summary') or {})} for a in drawn]
         if files:
             value['files'] = files
         if record['status'] == 'ok':

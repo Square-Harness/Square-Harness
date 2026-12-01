@@ -70,6 +70,37 @@
   are not mathematical texts, LaTeX included. The card,
   the worker's box and the notebook's Results have View (the file viewer) and Download.
 
+- An email, a reply or a letter you ask for comes as a draft with its
+  recipient, subject and text. Copy each part or the whole draft, or open it in
+  your mail program.
+
+- The tilde in prose such as `~10` now sits at the center of the text line.
+
+- Answers in the web app show their numbers. The Assistant states its
+  conclusion first, uses a table for values to look up and a chart for
+  comparisons, trends and rates. Charts in private and shared conversations
+  show values on hover, an exact data table and a selector for multiple cases.
+  A Python run saves the chart of what it computed, and its charts and figures
+  appear inside the answer at the step they support. Tables have a lighter
+  layout with right-aligned numeric columns.
+
+- The Assistant accepts Word templates and Excel workbooks. Use a selected
+  template to produce a Word document or a standard fillable PDF, or create
+  an Excel workbook with checked totals. Office files have a preview and
+  native download in the conversation and Results. With Poppler and
+  Tesseract installed, selected scanned PDF pages can be read using local OCR.
+  A change asked in the next message is saved as a new version of the file.
+
+- A proof no longer fails because the Assistant added an unreadable file of
+  the open folder that the request never mentioned, such as a scanned PDF left
+  by an earlier conversation. The file is left out of the proof's sources and
+  a notice names it and the reason. A file you attached or named that cannot
+  be read still stops the proof with its error.
+
+- Retired the A10 and V100S Qwen experiment launchers, benchmark scripts and
+  their smoke check. Removed superseded documentation and the November 2 bug
+  hunt report. The development guide links to the old benchmark recipes in Git.
+
 - Write-Up reports a failed build as a draft. Asking to remove the reported
   missing package and compile again applies the change to the saved Write-Up.
   PDF downloads with unresolved references carry the draft diagnosis.

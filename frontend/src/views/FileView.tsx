@@ -8,6 +8,7 @@ import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { ErrorNote, Loading } from '../components/common'
 import { CloseIcon, DownloadIcon, FileIcon } from '../components/Icons'
 import { Markdown } from '../components/Markdown'
+import { OfficeFilePreview } from '../components/OfficeFiles'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../components/PanelResize'
 import { ago, bytes, displayPath } from '../format'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
@@ -359,6 +360,13 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
               onSource={(point) => void toSource(point)} />
           : <iframe className="file-view-frame" title={file.name} src={fileRawUrl(path) + PDF_FIT} />)}
         {file?.kind === 'image' && <div className="file-view-image"><img src={fileRawUrl(path)} alt={file.name} /></div>}
+        {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}
+          key={file.path + ':' + file.updated_at} preview={file.office} warnings={file.note ? [file.note] : undefined}
+          load={async (offset, sheet) => {
+            const result = await api.viewFile(path, { sheet, offset })
+            if (!result.office) throw new Error(result.note || 'This part of the file could not be opened.')
+            return result.office
+          }} />}
         {file?.kind === 'markdown' && (editing
           ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} autoFocus />
           : <div className="file-view-markdown" title="Click to edit" role="button" tabIndex={0}
@@ -368,7 +376,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         {file?.kind === 'text' && <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} />}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}
-        {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'} Only PDF, Markdown, text and image files open in the viewer.</p>}
+        {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'}</p>}
       </div>
     </>
   )

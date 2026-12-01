@@ -655,7 +655,7 @@ class ModeOrchestrator(Orchestrator):
         if workspace is None or tool not in ('search_text', 'read_file'):
             return 'Tool error: file inspection is unavailable here'
         self.emit('progress', 'Looking at the workspace files…')
-        return workspace.execute(tool, arguments)
+        return self._workspace_excerpt(workspace, tool, arguments)
 
     def _mode_payload(self, tools):
         if not self._proof_pending():
@@ -732,6 +732,10 @@ class ModeOrchestrator(Orchestrator):
                         allowed.update(record_tools)
                     if self.state['files']:
                         allowed.add('read_file')
+                    office = getattr(self.agent, 'office', None)
+                    if office is not None and office.active and office.can_create:
+                        # The worker produces the measurements. The Assistant writes the requested file.
+                        allowed.update(('inspect_office', 'create_office'))
                     tools = [tool for tool in tools if tool['function']['name'] in allowed]
                 for tool in tools:
                     if tool['function']['name'] == 'delegate' and modes_to_start:
@@ -744,7 +748,9 @@ class ModeOrchestrator(Orchestrator):
                     'the document briefly from that text and address any outstanding document question in context. '
                     'Use further reads for claims beyond this excerpt. If extraction failed or produced no text, '
                     'describe that file’s limitation and ask for a readable copy if needed. Do not substitute '
-                    'another workspace file. A filename by itself is not evidence of its contents.'))
+                    'another workspace file. A filename by itself is not evidence of its contents.'
+                    + (' For the selected PDF, use inspect_office to try local OCR before reporting it unreadable.'
+                       if self.state.get('unreadable_pdfs') else '')))
             return super()._payload(tools, instruction=NAMING if self.state.get('children') else '')
         if not tools:
             raise AgentError('Proof needs a prepared delegation, but further actions are unavailable; saved work is unchanged')
@@ -885,7 +891,9 @@ class ModeOrchestrator(Orchestrator):
                     'id': self.state['id'] + '_source_access', 'type': 'function',
                     'function': {'name': 'read_file', 'arguments': {'path': source, 'start_line': 1, 'end_line': 40}}}]})
                 return
-            action = automatic_source_action(query, files) or automatic_reference_action(query, files, history)
+            office = getattr(self.agent, 'office', None)
+            source_action = None if office is not None and office.active else automatic_source_action(query, files)
+            action = source_action or automatic_reference_action(query, files, history)
             if (action and getattr(self.agent.client, 'profile', 'default') in HOSTED_DS4
                     and not (action['mode'] == 'referee' and len(files) <= 1 and simple_manuscript_review(query))):
                 # A source/reference match may describe only one clause. Ask the normal
@@ -959,6 +967,7 @@ class ModeOrchestrator(Orchestrator):
             self.emit('progress', 'Selecting the appropriate workflow…')
             try:
                 current = next(message for message in reversed(state['messages']) if message.get('role') == 'user')
+                office = getattr(self.agent, 'office', None)
                 # Routing has a fallback (the answer call, which can still delegate), so it waits only briefly
                 # for a busy provider; the answer call then waits the full patience, visibly.
                 with busy_patience(ROUTING_PATIENCE):
@@ -970,7 +979,8 @@ class ModeOrchestrator(Orchestrator):
                                              notebook_inspection=bool(state.get('notebook_source')),
                                              known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
                                              web_context={'as_of_utc': state.get('as_of'),
-                                                          'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])})
+                                                          'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
+                                             **({'office_context': True} if office is not None and office.offered else {}))
             except AgentError as exc:
                 if not provider_busy(exc):
                     state['proof_routing'] = {'status': 'error', 'error': str(exc)}

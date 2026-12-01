@@ -21,6 +21,7 @@ import { CodeView } from './CodeEditor'
 import { ErrorNote, useLoad } from './common'
 import { DocumentActions } from './JobDownloads'
 import { Inline, Markdown, MathMacrosProvider } from './Markdown'
+import { OfficeFilePreview } from './OfficeFiles'
 import './workTabs.css'
 
 type Props = { chat: Chat; selected: string | null; onSelect: (id: string | null) => void }
@@ -47,7 +48,7 @@ function ResultMark({ mode }: { mode: string }) {
 /** Documents (a PDF, LaTeX, BibTeX, a review, a figure) open in the viewer beside the conversation, where the
  * notebook's header does not take their room; answers, proofs and experiments are read in the notebook. */
 export const isDocument = (output: WorkOutput) =>
-  ['pdf', 'tex', 'body', 'bib', 'file', 'changes'].includes(output.kind) || (output.kind === 'report' && output.mode !== 'prove')
+  ['pdf', 'tex', 'body', 'bib', 'file', 'changes', 'office'].includes(output.kind) || (output.kind === 'report' && output.mode !== 'prove')
 
 /** Everything the agents of a conversation produced; `loaded` once the saved index has answered (or failed). */
 export function useChatOutputs(chat: Chat, selected: string | null) {
@@ -334,6 +335,11 @@ function ResultText({ output, chat }: { output: WorkOutput; chat: string }) {
   const flagged = useMemo(() => research ? flaggedCitations(research) : new Set<string>(), [research])
   const issues = useMemo(() => research ? [...new Set([...research.citation_issues, ...research.review_context_issues, ...research.warnings])] : [], [research])
   const display = output.file ? displayOf(output.file.mime_type) : null
+  if (output.office) {
+    const { format, name, preview, preview_url, warnings, sources, url } = output.office
+    return <OfficeFilePreview format={format} name={name} preview={preview} pdfUrl={preview_url} warnings={warnings} sources={sources}
+      load={format === 'pdf' ? undefined : async (offset, sheet) => (await api.officeView(url, { sheet, offset })).office} />
+  }
   if (output.kind === 'pdf' || display === 'document')
     return <iframe className="file-view-frame" title={output.fileName || output.name} src={output.url + (output.kind === 'pdf' ? PDF_FIT : '')} />
   if (output.file && output.url) return <ArtifactView artifact={{ ...output.file, url: output.url }} />

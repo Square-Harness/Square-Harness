@@ -699,11 +699,46 @@ def chat_revision_revert(h, body, id, revision):
     return h.server.hub.revert_revision(id, revision, force=body.get('force') is True, block=block)
 
 
+def _offset(h):
+    """The first row (or Word paragraph) of an Office viewer page."""
+    try:
+        offset = int((h.query.get('offset') or ['0'])[0])
+    except ValueError:
+        offset = -1
+    if offset < 0:
+        raise ValueError('The preview offset must be a nonnegative integer')
+    return offset
+
+
+@route('GET', '/api/chats/' + UUID + r'/office/(?P<artifact>[0-9a-f]{32})')
+def chat_office(h, body, id, artifact):
+    from . import office
+    root = h.server.hub.root
+    store.load_chat(root, id)
+    name, data, mime = office.download(root, id, artifact)
+    inline = mime == 'application/pdf' and (h.query.get('view') or [''])[0] == '1'
+    disposition = f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(name)}"
+    h.send_bytes(200, data, mime, [('Content-Disposition', disposition), ('Cache-Control', 'private, no-store')],
+                 csp=not inline, frame=inline)
+    return Streamed
+
+
+@route('GET', '/api/chats/' + UUID + r'/office/(?P<artifact>[0-9a-f]{32})/view')
+def chat_office_view(h, body, id, artifact):
+    """A page of a Word or Excel deliverable for the viewer: the rows after `offset` of one sheet."""
+    from . import office
+    root = h.server.hub.root
+    store.load_chat(root, id)
+    return {'office': office.view(root, id, artifact, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))}
+
+
 @route('GET', '/api/chats/' + UUID)
 def chat(h, body, id):
+    from . import office
     hub = h.server.hub
     saved = store.load_chat(hub.root, id)
     result = _chat_view(saved, hub.root)
+    result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)
     snapshot = hub.snapshot()
     result['queued_followup'] = next(({'task': task['id'], 'content': task['title']} for task in snapshot['queue']
@@ -937,7 +972,7 @@ def renew_uploads(h, body):
 def preview_upload(h, body, id):
     hub = h.server.hub
     data, mime, name = hub.uploads.preview(id, hub.root)
-    download = mime == 'application/octet-stream'
+    download = mime == 'application/octet-stream' or mime in store.OFFICE_MIME.values()
     disposition = f"{'attachment' if download else 'inline'}; filename*=UTF-8''{quote(name)}"
     h.send_bytes(200, data, mime, [('Content-Disposition', disposition), ('Cache-Control', 'no-store')],
                  csp=download, frame=not download)
@@ -946,12 +981,12 @@ def preview_upload(h, body, id):
 
 @route('GET', '/api/files/view')
 def files_view(h, body):
-    """A file for the viewer (path relative to the interface root): its kind, the text of a text file, and the file
-    it switches with (a LaTeX source and its PDF)."""
+    """A file for the viewer (path relative to the interface root), any supported preview, and the file it switches
+    with (a LaTeX source and its PDF)."""
     hub = h.server.hub
     path = (h.query.get('path') or [''])[0]
     with hub.uploads.publication:
-        result = store.view_file(hub.base, path)
+        result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))
     pair = texsync.pair_of(hub.base, path) if result.get('kind') in ('text', 'pdf') else None
     return {**result, 'pair': pair} if pair else result
 

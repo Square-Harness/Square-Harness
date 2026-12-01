@@ -422,6 +422,73 @@ mkdir -p ~/research/my-paper
 
 ## Using it
 
+### Office files
+
+Attach the files in an ordinary Assistant conversation and name the output you
+want. Ask for a workbook with an amount column and a checked total, a copy of
+a Word minutes template with its placeholders filled, or a completed copy of a
+fillable PDF. The file appears in the conversation and under **Results**, with
+a preview and a native download. Open **Files read for this result** in a
+preview to return to the inspected files.
+
+- **Excel.** Read selected sheets and ranges from an .xlsx workbook or CSV.
+  Create an .xlsx workbook with a table and SUM formulas for selected numeric
+  columns. The preview shows the sheet as a spreadsheet does, with its header
+  in row 1 and the checked total in its own row, and for compatible two-column
+  tables a bar chart. **Show all rows** reads the rest of a long table.
+  Formula values read from an existing workbook are its saved values.
+- **Word.** Read paragraphs and tables from .docx. To generate a document,
+  attach a template with placeholders such as {{meeting_date}}. The finished
+  file keeps the template's styles. The preview shows its text and tables in
+  the order of the document. A placeholder left without a value stays visible
+  and is listed on the result.
+- **PDF.** Read native text by page, and use local OCR for scanned pages when
+  Poppler and Tesseract are installed. For a standard AcroForm with text fields
+  or checkboxes, ask the Assistant to fill the supplied form and check the
+  result in the PDF viewer. Forms with scripts, radio buttons or lists, and
+  encrypted PDFs, are not filled.
+
+To change a result, say so in your next message ("the taxi was 32, and add a
+row for the poster"), or name the file later in the conversation. Each change
+is saved as a new version, and the earlier ones stay available. A template or
+form is attached to the message that uses it. A later message can reuse the
+one saved with an earlier result. Deleting a conversation deletes its Office
+files.
+
+Word and Excel files are read in an ordinary message. A selected worker
+(`@explore`, `@review`…) reads text, LaTeX and PDF sources. Office extraction
+runs in SH. Your configured model can receive the selected excerpts used to
+answer the request.
+
+### Tables, charts and figures in an answer
+
+An answer in the web app is Markdown with LaTeX, and it can show its numbers.
+The Assistant states its conclusion first. It uses a table for values you will
+look up, and a chart when the point is a comparison of sizes, a trend, a rate
+or the effect of a parameter. Proofs and arguments stay in prose and formulas.
+
+- **Charts** are drawn by the interface: lines, points or bars, in both themes.
+  Hover a mark to read its value. Use the arrow keys on a line or scatter plot,
+  or Tab between bars. Open **Data** for the exact values, with **Show more rows**
+  for longer series. Shared conversations also display their charts. Some charts have a selector to switch between cases, for
+  example two modes or two parameter values, on the same axes.
+- **Where the numbers come from.** A chart of values you gave is drawn from your
+  message. A chart of computed values is saved by the Python run that computed
+  them, so the numbers shown are the run's own. Ask for a computation to be
+  checked or plotted and the figure appears in the answer, at the step it
+  supports. Figures that need more than lines, points or bars (heat maps,
+  contours, error bars) are Matplotlib images, placed the same way.
+- A file of a run that the answer does not place is shown with the run.
+- **Email drafts.** Ask for an email, a reply or a letter and the message comes
+  as a draft with its recipient, subject and text, apart from what the
+  Assistant says to you about it. Copy each part on its own or all at once, or
+  open the draft in your mail program. If an address is missing or the draft
+  is too long for the link, the card tells you what to enter or copy. You send
+  the message from your mail program.
+
+A chart is not carried into a LaTeX conversion of the answer: ask for a
+write-up, which works from the run's figures.
+
 ### The web app
 
 `square-harness --gui --workspace <folder>` serves the interface at
@@ -786,7 +853,11 @@ pinned source text, so "prove the lemma you stated above" reaches both with its
 statement. Pinned sources are the files attached to or named in your message (a
 PDF as extracted text, which can damage formulas) and the passages that a
 reference check or a literature review of the same message read; both can
-inspect the cited theorem and check its hypotheses. The solver can also use
+inspect the cited theorem and check its hypotheses. The Assistant can add
+another file of the open folder on its own. If such a file cannot be read, for
+example a scanned PDF without text, it is left out and a notice in the
+conversation names it and gives the reason. A file you attached or named that
+cannot be read still stops the proof with that error. The solver can also use
 labelled ideas from earlier work, including results obtained earlier in the
 same message and earlier proof attempts with their objections. The independent
 reviewer receives none of these, nor an answer that reported an earlier proof

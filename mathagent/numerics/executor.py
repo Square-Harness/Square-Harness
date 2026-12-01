@@ -28,6 +28,7 @@ import threading
 import time
 import uuid
 
+from .. import charts
 from .admission import AdmissionCancelled, AdmissionUnavailable, slot as numerical_slot
 
 IMAGE_VERSION = '3'
@@ -563,6 +564,13 @@ class DockerExecutor:
                     warnings.append(f'Rejected {name}: not an SVG image')
                     continue
             summary = item.get('summary') if isinstance(item.get('summary'), dict) else None
+            if name.endswith(charts.SUFFIX):
+                # A chart the interface draws: say what is wrong now, while the script can still be fixed.
+                try:
+                    summary = charts.summary(text)
+                except ValueError as exc:
+                    warnings.append(f'Rejected {name}: {exc}. A chart file is {charts.FORMAT}')
+                    continue
             total += len(data)
             if summary is not None:
                 size = len(json.dumps(summary, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))

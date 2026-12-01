@@ -24,7 +24,12 @@ quick falsification checks belong to `numerical-sanity-check`.
   main numbers in `RESULT`. Open Matplotlib figures are saved automatically.
 - Fix genuine coding errors and rerun; report errors, limits and approximations.
 - Size arrays before allocating them (n x m x 8 bytes); stream large simulations
-  step by step. Figures are shown to the user automatically.
+  step by step.
+- Show each result the reader should see, once. For curves, points or bars,
+  save an interactive chart file (the `code` parameter gives its format) and
+  do not also plot that data with Matplotlib. Use Matplotlib for what the
+  chart format cannot express (heat maps, contours, error bars, 3-D). Place
+  each one in your answer where it supports the text, as `![caption](path)`.
 - Never claim code ran or produced a value unless a tool result shows it.
 
 ## Execution
@@ -38,12 +43,24 @@ nothing persists between calls, so every script must be complete.
 3. Execute it, then read stdout, the error and `RESULT`.
 4. Fix genuine implementation errors (a typo, a wrong shape) and rerun. Do not
    change the mathematics the user asked for without saying so.
-5. Report the results; mention figures by their saved path.
+5. Report the results, with each figure or chart placed where it is discussed:
+   `![caption](path)` on its own line, using the path the run returned.
 
 Assign the main numbers to `RESULT` (a dict, list or number) so they come back
 structured. Open Matplotlib figures are saved automatically and summarised in
 text (axes, labels, ranges); save extra `.png/.csv/.txt/.json` files in
-`OUTPUT_DIR`. `PARAMS` holds the `parameters` object, `SEED` the seed.
+`OUTPUT_DIR` (the working directory). `PARAMS` holds the `parameters` object,
+`SEED` the seed.
+
+A file named `<name>.chart.json` is drawn by the interface as an interactive
+chart (hover values, a data table, both themes). It is one JSON object:
+`{"type": "line" | "scatter" | "bar", "title", "x", "y", "series": [{"name",
+"x": [...], "y": [...]}]}`, with optional `unit`, `x_scale`/`y_scale` (`"log"`),
+and `views` (`[{"name", "series"}]` with a `control` label) in place of `series`
+when the reader should switch between cases, for instance two parameter values
+or two modes. Round the saved numbers to what the plot can show (6 significant
+digits) and keep each series under 2000 points. An invalid chart file is
+rejected with the reason in `warnings`.
 
 ## Libraries
 
