@@ -110,9 +110,13 @@ type Props = {
   quiet?: boolean
   /** Text still being written: a chart block whose JSON is not complete yet waits instead of reporting an error. */
   live?: boolean
+  /** `children` already went through normalizeMath (the blocks of Markdown notes, numbered together). */
+  prepared?: boolean
+  /** Task list boxes can be clicked (Markdown notes: the viewer ticks the box in the file). */
+  tasks?: boolean
 }
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live }: Props) {
+export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, prepared, tasks }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
@@ -140,6 +144,11 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         <CopyButton className="code-copy" label="Copy" title="Copy this code" text={() => hastText(node as HastNode | undefined)} />
       </div>
     } }),
+    // A task box of Markdown notes: the click reaches the notes (components/Notes.tsx), which tick it in the file.
+    ...(tasks ? { input: ({ node: _node, ...props }) => props.type === 'checkbox'
+      ? <input type="checkbox" className="task-box" checked={!!props.checked} readOnly
+          aria-label={props.checked ? 'Done (click to untick)' : 'To do (click to tick)'} />
+      : <input {...props} /> } : {}),
     // Compact previews keep heading text and inline math without heading size.
     ...(inline ? { p: inlineText, h1: inlineText, h2: inlineText, h3: inlineText,
       h4: inlineText, h5: inlineText, h6: inlineText } : {}),
@@ -160,8 +169,8 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         </button>
       )
     },
-  }), [onCite, flagged, inline, live, quiet])
-  const source = useMemo(() => normalizeMath(children || '', mathProse), [children, mathProse])
+  }), [onCite, flagged, inline, live, quiet, tasks])
+  const source = useMemo(() => prepared ? children || '' : normalizeMath(children || '', mathProse), [children, mathProse, prepared])
   const plugins = useMemo<PluggableList>(() => {
     const list: PluggableList = [remarkGfm, remarkMath]
     if (!inline && !quiet) list.push(remarkDocumentLines)

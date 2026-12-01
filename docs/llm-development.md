@@ -721,6 +721,20 @@ Version 1.1.0. The source of truth for the machine-readable version is
     `POST /api/chats/<id>/revisions/<revision>/revert` restores the version before
     only right after that turn (idle conversation, no later user message), and
     asks for `force` when the file changed since (409);
+  - the notes worker of a notes conversation (`notes.py`, mode `notes`, run by
+    `workers._revise_document` and finished by `workers._finish_notes`) replaces
+    one file in place without an approval, because the user asked from that file:
+    only the conversation's own notes (`chat['notes']['path']`, a `.md` file of the
+    open folder checked by `store.notes_chat`), which
+    `Orchestrator._validate_delegate` sets as the target whatever the model gave,
+    with the Revise worker's working copy, reading tools, encoding, SHA-256 check
+    and kept versions (so **Revert** works), but no list of changes. The user's
+    request is shown to the planners inside the notes (`notes.source`), never
+    written to the file. A notes conversation has no other writer: the delegate
+    schema drops writeup, summarize, document and revise, `_validate_delegate`
+    refuses them, `Hub.route` refuses them as explicit @modes, and `write_file`
+    and `create_office` are not offered; `notes` is never a delegate mode
+    elsewhere (not in `router.JOB_MODES`);
   - the viewer's switch between a LaTeX source and its PDF (`gui/texsync.py`)
     replaces the PDF beside the source without an approval, because the user
     asked to see it: only the PDF of the same name beside a `.tex` that starts
@@ -1079,6 +1093,7 @@ documented together when releasing these features.
 | Assistant | `orchestrator.py` | Owns the conversation, delegates to `router.JOB_MODES`, persists each child before running it and its result before returning it |
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
 | | `review_position.py` | The literature review started beside a review: its question, the own-preprint marks and the "Position in the literature" part of the reply |
+| | `documents.py`, `revisions.py`, `notes.py` | The writers, which only write: a new document (Document); a change to a file of the folder, its kept versions and reverts (Revise); a notes conversation (the notes with the request where it was asked, the routing step's and the Assistant's paragraphs, the notes worker's rules, and the Markdown structure the Document worker also follows) |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
@@ -2168,6 +2183,32 @@ a blank message and keeps all fields available to copy.
 Numeric table columns are set flush right by `rehypeNumericColumns` in
 `Markdown.tsx`. `markdown_tex.py` refuses a `chart` block as it refuses an
 image: a formatting-only conversion cannot carry a figure.
+
+Markdown files in the viewer are notes (`components/Notes.tsx`). `notes.ts`
+splits the file's own text into top-level blocks with the parser the renderer
+uses (`unified` + `remark-parse` with GFM and math, declared at the versions
+react-markdown bundles). Each block keeps its line range, its task items' lines
+and the definitions it uses. `mathtext.normalizeMathBlocks` numbers equations
+through the whole file, so a block renders alone (`Markdown` with `prepared`
+and `tasks`) without moving any line: `normalizeMath` rewrites source lines, so
+lines are never read from the rendering. A double-click opens the editor at the
+block's line (`CodeEditor` `caret`), **Save and view** saves before going back,
+and a task box is ticked in the file text (`toggleTask`) and saved at once.
+
+**Ask** sends a question about a block to the file's own conversation:
+`POST /api/notes/chat` finds or creates it (`store.notes_chat`; `chat['notes']`
+holds the path in the open folder), then `POST /api/chats/<id>/route` carries
+`notes: {start, end, text}`. `Hub._notes_turn` finds the block in the file as it
+is when the turn starts (`notes.place`; a block no longer there is quoted). It
+also builds `notes.source`: the numbered notes with the request inserted after
+the block. The source reaches the routing step (`notes_context`: the notes in
+the material and `notes.routing_policy`; its writing tasks become `notes`) and
+the Assistant (`state['notes']`, projected as a `read_notes` result by
+`prompts.with_notebook_evidence`, and `notes.assistant_policy`). The notes are
+the user's data, never the user's words: `query` stays the typed question, so
+permissions read from the user's own words (Python Lab) never come from the
+notes. A worker that writes a file publishes `files`, and an open viewer
+without unsaved changes loads the file again.
 
 ### Change how a skill works
 

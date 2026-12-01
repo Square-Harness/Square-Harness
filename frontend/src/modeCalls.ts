@@ -7,7 +7,7 @@ import type { Cover } from './components/Glyph'
 /** The cover a mode call is drawn with: the Proof Check, the Review, the Typo check and Explain each have their own mark. */
 export const coverOf = (mode: RouteMode): Cover =>
   mode === 'quick_review' ? 'proof_check' : mode === 'typo_check' ? 'typo' : mode === 'detailed_review' ? 'referee'
-    : mode === 'summarize' ? 'writeup' : mode
+    : mode === 'summarize' ? 'writeup' : mode === 'notes' ? 'revise' : mode
 export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidden?: true }[] = [
   { mode: 'prove', label: 'Prove', summary: 'Prove a statement, review the proof, and repair objections.' },
   { mode: 'check', label: 'Literature Check', summary: 'Find or verify a reference for a known result.' },
@@ -31,11 +31,13 @@ export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidd
 /** The skills the user can call: offered in the @ menu, recognised when typed and listed on the About page.
  *  A hidden entry only gives its label and mark to the cards of the Assistant's jobs and of saved conversations. */
 export const LISTED_CALLS = MODE_CALLS.filter((item) => !item.hidden)
-/** Exact names and id prefixes take precedence over words inside a label. */
-export const modeOptions = (query: string) => {
+/** The writers a notes conversation does not offer: its own notes worker is its only writer (notes.py). */
+export const NOTES_EXCLUDED: RouteMode[] = ['writeup', 'summarize', 'document', 'revise']
+/** Exact names and id prefixes take precedence over words inside a label; `exclude`, modes this conversation lacks. */
+export const modeOptions = (query: string, exclude: RouteMode[] = []) => {
   const score = (item: typeof MODE_CALLS[number]) => item.mode === query || item.label.toLowerCase() === query ? 0
     : item.mode.startsWith(query) ? 1 : item.label.toLowerCase().split(/\s+/).some((word) => word.startsWith(query)) ? 2 : 3
-  return LISTED_CALLS.filter((item) => score(item) < 3).sort((a, b) => score(a) - score(b))
+  return LISTED_CALLS.filter((item) => score(item) < 3 && !exclude.includes(item.mode)).sort((a, b) => score(a) - score(b))
 }
 export type ModeCall = { mode: RouteMode; start: number; end: number }
 export type ModeQuery = { start: number; end: number; query: string }

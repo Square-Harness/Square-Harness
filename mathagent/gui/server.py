@@ -44,7 +44,7 @@ from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
-from .. import images, revisions
+from .. import images, notes, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, store, texsync
 from .hub import Busy, Hub
@@ -643,6 +643,16 @@ def chat_create(h, body):
     return _chat_view(chat, hub.root)
 
 
+@route('POST', '/api/notes/chat')
+def notes_chat(h, body):
+    """The conversation of a Markdown file of the open folder (`path`, relative to it), created on first use: the
+    file viewer's Ask sends its questions there."""
+    hub = h.server.hub
+    chat = store.notes_chat(hub.root, body.get('path'), not hub.args.no_think, hub.args.model)
+    hub.bus.publish('chat_saved', chat=chat['id'])
+    return _chat_view(chat, hub.root)
+
+
 @route('GET', '/api/chats/' + UUID + r'/experiments/(?P<experiment>exp-\d{8}-\d{6}-[0-9a-f]{6})')
 def chat_experiment(h, body, id, experiment):
     return store.saved_chat_experiment(h.server.hub.root, id, experiment)
@@ -813,7 +823,8 @@ def chat_route(h, body, id):
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
     task = h.server.hub.route(id, content, _files(body, 'files'), required_mode=mode,
                               required_effort=(body.get('mode_call') or {}).get('effort'), queue=bool(_flag(body, 'queue')),
-                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'))
+                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
+                              notes_anchor=notes.checked_anchor(body.get('notes')))
     # A follow-up queued behind the running turn has state 'queued'; cancel it with /api/queue/<task>/cancel.
     return {'ok': True, 'task': task.summary()}
 
@@ -1388,6 +1399,7 @@ def _chat_view(chat, root):
             'investigation': _investigation_view(investigation, can_stop, current=bool(state.get('investigation')),
                                                  usage=state.get('budget')),
             'project_id': chat.get('project_id'), 'title_source': chat.get('title_source'),
+            **({'notes': chat['notes']} if isinstance(chat.get('notes'), dict) else {}),
             'images': store.chat_images(chat),
             'created_at': chat['created_at'], 'updated_at': chat['updated_at'],
             'transcript': transcript, 'context_messages': len(chat['history']), **store.assistant_view(chat, root)}

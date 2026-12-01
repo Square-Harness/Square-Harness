@@ -10,12 +10,13 @@ PROJECT_SCOPE = ("Only the active project notebook supplied for this turn sets p
 NOTEBOOK_DISPLAY_RECEIPT = 'The requested project notebook lookup was displayed in the chat.'
 
 
-def with_notebook_evidence(messages, source, user_index):
-    """Project the completed controller lookup after its request, outside the saved dialogue."""
+def with_notebook_evidence(messages, source, user_index, name='inspect_project_notebook'):
+    """Project the completed controller lookup after its request, outside the saved dialogue: the project notebook,
+    or the notes of a notes conversation (`name` read_notes)."""
     if not source:
         return messages
-    name = 'inspect_project_notebook'
-    call = {'id': 'current_notebook_lookup', 'type': 'function', 'function': {'name': name, 'arguments': {}}}
+    call_id = 'current_notebook_lookup' if name == 'inspect_project_notebook' else 'current_' + name
+    call = {'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': {}}}
     return [*messages[:user_index + 1], {'role': 'assistant', 'content': '', 'tool_calls': [call]},
             {'role': 'tool', 'tool_name': name, 'tool_call_id': call['id'], 'content': source},
             *messages[user_index + 1:]]
@@ -106,6 +107,8 @@ MODES = {
                  "format (documents.instructions gives the rules); read the files you need first."),
     "revise": ("Make the requested changes to the one file you are given, in your working copy of it, and nothing else "
                "(revisions.instructions gives the rules); read what you change first."),
+    "notes": ("Make the requested change to the user's Markdown notes, in your working copy of them, and nothing else "
+              "(notes.instructions gives the rules); read what you change first."),
     "python_lab": "Carry out the computation the user requested in the Python sandbox (python-lab skill); report results, errors and the experiment id.",
     "sanity_check": "Try to falsify the stated claim with cheap numerical experiments (numerical-sanity-check skill); numerical agreement is not proof.",
 }

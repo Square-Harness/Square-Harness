@@ -569,9 +569,13 @@ one with a message.
   other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
   Julia, Rust, JavaScript, C and C++, shell, JSON, TOML and YAML. Archives and
   other files are marked as not supported. The viewer can open and save text
-  files up to the 20 MiB per-file upload allowance. To edit Markdown or text, click in the text
-  (on a Markdown page, click the rendered text or **Edit**), type, then **Save**
-  or Ctrl+S (⌘S on a Mac). The viewer's header holds these buttons, then
+  files up to the 20 MiB per-file upload allowance. To edit text, click in the text, type, then **Save**
+  or Ctrl+S (⌘S on a Mac). Markdown is shown rendered, block by block (see
+  [Asking from your notes](#asking-from-your-notes)): double-click where you want
+  to write, or click **Edit**, to open its source at that line, then **Save and
+  view** to save and go back to the rendering (Ctrl+S saves without leaving the
+  source). The check boxes of a task list (`- [ ] item`) are ticked with a click
+  and saved at once, and a code block has a **Copy** button. The viewer's header holds these buttons, then
   **Download** (the file as last saved) and the close button, on one line. The file
   keeps its encoding. If the file changed on disk after you opened it (the model
   edited it, for example), it is not overwritten: reload it, or copy your text
@@ -771,12 +775,14 @@ app and the other way round: both use the same saved files.
 | Revise | A change you ask for to a file of your folder, saved in place, with every change listed (LaTeX is compiled) and a revert right after | `@revise`, automatic | web app only |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
 
-Two skills are not in this table because you do not call them by name:
+Three skills are not in this table because you do not call them by name:
 
 - The **sanity check** is the short Python check that Explore, Proof and Review run themselves; see
   [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
 - **Summarize** is the summary form of the Write-up. `@writeup` with nothing after it starts it, and so does
   the Assistant when you ask for a summary document; see [Write-up](#write-up).
+- The **notes** writer changes a Markdown file from its own conversation, when you ask about it with **Ask**
+  in the file viewer; see [Asking from your notes](#asking-from-your-notes).
 
 The Assistant and all workers use a sampling temperature of 1 by default, including
 on retries. To run an experiment at a different temperature, pass `--temperature`
@@ -1830,7 +1836,9 @@ result; where one is still missing, it puts a TODO note instead of writing it
 unchecked.
 
 The format is chosen for what you asked: Markdown for a document made of many
-separate points (one heading or item for each), the language's own extension
+separate points (one heading or item for each, one block per idea, a task list
+for things to check off, code in fenced blocks: see
+[Asking from your notes](#asking-from-your-notes)), the language's own extension
 for code, CSV or JSON for data, LaTeX when you ask for it. A LaTeX document is
 compiled, and the errors LaTeX reports are repaired passage by passage (at most
 three rounds), as in a write-up; its PDF is saved beside it. The file is named
@@ -1929,6 +1937,48 @@ latest version, and deleting the conversation deletes the earlier versions (the
 files keep their latest one). The Assistant uses them to see what you changed
 in such a file since its worker wrote it: ask "check what I just changed in
 solver.py" and it compares the file with its own last version.
+
+### Asking from your notes
+
+A Markdown file (`.md`) of the open folder is shown in the file viewer block by
+block: a heading, a paragraph, a list, a table, a code or a formula block. Point
+at a block and click **Ask** in the margin: a writing zone opens under it. Write
+a question or a request about that block ("complete this proof", "what does
+this mean?", "turn this into a checklist") and press Enter (Shift+Enter for a
+new line, Escape to close). **Ask** appears only on the rendered notes, not in
+the editor.
+
+Each such file has a conversation of its own, named after it, in the open
+folder (outside any project), at the reasoning level you chose (High by
+default). Your first question creates it, and it opens beside the notes, which
+stay open in the viewer. The question is shown under its block while it is
+answered, and in the conversation with **Asked in** and the place, which opens
+the notes. You can also write in that conversation directly, about the notes as
+a whole.
+
+The Assistant reads the notes with your question placed where you asked it, so
+"this" and "here" mean that block, and plans the work as for any message: a
+missing proof starts a Proof, a reference a Literature Check, a requested
+computation a Python Lab run, and so on, each shown in the conversation. Then:
+
+- a question (what this means, whether it is right, a short computation, code
+  to copy) is answered in the conversation, code in blocks with a **Copy**
+  button; the notes are not changed;
+- a change to the notes (complete, add, correct, restructure, make a checklist)
+  is written into the file by the notes' own writer, once the work it needs is
+  done (a proof, for example, is written in only if its review found no issue).
+  It changes that file only, where you asked unless you say otherwise, and
+  keeps the rest as it is. The notes refresh in the viewer when it is done, and
+  the reply says in a sentence or two what was added and where. There is no
+  list of changes; **Revert** in its box puts the notes back, right after the
+  turn.
+
+The writer keeps notes structured: one block per idea, a heading for each
+topic, a task list (`- [ ] item`) for things to check off, code in fenced
+blocks, mathematics in `$...$` and `$$...$$`. Write-up, Document and Revise are
+not offered in a notes conversation: the notes are the only file it changes. A
+renamed or moved file starts a new conversation. Footnotes are not rendered in
+the block view.
 
 ### Python Lab and the sanity check
 

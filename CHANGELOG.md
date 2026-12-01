@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Markdown notes are worked on in place. The file viewer shows a `.md` file block by block (each top-level block of
+  the file with its lines, `frontend/src/notes.ts`); **Ask** beside a block opens a writing zone under it, on the
+  rendered notes only. The question goes to the file's own conversation (`POST /api/notes/chat`, created on first
+  use, outside any project), which opens beside the notes. The routing step and the Assistant read the notes with
+  the request inserted where it was asked, flagged as the user's request (`mathagent/notes.py`), and plan the work
+  as for any message: Prove, Literature Check, Python Lab and the other workers run in that conversation. A question
+  is answered there, code in blocks with a Copy button. A change to the notes is written by a hidden writer (mode
+  `notes`, never offered as an @mode): a Revise worker bound to that one file, without a list of changes, after the
+  work it needs. The viewer loads the notes again when it is done, and **Revert** stays available right after the
+  turn. Write-Up, Summary, Document, Revise, `write_file` and new Office files are not available in a notes
+  conversation. A double-click on the rendered notes opens the source at that line; **Save and view** saves and goes
+  back to the rendering (it replaces **Preview**); task boxes are ticked with a click and saved at once; a code
+  block's **Copy** is always shown. The notes writer and the Document worker write Markdown as structured notes: one
+  block per idea, task lists for things to check off, fenced code. A worker that changes a file (a revision too)
+  now makes an open viewer load it again. New frontend dependencies declared: `unified` 11.0.5 and `remark-parse`
+  11.0.0, already bundled through react-markdown.
+
 - A short text to copy and use elsewhere (an email or a message, a short letter or paragraph, a command, a function or
   a script of a few dozen lines) is answered in the reply, in a fenced block with a Copy button, rather than saved as
   a document: the routing step routes it direct, and the Assistant decides this before it delegates a document, which

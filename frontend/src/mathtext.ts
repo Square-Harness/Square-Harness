@@ -189,9 +189,15 @@ function resolveReferences(text: string, labels: Map<string, string>): string {
 }
 
 export function normalizeMath(source: string, mathProse = false): string {
+  return normalizeMathBlocks([source], mathProse)[0]
+}
+
+/** normalizeMath for the blocks of one document rendered apart (Markdown notes): equations are numbered through the
+ * whole document and a reference resolves in any block. */
+export function normalizeMathBlocks(sources: string[], mathProse = false): string[] {
   const state: Numbering = { count: 0, labels: new Map() }
-  const parts = source.split(CODE).map((part, index) => (index % 2 ? part : normalizeText(part, mathProse, state)))
-  return parts.map((part, index) => (index % 2 ? part : resolveReferences(part, state.labels))).join('')
+  const parts = sources.map((source) => source.split(CODE).map((part, index) => (index % 2 ? part : normalizeText(part, mathProse, state))))
+  return parts.map((list) => list.map((part, index) => (index % 2 ? part : resolveReferences(part, state.labels))).join(''))
 }
 
 // -- citations such as [M1:L3-L6] or [doc-0123abcd:L12-L28] -----------------------

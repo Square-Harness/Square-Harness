@@ -39,7 +39,8 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_source_archive, source_suffix
+from ..tools import (FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_project_notebook,
+                     is_source_archive, source_suffix)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
@@ -52,7 +53,7 @@ SAVED_CHAT_MODES = (*CHAT_MODES, 'critic')
 # How the interface names a suggestion in chat previews, including saved suggestions.
 ROUTE_NAMES = {'prove': 'Proof', 'critic': 'Answer', 'explore': 'Answer', 'literature': 'Literature review', 'web_research': 'Web research',
                'referee': 'Review', 'detailed_review': 'Review', 'typo_check': 'Typo', 'quick_review': 'Proof check',
-               'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'clarify': 'Question', 'python_lab': 'Python Lab',
+               'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes', 'clarify': 'Question', 'python_lab': 'Python Lab',
                'sanity_check': 'Numerical sanity check'}
 _EXPERIMENT = re.compile(r'^exp-\d{8}-\d{6}-[0-9a-f]{6}$')
 _ARTIFACT_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
@@ -859,7 +860,9 @@ def _save_chat(root, chat):
     _atomic_write(_chats(root, create=True) / (chat['id'] + '.json'), data)
 
 
-def create_chat(root, mode, think=True, model='', *, project_id=None):
+def create_chat(root, mode, think=True, model='', *, project_id=None, notes=None):
+    """A new conversation; with `notes` (a Markdown file's path in the folder), the conversation of those notes,
+    named after the file."""
     if mode not in CHAT_MODES:
         raise ValueError('Chat mode must be explore or free')
     if project_id is not None:
@@ -869,8 +872,29 @@ def create_chat(root, mode, think=True, model='', *, project_id=None):
             'created_at': now, 'updated_at': now,
             'settings': {'think': bool(think), 'model': model},
             'history': [], 'transcript': [], 'project_id': project_id}
+    if notes is not None:
+        chat.update(notes={'path': notes}, title=one_line(Path(notes).name, 120), title_source='manual')
     _save_chat(root, chat)
     return chat
+
+
+_notes_lock = threading.Lock()
+
+
+def notes_chat(root, relative, think=True, model=''):
+    """The conversation of a notes file: a Markdown file of the folder (`relative` to it), asked about from the file
+    viewer. The newest conversation bound to that path, or a new Assistant conversation outside any project. A
+    conversation is bound to the file's path: a renamed or moved file starts a new one."""
+    from .. import notes
+    if not isinstance(relative, str) or not notes.is_notes(relative):
+        raise ValueError('Only a Markdown file (.md) has a notes conversation')
+    path = Workspace(root).path(relative)
+    if not path.is_file() or is_project_notebook(relative):
+        raise ValueError(f'{relative} is not a Markdown file of the open folder')
+    relative = path.relative_to(Path(root).resolve()).as_posix()
+    with _notes_lock:
+        found = next((row for row in list_chats(root) if row.get('notes') == relative), None)
+        return load_chat(root, found['id']) if found else create_chat(root, 'free', think, model, notes=relative)
 
 
 @_locked_chat
@@ -1200,6 +1224,7 @@ def list_chats(root, templates_root=None, *, query=None, search=None):
                      or (item.get('role') == 'route' and item.get('status') not in ('dismissed',))), '')
         chats.append({'id': chat['id'], 'kind': chat['mode'], 'title': chat['title'] or 'New conversation',
                       'project_id': chat.get('project_id'),
+                      **({'notes': chat['notes']['path']} if isinstance(chat.get('notes'), dict) else {}),
                       'updated_at': chat['updated_at'], 'created_at': chat['created_at'],
                       'agent_statuses': [{k: lane[k] for k in ('id', 'mode', 'status')}
                                          for lane in agent_views.agents(chat, current_only=True)]
@@ -2239,7 +2264,7 @@ def delete_style(root, name):
 _RESULT_NAMES = {'prove': 'Proof', 'critic': 'Critique', 'explore': 'Exploration', 'check': 'Literature check', 'web_research': 'Web research',
                  'literature': 'Literature review', 'referee': 'Review', 'detailed_review': 'Review', 'typo_check': 'Typo',
                  'quick_review': 'Proof check', 'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary',
-                 'document': 'Document', 'revise': 'Revision'}
+                 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes'}
 _PROOF_STATUS = {'candidate_complete': 'response reviewed; it may be a proof or counterexample', 'uncertain': 'the model review is uncertain',
                  'review_unavailable': 'not reviewed'}
 

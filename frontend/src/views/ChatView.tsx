@@ -14,7 +14,7 @@ import { ModeMessage } from '../components/ModeMessage'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
-import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
+import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
@@ -32,7 +32,7 @@ import { FilePanel } from './FileView'
 import { ResultPanel } from '../components/ResultPanel'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
-import { go, href, openFile, parse, useRoute, viewHref } from '../router'
+import { go, href, openFile, openViewer, parse, useRoute, viewerHref, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { getState, refreshLists, setProjectFilter, useApp, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
@@ -72,7 +72,7 @@ const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] 
 // How a card names what the model started. Explore and saved Critique are both answers here;
 // a literature check also answers here, with its evidence.
 type Kind = 'answer' | 'check' | 'prove' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize'
-  | 'document' | 'revise' | 'python_lab' | 'sanity_check' | 'web_research'
+  | 'document' | 'revise' | 'notes' | 'python_lab' | 'sanity_check' | 'web_research'
 // `cover` names the mark (components/Glyph.tsx) and its colour class.
 const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   answer: { noun: 'an answer', label: 'Answer', cover: 'free' },
@@ -89,6 +89,7 @@ const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   summarize: { noun: 'a summary', label: 'Summary', cover: 'writeup' },
   document: { noun: 'a document', label: 'Document', cover: 'document' },
   revise: { noun: 'a revision', label: 'Revision', cover: 'revise' },
+  notes: { noun: 'a change to the notes', label: 'Notes', cover: 'revise' },
   python_lab: { noun: 'a Python Lab run', label: 'Python Lab', cover: 'python_lab' },
   sanity_check: { noun: 'a numerical sanity check', label: 'Numerical Sanity Check', cover: 'sanity_check' },
 }
@@ -97,10 +98,10 @@ const effortKind = (mode: RouteMode): EffortKind | null =>
   mode === 'prove' ? 'proof' : mode === 'writeup' || mode === 'summarize' ? 'writeup' : mode === 'literature' ? 'literature' : ['referee', 'detailed_review', 'typo_check', 'quick_review', 'explain'].includes(mode) ? 'research' : null
 // Quick reviews and explanations are pages of the Review notebook; summaries are write-ups.
 // Python Lab and sanity checks answer in the conversation: they have no notebook page.
-type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check' | 'document' | 'revise' | 'web_research'>
+type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check' | 'document' | 'revise' | 'notes' | 'web_research'>
 const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
   mode !== 'critic' && mode !== 'free' && mode !== 'investigate' && mode !== 'check' && mode !== 'python_lab' && mode !== 'sanity_check'
-  && mode !== 'document' && mode !== 'revise' && mode !== 'web_research'
+  && mode !== 'document' && mode !== 'revise' && mode !== 'notes' && mode !== 'web_research'
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
 
@@ -461,6 +462,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
         <PinnedImages paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
+            exclude={data?.notes ? NOTES_EXCLUDED : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={free ? 'Describe what you want to do; drop files here to attach them…'
@@ -655,6 +657,19 @@ function sentMessages(transcript: TranscriptItem[]) {
   return sent
 }
 
+/** Where in the notes a question of a notes conversation was asked: opens the notes at that block. */
+function NotesPlace({ notes }: { notes: NonNullable<TranscriptItem['notes']> }) {
+  const { status } = useApp()
+  const route = useRoute()
+  const path = (status?.workspace_path ? status.workspace_path + '/' : '') + notes.path
+  const lines = notes.start && notes.end ? { start: notes.start, end: notes.end } : undefined
+  const where = !lines ? (notes.quoted ? ' · a passage since changed' : '') : lines.start === lines.end ? ` · line ${lines.start}` : ` · lines ${lines.start}–${lines.end}`
+  return <p className="message-sources message-notes"><span>Asked in</span>{' '}
+    <a href={viewerHref(route, { kind: 'file', path })} title="Show the notes"
+      onClick={(event) => { if (event.button || event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); openViewer({ kind: 'file', path }) }}>
+      <FileIcon size={13} /> {notes.path.split('/').pop()}</a>{where}</p>
+}
+
 function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptItem }) {
   const files = (item.files || []).filter(path => !item.images?.length || !isImagePath(path))
   const attached = files.filter(path => item.attached_files?.includes(path))
@@ -670,6 +685,7 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
           <strong>@{callName(picked)}</strong>{call?.effort && effortKind(picked as RouteMode) ? <span> · {effortLabel(call.effort)} effort</span> : null}
         </p>}
         <Markdown quiet>{literalUnderscores(item.content)}</Markdown>
+        {item.notes && <NotesPlace notes={item.notes} />}
         {attached.length > 0 && (
           <div className="attachments" role="group" aria-label="Attached to this message">{attached.map(path =>
             <AttachedChip key={path} path={path} />

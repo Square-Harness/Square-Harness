@@ -98,7 +98,10 @@ type ChatSubmission = {
   files: string[]
   upload_ids: string[]
   reasoning_effort?: ThinkingLevel | 'none'
+  /** In the conversation of Markdown notes: the block asked about (its lines, and its text as the viewer showed it). */
+  notes?: NotesAnchor
 }
+export type NotesAnchor = { start: number; end: number; text: string }
 
 export type Status = {
   version: string
@@ -550,6 +553,8 @@ export type ResearchDetail = {
 export type ChatListItem = {
   agent_statuses?: Pick<Agent, 'id' | 'mode' | 'status'>[]
   project_id?: string | null
+  /** The conversation of Markdown notes: their path in the open folder. */
+  notes?: string
   id: string
   kind: 'critic' | 'explore' | 'free'
   title: string
@@ -583,8 +588,13 @@ export type ToolCall = { id?: string; function: { name: string; arguments: Recor
 
 export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize' | 'document' | 'revise'
   | 'python_lab' | 'sanity_check' | 'web_research'
+  /** The writer of a notes conversation (notes.py): never offered as an @mode. */
+  | 'notes'
 
 export type TranscriptItem = AgentOrigin & {
+  /** A message asked from Markdown notes: the notes, and the lines of the block it is about (`quoted`: that block was
+   * no longer in the notes when the turn started). */
+  notes?: { path: string; start?: number; end?: number; quoted?: boolean }
   investigation_id?: string
   synthesis?: string
   synthesis_steps?: string[]
@@ -614,7 +624,9 @@ export type TranscriptItem = AgentOrigin & {
    * `pdf` is a flag. A Revision also names its kept versions (`revision`), whether its changes are shown line by line
    * (`diff`), how many lines it added and removed, and when the user reverted it. */
   outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string
-    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string }
+    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string
+    /** Changed by the notes worker of a notes conversation: shown again in the viewer, without a list of changes. */
+    notes?: boolean }
   task?: string
   error?: string | null
   missing?: string[]
@@ -671,6 +683,8 @@ export type Chat = {
   images?: ImageRef[]
   title_source?: string | null
   project_id?: string | null
+  /** The conversation of Markdown notes (notes.py): their path in the open folder. */
+  notes?: { path: string }
   id: string
   mode: 'critic' | 'explore' | 'free'
   title: string
@@ -984,6 +998,8 @@ export const api = {
   chatProject: (id: string, project_id: string | null) => post<Chat>(`/api/chats/${id}/project`, { project_id }),
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),
   createChat: (mode: string, think?: boolean, project_id: string | null = null) => post<Chat>('/api/chats', { mode, think, project_id }),
+  /** The conversation of Markdown notes (`path` relative to the open folder), created on first use. */
+  notesChat: (path: string) => post<Chat>('/api/notes/chat', { path }),
   chatSettings: (id: string, settings: { think: boolean }) => post<Chat>(`/api/chats/${id}/settings`, settings),
   send: (id: string, message: ChatSubmission) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/messages`, { ...message, queue: true }),
