@@ -8,11 +8,12 @@ the list. The project is settled when the conversation is created, on the first 
 - notes that a Document or Revise worker of a project's conversation wrote or changed: that project (the file stays
   where it is);
 - any other notes (written by conversations outside a project, or placed in the folder by hand): a new project named
-  after them. The notes go into its folder with the files they link to, and the conversations whose workers wrote or
-  changed them join it (one still working stays where it is). The notes are moved when no conversation refers to
+  after them. The notes go into its folder with the files they link to and the files of the conversations whose
+  workers wrote or changed them (their attachments and the documents their workers made or changed), and those
+  conversations join it (one still working stays where it is). The notes are moved when no conversation refers to
   them; otherwise they are copied, so that the conversations that cite them keep their links and versions, and the
-  notes conversation keeps the original's path (`origin`): a question asked from the original reaches it. Linked
-  files are always copied, since other files may link to them too.
+  notes conversation keeps the original's path (`origin`): a question asked from the original reaches it. The other
+  files are always copied: other files may link to them, and the conversations' records cite their paths.
 """
 import os
 import re
@@ -27,7 +28,7 @@ from ..reporting import one_line
 from ..tools import decode_text, is_project_notebook
 from . import projects
 
-LINKED_FILES = 40  # files the notes link to, copied with them
+LINKED_FILES = 40  # files copied with the notes (those they link to, then their conversations' files)
 LINKED_BYTES = 50 * 1024 * 1024
 WRITER_KINDS = ('create', 'revise', 'notes')  # 'notes': records of an early version of the notes worker
 
@@ -100,11 +101,11 @@ def _split(raw):
 
 
 def _resolve(root, folder, path):
-    """The file of the folder a relative link points to (relative to `root`, POSIX), or None: never a hidden file, a
-    project notebook, or a file outside the folder."""
+    """The file of the open folder at `path` relative to `folder` (relative to `root`, POSIX), or None: never a hidden
+    file, a project notebook, or a file outside the open folder."""
     base = Path(root).resolve()
     try:
-        target = (base / folder / unquote(path)).resolve()
+        target = (base / folder / path).resolve()
         inside = target.relative_to(base)
         info = target.lstat()
     except (OSError, ValueError):
@@ -133,39 +134,64 @@ def _relative(path, folder):
     return Path(os.path.relpath(path, folder or '.')).as_posix()
 
 
-def place(root, relative, project, data, move):
-    """Put the notes (`relative`, whose bytes are `data`) in the folder of `project` with the files they link to,
-    rewriting the links that would no longer point to their file. With `move`, the original is then removed (kept
-    when it changed meanwhile). Returns {'path': the notes' new path, 'copied': whether the original stays,
-    'linked': the linked files copied}."""
+def conversation_files(root, chat):
+    """The files of a conversation: those attached to its messages, then those its workers created or changed."""
+    attached = [name for item in chat.get('transcript') or [] if item.get('role') == 'user' and not item.get('discarded')
+                for name in item.get('attached_files') or [] if isinstance(name, str)]
+    made = [record['path'] for record in revisions.records(root, chat['id']) if record.get('kind') in WRITER_KINDS]
+    return list(dict.fromkeys(attached + made))
+
+
+def place(root, relative, project, data, move, others=()):
+    """Put the notes (`relative`, whose bytes are `data`) in the folder of `project` with copies of the files they link
+    to, then of `others` (paths in the open folder), rewriting the links that would no longer point to their file.
+    With `move`, the original is then removed (kept when it changed meanwhile). Returns {'path': the notes' new path,
+    'copied': whether the original stays, 'linked' and 'others': the copies made, 'left': the files left out}."""
     folder = Path(root) / projects.read_project(root, project)['folder']
     notes = save(folder, PurePosixPath(relative).name, data).relative_to(root).as_posix()
     text = decode_text(data, PurePosixPath(relative).name)[0].replace('\r\n', '\n')
     lines = text.split('\n')
     code = _code_lines(lines)
     old_dir, new_dir = PurePosixPath(relative).parent.as_posix(), PurePosixPath(notes).parent.as_posix()
-    copies, size, changed = {}, 0, False
+    copies, left, size = {}, set(), 0
+
+    def copy(source, linked=True):
+        """The copy of a file in the project's folder: a file the notes link to from their folder stays beside them as
+        it was, any other goes in the project's folder itself. None past the limits."""
+        nonlocal size
+        if source in copies or source in left:
+            return copies.get(source)
+        try:
+            with open(Path(root, source), 'rb') as stream:
+                content = stream.read(LINKED_BYTES + 1)
+        except OSError:
+            return None
+        if len(copies) >= LINKED_FILES or size + len(content) > LINKED_BYTES:
+            left.add(source)
+            return None
+        place_at = PurePosixPath(_relative(source, old_dir))
+        if not linked or place_at.parts[0] in ('..', 'projects'):
+            place_at = PurePosixPath(place_at.name)
+        copies[source] = save(folder / place_at.parent, place_at.name, content).relative_to(root).as_posix()
+        size += len(content)
+        return copies[source]
+
+    changed = False
     for index, (start, end), raw in sorted(_links(lines, code), key=lambda link: (link[0], -link[1][0])):
         parts = _split(raw)
-        source = parts and _resolve(root, old_dir, parts[0])
+        source = parts and _resolve(root, old_dir, unquote(parts[0]))
         if not source or source == relative:
             continue
-        if source not in copies and len(copies) < LINKED_FILES:
-            weight = Path(root, source).stat().st_size
-            if size + weight <= LINKED_BYTES:
-                # Beside the notes as it was (a file of their folder), otherwise in the project's folder itself.
-                place_at = PurePosixPath(_relative(source, old_dir))
-                if place_at.parts[0] in ('..', 'projects'):
-                    place_at = PurePosixPath(place_at.name)
-                with open(Path(root, source), 'rb') as stream:
-                    kept = save(folder / place_at.parent, place_at.name, stream.read())
-                copies[source] = kept.relative_to(root).as_posix()
-                size += weight
-        target = _relative(copies.get(source, source), new_dir)
+        target = _relative(copy(source) or source, new_dir)
         if target != unquote(parts[0]):
             written = f'<{target}{parts[1]}>' if re.search(r'[\s()<>]', target) else target + parts[1]
             lines[index] = lines[index][:start] + written + lines[index][end:]
             changed = True
+    linked = sorted(copies.values())
+    for path in others:
+        source = _resolve(root, '', path)
+        if source and source != relative:
+            copy(source, linked=False)
     if changed:
         _atomic_write(Path(root, notes), revisions.encode_as('\n'.join(lines), data, PurePosixPath(relative).name))
     copied = True
@@ -178,7 +204,8 @@ def place(root, relative, project, data, move):
                     copied = False
         except OSError:
             pass
-    return {'path': notes, 'copied': copied, 'linked': sorted(copies.values())}
+    return {'path': notes, 'copied': copied, 'linked': linked,
+            'others': sorted(set(copies.values()) - set(linked)), 'left': len(left)}
 
 
 def notice(name, relative, placed, joined, busy):
@@ -194,6 +221,15 @@ def notice(name, relative, placed, joined, busy):
         count = len(placed['linked'])
         said.append(f'The {count} file{"s" if count > 1 else ""} the notes link to {"were" if count > 1 else "was"} '
                     'copied with them.')
+    if placed['others']:
+        count = len(placed['others'])
+        whose = 'the conversations that wrote them' if len(joined) + len(busy) > 1 else 'the conversation that wrote them'
+        said.append(f'Copies of {count} file{"s" if count > 1 else ""} of {whose} (attachments and documents) are in '
+                    'its folder too; the originals stay where they are.')
+    if placed['left']:
+        count = placed['left']
+        said.append(f'{count} more file{"s" if count > 1 else ""} {"were" if count > 1 else "was"} not copied: a new '
+                    f'project receives at most {LINKED_FILES} files and {LINKED_BYTES // (1024 * 1024)} MB.')
     if joined:
         said.append(f'The conversation{"s" if len(joined) > 1 else ""} that wrote them '
                     f'({", ".join("“" + one_line(title, 80) + "”" for title in joined)}) joined the project.')

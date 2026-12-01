@@ -244,10 +244,13 @@ No effort or Proof budgets are increased by adding images.
 
 Use **New project** (the `+` beside **Projects** in the sidebar) to group
 conversations around one research problem. The sidebar lists your projects
-above all conversations, each with its number of conversations; a conversation
-that belongs to a project shows the project's name. Opening a project shows
-only its conversations, under a card with the project's name and its
-**Project notes**; **All conversations** leads back. Open **Project notes** to
+above the conversations that are in no project, each with its number of
+conversations and a square while one of its conversations is working or
+queued. A conversation in a project is listed only inside it: opening a project
+shows its conversations, under a card with the project's name and its
+**Project notes**, and opening a conversation of a project (from a link, a
+notice or the notes viewer) opens its project in the sidebar too;
+**All conversations** leads back. Open **Project notes** to
 write Markdown in the editor, with a live preview beside it (below it on a
 narrow screen). The placeholder shows `#` and
 `##` headings. A useful notebook states the goal, definitions,
@@ -280,7 +283,7 @@ An unassigned conversation uses its own
 chat scope. Moving a conversation changes where future turns find its records. You can move an
 idle conversation to a project using the **Project** selector above its message
 box, including conversations that have no project yet. The conversation menu
-also offers this action. The top-level list includes unassigned chats.
+also offers this action. The top-level list shows the conversations in no project.
 Opening a project in the sidebar also opens a new conversation in that project;
 an unsent draft is not discarded without confirmation. When you send or queue
 the message, its dropped or pasted files are saved in their selected project
@@ -505,6 +508,9 @@ one with a message.
 - **Search** sits above the conversation list (Ctrl+K, or ⌘K on a Mac). It
   finds conversations whose title or messages contain your words, ignoring case
   and accents, shows the matching passage, and stays within the open project.
+  Outside a project, it also lists the projects whose name matches or that hold
+  a matching conversation, with the number of those conversations; opening one
+  keeps the search and shows its matches.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
@@ -1959,7 +1965,10 @@ and it opens beside the notes, which stay open in the viewer:
 - other notes (written by a conversation outside any project, or put in the
   folder by you) get a new project, named after their first heading or the
   file name. The notes go into its folder, with copies of the files they link
-  to (their links are corrected). When no conversation refers to the notes,
+  to (their links are corrected) and of the files of the conversations that
+  wrote them: what was attached to their messages and the documents their
+  workers made or changed (at most 40 files and 50 MB in all). Those
+  conversations keep working on the originals. When no conversation refers to the notes,
   they are moved there. When one does, they are copied, so that this
   conversation keeps its links and versions; the original stays where it was,
   the new conversation works on the copy, and a question asked from the

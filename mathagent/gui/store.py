@@ -944,7 +944,9 @@ def _settle_notes(root, relative, path, think, model, join):
     if len(data) > MAX_FILE_BYTES:
         raise ValueError(f'{relative} is too large to be worked on as notes')
     created = projects.create_project(root, notes_projects.project_name(decode_text(data, path.name)[0], relative))
-    placed = notes_projects.place(root, relative, created['id'], data, move=not writers and not _cites(root, relative))
+    others = [name for writer in writers for name in notes_projects.conversation_files(root, writer)]
+    placed = notes_projects.place(root, relative, created['id'], data, move=not writers and not _cites(root, relative),
+                                  others=others)
     chat = create_chat(root, 'free', think, model, project_id=created['id'],
                        notes={'path': placed['path'], **({'origin': relative} if placed['copied'] else {})})
     joined, busy = [], []
@@ -955,7 +957,7 @@ def _settle_notes(root, relative, path, think, model, join):
         created['name'], relative, placed, [w['title'] or 'New conversation' for w in joined],
         [w['title'] or 'New conversation' for w in busy])}])
     return load_chat(root, chat['id']), {'project': created['id'], 'joined': [w['id'] for w in joined],
-                                         'files': [relative, placed['path'], *placed['linked']]}
+                                         'files': [relative, placed['path'], *placed['linked'], *placed['others']]}
 
 
 @_locked_chat

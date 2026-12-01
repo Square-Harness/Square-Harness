@@ -866,6 +866,11 @@ committed together and optimistic revisions reject stale editor saves. Notes use
 the document storage limit. `project_id` is optional in old chat records, so
 existing conversations remain unassigned and usable. The GUI can filter chats
 and suggest a project's file folder without changing the process-wide Hub root.
+The sidebar lists a conversation of a listed project only inside that project
+(`ChatSideList`); one whose project is not listed stays at the top level. Opening
+a conversation sets the sidebar's project filter to its project (`ChatView`), and
+a project row shows a square while one of its conversations is working or
+queued.
 Projects are context organization, not additional file-access sandboxes.
 A notes conversation is the one conversation the harness puts in a project by
 itself, creating the project when needed (`gui/notes_projects.py`, see the
@@ -904,7 +909,9 @@ title, user and Assistant messages, reviews and route requests, case- and
 accent-insensitively (`store.search_fold`), and adds `match`, an excerpt ('' for
 a title match). Folded transcripts are cached with the file's stat; a request
 stops folding new transcripts after `SEARCH_BUDGET` characters and reports
-`truncated`.
+`truncated`. At the top level the sidebar groups the matches of project
+conversations by project, under **Matching projects** with projects whose name
+matches (`findFolded`); opening one keeps the query.
 
 Capture the selected project notebook at turn submission, including queued
 turns, and persist it in the Assistant checkpoint and child context. Resume
@@ -2219,9 +2226,12 @@ once, when the conversation is created): the project whose folder holds the
 notes; else the project of a conversation that wrote or changed them (its kept
 versions, `revisions.records`, of kind `create` or `revise`); else a new project
 named after the notes. The notes then go into the new project's folder with
-copies of the files they link to (relative Markdown links outside code, at most
-40 files and 50 MB; links that would no longer point to their file are
-rewritten). They are moved only when no conversation's record contains their
+copies of the files they link to (relative Markdown links outside code; links
+that would no longer point to their file are rewritten), then of the files of
+the conversations that wrote them (`conversation_files`: the `attached_files`
+of their kept user messages and the paths of their `create` and `revise`
+records), at most 40 files and 50 MB in all. Those are always copies, at the
+project folder's top level: the conversations' records cite the originals. They are moved only when no conversation's record contains their
 path (`store._cites`), otherwise copied, and the copy's conversation keeps
 `origin` so that a question asked from the original reaches it. The
 conversations that wrote them join the project through `join`, which

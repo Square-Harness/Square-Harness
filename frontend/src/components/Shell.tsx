@@ -5,12 +5,12 @@ import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type Account, type ChatListItem, type TaskSummary, type TesterAllowance } from '../api'
 import { activeTasks, chatWork, concurrencyLimits } from '../concurrency'
 import { chatDeleteBlocked } from '../chatDeletion'
-import { ago, count, findFolded } from '../format'
+import { ago, count, findFolded, plural } from '../format'
 import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
 import { href, notebook, type Mode, type Route } from '../router'
 import { applyTheme, deleteConversation, readTheme, refreshLists, refreshStatus, useApp, type AppState, type Theme } from '../store'
-import { ProjectNav } from './Projects'
+import { openProject, ProjectNav } from './Projects'
 import { ErrorNote, Meter, Modal } from './common'
 import { PersonalizationSettings } from './Personalization'
 import { FolderBrowser } from './FolderBrowser'
@@ -248,27 +248,51 @@ function ChatSideList({ route, app }: { route: Route; app: AppState }) {
   useEffect(() => {
     if (selected && app.chats && !app.chats.some((chat) => chat.id === selected.id)) setSelected(null)
   }, [app.chats, selected])
-  // Every conversation lives here, including critiques and explorations from earlier versions.
+  // Every conversation lives here, including critiques and explorations from earlier versions; one in a project is
+  // listed only inside its project (a project no longer listed leaves its conversations here).
   if (!app.chats) return <p className="side-empty muted">Loading…</p>
   const project = app.projects?.find((item) => item.id === app.projectFilter)
   const searching = !!query.trim()
+  const projectOf = (id?: string | null) => (id && (app.projects ? app.projects.find((item) => item.id === id) : true)) || null
   // Search results keep the live list's rows (status, deletions) and add the server's excerpt.
   const live = new Map(app.chats.map((chat) => [chat.id, chat]))
   const source = searching ? (search.result?.chats || []).flatMap((hit) => live.has(hit.id) ? [{ ...live.get(hit.id)!, match: hit.match }] : []) : app.chats
-  const chats = source.filter((chat) => !project || chat.project_id === project.id)
-  const projectName = (id?: string | null) => (!project && id && app.projects?.find((item) => item.id === id)?.name) || ''
+  const chats = source.filter((chat) => project ? chat.project_id === project.id : !projectOf(chat.project_id))
+  // At the top level, a search also shows the projects whose name or conversations match.
+  const matched = new Map<string, number>()
+  if (searching && search.result && !project) {
+    for (const chat of source) {
+      const owner = projectOf(chat.project_id)
+      if (owner && owner !== true) matched.set(owner.id, (matched.get(owner.id) || 0) + 1)
+    }
+    for (const item of app.projects || []) if (!matched.has(item.id) && findFolded(item.name, query)) matched.set(item.id, 0)
+  }
+  const projects = [...matched].flatMap(([id, hits]) => app.projects?.filter((item) => item.id === id).map((item) => ({ ...item, hits })) || [])
+  const elsewhere = app.chats.length - app.chats.filter((chat) => !projectOf(chat.project_id)).length
   const plainTitle = (title: string) => !/[$\\]/.test(title)
   return (
     <>
       <ChatSearch value={query} onChange={setQuery} />
-      <div className="side-label"><span>{searching ? (project ? 'Matches in this project' : 'Matching conversations') : project ? 'In this project' : 'Conversations'}</span></div>
+      {projects.length > 0 && <>
+        <div className="side-label"><span>Matching projects</span></div>
+        {projects.map((item) => <div key={item.id} className="project-row">
+          <button type="button" className="project-open project-match" title={`Open ${item.name}`} onClick={() => openProject(item.id)}>
+            <ProjectIcon size={16} />
+            <span className="side-body">
+              <span className="project-name">{plainTitle(item.name) ? <Highlighted text={item.name} query={query} /> : item.name}</span>
+              <span className="side-match">{item.hits ? `${plural(item.hits, 'matching conversation')}` : 'Its name matches'}</span>
+            </span>
+          </button>
+        </div>)}
+      </>}
+      {!(searching && search.result && projects.length && !chats.length) && <div className="side-label"><span>{searching ? (project ? 'Matches in this project' : 'Matching conversations') : project ? 'In this project' : 'Conversations'}</span></div>}
       {searching && <ErrorNote>{search.error}</ErrorNote>}
       {searching && search.searching && !search.result && <p className="side-empty muted" role="status">Searching…</p>}
-      {searching && search.result && !chats.length && <p className="side-empty muted" role="status">
+      {searching && search.result && !chats.length && !projects.length && <p className="side-empty muted" role="status">
         No conversation{project ? ' in this project' : ''} mentions “{query.trim()}”.{project ? ' Go back to All conversations to search everywhere.' : ' Search looks in titles and messages.'}
       </p>}
       {searching && search.result?.truncated && <p className="side-empty muted small">Only the most recent conversations were searched. Use more specific words to search further.</p>}
-      {!searching && !chats.length && <p className="side-empty muted">{project ? 'No conversations in this project yet. Start one with New conversation.' : MODES.free.empty}</p>}
+      {!searching && !chats.length && <p className="side-empty muted">{project ? 'No conversations in this project yet. Start one with New conversation.' : elsewhere ? 'Every conversation is in a project.' : MODES.free.empty}</p>}
       {chats.map((chat) => {
         const work = chatWork(app.snapshot, chat.id)
         const agents = chat.agent_statuses || []
@@ -286,7 +310,6 @@ function ChatSideList({ route, app }: { route: Route; app: AppState }) {
                 <span className="side-meta">
                   {chat.kind !== 'free' && <span className="side-kind" title="A conversation from an earlier version">{MODES[chat.kind].label}</span>}
                   {work.queued && <span>Queued</span>}
-                  {projectName(chat.project_id) && <span className="side-project" title={`Project: ${projectName(chat.project_id)}`}><ProjectIcon size={12} /><span>{projectName(chat.project_id)}</span></span>}
                   {!(searching && chat.match) && <span className="side-preview">{/^\s*(?:##\s*)?Investigation report\b/i.test(chat.preview || '') ? 'Investigation report' : chat.preview ? <Inline mathProse limit={80}>{chat.preview}</Inline> : 'No answer yet'}</span>}
                   <span className="side-time">{ago(chat.updated_at)}</span>
                 </span>

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A conversation in a project is listed only inside its project: the sidebar's top level shows the projects and the
+  conversations in no project. Opening a conversation opens its project in the sidebar, a project row shows a square
+  while one of its conversations is working or queued, and a search outside a project also lists the projects whose
+  name or conversations match, with the number of matching conversations (`frontend/src/components/Shell.tsx`).
 - Markdown notes are worked on in place. The file viewer shows a `.md` file block by block (each top-level block of
   the file with its lines, `frontend/src/notes.ts`); **Ask** beside a block opens a writing zone under it, on the
   rendered notes only. The question goes to the file's own conversation (`POST /api/notes/chat`, created on first
@@ -9,7 +13,8 @@
   the project whose folder holds the notes, else the project of a conversation that wrote or changed them, else a
   new project named after them. A new project receives the notes (moved, or copied when a conversation refers to
   them; the copy's conversation also takes questions asked from the original) with copies of the files they link
-  to, and the idle conversations that wrote them; the viewer follows the notes there. The routing step and the Assistant read the notes with
+  to, copies of the files of the conversations that wrote them (their attachments and the documents their workers made
+  or changed), and those conversations when idle; the viewer follows the notes there. The routing step and the Assistant read the notes with
   the request inserted where it was asked, flagged as the user's request (`mathagent/notes.py`), and plan the work
   as for any message: Prove, Literature Check, Python Lab and the other workers run in that conversation. A question
   is answered there, code in blocks with a Copy button. A change to the notes is written by a hidden writer (mode

@@ -216,11 +216,11 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   const composer = useRef<HTMLFormElement>(null)
   const pinned = useRef(true)
 
-  // The sidebar follows the open conversation: a project view that does not contain it returns to all conversations.
+  // The sidebar follows the open conversation: it opens the conversation's project (its conversations are listed only
+  // there), or returns to all conversations from a project that does not contain it.
   useEffect(() => {
     if (!id || !data || data.id !== id) return
-    const filter = getState().projectFilter
-    if (filter !== 'all' && filter !== (data.project_id || 'all')) setProjectFilter(data.project_id || 'all')
+    if (getState().projectFilter !== (data.project_id || 'all')) setProjectFilter(data.project_id || 'all')
   }, [id, data?.id, data?.project_id])
   // A new or newly opened conversation is ready for typing (not on touch screens, where it would open the keyboard).
   useEffect(() => {

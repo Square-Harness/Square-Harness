@@ -113,9 +113,6 @@
 .side-time { margin-left: auto; white-space: nowrap; }
 .side-variant { font-weight: 600; color: var(--text-2); }
 .side-preview { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-project { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 46%; color: var(--ink); }
-.side-project svg { flex: none; }
-.side-project > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tally { display: inline-flex; gap: 7px; }
 .tally-item { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric: tabular-nums; }
 
@@ -181,6 +178,10 @@
 .project-open { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; min-height: 34px; padding: 0 4px 0 10px; border: 0; border-radius: 7px; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
 .project-open > svg { flex: none; color: var(--ink); }
 .project-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A project in search results: its name, then how many of its conversations match. */
+.project-match { align-items: flex-start; padding-top: 7px; padding-bottom: 7px; }
+.project-match > svg { margin-top: 1px; }
+.project-match .project-name { flex: none; }
 .project-count { flex: none; min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--track); color: var(--text-3); font-size: 11.5px; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 .project-row:hover .project-count { display: none; }
 @media (hover: none) { .project-count { display: none; } }

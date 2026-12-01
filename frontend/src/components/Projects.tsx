@@ -10,24 +10,35 @@ import { ErrorNote, Modal } from './common'
 import { Markdown } from './Markdown'
 import { BackIcon, FileIcon, MoreIcon, NotesIcon, PlusIcon, ProjectIcon, TrashIcon } from './Icons'
 import { bytes, plural } from '../format'
+import { chatWork } from '../concurrency'
+import { activeAgent } from '../agents'
+import { Square } from './Square'
 
 const SHOWN = 6
 
-/** Projects are folders of conversations. At the top level they are listed above every
-    conversation; opening one shows only its conversations, under a card with its notes. */
+/** Opens a project in the sidebar, with a new conversation in it. */
+export function openProject(id: string) {
+  // The open composer can ask before leaving an unsent message behind.
+  if (!window.dispatchEvent(new Event('square-new-project-chat', { cancelable: true }))) return
+  setProjectFilter(id); go('free')
+}
+
+/** Projects are folders of conversations. At the top level they are listed above the conversations
+    outside any project; opening one shows only its conversations, under a card with its notes. */
 export function ProjectNav() {
   const app = useApp()
   const [editing, setEditing] = useState<Project | 'new' | null>(null)
   const [all, setAll] = useState(false)
-  const selectProject = (id: string) => {
-    // The open composer can ask before leaving an unsent message behind.
-    if (!window.dispatchEvent(new Event('square-new-project-chat', { cancelable: true }))) return
-    setProjectFilter(id); go('free')
-  }
   const editor = editing && <ProjectEditor project={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={(project) => {
-    refreshLists(); if (editing === 'new') selectProject(project.id); setEditing(null)
+    refreshLists(); if (editing === 'new') openProject(project.id); setEditing(null)
   }} />
   const count = (id: string) => app.chats?.filter((chat) => chat.project_id === id).length ?? 0
+  // Its conversations are listed only inside it: the project shows when one of them is working or queued.
+  const work = (id: string) => {
+    const chats = app.chats?.filter((chat) => chat.project_id === id) || []
+    if (chats.some((chat) => chatWork(app.snapshot, chat.id).active || (chat.agent_statuses || []).some(activeAgent))) return 'running'
+    return chats.some((chat) => chatWork(app.snapshot, chat.id).queued) ? 'queued' : null
+  }
   const current = app.projects?.find((project) => project.id === app.projectFilter)
   if (current) {
     return <section className="project-current" aria-label={`Project: ${current.name}`}>
@@ -53,12 +64,17 @@ export function ProjectNav() {
     {app.projects && !projects.length && <button type="button" className="project-empty" onClick={() => setEditing('new')}>
       <ProjectIcon size={16} /><span>Group conversations around one problem, with shared notes.</span>
     </button>}
-    {shown.map((project) => <div key={project.id} className="project-row">
-      <button type="button" className="project-open" title={`Open ${project.name}`} onClick={() => selectProject(project.id)}>
-        <ProjectIcon size={16} /><span className="project-name">{project.name}</span><span className="project-count">{count(project.id)}</span>
+    {shown.map((project) => {
+      const state = work(project.id)
+      return <div key={project.id} className="project-row">
+      <button type="button" className="project-open" title={`Open ${project.name}`} onClick={() => openProject(project.id)}>
+        <ProjectIcon size={16} /><span className="project-name">{project.name}</span>
+        {state && <Square variant={state === 'running' ? 'running' : 'ready'} size={12} label={state === 'running' ? 'A conversation in this project is working' : 'A conversation in this project is queued'} />}
+        <span className="project-count">{count(project.id)}</span>
       </button>
       <button type="button" className="icon-btn row-more" title="Project notes" aria-label={`Edit project notes: ${project.name}`} onClick={() => setEditing(project)}><MoreIcon size={17} /></button>
-    </div>)}
+    </div>
+    })}
     {projects.length > SHOWN && <button type="button" className="side-more" aria-expanded={all} onClick={() => setAll(!all)}>
       {all ? 'Show fewer' : `Show ${projects.length - SHOWN} more`}
     </button>}
