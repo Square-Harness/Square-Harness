@@ -212,14 +212,18 @@ Version 1.1.0. The source of truth for the machine-readable version is
 
 ### Tests
 
-- The Python suite covers the workflows below. Run it with `python -m unittest discover -s tests`.
-  - The Assistant, independent proof verification and resume, literature and paper review,
-    and protection of mathematical text during proofreading. Write-Up checks exercise
-    compiled downloads and rollback after a broken revision using `latexmk` when available.
-  - A real sandbox isolation check, which skips without Docker and the sandbox image.
-  - Hosted accounting, workspace access, feedback consent and gateway identity. Install the optional
-    `deployment/requirements-testers.txt` dependency to exercise the gateway
-    checks rather than skip them.
+- The Python suite holds only the core checks: what a live run cannot show and what would harm a user
+  if it broke. Run it with `python -m unittest discover -s tests`.
+  - Security and privacy: the workspace token, gateway identity, sandbox isolation (skips without Docker
+    and the sandbox image), feedback consent, uploads private until admitted, and private text kept out
+    of outbound searches. Install the optional `deployment/requirements-testers.txt` dependency to
+    exercise the gateway check rather than skip it.
+  - Money: hosted accounting of reported and unreported usage.
+  - Saved work and integrity: a proof through the interface, a paused proof that resumes the same
+    attempt, one Assistant turn on the OpenRouter transport, a fabricated citation that cannot close a
+    request, and the repetition detector on a real cycle and on changing mathematics.
+  Behaviour of the skills themselves (reviews, write-ups, Office files, routing, model compatibility) is
+  checked live: see `scripts/test-models-live.py` and [Verify](#verify-a-change).
 
   `npm test` in `frontend/` checks interleaved conversation updates.
 - Do not expand the automated suite unless the maintainer explicitly requests
