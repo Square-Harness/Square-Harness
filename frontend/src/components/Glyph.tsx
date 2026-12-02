@@ -3,7 +3,7 @@
 
 import { MODES } from '../modes'
 import type { Mode } from '../router'
-import { BulbIcon, FileIcon, FlaskIcon, InvestigationIcon, PencilIcon, ProofCheckIcon, SearchIcon, TypoIcon } from './Icons'
+import { BrushIcon, BulbIcon, FileIcon, FlaskIcon, InvestigationIcon, PencilIcon, ProofCheckIcon, SearchIcon, TypoIcon } from './Icons'
 
 // A literature check's mark in an Assistant conversation: a citation.
 export const CHECK_GLYPH = '[1]'
@@ -11,9 +11,9 @@ export const CHECK_GLYPH = '[1]'
 export const SANITY_GLYPH = '¬∀'
 
 /** Marks of the Assistant's @ calls that are not notebooks. */
-export type Cover = Mode | 'investigate' | 'check' | 'explain' | 'proof_check' | 'typo' | 'python_lab' | 'sanity_check' | 'document' | 'revise' | 'web_research'
+export type Cover = Mode | 'investigate' | 'check' | 'explain' | 'proof_check' | 'typo' | 'python_lab' | 'sanity_check' | 'document' | 'revise' | 'tikz' | 'web_research'
 
-/** A mark. Literature, Explain, the Python Lab, Document and Revise are drawn (sized by the font); the others are notation. */
+/** A mark. Literature, Explain, the Python Lab, Document, Revise and TikZ are drawn (sized by the font); the others are notation. */
 export function Glyph({ mode }: { mode: Cover }) {
   if (mode === 'investigate') return <InvestigationIcon size="1em" />
   if (mode === 'literature' || mode === 'web_research') return <SearchIcon size="1em" />
@@ -23,6 +23,7 @@ export function Glyph({ mode }: { mode: Cover }) {
   if (mode === 'python_lab') return <FlaskIcon size="1em" />
   if (mode === 'document') return <FileIcon size="1em" />
   if (mode === 'revise') return <PencilIcon size="1em" />
+  if (mode === 'tikz') return <BrushIcon size="1em" />
   if (mode === 'sanity_check') return <>{SANITY_GLYPH}</>
   return <>{mode === 'check' ? CHECK_GLYPH : MODES[mode].glyph}</>
 }

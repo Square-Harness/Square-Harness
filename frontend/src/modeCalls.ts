@@ -4,11 +4,10 @@
 import type { RouteMode } from './api'
 import type { Cover } from './components/Glyph'
 
-/** The cover a mode call is drawn with: the Proof Check, the Review, the Typo check and Explain each have their own mark;
- *  a TikZ figure is a file in the folder, drawn as a Document's. */
+/** The cover a mode call is drawn with: the Proof Check, the Review, the Typo check and Explain each have their own mark. */
 export const coverOf = (mode: RouteMode): Cover =>
   mode === 'quick_review' ? 'proof_check' : mode === 'typo_check' ? 'typo' : mode === 'detailed_review' ? 'referee'
-    : mode === 'summarize' ? 'writeup' : mode === 'tikz' ? 'document' : mode
+    : mode === 'summarize' ? 'writeup' : mode
 export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidden?: true }[] = [
   { mode: 'prove', label: 'Prove', summary: 'Prove a statement, review the proof, and repair objections.' },
   { mode: 'check', label: 'Literature Check', summary: 'Find or verify a reference for a known result.' },

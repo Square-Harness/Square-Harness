@@ -89,7 +89,7 @@ const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   summarize: { noun: 'a summary', label: 'Summary', cover: 'writeup' },
   document: { noun: 'a document', label: 'Document', cover: 'document' },
   revise: { noun: 'a revision', label: 'Revision', cover: 'revise' },
-  tikz: { noun: 'a TikZ figure', label: 'TikZ figure', cover: 'document' },
+  tikz: { noun: 'a TikZ figure', label: 'TikZ figure', cover: 'tikz' },
   python_lab: { noun: 'a Python Lab run', label: 'Python Lab', cover: 'python_lab' },
   sanity_check: { noun: 'a numerical sanity check', label: 'Numerical Sanity Check', cover: 'sanity_check' },
 }
