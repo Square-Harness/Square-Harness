@@ -93,7 +93,16 @@ export type FileUpload = { path: string; upload_id?: string; size?: number; imag
 export type ImageRef = { sha256: string; mime: string; name: string; width: number; height: number; bytes: number }
 
 export type ThinkingLevel = 'low' | 'high' | 'max'
+export type ModelChoice = {
+  id: string
+  name: string
+  image_support: boolean
+  reasoning_efforts?: (ThinkingLevel | 'none')[]
+  defaults?: Partial<Defaults>  // the limits the forms start from for this model
+}
+
 type ChatSubmission = {
+  model?: string
   content: string
   files: string[]
   upload_ids: string[]
@@ -106,6 +115,7 @@ export type Status = {
   seq: number
   workspace: string
   model: string
+  model_choices?: ModelChoice[]
   /** The model is the built-in default: the user configured none. */
   model_default?: boolean
   host: string
@@ -562,9 +572,26 @@ export type ChatListItem = {
   match?: string
 }
 
+/** A row of a revision's diff: an unchanged line, a removed or an added one (with its changed words as character
+ * ranges, and the number of its changed block), or a run of unchanged lines folded into one row (with the lines while
+ * they fit, to unfold them; only in a document too long to show whole). */
+export type DiffRow = { type: 'context' | 'del' | 'add'; old: number | null; new: number | null; text: string; spans?: [number, number][]; block?: number }
+  | { type: 'skip'; old: number; new: number; count: number; lines?: string[] }
+/** A file a Revise worker changed: `current` says where the file stands now (still as the revision left it, changed
+ * since, back to the version before, or gone). */
+export type Revision = {
+  id: string; path: string; format: string; created: string; request: string; summary: string | null
+  added: number; removed: number; reverted: string | null; pdf: string | null; diff: boolean
+  current: 'after' | 'changed' | 'before' | 'missing'; rows?: DiffRow[]; truncated?: boolean
+  /** The changed blocks put back one by one (numbers of DiffRow.block). */
+  reverted_blocks?: number[]
+}
+/** The revert refusal's words when the file changed after the revision. */
+export const REVISION_CHANGED = 'changed since these changes were made'
+
 export type ToolCall = { id?: string; function: { name: string; arguments: Record<string, unknown> | string } }
 
-export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize'
+export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize' | 'document' | 'revise' | 'tikz'
   | 'python_lab' | 'sanity_check' | 'web_research'
 
 export type TranscriptItem = AgentOrigin & {
@@ -593,7 +620,11 @@ export type TranscriptItem = AgentOrigin & {
   status?: 'proposed' | 'starting' | 'queued' | 'started' | 'done' | 'failed' | 'cancelled' | 'stopped' | 'dismissed'
   job_id?: string
   answer_id?: string
-  outputs?: { download?: string; pdf?: boolean; tex?: string; source?: string; body?: string; review?: string; bib?: string }
+  /** A Document's or a Revision's `document` (and `pdf`, for LaTeX) are paths relative to the open folder; a write-up's
+   * `pdf` is a flag. A Revision also names its kept versions (`revision`), whether its changes are shown line by line
+   * (`diff`), how many lines it added and removed, and when the user reverted it. */
+  outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string
+    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string }
   task?: string
   error?: string | null
   missing?: string[]
@@ -615,8 +646,36 @@ export type RecordEntry = {
   documents?: { document_id: string; title?: string; passages?: { range: string; label?: string }[] }[]
 }
 export type ResearchIndex = { revision?: string; scope: string; entries: RecordEntry[]; scopes: { key: string; count: number }[] }
+export type OfficeFormat = 'docx' | 'xlsx' | 'pdf'
+export type OfficeCell = string | number | boolean | null
+export type OfficeTable = { headers?: string[]; rows: OfficeCell[][]; range?: string; start_row?: number; block?: number }
+export type OfficePreview = {
+  kind?: OfficeFormat
+  next_offset?: number | null
+  row_count?: number
+  warnings?: string[]
+  sheets?: (OfficeTable & { name: string })[]
+  sheet_names?: string[]
+  totals?: { label: string; value: string | number; cell?: string; formula?: string }[]
+  formulas?: { cell: string; formula: string; cached_value: OfficeCell }[]
+  paragraphs?: string[]
+  paragraph_styles?: string[]
+  paragraph_blocks?: number[]
+  placeholders?: { name: string; count: number; fillable?: boolean }[]
+  tables?: OfficeTable[]
+  fields?: { name: string; value: OfficeCell; type?: string }[]
+  pages?: { number: number; text: string; method: 'native' | 'ocr' | 'missing' }[]
+  page_count?: number
+}
+export type OfficeSource = { path: string; page?: number; sheet?: string; range?: string }
+export type OfficeOutput = {
+  id: string; name: string; format: OfficeFormat; url: string; version?: number
+  message_index?: number; created_at?: string; status?: 'ready' | 'draft'
+  preview?: OfficePreview; preview_url?: string; warnings?: string[]; sources?: OfficeSource[]
+}
 export type Chat = {
   agents?: Agent[]
+  office_outputs?: OfficeOutput[]
   waiting_for_results?: { mode: string; objective: string }[]
   agent_concurrency?: number | null
   images?: ImageRef[]
@@ -667,7 +726,7 @@ export type Artifact = {
   stream?: { text: string; thinking: string; tool_calls: ToolCall[]; done: boolean; stats: Record<string, unknown> }
 }
 
-export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'pdf' | 'image'; updated_at?: string }
+export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'image' | OfficeFormat; updated_at?: string }
 /** One folder of the workspace for the file explorer: its subfolders and the files the model can be given. */
 /** A file as the viewer shows it; text and digest only for text kinds (the digest guards a save). */
 export type CitedDocument = {
@@ -677,8 +736,15 @@ export type DocumentCitation = Pick<CitedDocument, 'id' | 'title'> & {
   source?: { path: string; start: number; end: number; sha256: string }
 }
 export const REFRESH_CITATIONS = 'square-refresh-citations'
-export type ViewedFile = { path: string; name: string; kind: 'pdf' | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
-  size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string }
+export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
+  size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
+  /** The file it switches with: the PDF of the same name beside a LaTeX source that starts a document, or that source. */
+  pair?: string }
+/** Where a line of a LaTeX source is in its PDF (SyncTeX: page, point and box in PDF points from the page's top left),
+ * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
+export type ForwardSync = { pdf: string; compiled: boolean; needs_rebuild?: boolean; note: string; page?: number; x?: number; y?: number
+  h?: number; v?: number; W?: number; H?: number; fraction?: number }
+export type InverseSync = { tex: string; line: number; approximate: boolean }
 export type WorkspaceFolder = { name: string; path: string; project: boolean; items: number }
 export type FolderFiles = { path: string; crumbs: { name: string; path: string }[]; folders: WorkspaceFolder[]; files: WorkspaceFile[]; truncated: boolean }
 export type ProjectFile = { path: string; name: string; size: number; updated_at: string }
@@ -798,6 +864,8 @@ export const api = {
    *  to attach them; each result gives the copy's path relative to the open folder, or an error. */
   copyFiles: (paths: string[], project_id?: string) =>
     post<{ files: { source: string; path?: string; copied?: boolean; error?: string }[] }>('/api/files/copy', { paths, project_id }),
+  /** Delete files the file explorer lists (paths relative to the interface root); each one says whether it was deleted. */
+  deleteFiles: (paths: string[]) => post<{ files: { path: string; deleted: boolean; error?: string }[] }>('/api/files/delete', { paths }),
   /** One folder below the interface root; paths are relative to the root, not to the open folder. */
   browse: (path = '') => get<FolderFiles>('/api/files/browse?path=' + encodeURIComponent(path)),
   /** One file for the viewer, by its path relative to the interface root. */
@@ -806,7 +874,16 @@ export const api = {
     return get<DocumentCitation>('/api/documents/' + encodeURIComponent(id) + query)
   },
   documentContent: (id: string) => get<CitedDocument>('/api/documents/' + encodeURIComponent(id) + '?content=1'),
-  viewFile: (path: string) => get<ViewedFile>('/api/files/view?path=' + encodeURIComponent(path)),
+  viewFile: (path: string, page?: { sheet?: string; offset: number }) => get<ViewedFile>(
+    '/api/files/view?' + new URLSearchParams({ path, ...(page && { offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) }) })),
+  /** More of a Word or Excel deliverable than the preview kept with it: the rows (or paragraphs) after `offset`. */
+  officeView: (url: string, page: { sheet?: string; offset: number }) => get<{ office: OfficePreview }>(
+    url + '/view?' + new URLSearchParams({ offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) })),
+  /** A LaTeX source's line in its PDF; the saved source is compiled first when needed, unless `unsaved`. */
+  syncForward: (path: string, line: number, unsaved: boolean, rebuild = false) => post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved, rebuild }),
+  /** The source line at a point of a PDF's page; `fraction` (the point's place in the document) when no SyncTeX data. */
+  syncInverse: (path: string, page: number, x: number, y: number, fraction: number) =>
+    post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),
   /** Save a text file edited in the viewer; refused (409) if it changed since `sha256` was read. */
   saveFile,
   previewImages: (files: string[]) => post<{ images: ImageRef[] }>('/api/images/preview', { files }),
@@ -891,11 +968,17 @@ export const api = {
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
   savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/answers/${answer}`),
+  revision: (chat: string, revision: string) => get<Revision>(`/api/chats/${chat}/revisions/${revision}`),
+  /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. With `block`, only that
+   * changed block is put back; `note` says when a LaTeX file's PDF could not be recompiled after it. */
+  revertRevision: (chat: string, revision: string, force = false, block?: number) =>
+    post<{ id: string; path: string; reverted: string | null; reverted_blocks: number[]; note?: string }>(
+      `/api/chats/${chat}/revisions/${revision}/revert`, block === undefined ? { force } : { force, block }),
   stopInvestigation: (id: string, expectedId?: string) => post<{ status: string; answer: string }>(
     `/api/chats/${id}/investigation/stop`, expectedId ? { investigation_id: expectedId } : {}),
   resumeAssistant: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/assistant/resume`),
   stopAssistant: (id: string) => post<{ status: string }>(`/api/chats/${id}/assistant/stop`),
-  startRoute: (id: string, index: number, body: { mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
+  startRoute: (id: string, index: number, body: { model?: string; mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/start`, body),
   cancelRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/cancel`),
   dismissRoute: (id: string, index: number) => post<{ item: TranscriptItem }>(`/api/chats/${id}/routes/${index}/dismiss`),
@@ -910,11 +993,11 @@ export const api = {
   chatTitle: (id: string, title: string) => post<Chat>(`/api/chats/${id}/title`, { title }),
   chatProject: (id: string, project_id: string | null) => post<Chat>(`/api/chats/${id}/project`, { project_id }),
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),
-  createChat: (mode: string, think?: boolean, project_id: string | null = null) => post<Chat>('/api/chats', { mode, think, project_id }),
+  createChat: (mode: string, think?: boolean, project_id: string | null = null, model?: string) => post<Chat>('/api/chats', { mode, think, project_id, model }),
   chatSettings: (id: string, settings: { think: boolean }) => post<Chat>(`/api/chats/${id}/settings`, settings),
   send: (id: string, message: ChatSubmission) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/messages`, { ...message, queue: true }),
-  review: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/review`, { queue: true }),
+  review: (id: string, model?: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/review`, { queue: true, model }),
   feedbackConfig: () => get<FeedbackConfig>('/api/feedback/config'),
   previewFeedbackTrace: (chat_id: string) => post<FeedbackPreview>('/api/feedback/preview', { chat_id }),
   exportFeedbackTrace: (chat_id: string) => zip('/api/feedback/export', { chat_id }),

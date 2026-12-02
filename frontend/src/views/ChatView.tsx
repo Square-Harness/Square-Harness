@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type Chat, type LiveTurn, type RouteMode, type TranscriptItem } from '../api'
+import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { assistantBudgetDisplay } from '../assistantBudget'
@@ -20,7 +20,8 @@ import { proofLook, researchLook, Square, type Variant } from '../components/Squ
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
 import { loadDraft, saveDraft } from '../drafts'
-import { artifactsOf, displayOf, type Artifact } from '../artifacts'
+import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
+import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
 import { ago, count, displayPath, duration } from '../format'
 import { MODES } from '../modes'
@@ -29,15 +30,17 @@ import { WorkspaceSwitch } from '../components/Shell'
 import { WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
 import { ResultPanel } from '../components/ResultPanel'
+import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
 import { go, href, openFile, parse, useRoute, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
-import { getState, refreshLists, setProjectFilter, useApp, useTick } from '../store'
+import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
 import { AgentGroup, FirstReading, ReviewOffer, WaitingForResults } from '../components/AgentGroup'
-import { JobDownloads } from '../components/JobDownloads'
+import { DocumentActions, JobDownloads } from '../components/JobDownloads'
+import { RevisionActions } from '../components/Changes'
 import { AttachMenu } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
@@ -69,7 +72,7 @@ const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] 
 // How a card names what the model started. Explore and saved Critique are both answers here;
 // a literature check also answers here, with its evidence.
 type Kind = 'answer' | 'check' | 'prove' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize'
-  | 'python_lab' | 'sanity_check' | 'web_research'
+  | 'document' | 'revise' | 'tikz' | 'python_lab' | 'sanity_check' | 'web_research'
 // `cover` names the mark (components/Glyph.tsx) and its colour class.
 const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   answer: { noun: 'an answer', label: 'Answer', cover: 'free' },
@@ -84,6 +87,9 @@ const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   explain: { noun: 'an explanation', label: 'Explanation', cover: 'explain' },
   writeup: { noun: 'a write-up', label: 'Write-Up', cover: 'writeup' },
   summarize: { noun: 'a summary', label: 'Summary', cover: 'writeup' },
+  document: { noun: 'a document', label: 'Document', cover: 'document' },
+  revise: { noun: 'a revision', label: 'Revision', cover: 'revise' },
+  tikz: { noun: 'a TikZ figure', label: 'TikZ figure', cover: 'tikz' },
   python_lab: { noun: 'a Python Lab run', label: 'Python Lab', cover: 'python_lab' },
   sanity_check: { noun: 'a numerical sanity check', label: 'Numerical Sanity Check', cover: 'sanity_check' },
 }
@@ -92,9 +98,10 @@ const effortKind = (mode: RouteMode): EffortKind | null =>
   mode === 'prove' ? 'proof' : mode === 'writeup' || mode === 'summarize' ? 'writeup' : mode === 'literature' ? 'literature' : ['referee', 'detailed_review', 'typo_check', 'quick_review', 'explain'].includes(mode) ? 'research' : null
 // Quick reviews and explanations are pages of the Review notebook; summaries are write-ups.
 // Python Lab and sanity checks answer in the conversation: they have no notebook page.
-type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check' | 'web_research'>
+type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check' | 'document' | 'revise' | 'tikz' | 'web_research'>
 const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
-  mode !== 'critic' && mode !== 'free' && mode !== 'investigate' && mode !== 'check' && mode !== 'python_lab' && mode !== 'sanity_check' && mode !== 'web_research'
+  mode !== 'critic' && mode !== 'free' && mode !== 'investigate' && mode !== 'check' && mode !== 'python_lab' && mode !== 'sanity_check'
+  && mode !== 'document' && mode !== 'revise' && mode !== 'tikz' && mode !== 'web_research'
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
 
@@ -268,9 +275,10 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   const paused = free && assistantResumable(data)
   const pausedInvestigation = paused && !!data?.investigation?.current
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
+  const thinking = currentThinking(app)
   const canQueue = free && !!id && (!!work.active || work.routing) && !work.queued
   const send = async (text?: string) => {
-    const reasoning = app.pendingThinking ?? app.status?.thinking ?? undefined
+    const model = app.selectedModel?.id
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
     if (hasImages) {
@@ -299,8 +307,8 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
     setBusyError(false)
     try {
       let chatId = id || createdChat.current
-      if (!chatId) { chatId = (await api.createChat(mode, think, newProject)).id; createdChat.current = chatId }
-      const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: reasoning }
+      if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
+      const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: thinking ?? undefined, model }
       if (free) await api.route(chatId, message, modeCall, queue)
       else await api.send(chatId, message)
       if (text === undefined) rememberMessage(content)
@@ -403,7 +411,8 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
           {id && error && <ErrorNote>{error}</ErrorNote>}
           {id && !data && !error && <Loading />}
           {data && !transcript.length && !live && !routing && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
-          {id && <Transcript items={transcript} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} waiting={data?.waiting_for_results} paused={paused && !ours} />}
+          {id && <Transcript items={transcript} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
+            waiting={data?.waiting_for_results} paused={paused && !ours} office={data?.office_outputs} />}
           {routing && !live && (
             <div className="entry message message-model">
               <span className="in-margin speaker speaker-model mode-free">∀</span>
@@ -449,7 +458,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
             </AttachedChip>
           ))}
         </div>
-        {app.status?.thinking && <ReasoningMenu level={app.status.thinking} />}
+        {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
         </div>
         <PinnedImages paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
@@ -558,19 +567,29 @@ function Intro({ mode, project, onPick }: { mode: ChatMode; project?: string; on
 }
 
 type Step = { item: TranscriptItem; index: number }
-type Turn = { user?: TranscriptItem; steps: Step[] }
+type Turn = { start: number; user?: TranscriptItem; steps: Step[] }
 
 function group(items: TranscriptItem[]): Turn[] {
   const turns: Turn[] = []
   items.forEach((item, index) => {
-    if (item.role === 'user' || !turns.length) turns.push({ user: item.role === 'user' ? item : undefined, steps: item.role === 'user' ? [] : [{ item, index }] })
+    if (item.role === 'user' || !turns.length) turns.push({ start: index, user: item.role === 'user' ? item : undefined, steps: item.role === 'user' ? [] : [{ item, index }] })
     else turns[turns.length - 1].steps.push({ item, index })
   })
   return turns
 }
 
-function Transcript({ items, mode, chatId, lanes, plan, waiting, paused }: { items: TranscriptItem[]; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']; waiting?: Chat['waiting_for_results']; paused: boolean }) {
+function Transcript({ items, mode, chatId, lanes, plan, waiting, paused, office }: {
+  items: TranscriptItem[]; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
+  waiting?: Chat['waiting_for_results']; paused: boolean; office?: OfficeOutput[]
+}) {
   const turns = group(items)
+  const officeByTurn = new Map<number, OfficeOutput[]>()
+  for (const output of office || []) {
+    if (output.message_index === undefined) continue
+    const outputs = officeByTurn.get(output.message_index)
+    if (outputs) outputs.push(output)
+    else officeByTurn.set(output.message_index, [output])
+  }
   const groups = groupsOf(lanes)
   const byCard = new Map<number, AgentLane[]>()
   const cardTurns = new Map<number, number>()
@@ -609,7 +628,8 @@ function Transcript({ items, mode, chatId, lanes, plan, waiting, paused }: { ite
         <div key={index} className="turn">
           {turn.user && <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
-          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} prompt={turn.user?.content} paused={paused && index === turns.length - 1} />
+          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} prompt={turn.user?.content}
+            paused={paused && index === turns.length - 1} office={officeByTurn.get(turn.start)} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} prompt={turn.user?.content} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -671,9 +691,14 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-function ModelSteps({ steps, mode, chatId, groups, prompt, paused }: { steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; prompt?: string; paused: boolean }) {
+function ModelSteps({ steps, mode, chatId, groups, prompt, paused, office }: {
+  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; prompt?: string; paused: boolean; office?: OfficeOutput[]
+}) {
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
+  const placed = placedArtifacts(steps.map(({ item }) => item.role === 'assistant' ? item.content || '' : '').join('\n'))
+  const officeCard = office?.length ? <OfficeOutputCards key="office" outputs={office} /> : null
+  const officeIndex = officeCard ? steps.filter(({ item }) => item.role === 'assistant' && !item.tool_calls?.length && !item.discarded).at(-1)?.index : undefined
   // An Assistant conversation answers with one voice, whichever engine mode wrote it, except
   // a literature check, which keeps its citation mark; older critique and exploration chats
   // keep their own mark.
@@ -714,6 +739,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused }: { steps: St
           ))}
           {item.content && (item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
             : <Markdown className={final ? 'answer' : 'interim'}>{item.content}</Markdown>)}
+          {index === officeIndex && officeCard}
           {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
             .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
           {final && item.content && <div className="message-actions">
@@ -748,9 +774,10 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused }: { steps: St
     } else if (item.role === 'tool') {
       blocks.push(<Collapse key={index} className="tool-step" summary={<span className="tool-line">{item.tool_name || 'tool'} result</span>}><pre className="plain">{item.content}</pre></Collapse>)
     } else if (item.role === 'experiment') {
-      blocks.push(<ExperimentFigures key={index} item={item} />)
+      blocks.push(<ExperimentFigures key={index} item={item} placed={placed} />)
     }
   }
+  if (officeCard && officeIndex === undefined) blocks.push(officeCard)
   flush(-1)
   return <>{out}</>
 }
@@ -794,7 +821,7 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
   const start = (activeMode: RouteMode) => act(() => {
     const effort = effortKind(activeMode)
     const limits = effort && app.status ? effortLimits(effort, app.status.defaults, !!FIXED_EFFORT[activeMode]) : undefined
-    return api.startRoute(chatId, index, { mode: activeMode, request: item.request || '', files: item.files || [], limits: limits as Record<string, number> | undefined })
+    return api.startRoute(chatId, index, { model: app.selectedModel?.id, mode: activeMode, request: item.request || '', files: item.files || [], limits: limits as Record<string, number> | undefined })
   })
 
   const task = taskById(app.snapshot, item.task)?.task
@@ -845,7 +872,9 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
               {item.orchestrated && running ? <PauseIcon size={14} /> : <CloseIcon size={14} />} {item.orchestrated && running ? 'Pause assistant' : 'Cancel'}
             </button>
           )}
-          {item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
+          {item.outputs?.revision ? <RevisionActions outputs={item.outputs} />
+            : item.outputs?.document ? <DocumentActions outputs={item.outputs} />
+            : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
           {link && <a className="btn btn-small btn-quiet" href={link.url}>{link.label}</a>}
           {mode !== 'critic' && mode !== 'free' && !item.orchestrated && ['proposed', 'failed', 'cancelled'].includes(item.status || '') && (
             <button type="button" className="btn btn-small" disabled={acting} onClick={() => start(mode)}>
@@ -895,18 +924,22 @@ function SavedWorkerAnswer({ chat, id }: { chat: string; id: string }) {
 }
 
 /** The files of one sandbox run, shown where the run happened, each by its MIME type. */
-function ExperimentFigures({ item }: { item: TranscriptItem }) {
-  const artifacts = artifactsOf(item)
+function ExperimentFigures({ item, placed }: { item: TranscriptItem; placed?: Set<string> }) {
+  // A file the answer places in its own text is shown there, once.
+  const artifacts = artifactsOf(item).filter(artifact => !placed?.has(artifact.url))
   if (!artifacts.length) return null
-  return (
-    <div className="experiment">
-      {artifacts.map((artifact) => <ArtifactView key={artifact.artifact_id} artifact={artifact} purpose={item.purpose} />)}
-    </div>
-  )
+  const files = <div className="experiment">
+    {artifacts.map((artifact) => <ArtifactView key={artifact.artifact_id} artifact={artifact} purpose={item.purpose} />)}
+  </div>
+  // Once the answer shows the figures it rests on, what else the runs saved (drafts, earlier attempts) is kept folded.
+  return placed?.size ? <details className="work-fold experiment-rest">
+    <summary>{artifacts.length === 1 ? 'Another file' : artifacts.length + ' other files'} from a run</summary>{files}
+  </details> : files
 }
 
 export function ArtifactView({ artifact, purpose }: { artifact: Artifact; purpose?: string }) {
-  const display = displayOf(artifact.mime_type)
+  const display = displayOf(artifact.mime_type, artifact.filename)
+  if (display === 'chart') return <RunChart url={artifact.url} caption={purpose} />
   const caption = (
     <figcaption>
       {purpose ? `${purpose} · ` : ''}
@@ -985,11 +1018,22 @@ function AttachedChip({ path, size = 13, upload, children }: { path: string; siz
   const route = useRoute()
   const fromRoot = (status?.workspace_path ? status.workspace_path + '/' : '') + path
   const preview = upload ? api.pendingUploadUrl(upload) : viewHref(route, fromRoot)
+  const downloadDraft = !!upload && /\.(docx|xlsx)$/i.test(path)
+  const label = downloadDraft ? 'Download draft attachment' : 'View'
   return (
-    <span className={'chip chip-viewable' + (children ? '' : ' chip-static')} title={`${path} (double-click to view)`}
-      onDoubleClick={() => { if (upload) window.open(preview, '_blank', 'noopener,noreferrer'); else openFile(fromRoot) }}>
+    <span className={'chip chip-viewable' + (children ? '' : ' chip-static')} title={`${path} (double-click to ${downloadDraft ? 'download' : 'view'})`}
+      onDoubleClick={() => {
+        if (downloadDraft) {
+          const anchor = document.createElement('a')
+          anchor.href = preview
+          anchor.download = displayPath(path)
+          anchor.click()
+        } else if (upload) window.open(preview, '_blank', 'noopener,noreferrer')
+        else openFile(fromRoot)
+      }}>
       <FileIcon size={size} /><span>{displayPath(path)}</span>
-      <a className="sr-only" href={preview} target={upload ? '_blank' : undefined} rel={upload ? 'noopener noreferrer' : undefined}>View {displayPath(path)}</a>
+      <a className="sr-only" href={preview} download={downloadDraft ? displayPath(path) : undefined}
+        target={upload && !downloadDraft ? '_blank' : undefined} rel={upload && !downloadDraft ? 'noopener noreferrer' : undefined}>{label} {displayPath(path)}</a>
       {children}
     </span>
   )

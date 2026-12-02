@@ -7,8 +7,9 @@ import type { Cover } from './components/Glyph'
 import type { Variant } from './components/Square'
 
 /** The kinds of review behind the Review notebook; the engine kind stays 'referee'. */
-// 'journal' is the former detailed review: saved jobs stay readable and resume as a review.
-export const VARIANTS: ReviewVariant[] = ['quick', 'review', 'typos', 'explain']
+// 'journal' is the former detailed review: saved jobs stay readable and resume as a review. 'explain' is the
+// retired Explain job: its saved explanations stay readable; Explain now answers in the conversation.
+export const VARIANTS: ReviewVariant[] = ['quick', 'review', 'typos']
 
 export const VARIANT_NAMES: Record<ReviewVariant, string> = {
   quick: 'Proof Check', review: 'Review', journal: 'Review', typos: 'Typo', explain: 'Explanation',
@@ -53,14 +54,14 @@ export const VARIANT_STEP_NAMES: Record<string, string> = {
 }
 
 export const FIXED_VARIANTS: ReviewVariant[] = ['review', 'journal', 'typos']
-export const FIXED_EFFORT: Partial<Record<RouteMode, EffortLevel>> = { referee: 'high', detailed_review: 'high', typo_check: 'high' }
+export const FIXED_EFFORT: Partial<Record<RouteMode, EffortLevel>> = { referee: 'high', detailed_review: 'high', typo_check: 'high', explain: 'high' }
 
 export const VARIANT_CAVEATS: Record<ReviewVariant, string> = {
   quick: 'Model check, not a certificate. Each objection links to the proof lines it concerns; the proof was not rewritten.',
   review: 'Model draft of a referee report. The report identifies the results examined, the objections raised and the checks still open. Links open the manuscript lines.',
   typos: 'Model proofreading, not a referee report: typos and presentation only, each correction checked against the paper. No proof was checked. Links open the manuscript lines.',
   journal: 'Model draft of a referee report (an earlier detailed review). The comments on proofs come from checked findings; links open the manuscript lines they cite.',
-  explain: 'Model explanation. Links open the source lines each step explains; an accuracy pass checks it against the source when the effort allows.',
+  explain: 'Model explanation written by an earlier version of Explain. Links open the source lines each step explains.',
 }
 
 /** Resuming near a time cap requires a visibly labelled, explicit extension. */

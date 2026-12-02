@@ -15,10 +15,13 @@ export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidd
   { mode: 'quick_review', label: 'Proof Check', summary: 'Check whether a given proof is correct: verdict and located issues.' },
   { mode: 'referee', label: 'Review', summary: 'Review the statements and proofs of an attached manuscript.' },
   { mode: 'typo_check', label: 'Typo', summary: 'List the typos and presentation problems of a manuscript, each correction checked.' },
-  { mode: 'explain', label: 'Explain', summary: 'Explain a result and its proof precisely, step by step.' },
+  { mode: 'explain', label: 'Explain', summary: 'Explain a result, a passage or a whole paper from its source.' },
   { mode: 'writeup', label: 'Write-Up', summary: 'Write up results from this conversation, or an attached draft, as a .tex file in your style. Alone, it summarizes.' },
   // Not callable: a summary is @writeup with nothing after it, or a job the Assistant starts itself.
   { mode: 'summarize', label: 'Summarize', summary: 'Summarize the important results obtained so far as a .tex file.', hidden: true },
+  { mode: 'document', label: 'Document', summary: 'Write a document you ask for as a file in your folder, when it is not a mathematical text (that is a Write-Up): a report of many points, remarks, a plan, long code or data. A .tex file is compiled.' },
+  { mode: 'revise', label: 'Revise', summary: 'Change a file of your folder that you name or attach, and list every change. Code, LaTeX and data changes are shown line by line; a .tex file is compiled. Revert right after.' },
+  { mode: 'tikz', label: 'TikZ', summary: 'Draw a figure as a standalone TikZ file, in the style of a paper, from a description, an attached picture, or both (a picture with a line saying what it shows works best). It is compiled to PDF and saved in your folder.' },
   { mode: 'investigate', label: 'Investigate', summary: 'Make a research plan, follow several lines of work, and bring the findings together.' },
   { mode: 'explore', label: 'Explore', summary: 'Explore approaches, with heuristics labelled.' },
   // User-only: the Assistant cannot start these itself.

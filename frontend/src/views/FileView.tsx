@@ -3,18 +3,30 @@
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { api, fileDownloadUrl, fileRawUrl, PDF_FIT, REFRESH_CITATIONS, type CitedDocument, type ViewedFile } from '../api'
+import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
-import { ErrorNote, Loading } from '../components/common'
-import { CloseIcon, DownloadIcon, FileIcon } from '../components/Icons'
+import { ErrorNote, Loading, Modal } from '../components/common'
+import { CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
 import { Markdown } from '../components/Markdown'
+import { OfficeFilePreview } from '../components/OfficeFiles'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../components/PanelResize'
 import { ago, bytes, displayPath } from '../format'
+import { useTick } from '../store'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
-import { citationChat, citationTarget, closeFile, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRoute, type LineRange, type ViewerTarget } from '../router'
+import { citationChat, citationTarget, closeFile, dropUnsavedFile, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRoute, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
 // brings them back while the file on disk is unchanged.
-const drafts = new Map<string, { sha256: string; text: string }>()
+const drafts = new Map<string, { base: ViewedFile; text: string }>()
+// Switching to a PDF parks the source draft. It still needs protection if the tab closes on the PDF.
+window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
+/** A file was deleted: the unsaved edits kept for it go with it. */
+export function dropDraft(path: string) { drafts.delete(path) }
+// What the switch between a LaTeX source and its PDF has to say about the file it opens (unsaved changes left out of
+// the PDF, a compile that failed, a place that is only estimated), shown once there.
+type SwitchNote = { text: string; rebuild?: { tex: string; line: number } }
+const switchNotes = new Map<string, SwitchNote>()
+const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl'
 
 /** The viewer page (#/file?path=…), for a file opened where no conversation is open; the bar above leads back. */
 export function FileView({ target }: { target?: ViewerTarget }) {
@@ -98,16 +110,30 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const docId = kind === 'document' ? requestedPath : target.citation?.id
   const cited = kind === 'document' ? target.lines : target.citation?.lines
   const chat = citationChat(useRoute())
+  const filesChanged = useTick('files')
   const [lines, setLines] = useState<LineRange>()
   const dirty = !!original && original.text !== undefined && draft !== original.text
   const panel = !!onClose
+  // The switch between a LaTeX source and its PDF (file.pair), at the same place: the PDF's point on screen, the
+  // switch in progress, and what the switch that opened this file had to say.
+  const view = useRef<HTMLDivElement>(null)
+  const pdfHandle = useRef<PdfHandle | null>(null)
+  const [switching, setSwitching] = useState('')
+  const [note, setNote] = useState<SwitchNote | undefined>(() => switchNotes.get(target.path))
+  const [rebuilding, setRebuilding] = useState<{ tex: string; line: number } | null>(null)
+  useEffect(() => { switchNotes.delete(target.path) }, [target.path])
 
   // An in-flight source lookup or a second citation in this file must preserve the reader's live draft.
   const showFile = useEffectEvent((value: ViewedFile) => {
     const kept = drafts.get(value.path)
-    const current = dirty && original?.path === value.path ? { sha256: original.sha256, text: draft } : kept
-    if (docId && current && current.sha256 !== value.sha256) return false
-    const text = current && current.sha256 === value.sha256 ? current.text : value.text ?? ''
+    const current = dirty && original?.path === value.path ? { base: original, text: draft } : kept
+    if (current && current.base.sha256 !== value.sha256 && current.text !== value.text) {
+      if (docId) return false
+      setFile(current.base); setDraft(current.text); setSnapshot(null)
+      setError('The file changed since it was opened.')
+      return true
+    }
+    const text = current?.text ?? value.text ?? ''
     setFile(value); setDraft(text)
     if (target.lines && value.kind === 'markdown') setEditing(true)
     if (!panel) document.title = value.name + ' · Square Harness'
@@ -168,6 +194,27 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     return () => { active = false }
   }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, panel, recheck])
 
+  // A files event (a save, a worker's document, a compile) reads the open file's facts again: its PDF pair, its date,
+  // and its text while nothing is unsaved. The place, the notices and the editing state stay as the reader has them.
+  // While its deletion is under way the file is not read again.
+  const leaving = useRef(false)
+  const openPath = useEffectEvent(() => leaving.current ? undefined : original?.path)
+  const refreshFile = useEffectEvent((value: ViewedFile) => {
+    if (!original || original.path !== value.path || saving) return
+    if (value.sha256 !== original.sha256 && dirty && draft !== value.text) { setError('The file changed since it was opened.'); return }
+    const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.editable].join('\n')
+    if (facts(value) === facts(original)) return
+    setFile(value)
+    if (!dirty) setDraft(value.text ?? '')
+  })
+  useEffect(() => {
+    const open = openPath()
+    if (!open) return
+    let active = true
+    api.viewFile(open).then((value) => { if (active) refreshFile(value) }, () => { /* a file that is gone stays as it is shown */ })
+    return () => { active = false }
+  }, [filesChanged])
+
   useEffect(() => {
     if (!docId) return
     const reveal = () => setRecheck((n) => n + 1)
@@ -194,16 +241,14 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     const keys = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && file?.editable) { event.preventDefault(); void save() }
     }
-    const leave = (event: BeforeUnloadEvent) => { if (dirty) event.preventDefault() }
     window.addEventListener('keydown', keys)
-    window.addEventListener('beforeunload', leave)
-    return () => { window.removeEventListener('keydown', keys); window.removeEventListener('beforeunload', leave) }
-  }, [save, dirty, file?.editable])
+    return () => window.removeEventListener('keydown', keys)
+  }, [save, file?.editable])
   useEffect(() => { if (dirty) setSaved('') }, [dirty])
   // Unsaved changes: kept for a reopening, announced to whatever would replace the viewer.
   useEffect(() => {
     if (!original?.sha256) return
-    if (dirty) drafts.set(path, { sha256: original.sha256, text: draft })
+    if (dirty) drafts.set(path, { base: original, text: draft })
     else drafts.delete(path)
   }, [path, original?.sha256, draft, dirty])
   useEffect(() => {
@@ -225,6 +270,89 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     return () => document.removeEventListener('click', guard, true)
   }, [dirty, kind, requestedPath])
 
+  /** The line the reader is at in the source: the caret's, when it is on screen, else a third of the way down. */
+  const currentLine = () => {
+    const area = view.current?.querySelector('textarea')
+    if (!area) return 1
+    const caret = area.value.slice(0, area.selectionStart).split('\n').length
+    const scroll = view.current?.querySelector<HTMLElement>('.code-editor')
+    if (!scroll) return caret
+    const box = scroll.getBoundingClientRect()
+    const rows = Array.from(scroll.querySelectorAll<HTMLElement>('.code-line'))
+    const row = rows[caret - 1]?.getBoundingClientRect()
+    if (row && row.bottom > box.top && row.top < box.bottom && (area.selectionStart > 0 || document.activeElement === area)) return caret
+    const third = box.top + box.height / 3
+    const seen = rows.find((element) => element.getBoundingClientRect().bottom >= third)
+    return seen ? Number(seen.dataset.line) : caret
+  }
+  /** From the source to its PDF at `line`: the saved source is compiled first when needed, never with unsaved changes
+   * (they stay as a draft for the switch back). `rebuildFrom` (the reader confirmed it) replaces the PDF with a new build. */
+  const toPdf = async (line: number, rebuildFrom?: string) => {
+    if (!file?.pair || switching) return
+    const location = window.location.href
+    setSwitching(rebuildFrom ? 'Compiling…' : 'Opening…'); setError('')
+    try {
+      const tex = rebuildFrom ?? path
+      const found = await api.syncForward(tex, line, dirty, !!rebuildFrom)
+      if (window.location.href !== location) return
+      const message = { text: found.note, rebuild: found.needs_rebuild && !dirty ? { tex, line } : undefined }
+      if (rebuildFrom) {
+        setNote(found.note ? message : undefined)
+        setRecheck((value) => value + 1)
+      } else if (found.note) switchNotes.set(found.pdf, message)
+      const place: PdfPlace = found.page && found.y !== undefined
+        ? { page: found.page, y: found.y, box: [found.h ?? 0, (found.v ?? found.y) - (found.H ?? 0), found.W ?? 0, found.H ?? 0] }
+        : { fraction: found.fraction ?? 0 }
+      openViewer({ kind: 'file', path: found.pdf, place }, { keep: true })
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setSwitching('')
+    }
+  }
+  /** From the PDF to its source at the line of `point` (an estimate without SyncTeX data for this PDF). */
+  const toSource = async (point: PdfPoint | null | undefined) => {
+    if (!file?.pair || switching) return
+    if (!point) { openViewer({ kind: 'file', path: file.pair }); return }
+    const location = window.location.href
+    setSwitching('Opening…'); setError('')
+    try {
+      const found = await api.syncInverse(path, point.page, point.x, point.y, point.fraction)
+      if (window.location.href !== location) return
+      if (found.approximate) switchNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
+      openViewer({ kind: 'file', path: found.tex, lines: { start: found.line, end: found.line } }, { keep: true })
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setSwitching('')
+    }
+  }
+  const switchButton = file?.pair && (file.kind === 'text'
+    ? <button type="button" className="btn btn-quiet btn-small" disabled={!!switching} onClick={() => void toPdf(currentLine())}
+        title={`Show the PDF at this place (or ${MOD_KEY}+click a line)${dirty ? '. Unsaved changes are not compiled' : '; the source is compiled first if needed'}`}>
+        {switching || 'View PDF'}</button>
+    : file.kind === 'pdf'
+      ? <button type="button" className="btn btn-quiet btn-small" disabled={!!switching} onClick={() => void toSource(pdfHandle.current?.current())}
+          title={`Show the LaTeX source at this place (or ${MOD_KEY}+click the page)`}>{switching || 'View source'}</button>
+      : null)
+
+  // Deleting the file shown: asked for here, confirmed in a dialog, and the viewer closes with the file.
+  const [deleting, setDeleting] = useState<'ask' | 'busy' | null>(null)
+  const [deleteError, setDeleteError] = useState('')
+  const remove = async () => {
+    setDeleting('busy'); setDeleteError(''); leaving.current = true
+    try {
+      const { files } = await api.deleteFiles([path])
+      if (!files[0]?.deleted) throw new Error(files[0]?.error || 'The file was not deleted.')
+      // Its unsaved changes go with it, so closing asks nothing.
+      drafts.delete(path); dropUnsavedFile(path)
+      closeFile()
+    } catch (reason) {
+      leaving.current = false; setDeleteError((reason as Error).message); setDeleting('ask')
+    }
+  }
+  const deletable = !!file && !snapshot && kind === 'file'
+
   const reload = () => {
     setError('')
     drafts.delete(path)
@@ -236,8 +364,11 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const name = file?.name || snapshot?.title || (kind === 'document' ? 'Cited document' : path.split('/').pop() || 'File')
   const folder = !snapshot && path.includes('/') ? displayPath(path.slice(0, path.lastIndexOf('/'))) : ''
   const lineLabel = lines && (lines.start === lines.end ? 'Line ' + lines.start : `Lines ${lines.start}–${lines.end}`)
+  // The source's draft parked by the switch to this PDF: said here, since nothing else on screen shows it.
+  const parked = file?.kind === 'pdf' && file.pair && drafts.has(file.pair) ? file.pair.split('/').pop() : ''
   const meta = (snapshot ? 'Cited source' : '') + (folder ? folder + ' · ' : '') + (file ? `${bytes(file.size)} · modified ${ago(file.updated_at)}` : '')
     + (lineLabel ? ' · ' + lineLabel : '')
+    + (parked ? ` · Unsaved changes in ${parked}` : '')
     + (file?.encoding && file.encoding !== 'utf-8' ? ` · ${file.encoding}` : '')
   const conflict = error.includes('changed since it was opened')
   const state = saving ? 'Saving…' : dirty ? 'Unsaved changes' : saved
@@ -250,6 +381,9 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     {file && <a className="btn btn-quiet btn-small" href={fileDownloadUrl(path)} download={file.name}
       title={dirty ? 'Download the file as last saved; save first to include your changes' : 'Download this file'}>
       <DownloadIcon size={14} /> Download</a>}
+    {switchButton}
+    {deletable && <button type="button" className="btn btn-quiet btn-small" onClick={() => { setDeleteError(''); setDeleting('ask') }}
+      title="Delete this file from its folder"><TrashIcon size={14} /> Delete</button>}
     {file?.editable && <>
       <span className="muted small file-view-state" role="status">{state}</span>
       <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>
@@ -262,11 +396,14 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         tools={<>
           {workingFile}
           {file?.kind === 'markdown' && <button type="button" className="btn btn-quiet btn-small" onClick={() => setEditing((on) => !on)}>{editing ? 'Preview' : 'Edit'}</button>}
+          {switchButton}
           {file?.editable && <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>}
+          {deletable && <button type="button" className="icon-btn" aria-label={'Delete ' + name} title="Delete this file from its folder"
+            onClick={() => { setDeleteError(''); setDeleting('ask') }}><TrashIcon size={17} /></button>}
         </>}
         download={file ? fileDownloadUrl(path) : undefined} downloadName={file?.name}
         downloadTitle={dirty ? 'Download the file as last saved; save first to include your changes' : 'Download this file'} />}
-      <div className={'file-view' + (file?.kind === 'pdf' ? ' file-view-pdf' : '')}>
+      <div ref={view} className={'file-view' + (file?.kind === 'pdf' ? ' file-view-pdf' : '')}>
         {!panel && (
           <header className="file-view-head">
             <FileIcon size={18} />
@@ -275,21 +412,54 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           </header>
         )}
         {!conflict && <ErrorNote>{error}</ErrorNote>}
+        {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
+          {note.rebuild && <button type="button" className="btn btn-small" disabled={!!switching}
+            onClick={() => setRebuilding(note.rebuild!)}>Recompile PDF</button>}{' '}
+          <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
         {!file && !snapshot && !error && <Loading />}
         {snapshot && <CodeView name={snapshot.title} text={snapshot.text} syntax={snapshot.syntax} lines={lines} />}
-        {file?.kind === 'pdf' && <iframe className="file-view-frame" title={file.name} src={fileRawUrl(path) + PDF_FIT} />}
+        {file?.kind === 'pdf' && (file.pair
+          ? <PdfView path={path} name={file.name} version={file.updated_at} place={target.place} handle={pdfHandle}
+              onSource={(point) => void toSource(point)} />
+          : <iframe className="file-view-frame" title={file.name} src={fileRawUrl(path) + PDF_FIT} />)}
         {file?.kind === 'image' && <div className="file-view-image"><img src={fileRawUrl(path)} alt={file.name} /></div>}
+        {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}
+          key={file.path + ':' + file.updated_at} preview={file.office} warnings={file.note ? [file.note] : undefined}
+          load={async (offset, sheet) => {
+            const result = await api.viewFile(path, { sheet, offset })
+            if (!result.office) throw new Error(result.note || 'This part of the file could not be opened.')
+            return result.office
+          }} />}
         {file?.kind === 'markdown' && (editing
           ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} autoFocus />
           : <div className="file-view-markdown" title="Click to edit" role="button" tabIndex={0}
               onClick={() => setEditing(true)} onKeyDown={(event) => { if (event.key === 'Enter') setEditing(true) }}>
               {draft.trim() ? <Markdown>{draft}</Markdown> : <p className="muted">This file is empty. Click to write.</p>}
             </div>)}
-        {file?.kind === 'text' && <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} />}
+        {file?.kind === 'text' && <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines}
+          onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} />}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}
-        {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'} Only PDF, Markdown, text and image files open in the viewer.</p>}
+        {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'}</p>}
       </div>
+      {deleting && file && <Modal title="Delete this file?" icon={<TrashIcon />} tone="danger" onClose={deleting === 'busy' ? undefined : () => setDeleting(null)}>
+        <p><strong>{file.name}</strong> is deleted from {folder || 'the open folder'} and cannot be recovered.
+          {dirty ? ' Your unsaved changes are lost with it.' : ''}
+          {file.pair ? ` ${file.pair.split('/').pop()} stays in the folder.` : ''}</p>
+        <ErrorNote>{deleteError}</ErrorNote>
+        <div className="modal-actions">
+          <button type="button" className="btn" disabled={deleting === 'busy'} onClick={() => setDeleting(null)}>Cancel</button>
+          <button type="button" className="btn btn-delete" disabled={deleting === 'busy'} onClick={() => void remove()}>
+            <TrashIcon size={15} /> {deleting === 'busy' ? 'Deleting…' : 'Delete file'}</button>
+        </div>
+      </Modal>}
+      {rebuilding && file && <Modal title="Recompile this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setRebuilding(null)}>
+        <p><strong>{file.name}</strong> is replaced with a PDF compiled from the saved source{parked ? `; the unsaved changes in ${parked} are not compiled` : ''}. If the compilation fails, this PDF stays.</p>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={() => setRebuilding(null)}>Cancel</button>
+          <button type="button" className="btn btn-primary" onClick={() => { setRebuilding(null); void toPdf(rebuilding.line, rebuilding.tex) }}>Recompile PDF</button>
+        </div>
+      </Modal>}
     </>
   )
 }

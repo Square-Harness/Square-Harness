@@ -19,7 +19,7 @@ step 1.
   team's tested setup (Qwen 3.8 27B with 4-bit weights and speculative
   decoding), with fallbacks.
 - **Plan C, API trial only:** the harness and web app run on this computer, and
-  OpenRouter or DeepInfra serves DeepSeek V4.1 Flash 1017. Use only when the user explicitly
+  OpenRouter offers a hosted model picker. DeepInfra serves DeepSeek V4.1 Flash 1017. Use only when the user explicitly
   agrees to send model prompts and selected source text to the provider. No
   GPU, SSH tunnel or Cloudflare account is needed for this local interface test.
   Follow the hosted-API section below after installing the harness.
@@ -342,6 +342,20 @@ If this fails with `ModuleNotFoundError: mathagent`, run the harness as
 `PYTHONPATH=$REPO .venv/bin/python -m mathagent` from the repository instead.
 Every command below accepts that form in place of `.venv/bin/square-harness`.
 
+### Office files
+
+Install the optional file readers and writers in the same environment:
+
+```sh
+.venv/bin/python -m pip install -e '.[research,office]'
+```
+
+For scanned PDFs, make Poppler's `pdftoppm` and `tesseract` visible on the
+backend's PATH. Install English and French Tesseract language data for the
+default recognition languages. Check with `pdftoppm -v` and
+`tesseract --list-langs`. Native-text PDFs, Office worksheets and Word
+templates can be used without the OCR programs.
+
 ## Plan C: Hosted DS4 with a local interface
 
 Choose the provider that will receive the model requests. Each provider uses its own key.
@@ -349,7 +363,7 @@ Both profiles run the Assistant and its workers at temperature 1 by default.
 
 ### OpenRouter
 
-The hosted DeepSeek profiles check incoming streams for sustained repetitive prose locally. This uses the existing client process and requires no additional service or credential.
+The hosted profiles check incoming streams for sustained repetitive prose locally. This uses the existing client process and requires no additional service or credential.
 
 Save the OpenRouter key at the hidden prompt, then start the interface:
 
@@ -363,6 +377,10 @@ The launcher opens a paired browser window with online scholarly search.
 For hosted services, use `--backend openai --api-profile openrouter --allow-remote-model`
 and set `OPENROUTER_API_KEY_FILE` to the backend account's private key file outside its workspace.
 Keep each tester's existing quota path, budget and rates when changing providers.
+The OpenRouter GUI offers a curated model menu. Each request uses the selected
+model’s endpoint allowlist, standard service tier, ZDR requirement and price caps.
+A key with model restrictions must permit the models you intend to use.
+`SH_OPENROUTER_PROVIDERS` customizes the DeepSeek provider order.
 Existing launch commands can omit `--gui-concurrency` and
 `--gui-model-concurrency`. The GUI uses ten job slots and 200 model-request
 slots even when an older service passes these flags.
@@ -747,10 +765,11 @@ ssh <login> 'hostname; sinfo -s 2>/dev/null; sinfo -o "%P %G %l %D" 2>/dev/null;
 | No container runtime, or anything fails | Ollama in user space | see A2 |
 
 **HyperQwen**, the team's tested setup, serves Qwen3.8-27B through vLLM, with 4-bit
-weights and speculative decoding. Its image and settings are pinned in
-[`deployment/hyperqwen-a10.lock.json`](../deployment/hyperqwen-a10.lock.json)
-(the 24 GB profile). It needs Apptainer (or Singularity) on a Slurm cluster, or
-Docker with the NVIDIA Container Toolkit on a plain GPU server.
+weights and speculative decoding. The templates below pin the image and list the
+settings by GPU memory. HyperQwen needs Apptainer (or Singularity) on a Slurm
+cluster, or Docker with the NVIDIA Container Toolkit on a plain GPU server.
+The [historical A10 benchmark lock](https://github.com/Square-Harness/Square-Harness/blob/15561e1b815722ccf962c38cd349a8d28df944ae/deployment/hyperqwen-a10.lock.json)
+records the model revision and benchmark settings from that run.
 
 One-time setup, on the cluster (CPU only, about 1 h, about 32 GB of disk). Save as
 `hq-setup.sbatch`, fill in the partition, then run `sbatch hq-setup.sbatch`:

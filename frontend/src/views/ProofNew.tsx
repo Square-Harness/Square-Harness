@@ -17,7 +17,7 @@ import { BusyNote, queuedMessage } from './shared'
 const MENTIONED = /(?<![\w/])[\w./-]+\.(?:tex|md|txt|pdf)\b/g
 
 export function ProofNew() {
-  const { status, snapshot } = useApp()
+  const { status, snapshot, selectedModel } = useApp()
   const defaults = status?.defaults
   const [goal, setGoal] = useState('')
   const [files, setFiles] = useState<string[]>([])
@@ -76,6 +76,7 @@ export function ProofNew() {
     setQueuedNote('')
     try {
       const result = await api.startProof({
+        model: selectedModel?.id,
         goal, source_files: files, rounds, tokens, seconds: minutes * 60,
         solve_tokens: solveTokens, verify_tokens: verifyTokens, ctx: ctx !== defaults?.ctx ? ctx : undefined,
         queue: true,

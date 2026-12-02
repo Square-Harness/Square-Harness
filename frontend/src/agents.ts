@@ -29,7 +29,8 @@ export type AgentLane = Agent & {
   notebook: { url: string; label: string } | null
   result: { label: string; variant: Variant; outputId: string | null }
   /** The document a write-up, summary or literature review produced (its card's downloads), once saved. */
-  documents: { job: string; outputs: NonNullable<TranscriptItem['outputs']> } | null
+  documents: { job: string | null; outputs: NonNullable<TranscriptItem['outputs']> } | null
+  /** A Revision whose changes can still be reverted (right after its turn). */
 }
 
 /** The durable child identity survives card creation, resume and chat reload. */
@@ -77,7 +78,8 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : { url: href(book, agent.job_id, null, chat.id), label: 'Open ' + skillName(agent.mode).toLowerCase() }
     const documentJob = agent.job_id || item?.job_id
     const outputs = review?.outputs || job?.outputs || item?.outputs
-    const documents = documentJob && outputs ? { job: documentJob, outputs } : null
+    // A write-up's or a review's downloads belong to its job; a Document's file has none (outputs.document).
+    const documents = outputs && (documentJob || outputs.document) ? { job: documentJob || null, outputs } : null
     return { ...agent, step, notebook, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
       result: { ...look, outputId }, documents }
   })

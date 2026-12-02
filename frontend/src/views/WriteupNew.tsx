@@ -16,7 +16,7 @@ import { BusyNote, queuedMessage } from './shared'
 const TEMPLATE = ['.sty', '.cls', '.tex', '.bib']
 
 export function WriteupNew() {
-  const { status, snapshot } = useApp()
+  const { status, snapshot, selectedModel } = useApp()
   const d = status?.defaults
   const [goal, setGoal] = useState('')
   const [sources, setSources] = useState<string[]>([])
@@ -57,6 +57,7 @@ export function WriteupNew() {
     setQueuedNote('')
     try {
       const result = await api.startWriteup({
+        model: selectedModel?.id,
         goal: goal.trim() || 'Write up the pinned notes as a clean LaTeX document.',
         source_files: sources, notes, template_files: templateFiles, template: saved || undefined,
         save_template: remember.trim() || undefined, output: output.trim() || undefined,

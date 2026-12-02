@@ -1,33 +1,22 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""OpenRouter: the same DeepSeek V4.1 Flash 1017 model, served through OpenRouter's router (--api-profile openrouter).
+"""OpenRouter Chat Completions through the shared, metered hosted transport.
 
-It is the DeepInfra hosted transport (mathagent.deepinfra.DeepInfra: retries, busy waits, silent starts, replays,
-the tester ledger) with OpenRouter's address, key, model name and wording, plus fixed routing rules sent with every
-request:
-
-- only the upstream providers in SH_OPENROUTER_PROVIDERS (DEFAULT_PROVIDERS otherwise), tried in that order, with
-  fallback to the next one when a provider is down or busy;
-- zero data retention and no data collection, fp8 quantization, required parameters (a request with tools or a
-  JSON schema never goes where they would be dropped), the standard service tier (priority copies of a model match
-  the same provider slug and cost more), a price cap that keeps every listed provider but leaves out the "fast"
-  tiers, and OpenRouter's context compression off (a prompt is never silently cut).
-
-Under the tester ledger each call is charged the price OpenRouter reports for it (`usage.cost`).
-
-Measured 2026-11-27: reasoning streams as `delta.reasoning`, which the shared parser reads; the finish frame comes
-twice (the second one carries usage and cost), which tolerate_repeated_finish accepts; each chunk names the upstream
-provider. OpenRouter has no tokenizer endpoint, so input tokens are the conservative byte estimate.
+The model selected for a task determines its wire ID, allowed endpoints and price ceiling.
+Every request (including a retry) requires zero data retention, forbids data collection
+and context compression, and retains the required-parameter and standard-tier constraints.
 """
-import copy
 import os
 import re
 import sys
+from dataclasses import dataclass
 
 from .agent import AgentError
 from .deepinfra import (DeepInfra, HINTS, MODEL, _BUSY, _credit_limit, _generation_failure, _mentions,
                         _provider_signals, _read_error_body)
+from .call_policy import CONTEXT_MARGIN
+from .model_limits import MODEL_OUTPUT_TOKENS
 
 WIRE_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
 # Chosen 2026-11-27 among OpenRouter's endpoints for this model: fp8, zero data retention, at least 384k output,
@@ -39,6 +28,54 @@ WIRE_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
 # two Cohere at 0.2). Three DeepInfra attempts were refused before generation.
 DEFAULT_PROVIDERS = ('cohere', 'deepinfra', 'crusoe', 'parasail', 'coreweave')
 MAX_PRICE = {'prompt': '0.30', 'completion': '1.20'}  # USD per million tokens; leaves out "fast" tiers ($0.60/$2.40)
+
+
+@dataclass(frozen=True)
+class ModelChoice:
+    name: str
+    wire_id: str
+    providers: tuple[str, ...]
+    quantizations: tuple[str, ...]
+    input_price: str
+    output_price: str
+    output_tokens: int = MODEL_OUTPUT_TOKENS
+    context_tokens: int = 1_048_576
+    image_support: bool = True
+    reasoning_efforts: tuple[str, ...] = ('none', 'low', 'high', 'max')
+    # Some first-party models control their own sampling.
+    provider_sampling: bool = False
+
+
+# OpenRouter's ZDR and per-model endpoint catalogs, checked 2026-12-02. First-party Mistral and
+# Bedrock do not publish their serving precision. Their exact ZDR endpoints are pinned here.
+_MISTRAL = 'mistralai/mistral-large-4-0'
+_ERGO = 'amazon/ergo-1.0'
+_KIMI = 'moonshotai/kimi-k3.1-pro'
+_FIRST_PARTY_PRECISION = ('unknown', 'fp8', 'fp16', 'bf16', 'fp32')
+MODEL_CHOICES = {
+    MODEL: ModelChoice('DeepSeek V4.1 Flash 1017', WIRE_MODEL, DEFAULT_PROVIDERS, ('fp8',),
+                       MAX_PRICE['prompt'], MAX_PRICE['completion']),
+    _MISTRAL: ModelChoice('Mistral Large 4', _MISTRAL, ('mistral/zdr',), _FIRST_PARTY_PRECISION,
+                          '0.70', '2.10', output_tokens=262_144, reasoning_efforts=('low', 'high')),
+    _ERGO: ModelChoice('Amazon Ergo 1.0', _ERGO, ('amazon-bedrock/global', 'amazon-bedrock/us'),
+                       _FIRST_PARTY_PRECISION, '1.10', '3.30', output_tokens=131_072, context_tokens=1_048_568,
+                       image_support=False, reasoning_efforts=('low', 'high', 'max'), provider_sampling=True),
+    _KIMI: ModelChoice('Kimi K3.1 Pro', _KIMI, ('morph/fp8', 'deepinfra/bf16'), ('fp8', 'bf16'),
+                       '1.90', '9.50', reasoning_efforts=('low', 'high', 'max')),
+}
+
+
+# The sampling fields the shared client can send (backends.OpenAICompatible._payload) that the Bedrock
+# endpoints do not list among their supported parameters (endpoint catalog, 2026-12-02).
+_SAMPLING_FIELDS = ('temperature', 'top_p', 'seed', 'min_p', 'presence_penalty', 'frequency_penalty',
+                    'repetition_penalty')
+
+
+def model_choices():
+    return [{'id': key, 'name': choice.name, 'image_support': choice.image_support,
+             'reasoning_efforts': list(choice.reasoning_efforts)} for key, choice in MODEL_CHOICES.items()]
+
+
 _SLUG = re.compile(r'^[a-z0-9][a-z0-9._-]*(/[a-z0-9._-]+)*$')
 _GENERATION_ID = re.compile(r'gen-(?:[0-9]{9,13}-)?[A-Za-z0-9]{6,64}')
 # OpenRouter's wording of a refusal that is worth waiting out, matched inside its fields.
@@ -52,8 +89,8 @@ _BUSY_TYPES = {'rate_limit_exceeded', 'provider_overloaded', 'provider_unavailab
 # normalized signals (underscores and hyphens read as spaces).
 _UNSERVABLE = ('no endpoints found', 'no allowed providers', 'data policy', 'require parameters', 'requires parameters',
                'routing requirements', 'guardrail')
-_ROUTING_HINT = ('No allowed provider can serve this request: check SH_OPENROUTER_PROVIDERS and the routing rules '
-                 '(zero data retention, fp8, price cap) and the key\'s guardrails.')
+_ROUTING_HINT = ('No allowed provider can serve this request: check the selected model’s endpoint and routing rules '
+                 '(zero data retention, precision, price cap) and the key\'s guardrails.')
 
 
 def _error_fields(value):
@@ -70,14 +107,18 @@ def _error_fields(value):
     kind, source = metadata.get('error_type'), metadata.get('limit_source')
     return code, kind if isinstance(kind, str) else None, source if isinstance(source, str) else None
 
-def routing():
-    """The provider routing object sent with every request (see the module docstring)."""
-    raw = os.environ.get('SH_OPENROUTER_PROVIDERS', '')
-    providers = [item.strip() for item in raw.split(',') if item.strip()] if raw.strip() else list(DEFAULT_PROVIDERS)
+def routing(model=MODEL):
+    """Build a fresh policy. The legacy environment override configures the DeepSeek route."""
+    choice = MODEL_CHOICES.get(model)
+    if choice is None:
+        raise AgentError('This model has no configured OpenRouter route')
+    raw = os.environ.get('SH_OPENROUTER_PROVIDERS', '') if model == MODEL else ''
+    providers = [item.strip() for item in raw.split(',') if item.strip()] if raw.strip() else list(choice.providers)
     if not 1 <= len(providers) <= 16 or any(not _SLUG.match(item) for item in providers):
         raise AgentError('SH_OPENROUTER_PROVIDERS must list 1 to 16 OpenRouter provider slugs, such as deepinfra,cohere')
     return {'order': providers, 'only': providers, 'allow_fallbacks': True, 'require_parameters': True,
-            'data_collection': 'deny', 'zdr': True, 'quantizations': ['fp8'], 'max_price': dict(MAX_PRICE)}
+            'data_collection': 'deny', 'zdr': True, 'quantizations': list(choice.quantizations),
+            'max_price': {'prompt': choice.input_price, 'completion': choice.output_price}}
 
 
 class OpenRouter(DeepInfra):
@@ -90,12 +131,25 @@ class OpenRouter(DeepInfra):
     public_routes = ('/api/v1/models',)
     tokenize_path = None
     key_file_env, key_env, loopback_env = 'OPENROUTER_API_KEY_FILE', 'OPENROUTER_API_KEY', 'OPENROUTER_ALLOW_LOOPBACK'
-    model_ids = {MODEL: WIRE_MODEL}  # the legacy V4 model is not offered here
+    model_ids = {key: choice.wire_id for key, choice in MODEL_CHOICES.items()}
     tolerate_repeated_finish = True
 
-    def __init__(self, host=None, timeout=600):
-        super().__init__(host, timeout)
-        self.routing = routing()
+    @staticmethod
+    def model_capacity(model):
+        choice = MODEL_CHOICES.get(model)
+        if choice is None:
+            raise AgentError('This model has no configured OpenRouter route')
+        return choice.context_tokens, choice.output_tokens
+
+    routing_for = staticmethod(routing)
+
+    def always_reasons(self, model):
+        choice = MODEL_CHOICES.get(model)
+        return choice is not None and 'none' not in choice.reasoning_efforts
+
+    def wire_output_cap(self, payload, cap):
+        """The cap _payload sends for this call (call_policy.wire_output_cap)."""
+        return self._payload({**payload, 'options': {**payload['options'], 'num_predict': cap}}, include_images=False)['max_tokens']
 
     def _read_service_tier(self):
         # OpenRouter is always sent the standard tier ('default'); SH_DEEPINFRA_SERVICE_TIER is DeepInfra's.
@@ -136,7 +190,30 @@ class OpenRouter(DeepInfra):
         data.pop('stream_options', None)  # deprecated on OpenRouter; usage is requested below
         data['usage'] = {'include': True}
         data['service_tier'] = 'default'
-        data['provider'] = copy.deepcopy(self.routing)
+        choice = MODEL_CHOICES[payload['model']]
+        data['provider'] = self.routing_for(payload['model'])
+        effort = data['reasoning_effort']
+        data['max_tokens'] = min(data['max_tokens'], choice.output_tokens)
+        if effort == 'none' and 'none' not in choice.reasoning_efforts:
+            # The caller sized its cap for an answer without reasoning. This model cannot turn reasoning off:
+            # it reasons at its lowest level inside the same cap, so the call is a reasoning call and gets the
+            # cap of one, the model's own, as far as the context holds it beside this prompt. No smaller figure
+            # is right for every call: measured 2026-12-02 on Mistral Large 4, Amazon Ergo and Kimi K3.1 Pro
+            # (72 short calls), this reasoning took the same 35 to 3,243 tokens whether the cap was 4,096 or
+            # 65,536, and cut the answer in half of the calls at 1,024. The guards of every reasoning call
+            # apply: repetition, stalls, time and the job's allowance.
+            room = choice.context_tokens - self._byte_bound(payload, data) - CONTEXT_MARGIN
+            data['max_tokens'] = max(data['max_tokens'], min(choice.output_tokens, room))
+        if effort not in choice.reasoning_efforts:
+            effort = choice.reasoning_efforts[0] if effort == 'none' else choice.reasoning_efforts[-1]
+        data['reasoning_effort'] = effort
+        if choice.provider_sampling:
+            # Bedrock's endpoints own sampling and advertise the OpenRouter reasoning parameter. With
+            # require_parameters, one sampling field they do not list leaves no endpoint for the request
+            # (HTTP 404, seen live 2026-12-02 with a seed), so none is sent: a launch seed has no effect here.
+            for field in _SAMPLING_FIELDS:
+                data.pop(field, None)
+            data['reasoning'] = {'effort': data.pop('reasoning_effort')}
         if provider := payload.get('_sh_repeated_provider'):
             # Only change priority within the original allowlist. Endpoint
             # variants of the repeated provider stay available as fallbacks.
@@ -146,9 +223,9 @@ class OpenRouter(DeepInfra):
         return data
 
     def models(self):
-        """The served model names: OpenRouter's catalog, with this profile's model under its Square Harness name."""
+        """The served model names: OpenRouter catalog, including the legacy Square Harness name for DeepSeek."""
         served = super().models()
-        return [name for name, wire in self.model_ids.items() if wire in served] + served
+        return [name for name, wire in self.model_ids.items() if name != wire and wire in served] + served
 
     def _refusal(self, exc, deadline):
         code = exc.code

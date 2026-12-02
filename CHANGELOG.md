@@ -17,6 +17,103 @@
   style file gives its macros and theorem environments only. For slides about
   an attached paper, the Assistant first has the paper read, then starts the
   write-up.
+
+- The GUI releases older cached copies of chats and jobs when it reads a new
+  revision, reducing memory use during long sessions.
+
+- Requests behave the same on every hosted model. A workbook, Word file or
+  other source that the planned worker cannot read is handled by the Assistant
+  instead of ending the turn. A short table arrives whole, and a longer one
+  says how many rows remain, so a mean or a total is computed on all of it.
+  Proof stops searching and writes once its evidence fills most of the context,
+  and a proof that stops says whether any text was written; a later message
+  can read what it saved. Long tool loops no longer stop as "context full" at
+  about a third of the model's context. Proof Check, titles and other short
+  calls work on models that always reason. The Proof and Literature forms
+  start from the selected model's limits.
+
+- Choose DeepSeek V4.1 Flash 1017, Mistral Large 4, Amazon Ergo 1.0 or
+  Kimi K3.1 Pro in the OpenRouter sidebar. Each turn keeps its model through
+  queuing, routing and worker calls. Each model has a ZDR endpoint allowlist
+  and input/output price caps. Output ceilings and allowances follow the
+  selected model's output per call; DeepSeek's are unchanged. Conversations
+  on Mistral, Ergo and Kimi get their automatic title, and Ergo works when
+  the server is started with a seed.
+
+- Use **TikZ** (`@tikz`) to draw one figure as a standalone TikZ file, from a
+  description or an attached picture (a sketch, a photo of a board, a figure
+  to redraw), in the style of a figure in a mathematics paper. The file is
+  compiled, with up to three repair attempts, and saved with its PDF in the
+  conversation's folder; **View PDF** shows the figure. It runs only when you
+  select it. With a photo, one line saying what the figure is and naming its
+  labels avoids most misreadings. The model does not look at the compiled
+  figure: say what to change in your next message and Revise edits it in place.
+
+- Use **Document** (`@document`) to create a report, plan, script or data
+  file. The conversation and Results link to the saved file. An explicit
+  output filename is used when available. A collision gives the new document
+  a numbered name, including its matching PDF when LaTeX compiles. Short
+  answers stay in chat. Email drafts, Office files and mathematical Write-ups
+  retain their dedicated workflows. A referenced input such as `data.csv`
+  in “give me a short script that reads data.csv” can stay an input.
+- A LaTeX revision or **Recompile PDF** keeps your PDF when the new build would
+  lose citations or references it resolves, and uses the `.bbl` beside the
+  source. A request that names the file to save produces that file. A proof
+  you supply or point to is inserted without starting a Proof. In the changes
+  panel, the changes come first, with arrows to step through them.
+- Use **Revise** (`@revise`) to edit an identified workspace text file in place.
+  The reply explains the changes. **View changes** shows the exact saved diff
+  for prose, code, LaTeX and data. Revert one changed block or the whole revision
+  after the turn finishes and before sending another message. Repeated edits
+  keep their own history, and the Assistant can compare them with your later
+  edits. The worker preserves encoding and line endings, checks Python and JSON
+  syntax, and compiles standalone LaTeX. If its edit breaks a previously passing
+  check and repair fails, the original stays on disk.
+- Requests to add a proof, computation, citation or verified typo correction
+  to a document can run the relevant specialist before the writer. Explicit
+  `@document` and `@revise` use the same preparation. A request to run a
+  named script, such as “run solver.py”, can start Python Lab.
+- **View PDF** and **View source** navigate between paired LaTeX and PDF
+  files. A matching SyncTeX map gives exact links. An imported or externally
+  replaced PDF opens at an estimated position. **Recompile PDF** asks before
+  replacing it. An unsaved source draft is kept when switching views.
+- Delete one file from its row in **My files** or from the header of the file
+  viewer, after a confirmation.
+- In **My files**, **Delete files…** selects files across folders or search
+  results. **Delete N files** removes the selection and closes an open viewer
+  of a deleted file. A project's notebook remains with the project.
+
+- An email, a reply or a letter you ask for comes as a draft with its
+  recipient, subject and text. Copy each part or the whole draft, or open it in
+  your mail program.
+
+- The tilde in prose such as `~10` now sits at the center of the text line.
+
+- Answers in the web app show their numbers. The Assistant states its
+  conclusion first, uses a table for values to look up and a chart for
+  comparisons, trends and rates. Charts in private and shared conversations
+  show values on hover, an exact data table and a selector for multiple cases.
+  A Python run saves the chart of what it computed, and its charts and figures
+  appear inside the answer at the step they support. Tables have a lighter
+  layout with right-aligned numeric columns.
+
+- The Assistant accepts Word templates and Excel workbooks. Use a selected
+  template to produce a Word document or a standard fillable PDF, or create
+  an Excel workbook with checked totals. Office files have a preview and
+  native download in the conversation and Results. With Poppler and
+  Tesseract installed, selected scanned PDF pages can be read using local OCR.
+  A change asked in the next message is saved as a new version of the file.
+
+- A proof no longer fails because the Assistant added an unreadable file of
+  the open folder that the request never mentioned, such as a scanned PDF left
+  by an earlier conversation. The file is left out of the proof's sources and
+  a notice names it and the reason. A file you attached or named that cannot
+  be read still stops the proof with its error.
+
+- Retired the A10 and V100S Qwen experiment launchers, benchmark scripts and
+  their smoke check. Removed superseded documentation and the November 2 bug
+  hunt report. The development guide links to the old benchmark recipes in Git.
+
 - Write-Up reports a failed build as a draft. Asking to remove the reported
   missing package and compile again applies the change to the saved Write-Up.
   PDF downloads with unresolved references carry the draft diagnosis.
@@ -45,6 +142,17 @@
   in its link index. Literature and Check still handle scholarly surveys and
   targeted reference checks. When Literature completes the sole requested
   task, the chat displays its source-checked review directly.
+- Explain is now an Explore worker with its own instructions. It reads the attached
+  files itself, decides where the statement and its proof (or the passage) begin and
+  end, and answers in the conversation: the context and the claim, the main ideas, then a
+  step-by-step reading whose level of detail follows the request and the length of
+  the text (a paper is taken section by section). The mapped target, the line
+  validation, the accuracy check, the correction call and the Low/Medium/High choice
+  of the earlier Explain are gone, and the Review page no longer offers an
+  Explanation job. The earlier Explain job is removed: its saved explanations
+  remain readable and cannot be resumed. When `@explain` or `@explore`
+  is selected, the worker's answer is shown as written, without a rewrite by the
+  Assistant. In the terminal, `/explain` is a chat mode like `/explore`.
 
 - The sanity check and Summarize are no longer skills to call. `@sanity_check`,
   `/sanity-check` and `@summarize` are removed from the `@` menu, typed calls,

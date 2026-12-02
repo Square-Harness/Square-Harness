@@ -8,11 +8,13 @@ records: the terminal keeps chat in memory, while a browser tab or phone needs
 the conversation to survive a reload.
 """
 import codecs
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import copy
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -38,7 +40,7 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import FALLBACK, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_source_archive, source_suffix
+from ..tools import FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_source_archive, source_suffix
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
@@ -51,7 +53,7 @@ SAVED_CHAT_MODES = (*CHAT_MODES, 'critic')
 # How the interface names a suggestion in chat previews, including saved suggestions.
 ROUTE_NAMES = {'prove': 'Proof', 'critic': 'Answer', 'explore': 'Answer', 'literature': 'Literature review', 'web_research': 'Web research',
                'referee': 'Review', 'detailed_review': 'Review', 'typo_check': 'Typo', 'quick_review': 'Proof check',
-               'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary', 'clarify': 'Question', 'python_lab': 'Python Lab',
+               'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'tikz': 'TikZ figure', 'clarify': 'Question', 'python_lab': 'Python Lab',
                'sanity_check': 'Numerical sanity check'}
 _EXPERIMENT = re.compile(r'^exp-\d{8}-\d{6}-[0-9a-f]{6}$')
 _ARTIFACT_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
@@ -98,35 +100,75 @@ def _tool_experiment(message):
     if not isinstance(value, dict):
         return None
     return experiment_item(value.get('experiment_id'), value.get('status'),
-                           list(value.get('figures') or []) + list(value.get('files') or []))
-UPLOAD_SUFFIXES = TEXT | {'.pdf', '.png', '.jpg', '.jpeg', '.webp'}  # what the model reads (archives apart)
-BINARY_UPLOADS = {'.pdf', '.png', '.jpg', '.jpeg', '.webp'}  # figures and visual inputs, and PDFs to read
+                           [*(value.get('figures') or []), *(value.get('charts') or []), *(value.get('files') or [])])
+OFFICE_MIME = {
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+}
+BINARY_UPLOADS = OFFICE_SUFFIXES | {'.pdf', '.png', '.jpg', '.jpeg', '.webp'}
+UPLOAD_SUFFIXES = TEXT | BINARY_UPLOADS  # what the model reads (archives apart)
 UPLOAD_BYTES = 20 * 1024 * 1024
 _chat_lock = threading.RLock()
 CHAT_BYTES = 16 * 1024 * 1024
 STREAM_BYTES = 4 * 1024 * 1024
 _RESEARCH_ARTIFACT = re.compile(r'[0-9]{4,}-[A-Za-z0-9_-]+\.md\Z')
-_cache_lock = threading.Lock()
+_cache_lock = threading.RLock()
 _cache = {}
+_cached_files = {}  # path -> (file version, keys for this file in _cache)
+_UNREAD = object()
 
 
 class NotFound(LookupError):
     """A requested job, chat, artifact or approval does not exist."""
 
 
-def _cached(path, load, revision=None):
-    """Parse a state file once per (mtime, size); listings run on every job event."""
-    info = path.lstat()
-    key = (str(path), info.st_mtime_ns, info.st_size, revision)
+@dataclass
+class _CachedView:
+    file_version: tuple
+    revision: object
+    value: object = _UNREAD
+
+    def read(self, load):
+        if self.value is _UNREAD:
+            self.value = load()
+        return self.value
+
+
+def _forget_cached_file(path):
     with _cache_lock:
-        if key in _cache:
-            return _cache[key]
-    value = load()
+        group = _cached_files.pop(path, None)
+        if group is not None:
+            for key in group[1]:
+                del _cache[key]
+
+
+def _cache_view(path, use, revision=None, *, create=True):
+    """Keep the current view for each use of a file. Parse outside the lock."""
+    key = (path, use)
     with _cache_lock:
-        if len(_cache) > 512:
+        info = path.lstat()
+        version = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size)
+        view = _cache.get(key)
+        if view is not None and view.file_version == version and view.revision == revision:
+            return view
+        if not create:
+            return None
+        # A save invalidates the other uses too, even if nobody requests them again.
+        group = _cached_files.get(path)
+        if group is not None and group[0] != version:
+            _forget_cached_file(path)
+        if key not in _cache and len(_cache) >= 512:
             _cache.clear()
-        _cache[key] = value
-    return value
+            _cached_files.clear()
+        # An in-flight reader can finish filling its old view without replacing this one.
+        view = _CachedView(version, revision)
+        _cache[key] = view
+        _cached_files.setdefault(path, (version, set()))[1].add(key)
+        return view
+
+
+def _cached(path, load, use='state', *, revision=None):
+    return _cache_view(path, use, revision).read(load)
 
 
 def locked(directory, filename='run.lock'):
@@ -371,6 +413,7 @@ def trash_proof(root, proof_id):
     store = ProofStore.load(root, proof_id)
     with store._file_lock('evidence-service.lock'), store.lock():
         os.rename(directory, target)
+    _forget_cached_file(directory / 'state.json')
     _sync_directory(directory.parent)
     return target
 
@@ -637,6 +680,7 @@ def discard_download(root, job_id):
     if state['kind'] != 'writeup' or state.get('deliver') != 'download' or locked(directory):
         return False
     shutil.rmtree(directory)
+    _forget_cached_file(directory / 'state.json')
     return True
 
 
@@ -739,15 +783,16 @@ def research_artifact(root, job_id, name, stream_from=None):
 # -- workspace files that can be pinned ------------------------------------
 
 def _listable(path):
-    """A file the model can be given: text (code included), PDF or an image."""
+    """A file the model can be given: text (code included), Office, PDF or an image."""
     suffix = source_suffix(path)
-    return suffix in TEXT or suffix == '.pdf' or images.is_image(path)
+    return suffix in TEXT or suffix in OFFICE_SUFFIXES or suffix == '.pdf' or images.is_image(path)
 
 
 def _file_record(path, root, info):
     suffix = source_suffix(path)
+    kind = suffix[1:] if suffix in OFFICE_SUFFIXES or suffix == '.pdf' else 'image' if images.is_image(path) else 'text'
     return {'path': path.relative_to(root).as_posix(), 'size': info.st_size,
-            'kind': 'image' if images.is_image(path) else 'pdf' if suffix == '.pdf' else 'text',
+            'kind': kind,
             'updated_at': datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()}
 
 
@@ -955,7 +1000,7 @@ def claim_auto_title(root, chat_id):
     query = first['content'].strip()
     if markdown_conversion_request(query, first.get('files') or []):
         return None
-    return title_material(root, query, first.get('files') or [])
+    return title_material(root, query, first.get('files') or []), first.get('model')
 
 
 TITLE_WORDS_BYTES, TITLE_DOCUMENTS_BYTES, TITLE_JSON_BYTES = 1400, 900, 2500
@@ -1028,8 +1073,8 @@ def delete_chat(root, chat_id):
     """Remove one saved conversation, preserving jobs and workspace sources.
 
     Chat calls have no separate disk streams: their transcript and Assistant
-    checkpoint live in this JSON. Its worker answers and investigation records
-    go with it. Proof/research stream files belong to jobs.
+    checkpoint live in this JSON. Its worker answers, investigation records and
+    Office deliverables go with it. Proof/research stream files belong to jobs.
     The Hub guards active work before calling this storage operation.
     """
     if not isinstance(chat_id, str) or not _ID.fullmatch(chat_id):
@@ -1056,17 +1101,21 @@ def delete_chat(root, chat_id):
     answers = private / 'answers'
     if answers.is_symlink():
         raise ValueError('Refusing symlink in answer storage')
-    folder = answers / chat_id
-    if folder.exists() or folder.is_symlink():
-        _directory(folder)
-        shutil.rmtree(folder)
+    office = private / 'office'
+    if office.is_symlink():
+        raise ValueError('Refusing symlink in Office storage')
+    # Worker answers, and the Office files made in the conversation with their saved templates.
+    for folder in (answers / chat_id, office / chat_id):
+        if folder.exists() or folder.is_symlink():
+            _directory(folder)
+            shutil.rmtree(folder)
     from ..investigation import delete_records
     delete_records(root, chat_id)
+    from ..revisions import delete_chat as delete_versions
+    delete_versions(root, chat_id)  # the files keep their latest version; the earlier ones go with the chat
     path.unlink()
     _sync_directory(base)
-    with _cache_lock:
-        for key in [key for key in _cache if key[0] == str(path)]:
-            del _cache[key]
+    _forget_cached_file(path)
     return {'id': chat_id, 'deleted': True}
 
 
@@ -1127,7 +1176,7 @@ def _excerpt(text, folded, query):
     return ' '.join(excerpt.split())
 
 
-def _chat_match(path, chat, query, search):
+def _chat_match(path, chat, file_version, query, search):
     """'' for a title match, an excerpt for a message match, None for no match."""
     if query in search_fold(chat.get('title') or 'New conversation'):
         return ''
@@ -1135,16 +1184,18 @@ def _chat_match(path, chat, query, search):
         texts = _search_texts(chat)
         search['folded'] = search.get('folded', 0) + sum(map(len, texts))
         return [(text, search_fold(text)) for text in texts]
+    within_budget = search.get('folded', 0) <= SEARCH_BUDGET
     try:
-        info = path.lstat()
+        view = _cache_view(path, 'search', create=within_budget)
     except OSError:
         return None
-    with _cache_lock:
-        cached = _cache.get((str(path), info.st_mtime_ns, info.st_size, 'search'))
-    if cached is None and search.get('folded', 0) > SEARCH_BUDGET:
+    # A save between listing and search must not index the old transcript as the new one.
+    if view is None or view.file_version != file_version:
+        view = _CachedView(file_version, None)
+    if view.value is _UNREAD and not within_budget:
         search['truncated'] = True
         return None
-    for text, folded in cached if cached is not None else _cached(path, fold, 'search'):
+    for text, folded in view.read(fold):
         if query in folded:
             return _excerpt(text, folded, query)
     return None
@@ -1175,10 +1226,11 @@ def list_chats(root, templates_root=None, *, query=None, search=None):
         if not path.name.endswith('.json') or not _ID.fullmatch(path.name[:-5]) or path.is_symlink():
             continue
         try:
-            chat = _cached(path, lambda: load(path), preferences['revision'])
+            view = _cache_view(path, 'chat-list', preferences['revision'])
+            chat = view.read(lambda: load(path))
         except (OSError, ValueError, NotFound):
             continue
-        match = _chat_match(path, chat, folded_query, search) if folded_query else None
+        match = _chat_match(path, chat, view.file_version, folded_query, search) if folded_query else None
         if folded_query and match is None:
             continue
         last = next((item['content'] if item.get('role') != 'route' else
@@ -1208,7 +1260,7 @@ def save_direct_reading(root, chat_id, record):
 @_locked_chat
 def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=None, *, files=(), attached_files=(), user_content=None,
                 project_snapshot=None, image_refs=(), job_id=None, source_coverage=None, display_answer=None,
-                readings=None, reasoning_effort=None):
+                readings=None, reasoning_effort=None, model=None):
     """Save a completed turn: exact model context plus an append-only transcript."""
     chat = load_chat(root, chat_id)
     start = max(i for i, m in enumerate(history) if m.get('role') == 'user')
@@ -1225,6 +1277,8 @@ def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=Non
         if message['role'] == 'user':
             item['files'] = list(files)
             item['attached_files'] = list(attached_files)
+            if model is not None:
+                item['model'] = model
             if reasoning_effort is not None:
                 item['reasoning_effort'] = reasoning_effort
             if image_refs:
@@ -1730,13 +1784,17 @@ def upload_name(name, data):
     archive = is_source_archive(base)
     suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else Path(base).suffix.lower()
     if not base or base.startswith('.') or not archive and suffix not in UPLOAD_SUFFIXES:
-        raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), PDFs or PNG/JPEG/WebP images')
+        raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
+                         'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
     if len(data) > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')
     if not data:
         raise ValueError('That file is empty')
     if suffix == '.pdf':
         _check_pdf(data)
+    if suffix in OFFICE_SUFFIXES:
+        from ..office import validate_ooxml
+        validate_ooxml(io.BytesIO(data), suffix)
     if archive:
         from ..arxiv_source import extract_source
         extract_source(data, deadline=time.monotonic() + 10)  # Validate before publishing any workspace file.
@@ -1853,10 +1911,10 @@ def root_file(base, relative):
 
 
 def view_kind(path):
-    """How the viewer shows a file: pdf, markdown, text (TeX, code, data...), image, or unsupported."""
+    """How the viewer shows a file: PDF, Office, Markdown, plain text, or image."""
     suffix = source_suffix(path)
-    if Path(path).suffix.lower() == '.pdf':
-        return 'pdf'
+    if suffix in OFFICE_SUFFIXES or suffix == '.pdf':
+        return suffix[1:]
     if images.is_image(path):
         return 'image'
     if Path(path).suffix.lower() in MARKDOWN:
@@ -1866,13 +1924,22 @@ def view_kind(path):
     return 'unsupported'
 
 
-def view_file(base, relative):
+def view_file(base, relative, *, sheet=None, offset=0):
     """What the viewer needs: the file's kind and size, and for text its content, encoding and digest (the
     digest guards a save against a change made meanwhile, by the user elsewhere or by the model)."""
     path = root_file(base, relative)
     kind, size = view_kind(path), path.stat().st_size
     result = {'path': relative.strip('/'), 'name': path.name, 'kind': kind, 'size': size,
               'updated_at': datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()}
+    if path.suffix.lower() in OFFICE_SUFFIXES:
+        from ..office import VIEW_ROWS, inspect_file
+        try:
+            preview = inspect_file(path, offset=offset, rows=VIEW_ROWS, **({'sheet': sheet} if kind == 'xlsx' and sheet else {}))
+        except OSError:
+            return {**result, 'note': 'This Office file could not be opened.'}
+        except ValueError as exc:
+            return {**result, 'note': str(exc)}
+        return {**result, 'office': preview}
     if kind not in ('text', 'markdown'):
         return result
     if size > VIEW_TEXT_BYTES:
@@ -1935,8 +2002,8 @@ def _locate_manuscript(base, library, meta, chat_id, start, end):
                     _, lines = library._document(meta['document_id'])
                     return PaperSourceLines(lines, source['text']), source['sha256']
 
-            revision = ('citation-lines', meta['document_id'], meta['text_sha256'], title, path.stat().st_ctime_ns)
-            indexed = _cached(path, align, revision)
+            indexed = _cached(path, align, ('citation-lines', meta['document_id']),
+                              revision=(meta['text_sha256'], title))
             if indexed and (span := indexed[0].range(start, end)):
                 matches.append({'path': path.relative_to(base).as_posix(), 'start': span[0], 'end': span[1],
                                 'sha256': indexed[1]})
@@ -2049,17 +2116,28 @@ def save_text(base, relative, content, sha256):
                          'remove them or save the file as UTF-8 elsewhere') from None
     if len(data) > VIEW_TEXT_BYTES:
         raise ValueError(too_large)
-    mode = stat.S_IMODE(path.stat().st_mode)
-    fd, temporary = tempfile.mkstemp(prefix='.edit-', dir=path.parent)
+    from ..revisions import replace_file
     try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-        os.chmod(temporary, mode)
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+        replace_file(path, data, sha256)
+    except FileExistsError:
+        raise FileExistsError('The file changed since it was opened; reload it before saving') from None
     return {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+
+
+def delete_file(base, relative):
+    """Delete one file the file explorer lists, at or below the interface root: never a folder, a hidden file or
+    folder, a symlink, a file of a skipped folder (node_modules...) or a project's notebook. Returns its path."""
+    path = root_file(base, relative)
+    root = Path(base).resolve(strict=True)
+    parts = path.relative_to(root).parts
+    if not _listable(path) or any(part in SKIP for part in parts[:-1]):
+        raise ValueError('Only the files the file explorer lists can be deleted')
+    # By folded name: a file system that ignores case opens the notebook under any spelling.
+    if path.name.casefold() in ('project.md', projects.DELETED.casefold()) and projects.folder_label(path.parent):
+        raise ValueError("A project's notes are deleted with the project")
+    path.unlink()
+    _forget_cached_file(path)
+    return path.relative_to(root).as_posix()
 
 
 def copy_into(base, workspace, destination, relative):
@@ -2084,18 +2162,18 @@ def copy_into(base, workspace, destination, relative):
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('Only regular files can be attached')
     if not _listable(source):
-        raise ValueError('Only text, PDF and image files can be attached')
+        raise ValueError('Only text, PDF, DOCX, XLSX and image files can be attached')
     if source.is_relative_to(workspace):
         return source.relative_to(workspace).as_posix(), False
     if not is_source_archive(source.name) and source.suffix.lower() not in UPLOAD_SUFFIXES:
-        raise ValueError('Only the files that can be uploaded (.tex .sty .cls .bib .md .txt .log .pdf .py, TeX source '
-                         'archives, PNG, JPEG and WebP images) can be copied into the open folder')
+        raise ValueError('Only supported upload formats can be copied into the open folder')
     if info.st_size > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')
     data = source.read_bytes()
     archive = is_source_archive(source.name)
     suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if source.name.lower().endswith(ext)), '') if archive \
         else source.suffix.lower()
+    office_name = upload_name(source.name, data) if suffix in OFFICE_SUFFIXES else None
     stem = source.name[:-len(suffix)] if suffix else source.name
     for name in [source.name] + [f'{stem}-{number}{suffix}' for number in range(2, 21)]:
         earlier = destination / name
@@ -2105,7 +2183,7 @@ def copy_into(base, workspace, destination, relative):
                 return earlier.relative_to(workspace).as_posix(), False
         except OSError:
             continue
-    saved = save_upload(destination, source.name, data)
+    saved = publish_upload(destination, office_name or upload_name(source.name, data), data)[0]
     return (destination / saved).relative_to(workspace).as_posix(), True
 
 
@@ -2199,7 +2277,8 @@ def delete_style(root, name):
 
 _RESULT_NAMES = {'prove': 'Proof', 'critic': 'Critique', 'explore': 'Exploration', 'check': 'Literature check', 'web_research': 'Web research',
                  'literature': 'Literature review', 'referee': 'Review', 'detailed_review': 'Review', 'typo_check': 'Typo',
-                 'quick_review': 'Proof check', 'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary'}
+                 'quick_review': 'Proof check', 'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary',
+                 'document': 'Document', 'revise': 'Revision', 'tikz': 'TikZ figure'}
 _PROOF_STATUS = {'candidate_complete': 'response reviewed; it may be a proof or counterexample', 'uncertain': 'the model review is uncertain',
                  'review_unavailable': 'not reviewed'}
 
@@ -2774,8 +2853,7 @@ def evidence_links(root):
                 chat = load_chat(root, path.stem)
                 return chat.get('project_id'), _chat_evidence(chat)
             try:
-                info = path.lstat()
-                project, jobs = _cached(path, read, ('evidence-links-v1', info.st_ino, info.st_ctime_ns))
+                project, jobs = _cached(path, read, 'evidence-links-v1')
             except (NotFound, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 continue
             chats[path.stem] = 'project:' + project if project else 'chat:' + path.stem

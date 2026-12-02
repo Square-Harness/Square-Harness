@@ -6,13 +6,14 @@ import { api, type Activity, type AgentStatus, type Chat, type RouteMode } from 
 import { activeAgent, agentLabels, agentSquares, deriveAgents, skillName, stamp, type AgentLane } from '../agents'
 import { duration } from '../format'
 import { coverOf, MODE_CALLS } from '../modeCalls'
-import { openResult, openWorkPanel } from '../router'
+import { openFile, openResult, openWorkPanel } from '../router'
 import { useApp } from '../store'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
 import { BackIcon, ChevronIcon } from './Icons'
 import { Glyph } from './Glyph'
-import { hasDocument, JobDownloads } from './JobDownloads'
+import { changesId, RevisionActions } from './Changes'
+import { DocumentActions, hasDocument, JobDownloads } from './JobDownloads'
 import { Inline, Markdown } from './Markdown'
 import { Square, type Variant } from './Square'
 import '../agentGroups.css'
@@ -120,6 +121,8 @@ function batchTitle(lanes: AgentLane[]) {
 }
 
 function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) {
+  const status = useApp().status
+  const folder = status?.workspace_path ? status.workspace_path + '/' : ''
   const id = useId()
   const active = lanes.some(activeAgent)
   const running = lanes.filter(lane => lane.status === 'running').length
@@ -176,8 +179,11 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
         <span className="agent-chip-outcome"><Square variant={lane.result.variant} size={12} />{lane.result.label}</span></>
       return <li key={lane.id} className={documentOf(lane) ? 'agent-result-document' : undefined}>{lane.notebook
         ? <a className="agent-chip" href={lane.notebook.url}>{content}</a>
-        : <button type="button" className="agent-chip" onClick={() =>
-          openWorkPanel(lane.result.outputId ? 'outputs' : 'agents', lane.result.outputId || lane.id)}>{content}</button>}
+        : <button type="button" className="agent-chip" onClick={() => lane.documents?.outputs.revision
+          ? openResult(changesId(lane.documents.outputs.revision))  // a revision opens its saved changes
+          : lane.documents?.outputs.document
+          ? openFile(folder + lane.documents.outputs.document)  // a Document's (or a revised note's) file: the file viewer
+          : openWorkPanel(lane.result.outputId ? 'outputs' : 'agents', lane.result.outputId || lane.id)}>{content}</button>}
         <LaneDocuments lane={lane} /></li>
     })}</ul>}
   </section>
@@ -191,6 +197,11 @@ const documentOf = (lane: AgentLane) => !activeAgent(lane) && lane.documents && 
 function LaneDocuments({ lane }: { lane: AgentLane }) {
   const documents = documentOf(lane)
   if (!documents) return null
+  // A Document worker's file is in the folder: View opens it in the file viewer. A Revision also shows its changes.
+  if (documents.outputs.revision) return <div className="agent-document-actions">
+    <RevisionActions outputs={documents.outputs} /></div>
+  if (documents.outputs.document) return <div className="agent-document-actions"><DocumentActions outputs={documents.outputs} /></div>
+  if (!documents.job) return null
   const output = lane.result.outputId
   return <div className="agent-document-actions">
     {output && <button type="button" className="btn btn-small" onClick={() => openResult(output)}>View</button>}

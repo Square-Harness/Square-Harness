@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* A LaTeX source's PDF drawn by pdf.js: a zoom bar, then the pages one under the other (white, as printed, in both
+   themes), with pdf.js's text layer over each page so that its text can be selected. */
+.pdf-view { flex: 1 1 0; min-height: 320px; display: flex; flex-direction: column; border: 1px solid var(--line);
+  border-radius: 8px; overflow: hidden; background: var(--paper); }
+.pdf-view-tools { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--sheet); }
+.pdf-view-tools .btn { min-width: 32px; justify-content: center; font-variant-numeric: tabular-nums; }
+.pdf-view-hint { margin-left: auto; }
+/* No modifier click on a touch screen: View source in the header does it. */
+@media (hover: none) { .pdf-view-hint { display: none; } }
+/* The page tops the component computes are PAD (12px) and then each page's height plus GAP (12px). */
+.pdf-view-pages { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 12px 12px 0; outline: none; }
+.pdf-view-pages:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+.pdf-page { position: relative; margin: 0 auto 12px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+.pdf-page canvas { display: block; }
+
+/* Where the switch from the source landed: the SyncTeX box flashes, then fades. */
+.pdf-flash { position: absolute; z-index: 2; pointer-events: none; border-radius: 4px;
+  background: color-mix(in srgb, var(--ochre, #e0a100) 30%, transparent); outline: 2px solid color-mix(in srgb, var(--ochre, #e0a100) 70%, transparent);
+  animation: pdf-flash 2.4s ease-out forwards; }
+@keyframes pdf-flash { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .pdf-flash { animation-duration: 4s; } }
+
+/* pdf.js's text layer (from pdfjs-dist/web/pdf_viewer.css, flattened): transparent text over the drawn page, placed
+   and sized by pdf.js through --total-scale-factor and the --font-height, --scale-x and --rotate of each run. */
+.textLayer { color-scheme: only light; position: absolute; text-align: initial; inset: 0; overflow: clip; opacity: 1;
+  line-height: 1; letter-spacing: normal; word-spacing: normal; text-size-adjust: none; forced-color-adjust: none;
+  transform-origin: 0 0; caret-color: CanvasText; z-index: 0;
+  --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.textLayer span, .textLayer br { color: transparent; position: absolute; white-space: pre; cursor: text;
+  transform-origin: 0% 0%; user-select: text; }
+.textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.textLayer .markedContent { display: contents; }
+.textLayer span[role="img"] { user-select: none; cursor: default; }
+.textLayer ::selection { background: rgba(0, 0, 255, 0.25); background: color-mix(in srgb, AccentColor, transparent 50%); color: transparent; }
+.textLayer br::selection { background: transparent; }
+.textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.textLayer.selecting .endOfContent { top: 0; }

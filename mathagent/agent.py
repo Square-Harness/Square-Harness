@@ -188,7 +188,8 @@ class Agent:
         message = {'role': 'user', 'content': query}
         if hasattr(self, 'turn_image_refs'):
             message['images'] = copy.deepcopy(self.turn_image_refs)
-        instruction = MODES[self.mode] if instruction is None else instruction
+        if instruction is None:
+            instruction = getattr(self, 'instruction', None) or MODES[self.mode]
         system = {'role': 'system', 'content': SYSTEM + '\n' + PROJECT_SCOPE + ('\nMODE: ' + instruction if instruction else '')}
         context = [{'role': 'user', 'content': value} for value in
                    (getattr(self, 'personal_context', ''), getattr(self, 'project_context', '')) if value]
@@ -314,7 +315,7 @@ class Agent:
                                 payload.pop('tools', None)
                             continue
                     if not recovery_notes:
-                        if (self.mode in ('free', 'explore', 'python_lab', 'sanity_check') and
+                        if (self.mode in ('free', 'explore', 'document', 'revise', 'tikz', 'python_lab', 'sanity_check') and
                                 _fit_read_history(messages, projected, seen_messages)):
                             continue
                         raise
@@ -401,7 +402,10 @@ class Agent:
                     name = fn.get('name', '')
                     args = fn.get('arguments', {})
                     emit('tool', name + ' ' + json.dumps(args, ensure_ascii=False)[:240])
-                    result = tasks.execute(name, args) if tasks else self.workspace.execute(name, args)
+                    if name not in {tool['function']['name'] for tool in tools}:
+                        result = 'Tool error: this tool is unavailable for the current task.'
+                    else:
+                        result = tasks.execute(name, args) if tasks else self.workspace.execute(name, args)
                     if open_ended and not result.startswith('Tool error'):
                         signature = hashlib.sha256(json.dumps([name, args, result], sort_keys=True).encode()).digest()
                         progress |= signature not in seen_tools

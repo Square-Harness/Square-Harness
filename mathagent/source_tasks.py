@@ -40,6 +40,8 @@ _SUMMARIZE = re.compile(r'\b(?:summari[sz]e|sum up|give me an overview|resum(?:e
 _TYPOS = re.compile(r"\b(?:typos?|typographical (?:errors?|mistakes?)|misprints?|proof.?read(?:ing)?|spelling|"
                     r"(?:spelling|grammar|grammatical) (?:errors?|mistakes?)|coquilles?|fautes? (?:de frappe|d.orthographe|de grammaire)|"
                     r"orthographe|relecture orthographique)\b")
+# The file itself corrected ("fix the typos in notes.md"), not a list of its problems: a revision.
+_CORRECT_FILE = re.compile(r"(?:fix|correct|repair|remove|clean up|corrige[rz]?|r[ée]pare[rz]?|enl[eè]ve[rz]?)\b")
 _ADDITIONAL_WORK = re.compile(
     r'(?:\b(?:and(?: also)?|also|then|et(?: aussi)?|puis|ensuite)\s+|[.!?]\s+)'
     r'(?:(?:please|separately|independently)\s+|s.il te plait\s+|s.il vous plait\s+)?'
@@ -220,8 +222,8 @@ def scoped_literature(library, *instructions, sources=()):
 def automatic_source_action(query, files=()):
     """Return one narrow source workflow, or None for the ordinary controller.
 
-    Whole-paper explanations use explore: the explain workflow deliberately
-    handles one statement and proof. Explicit mode selections take precedence
+    A request to explain a document, or one numbered result of it, uses explain; a
+    summary, an overview or its main results use explore. Explicit mode selections take precedence
     at the call site. The delegated request remains byte-for-byte unchanged.
     """
     if not isinstance(query, str) or not query.strip():
@@ -258,8 +260,10 @@ def automatic_source_action(query, files=()):
     check = re.match(r'^(?:check|verify|audit|verifie(?:r|z)?|controle(?:r|z)?)\b', request_lead)
     all_proofs = proof_word and bool(re.search(r'\b(?:all|every|toutes?|chaque)\s+(?:the\s+|les\s+)?(?:proofs?|preuves?|demonstrations?)\b', text))
     # "Check the typos of the manuscript", "proofread my paper": only the typos are asked, of a source the user
-    # attached, named or calls the paper. With a review asked too, the router plans both tasks.
-    if _TYPOS.search(text) and not proof_word and not review and (source_article or len(refs) == 1):
+    # attached, named or calls the paper. With a review asked too, the router plans both tasks. "Fix the typos in
+    # notes.md" asks for the file corrected (a revision), which the router plans.
+    if (_TYPOS.search(text) and not proof_word and not review and (source_article or len(refs) == 1)
+            and not _CORRECT_FILE.match(request_lead)):
         return {'mode': 'typo_check', 'request': query, 'files': refs, 'effort': FIXED_EFFORT['typo_check'],
                 'reason': 'List the typos of the supplied manuscript, each correction checked.'}
     correctness = bool(re.match(r'^(?:is|are|est.ce que)\b', request_lead)
@@ -299,7 +303,10 @@ def automatic_source_action(query, files=()):
     if imperative and explain and (len(set(numbered)) == 1 or (proof_walkthrough and len(set(numbered)) <= 1)):
         mode = 'explain'
         reason = 'Explain the specified mathematical result or proof from the supplied source.'
-    elif article and (overview or (imperative and (_SUMMARIZE.search(text) or article_explanation))):
+    elif article and imperative and article_explanation and not overview and not _SUMMARIZE.search(text):
+        mode = 'explain'  # "explain this paper": the text read through, section by section
+        reason = 'Explain the supplied document from its source.'
+    elif article and (overview or (imperative and _SUMMARIZE.search(text))):
         mode = 'explore'
         reason = 'Read the supplied article and explain its results and contribution from source evidence.'
     elif imperative and explain and _RESULT.search(text):

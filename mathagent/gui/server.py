@@ -44,9 +44,10 @@ from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
-from .. import images
+from ..openrouter import model_choices
+from .. import images, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
-from . import effort, personalization, projects, store
+from . import effort, personalization, projects, store, texsync
 from .hub import Busy, Hub
 from .watch import Watcher
 
@@ -68,7 +69,7 @@ VIEW_SAVE_BODY = 32 * 1024 * 1024  # Hosted gateway request limit.
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "font-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
        "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
          '.css': 'text/css; charset=utf-8', '.json': 'application/json',
          '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png',
          '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
@@ -265,33 +266,42 @@ def account(h, body):
     return {}
 
 
+def _defaults(args):
+    """The limits the forms start from, for the given launch settings (those of one model: Hub.model_args)."""
+    from ..model_limits import PROFILE, effort_presets
+    api_profile = getattr(args, 'api_profile', 'default')
+    return {'ctx': args.ctx, 'predict': args.predict, 'think': not args.no_think,
+            'api_profile': api_profile,
+            'budget_profile': PROFILE if api_profile in HOSTED_DS4 else 'default',
+            'effort_presets': effort_presets(args) if api_profile in HOSTED_DS4 else None,
+            'literature_presets': {'high': effort.limits('literature', 'high', args)},
+            'proof_rounds': args.proof_rounds, 'proof_tokens': args.proof_tokens,
+            'proof_seconds': args.proof_seconds, 'proof_solve_tokens': args.proof_solve_tokens,
+            'proof_call_seconds': getattr(args, 'proof_call_seconds', None),
+            'proof_verify_tokens': args.proof_verify_tokens,
+            'proof_repair_tokens': args.proof_repair_tokens,
+            'proof_min_solve_tokens': args.proof_min_solve_tokens,
+            'research_rounds': args.research_rounds, 'research_tokens': args.research_tokens,
+            'research_input_tokens': args.research_input_tokens,
+            'research_seconds': args.research_seconds, 'research_requests': args.research_requests,
+            'research_chars': args.research_chars}
+
+
 @route('GET', '/api/status')
 def status(h, body):
     hub, args = h.server.hub, h.server.hub.args
-    from ..model_limits import PROFILE, effort_presets
     api_profile = getattr(args, 'api_profile', 'default')
     out = {'version': VERSION, 'build': build_id(), 'instance': hub.bus.instance, 'seq': hub.bus.seq,
            'workspace': str(hub.root), 'model': args.model, 'host': args.host, 'backend': args.backend,
            'model_default': bool(getattr(args, 'model_default', False)),
            'image_support': hub.image_support(),
+           # Each model carries the limits its forms start from: a job is then created with that model's figures.
+           'model_choices': ([{**choice, 'defaults': _defaults(hub.model_args(choice['id']))} for choice in model_choices()]
+                             if api_profile == 'openrouter' else []),
            'allow_python': bool(args.allow_python), 'lan': not h.server.loopback,
            'concurrency': hub.limits(),
            'thinking': hub.thinking if api_profile in HOSTED_DS4 else None,
-           'defaults': {'ctx': args.ctx, 'predict': args.predict, 'think': not args.no_think,
-                        'api_profile': api_profile,
-                        'budget_profile': PROFILE if api_profile in HOSTED_DS4 else 'default',
-                        'effort_presets': effort_presets(args) if api_profile in HOSTED_DS4 else None,
-                        'literature_presets': {'high': effort.limits('literature', 'high', args)},
-                        'proof_rounds': args.proof_rounds, 'proof_tokens': args.proof_tokens,
-                        'proof_seconds': args.proof_seconds, 'proof_solve_tokens': args.proof_solve_tokens,
-                        'proof_call_seconds': getattr(args, 'proof_call_seconds', None),
-                        'proof_verify_tokens': args.proof_verify_tokens,
-                        'proof_repair_tokens': args.proof_repair_tokens,
-                        'proof_min_solve_tokens': args.proof_min_solve_tokens,
-                        'research_rounds': args.research_rounds, 'research_tokens': args.research_tokens,
-                        'research_input_tokens': args.research_input_tokens,
-                        'research_seconds': args.research_seconds, 'research_requests': args.research_requests,
-                        'research_chars': args.research_chars},
+           'defaults': _defaults(args),
            'ollama': hub.models(), 'root': str(hub.base),
            'workspace_path': '' if hub.root == hub.base else hub.root.relative_to(hub.base).as_posix(),
            'read': store.load_settings(hub.root)['read'], 'latex': shutil.which('latexmk') is not None,
@@ -309,7 +319,7 @@ def status(h, body):
 def thinking_save(h, body):
     hub = h.server.hub
     if getattr(hub.args, 'api_profile', 'default') not in HOSTED_DS4:
-        raise ValueError('Thinking levels apply to the hosted DeepSeek model only')
+        raise ValueError('This API profile does not support selectable reasoning levels')
     return {'thinking': hub.set_thinking(body.get('level'))}
 
 
@@ -487,7 +497,7 @@ def proofs(h, body):
 
 @route('POST', '/api/proofs')
 def proof_start(h, body):
-    unknown = set(body) - {'goal', 'source_files', 'rounds', 'tokens', 'seconds', 'solve_tokens', 'verify_tokens', 'ctx', 'queue', 'online', 'literature'}
+    unknown = set(body) - {'model', 'goal', 'source_files', 'rounds', 'tokens', 'seconds', 'solve_tokens', 'verify_tokens', 'ctx', 'queue', 'online', 'literature'}
     if unknown:
         raise ValueError('Unknown proof options: ' + ', '.join(sorted(unknown)))
     task = h.server.hub.start_proof(
@@ -495,7 +505,7 @@ def proof_start(h, body):
         rounds=_int(body, 'rounds', 1, MAX_ADD_ROUNDS), tokens=_int(body, 'tokens', 512),
         seconds=_seconds(body, 'seconds'), solve_tokens=_int(body, 'solve_tokens', 128, MAX_ADD_TOKENS),
         verify_tokens=_int(body, 'verify_tokens', 128, MAX_ADD_TOKENS), ctx=_int(body, 'ctx', 2048),
-        queue=bool(_flag(body, 'queue')))
+        model=body.get('model'), queue=bool(_flag(body, 'queue')))
     return {'task': task.summary(), 'id': task.target}
 
 
@@ -565,8 +575,8 @@ def researches(h, body):
 @route('POST', '/api/research')
 def research_start(h, body):
     variant = body.get('variant')
-    if variant is not None and variant not in ('quick', 'review', 'journal', 'typos', 'explain'):
-        raise ValueError('variant must be quick, review, typos or explain (journal, the former detailed review, is the review)')
+    if variant is not None and variant not in ('quick', 'review', 'journal', 'typos'):
+        raise ValueError('variant must be quick, review or typos (journal, the former detailed review, is the review)')
     target = body.get('target') or ''
     if not isinstance(target, str):
         raise ValueError('The review target must be text')
@@ -575,7 +585,7 @@ def research_start(h, body):
         rounds=_int(body, 'rounds', 1, UNLIMITED_SOURCE), tokens=_int(body, 'tokens', 1024),
         input_tokens=_int(body, 'input_tokens', 2048), seconds=_seconds(body, 'seconds'),
         requests=_int(body, 'requests', 0, UNLIMITED_SOURCE), chars=_int(body, 'chars', 1000, UNLIMITED_SOURCE),
-        queue=bool(_flag(body, 'queue')))
+        model=body.get('model'), queue=bool(_flag(body, 'queue')))
     return {'task': task.summary(), 'id': task.target}
 
 
@@ -638,7 +648,7 @@ def chat_create(h, body):
     hub = h.server.hub
     think = _flag(body, 'think')
     chat = store.create_chat(hub.root, body.get('mode'), (not hub.args.no_think) if think is None else think,
-                             hub.args.model, project_id=body.get('project_id'))
+                             hub.selected_model(body.get('model')), project_id=body.get('project_id'))
     hub.bus.publish('chat_saved', chat=chat['id'])
     return _chat_view(chat, hub.root)
 
@@ -682,11 +692,63 @@ def chat_answer(h, body, id, answer_id):
     return store.saved_chat_answer(h.server.hub.root, id, answer_id)
 
 
+@route('GET', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>'))
+def chat_revision(h, body, id, revision):
+    """A file a Revise worker changed: its list of changes, the diff, and where the file stands now."""
+    store.load_chat(h.server.hub.root, id)  # the conversation exists; its versions are in its own folder
+    return revisions.view(h.server.hub.root, id, revision)
+
+
+@route('POST', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>') + '/revert')
+def chat_revision_revert(h, body, id, revision):
+    """Put the file back as it was before the revision, right after its turn; refused (409) if the file changed
+    since, unless force is true. With block (a number from the diff's rows), only that changed block."""
+    block = body.get('block')
+    if block is not None and type(block) is not int:
+        raise ValueError('block is the number of a changed block')
+    return h.server.hub.revert_revision(id, revision, force=body.get('force') is True, block=block)
+
+
+def _offset(h):
+    """The first row (or Word paragraph) of an Office viewer page."""
+    try:
+        offset = int((h.query.get('offset') or ['0'])[0])
+    except ValueError:
+        offset = -1
+    if offset < 0:
+        raise ValueError('The preview offset must be a nonnegative integer')
+    return offset
+
+
+@route('GET', '/api/chats/' + UUID + r'/office/(?P<artifact>[0-9a-f]{32})')
+def chat_office(h, body, id, artifact):
+    from . import office
+    root = h.server.hub.root
+    store.load_chat(root, id)
+    name, data, mime = office.download(root, id, artifact)
+    inline = mime == 'application/pdf' and (h.query.get('view') or [''])[0] == '1'
+    disposition = f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(name)}"
+    h.send_bytes(200, data, mime, [('Content-Disposition', disposition), ('Cache-Control', 'private, no-store')],
+                 csp=not inline, frame=inline)
+    return Streamed
+
+
+@route('GET', '/api/chats/' + UUID + r'/office/(?P<artifact>[0-9a-f]{32})/view')
+def chat_office_view(h, body, id, artifact):
+    """A page of a Word or Excel deliverable for the viewer: the rows after `offset` of one sheet."""
+    from . import office
+    root = h.server.hub.root
+    store.load_chat(root, id)
+    return {'office': office.view(root, id, artifact, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))}
+
+
 @route('GET', '/api/chats/' + UUID)
 def chat(h, body, id):
+    from . import office
     hub = h.server.hub
     saved = store.load_chat(hub.root, id)
     result = _chat_view(saved, hub.root)
+    result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)
     snapshot = hub.snapshot()
     result['queued_followup'] = next(({'task': task['id'], 'content': task['title']} for task in snapshot['queue']
@@ -751,7 +813,7 @@ def chat_settings(h, body, id):
 @route('POST', '/api/chats/' + UUID + '/messages')
 def chat_message(h, body, id):
     task = h.server.hub.chat(id, _text(body, 'content'), files=_files(body, 'files'),
-                             queue=bool(_flag(body, 'queue')), reasoning_effort=body.get('reasoning_effort'),
+                             model=body.get('model'), queue=bool(_flag(body, 'queue')), reasoning_effort=body.get('reasoning_effort'),
                              upload_ids=_files(body, 'upload_ids'))
     return {'task': task.summary()}
 
@@ -760,7 +822,7 @@ def chat_message(h, body, id):
 def chat_route(h, body, id):
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
     task = h.server.hub.route(id, content, _files(body, 'files'), required_mode=mode,
-                              required_effort=(body.get('mode_call') or {}).get('effort'), queue=bool(_flag(body, 'queue')),
+                              required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'), queue=bool(_flag(body, 'queue')),
                               reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'))
     # A follow-up queued behind the running turn has state 'queued'; cancel it with /api/queue/<task>/cancel.
     return {'ok': True, 'task': task.summary()}
@@ -796,7 +858,7 @@ def route_start(h, body, id, index):
         ('input_tokens', _int(raw, 'input_tokens', 2048)), ('seconds', _seconds(raw, 'seconds')),
         ('requests', _int(raw, 'requests', 0, UNLIMITED_SOURCE)), ('chars', _int(raw, 'chars', 1000, UNLIMITED_SOURCE))) if value is not None}
     task = h.server.hub.start_route(id, int(index), body.get('mode'), _text(body, 'request'),
-                                    _files(body, 'files'), limits)
+                                    _files(body, 'files'), limits, model=body.get('model'))
     return {'task': task.summary()}
 
 
@@ -920,7 +982,7 @@ def renew_uploads(h, body):
 def preview_upload(h, body, id):
     hub = h.server.hub
     data, mime, name = hub.uploads.preview(id, hub.root)
-    download = mime == 'application/octet-stream'
+    download = mime == 'application/octet-stream' or mime in store.OFFICE_MIME.values()
     disposition = f"{'attachment' if download else 'inline'}; filename*=UTF-8''{quote(name)}"
     h.send_bytes(200, data, mime, [('Content-Disposition', disposition), ('Cache-Control', 'no-store')],
                  csp=download, frame=not download)
@@ -929,10 +991,33 @@ def preview_upload(h, body, id):
 
 @route('GET', '/api/files/view')
 def files_view(h, body):
-    """A file for the viewer (path relative to the interface root): its kind, and the text of a text file."""
+    """A file for the viewer (path relative to the interface root) and any supported preview."""
     hub = h.server.hub
+    path = (h.query.get('path') or [''])[0]
     with hub.uploads.publication:
-        return store.view_file(hub.base, (h.query.get('path') or [''])[0])
+        result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))
+    pair = texsync.pair_of(hub.base, path) if result.get('kind') in ('text', 'pdf') else None
+    return {**result, 'pair': pair} if pair else result
+
+
+@route('POST', '/api/files/sync/forward')
+def files_sync_forward(h, body):
+    """From a line of a LaTeX source to its place in the PDF beside it; the saved source is compiled first (with
+    SyncTeX) when needed, unless the viewer holds unsaved changes."""
+    hub = h.server.hub
+    result = texsync.forward(hub.base, hub.root, body.get('path'), body.get('line'),
+                             unsaved=body.get('unsaved') is True, rebuild=body.get('rebuild') is True)
+    if result['compiled']:
+        hub.bus.publish('files', path=result['pdf'])
+    return result
+
+
+@route('POST', '/api/files/sync/inverse')
+def files_sync_inverse(h, body):
+    """From a point of a page of a PDF to the line of its LaTeX source there."""
+    hub = h.server.hub
+    return texsync.inverse(hub.base, hub.root, body.get('path'), body.get('page'), body.get('x'), body.get('y'),
+                           body.get('fraction', 0))
 
 
 @route('GET', '/api/documents/(?P<id>' + DOC_ID.pattern + ')')
@@ -989,6 +1074,24 @@ def files_save_bytes(h, body):
                           'sha256': (h.query.get('sha256') or [''])[0]})
 
 
+@route('POST', '/api/files/delete')
+def files_delete(h, body):
+    """Delete the files selected in My files (paths relative to the interface root); each one is reported."""
+    paths = body.get('paths')
+    if not isinstance(paths, list) or not paths or len(paths) > 500 or any(not isinstance(p, str) for p in paths):
+        raise ValueError('Give 1 to 500 file paths relative to the interface root')
+    results = []
+    with h.server.hub.uploads.publication:  # never in the middle of a message's uploads being published
+        for path in dict.fromkeys(paths):
+            try:
+                results.append({'path': path, 'deleted': True, 'removed': store.delete_file(h.server.hub.base, path)})
+            except (ValueError, OSError, store.NotFound) as exc:
+                results.append({'path': path, 'deleted': False, 'error': str(exc) or 'not deleted'})
+    if any(item['deleted'] for item in results):
+        h.server.hub.bus.publish('files', path=next(item['removed'] for item in results if item['deleted']))
+    return {'files': [{key: value for key, value in item.items() if key != 'removed'} for item in results]}
+
+
 @route('POST', '/api/files/copy')
 def files_copy(h, body):
     """Copy files of other folders into the open folder (or a project's folder) to attach them."""
@@ -1025,7 +1128,7 @@ def templates(h, body):
     return {'templates': store.list_templates(h.server.hub.base)}
 
 
-_WRITEUP_KEYS = {'goal', 'source_files', 'files', 'template_files', 'template', 'save_template', 'notes', 'output',
+_WRITEUP_KEYS = {'model', 'goal', 'source_files', 'files', 'template_files', 'template', 'save_template', 'notes', 'output',
                  'rounds', 'tokens', 'input_tokens', 'seconds', 'queue', 'ask_review'}
 
 
@@ -1050,7 +1153,7 @@ def writeup_start(h, body):
         notes=notes, output=body.get('output') or '', ask_review=bool(_flag(body, 'ask_review')),
         rounds=_int(body, 'rounds', 1, UNLIMITED_SOURCE), tokens=_int(body, 'tokens', 1024),
         input_tokens=_int(body, 'input_tokens', 2048), seconds=_seconds(body, 'seconds'),
-        queue=bool(_flag(body, 'queue')))
+        model=body.get('model'), queue=bool(_flag(body, 'queue')))
     return {'task': task.summary(), 'id': task.target}
 
 
@@ -1148,7 +1251,7 @@ def style_start(h, body):
         goal, name=name.strip(), source_files=_files(body), template_files=_files(body, 'template_files'),
         rounds=_int(body, 'rounds', 1, UNLIMITED_SOURCE), tokens=_int(body, 'tokens', 1024),
         input_tokens=_int(body, 'input_tokens', 2048), seconds=_seconds(body, 'seconds'),
-        queue=bool(_flag(body, 'queue')))
+        model=body.get('model'), queue=bool(_flag(body, 'queue')))
     return {'task': task.summary(), 'id': task.target}
 @route('GET', '/api/research/' + UUID + '/pdf')
 def research_pdf(h, body, id):
@@ -1242,7 +1345,7 @@ def _review_file(h, id, output, content_type):
 
 @route('POST', '/api/chats/' + UUID + '/review')
 def chat_review(h, body, id):
-    return {'task': h.server.hub.review(id, queue=bool(_flag(body, 'queue'))).summary()}
+    return {'task': h.server.hub.review(id, queue=bool(_flag(body, 'queue')), model=body.get('model')).summary()}
 
 
 def _investigation_view(record, can_stop=False, *, current=False, usage=None):

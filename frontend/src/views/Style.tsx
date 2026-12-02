@@ -43,7 +43,7 @@ function freeName(saved: StyleProfile[]) {
 /** Learn from earlier articles or screenshots; exact macros require LaTeX sources. Two things are asked, the articles
  * and a name; a style is always learnt with the High limits, which More options can change. */
 export function StyleNew() {
-  const { status, snapshot } = useApp()
+  const { status, snapshot, selectedModel } = useApp()
   const d = status?.defaults
   const images = status?.image_support === true
   const [selected, setSelected] = useState<string[]>([])
@@ -87,7 +87,7 @@ export function StyleNew() {
     setError('')
     setQueuedNote('')
     try {
-      const result = await api.startStyle({ name, goal: goal.trim(), source_files: selected, template_files: templateFiles,
+      const result = await api.startStyle({ model: selectedModel?.id, name, goal: goal.trim(), source_files: selected, template_files: templateFiles,
         tokens, seconds: minutes * 60, input_tokens: inputTokens, queue: true })
       if (result.task.state === 'queued') {
         setQueuedNote(queuedMessage(result.task.title))

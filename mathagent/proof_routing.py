@@ -18,9 +18,10 @@ from .agent import AgentError
 from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
-from .router import DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
+from .documents import composed_text_format, valid_format
+from .router import DELIVERABLE_SCOPE, EXPLICIT_MODES, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
 from .refcheck import standalone_reference_request, precise_reference_request
-from .source_tasks import _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
+from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
 
 POLICY_VERSION = 16
@@ -32,8 +33,11 @@ SCHEMA = {
         'effort': {'type': 'string', 'enum': ['high']},
         'tasks': {'type': 'array', 'items': {
             'type': 'object', 'properties': {
-                'mode': {'type': 'string', 'enum': [*JOB_MODES, 'web_research', 'python_lab', 'clarify']},
+                'mode': {'type': 'string', 'enum': [*(m for m in JOB_MODES if m not in EXPLICIT_MODES),
+                                                    'web_research', 'python_lab', 'clarify']},
                 'request': {'type': 'string'},
+                'format': {'type': 'string'},
+                'target': {'type': 'string'},
                 'files': {'type': 'array', 'items': {'type': 'string'}},
                 'authorization': {'type': 'string'},
                 'continues_web_topic': {'type': 'boolean'},
@@ -88,17 +92,46 @@ A reference plus a simulation, or a numerical experiment plus an
 independent mathematical explanation, are two deliverables that start together.
 All tasks run at high effort. Use check for a targeted verified reference, literature for a survey,
 python_lab for a specifically requested execution or numerical simulation, explore
-for a mathematical explanation without a source or of a whole document, explain to interpret
-a given result, argument or passage in an attached file, and prove to develop a nontrivial argument.
+for a mathematical explanation without a source or an overview of a whole document, explain for a
+step-by-step explanation of an attached file or a part of it, and prove for a nontrivial proof.
 For a manuscript the user attaches, names or links, referee reviews its statements, proofs, gaps and typos together.
 Keep the supplied paper URL in that task's request. Use one referee
 task for a mathematical review even when the user mentions typos. Use typo_check for proofreading
 alone or a separately requested list of typos. Use quick_review to check one specified proof.
 If the user asks to compare the reviewed paper with the literature, include that request in the referee
 task. The controller arranges the comparison. A separate survey on another topic is its own task.
-Use writeup when the user asks for a document: a LaTeX note, a write-up, a .tex
+Use writeup when the user asks for a mathematical write-up: a LaTeX note, a write-up, a .tex
 or PDF file of results. It writes the file from the results of the conversation,
-so it waits (after_results) for the tasks whose results it states or cites.
+so it waits (after_results) for the tasks whose results it states or cites. Any mathematical
+text, whatever its form (an article, lecture notes, an exercise sheet, slides or a Beamer talk),
+is a writeup, never a document. A writeup needs its material: when neither the conversation nor
+the files give it, plan the task that produces it first ("write lecture notes on the explicit Euler
+method" is an explore task now and a writeup with after_results).
+Use route=direct for a requested Word document, Excel workbook, or fillable PDF so the Assistant can use its Office tools.
+Use document for another new text file the user asks for that is not a mathematical text (a report or
+a list of remarks, a table, a plan, long code, data), with its extension in "format" (md, py, csv, tex...). A short text to copy and
+use elsewhere is route=direct, even when the user says "write": an email, a message, a short letter or
+paragraph, a command, a function or a script of a few dozen lines ("write a Python script that plots
+data.csv"). The Assistant gives it in its reply, ready to copy. document is for a file the user asks
+for ("as a file", "save it", "a .py file I can import") or for content too long for a reply. A request
+to save or create the new text under a file name is always a document, however short the content:
+"write a Python script that plots data.csv; save it as plot.py" and "a CSV file primes.csv with the
+first ten primes" are document tasks, with the format of that name. Use revise when the user
+asks to change an existing file of the folder (add to, complete, fix, edit, reorganise or translate
+it or a part of it): "target" is that file, by its path in the folder. A change to a file is never
+route=direct. Like writeup, document and revise only write: they never produce the mathematics
+they write. Route that content as you would if the user asked for it in the conversation: content
+you would give a worker is that worker's task, and the writing task waits for it (after_results)
+and writes its result. A proof is prove: a missing proof, and how to prove a result that is not
+proved (the path, outline or tools of its proof); so are a verified reference (check), a survey
+(literature), a requested computation (python_lab) and the check of a proof (quick_review).
+"Complete the missing proof of Lemma 2 in notes.tex" and "add at the end of notes.tex the path to
+prove Proposition 2" are route=workers with a prove task now and a revise with after_results. A writing task alone is
+for what you would answer directly, for editorial changes (wording, structure, notation, format,
+translation) and for corrections the user states. To correct the typos of a file, typo_check
+finds them and the revise (after_results) applies only the corrections it confirmed. "Check the
+proof and fix it if needed" is the check now and a revise with after_results that changes the
+file only where the check found a problem.
 Use summarize only when the user wants a separate summary document. A request to recap findings, including
 what is already known in the current conversation or project, asks for a chat reply. Use direct for the
 recap alone. With other independent work, let the parent recap the saved findings alongside those results.
@@ -133,11 +166,14 @@ be the paper the user means. Never ask the user for a document that workspace_fi
 inspection shows.
 A question about the user's own files (which of them treat a subject, what one contains) is
 answered from workspace_files and those files, with explore or route direct, never with a
-literature review: literature searches the published literature.
-A request to explain or summarize a whole attached PDF calls for explore with that file, even if its
-title, subject and contents are unknown. Explain interprets material already written: a named
-result, its supplied proof, or a particular page, section, appendix or passage of a file.
-Give the location in the request, e.g. "page 4". Summarize
+literature review: literature searches the published literature. Of several versions of one
+document (notes.md and notes-old.md, numbered or dated drafts), the newest is meant unless the
+request is about the earlier state (undo a change, restore the old version); clarify which file
+only when different documents could be meant. A question about the user's own recent edits to a
+file ("check what I just changed") is route direct: the Assistant compares the versions.
+A request to summarize a whole attached PDF or give its main results calls for explore with that file, and a
+request to explain it calls for explain, even if its title, subject and contents are unknown. Explain gives a step-by-step explanation of a file or of a part the
+request names (a result and its proof, a page, a section); summarize
 as a mode creates a separate formatted document. Never ask the user for the subject or contents of an
 available source just to summarize it. Recognized source objectives below identify reading tasks.
 A request to FIND a book in PDF is a different task: seek a legal external link if available. If one branch lacks a subject or other necessary input, put
@@ -189,9 +225,9 @@ still use route=prove and add "open_problem": true; the application then asks
 the user before starting a long Proof. Omit open_problem otherwise.
 
 A request to save text given in the conversation (the user's words or an
-earlier answer) unchanged to a named file is not a document request: use
-route=direct; the assistant writes the file after the user approves it. Use
-writeup only when a document has to be composed.
+earlier answer) verbatim to a named file uses route=direct and the approved copy tool. Facts, rows, or bullet
+points to organize into a requested file require a document worker. A request to create a Markdown, CSV, JSON
+or plain-text file is a file deliverable even when it is short and all its material is in the message.
 
 Use route=direct for ordinary questions answerable from the conversation or
 elementary reasoning. If a mathematical explanation depends on what published
@@ -232,7 +268,7 @@ steps or claiming a mathematical result was checked.
 _ENGINE = r'(?:python(?: lab)?|numpy|scipy|sympy)'
 _RUN = r'(?:run|execute|launch|lance[rsz]?|execute[rsz]?)'
 # After an explicit "run", a loose numerical object is enough.
-_RUN_OBJECT = r'(?:simul\w*|numeri\w*|monte[ -]carlo|experiment\w*|samples?|sampling|echantillon\w*|plot\w*|code|script)'
+_RUN_OBJECT = r'(?:simul\w*|numeri\w*|monte[ -]carlo|experiment\w*|samples?|sampling|echantillon\w*|plot\w*|code|script|[\w-]+\.py)'
 # These verbs name an experiment by themselves; the next ones also describe mathematics done by hand.
 _EXPERIMENT_VERB = (r"(?:(?:simulate|simule[rsz]?|plot)\b(?! (?:twist|hole|summary|device))|"
                     r"trace[rsz]? (?:(?:aussi|egalement|donc|moi|nous) )*(?:la|le|les|l['’]|une?|des|ce|cet|cette|ces)\b)")
@@ -354,6 +390,65 @@ def _own_words(query):
     return _REPORTED.sub(' ', instruction_prose(query))
 
 
+def writer_needs_proof(query):
+    """An explicit request to supply missing mathematics, as opposed to inserting or formatting a supplied proof:
+    one the message gives (pasted, "the proof below") or points to ("that I gave above", "from appendix.tex")."""
+    prose = _fold(_own_words(query))
+    pasted = re.search(r"(?m)^\s*(?:\\begin\{proof\}|\**(?:proof|preuve|demonstration)\**\s*[.:])", prose)
+    if pasted:
+        prose = prose[:pasted.start()]  # a pasted proof is material: its own sentences ask for nothing
+    supplied = re.compile(r"\b(?:use|using|copy|insert|paste|format|translate|recopy|utilis\w*|copi\w*|inser\w*|tradui\w*)\s+"
+                 r"(?:(?:the|my|our|la|ma|notre)\s+)?(?:(?:attached|given|provided|supplied|following|existing|above|previous)"
+                 r"\s+proof|(?:proof|preuve|demonstration)\s+(?:below|above|provided|supplied|from\b|ci-dessous|fournie|ci-dessus))"
+                 r"|\b(?:proof (?:already (?:given|proved|written)|from (?:my|our|the) (?:earlier|previous) (?:message|answer))"
+                 r"|proof (?:I|we|you) (?:already )?(?:gave|provided|wrote)|here is (?:the|my|our) proof|"
+                 r"voici (?:la|ma|notre) (?:preuve|demonstration))\b", re.I)
+    needed = re.compile(r"\b(?P<verb>complete|supply|fill(?: in)?|provide|find|derive|develop|write|add|give|construct|establish)"
+                     r"\s+(?:(?:the|a|an|its|this|that|new|short|rigorous|missing|omitted|full|complete)\s+)*proof\b(?!-)"
+                     r"(?!\s+(?:reading|environments?|styles?|headings?|labels?|symbols?|macros?)\b)"
+                     r"(?!\s+of\s+(?:concept|identity|address|residence|purchase|payment|delivery|funds|insurance)\b)"
+                     r"|\b(?:prove|establish)\s+(?:that|the (?:lemma|theorem|proposition|claim)|it)\b"
+                     r"|\b(?:path|outline|strategy)\s+to\s+prove\b"
+                     r"|\b(?P<verbe>complet\w*|etabl\w*|donn\w*|redig\w*|trouv\w*|ajout\w*)\s+"
+                     r"(?:(?:une?|la|sa|cette|nouvelle|courte)\s+)*(?:preuve|demonstration)\b"
+                     r"|\b(?:prouv\w*|demontr\w*)\s+(?:que|le lemme|la proposition|le theoreme)\b")
+    # A verb that only places a proof (write, add, give) asks for none when the message gives or points to that proof,
+    # or says how an existing one is to be presented ("write the proof in the passive voice").
+    places = re.compile(r"write|add|give|provide|donn|redig|ajout")
+    pointed = re.compile(r"\b(?:this|that|my|our|cette|ma|notre)\s+(?:proof|preuve|demonstration)\b"
+                         r"|\b(?:proof|preuve|demonstration)\s+(?:(?:given|written|pasted|attached)\s+)?"
+                         r"(?:below|above|here|ci-dessous|ci-dessus|suivante|jointe)\b"
+                         r"|\b(?:proof|preuve|demonstration)\b[^.;\n]*?(?:\b(?:i|we|you)\s+(?:(?:already|just|have)\s+)*"
+                         r"(?:gave|provided|wrote|pasted|sent|given|written)\b|\bque\s+(?:j.ai|nous avons|tu as|vous avez)\b"
+                         r"|\b(?:from|depuis|tiree? de)\s+(?:[\w/-]+\.[a-z]{1,5}\b|(?:my|our|your|the|mon|ma|notre|le|la)\s+"
+                         r"(?:(?:earlier|previous|last|precedente?|derniere?)\s+)?(?:message|answer|reply|reponse)\b)"
+                         r"|\b(?:in|into|dans)\s+(?:(?:the|a|an|its|un|une|la|le)\s+)?(?:\w+\s+)?"
+                         r"(?:voice|tense|environments?|environnement|style)\b)")
+    # "Do not add a proof", "we could not find a proof", "the referee asks whether to add a proof": no request.
+    unasked = re.compile(r"(?:\b(?:do|does|did|could|can|would|should|will|must)\s*(?:not|n.t)|\b(?:cannot|can.t|won.t|never|"
+                         r"without|avoid|unable to|failed to|sans|ne pas|pas pu|n.(?:a|ai|avons|ont|avez) pas))\s+"
+                         r"(?:(?:attempt|try|need|have|to|actually|yourself|been able|able|manage|managed)\s+)*$"
+                         r"|\b(?:says?|said|states?|stated|asks?|asked|suggest(?:s|ed)?|claims?|claimed|whether|dit|disent|"
+                         r"demande|suggere)\b[^;]*$")
+    for clause in _CLAUSE.split(re.sub(r'\b(?:but|mais)\b', ';', prose)):
+        if supplied.search(clause):
+            continue
+        for ask in needed.finditer(clause):
+            verb = ask['verb'] or ask['verbe'] or ''
+            if places.match(verb) and (pasted or pointed.search(clause)):
+                continue
+            if not unasked.search(clause[:ask.start()]):
+                return True
+    return False
+
+
+def writer_proof_objective(query):
+    """The source-bound objective shared by the planned Proof and the writer's admission check."""
+    return ('Establish the missing mathematical argument requested below, with the exact hypotheses in the '
+            'request and its sources. Return the proof for the editor. The editor will make the file changes.\n\n'
+            + query)
+
+
 def _python_requests(query):
     """The clauses of the user's own message that ask for a run, in their original words."""
     prose = _own_words(query)
@@ -414,6 +509,7 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
     own_words = _own_words(query)
     for task in tasks:
         if (not isinstance(task, dict) or task.get('mode') not in (*JOB_MODES, 'web_research', 'python_lab', 'clarify')
+                or task.get('mode') in EXPLICIT_MODES
                 or not isinstance(task.get('request'), str) or not task['request'].strip()
                 or type(task.get('after_results', False)) is not bool):
             incomplete = True
@@ -462,6 +558,17 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
         assignment = {key: task[key].strip() for key in ('mode', 'request')}
         if assignment['mode'] == 'web_research' and task.get('continues_web_topic') is True:
             assignment['continues_web_topic'] = True
+        if task['mode'] == 'document' and valid_format(task.get('format')):
+            assignment['format'] = valid_format(task['format'])
+        if task['mode'] == 'revise':
+            # The one file to modify: named by the decision, or the only file the task or the message gives.
+            target = task.get('target') if task.get('target') in allowed else refs[0] if len(refs) == 1 else (
+                files[0] if len(files) == 1 else None)
+            if target is None:
+                incomplete = True
+                continue
+            assignment['target'] = target
+            refs = list(dict.fromkeys([target, *refs]))
         if task['mode'] == 'python_lab':
             assignment['authorization'] = phrase
             if not verbatim:
@@ -474,7 +581,7 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
                 standalone_reference_request(assignment['request']) or precise_reference_request(assignment['request'])):
             assignment['mode'] = 'explore'
         if assignment['mode'] == 'explore' and refs and _names_part(assignment['request']):
-            assignment['mode'] = 'explain'  # Explain reads exactly the named page, section or appendix.
+            assignment['mode'] = 'explain'  # a named page, section or appendix: an explanation of the text itself
         if assignment['mode'] == 'explore' and _DOCUMENT_REQUEST.search(_instruction_text(assignment['request'])):
             assignment['mode'] = 'writeup'  # Explore returns an analysis; only Write-up makes a file.
         assignment['files'] = refs
@@ -482,12 +589,46 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
     for source in reading:
         if not any(a['mode'] == source['mode'] and set(source['files']) <= set(a['files']) for a, _ in validated):
             validated.append((source, False))
-    other_work = any(not waits and a['mode'] not in ('writeup', 'summarize') for a, waits in validated)
+    writers = [a for a, _ in validated if a['mode'] in ('revise', 'document')]
+    if writers and writer_needs_proof(query):
+        # A writer cannot supply an unwritten argument. Bind the prerequisite to the user's original objective.
+        proof_files = list(dict.fromkeys(f for a in writers for f in a['files']))
+        proof = {'mode': 'prove', 'files': proof_files or list(files), 'request': writer_proof_objective(query)}
+        # Preserve separately requested Proof objectives. Only coalesce a simple proof+writer pair whose
+        # proof addresses the same file and has no competing statement or independent proof directive.
+        proofs = [i for i, (a, _) in enumerate(validated) if a['mode'] == 'prove']
+        previous = None
+        if len(validated) == 2 and len(proofs) == len(writers) == 1:
+            candidate = validated[proofs[0]][0]
+            numbered = r'\b(?:lemma|theorem|proposition|lemme|theoreme)\s+\d+(?:\.\d+)*'
+            named = set(re.findall(numbered, _fold(query)))
+            if (len(named) <= 1 and not re.search(r'\b(?:separately|independently|also prove|also show|'
+                                                  r'separ[eé]ment|ind[eé]pendamment)\b', query, re.I)
+                    and set(candidate['files']) <= set(proof['files'])):
+                previous = proofs[0]
+        if previous is None:
+            validated.append((proof, False))
+        else:
+            proof['files'] = list(dict.fromkeys([*proof['files'], *validated[previous][0]['files']]))
+            validated[previous] = (proof, False)
+        validated = [(a, waits or a['mode'] in ('revise', 'document')) for a, waits in validated]
+    for index, (assignment, waits) in enumerate(list(validated)):
+        # Typos to correct in a file are found by the typo check, which finds and verifies them far better than
+        # the revising model reading alone: the revision waits for it and applies what it confirmed.
+        if (assignment['mode'] == 'revise' and _TYPOS.search(_instruction_text(assignment['request']))
+                and not any(a['mode'] == 'typo_check' and assignment['target'] in a['files'] for a, _ in validated)):
+            validated.append(({'mode': 'typo_check', 'files': [assignment['target']],
+                               'request': f"List the typos of {assignment['target']}, each correction checked."}, False))
+            validated[index] = ({**assignment, 'request': assignment['request'].rstrip() + ' Apply the corrections '
+                                 'that the typo check of this file confirmed, and nothing else.'}, True)
+    other_work = any(not waits and a['mode'] not in ('writeup', 'summarize', 'document', 'revise') for a, waits in validated)
     assignments, later = [], []
     for assignment, waits in validated:
         # A write-up is made from the conversation's results: beside other work of
-        # the turn it waits for them, unless it has its own files to write up.
-        document = assignment['mode'] in ('writeup', 'summarize') and not assignment['files']
+        # the turn it waits for them, unless it has its own files to write up. A revision writes into its file
+        # what the other work of the turn produces: it waits for it too.
+        document = (assignment['mode'] in ('writeup', 'summarize', 'document') and not assignment['files']
+                    or assignment['mode'] == 'revise')
         (later if waits or document and other_work else assignments).append(assignment)
     if later and not assignments and not questions:
         assignments.append(later.pop(0))  # Nothing in this turn precedes it.
@@ -556,7 +697,7 @@ def _inspection(inspect, request):
 
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
-                  temperature=DEFAULT_TEMPERATURE, web_context=None):
+                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -587,6 +728,12 @@ it asks to look at files before deciding (route "inspect"), while inspections su
                 'workspace_files': overview or '(no listing)'}
     if web_context is not None:
         material['public_web'] = web_context
+    if office_context:
+        material['office_files'] = ('Use route direct for an Office-only request. The Assistant has dedicated tools to '
+                                    'inspect selected documents and write actual DOCX, XLSX and fillable PDF outputs. '
+                                    'Line-based routing inspection does not read DOCX or XLSX. '
+                                    'Keep genuine proof, manuscript review, scholarly checks and numerical tasks '
+                                    'routed to their usual specialists when also requested.')
     if prior_objective := previous_web_objective(history):
         material['previous_public_objective'] = prior_objective
     if notebook_inspection:
@@ -696,6 +843,11 @@ it asks to look at files before deciding (route "inspect"), while inspections su
                     'reason': 'Public web retrieval is unavailable under the source settings for this request.'}
     if decision['route'] == 'suggested' and suggested_mode not in JOB_MODES:
         raise AgentError('The router selected an unavailable suggested specialist')
+    if decision['route'] == 'direct' and not reading and not files:
+        fmt = composed_text_format(query)
+        if fmt:
+            decision = {**decision, 'route': 'workers', 'reason': 'The user requested a new text file.',
+                        'tasks': [{'mode': 'document', 'format': fmt, 'request': query, 'files': []}]}
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}
     return {'route': decision['route'], **_validated_tasks(decision, query, files, reading, known_files), 'effort': decision['effort'], 'reason': decision['reason'].strip(), **flags, 'stats': stats, 'allocation': allocation,
             'model': model, 'policy_version': POLICY_VERSION,

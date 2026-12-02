@@ -49,6 +49,17 @@ def retry_repeated_prompt(method):
     return wrapped
 
 
+def wire_output_cap(client, payload, cap=None):
+    """The output cap the provider receives for this call.
+
+    A caller sizes its cap for its answer. A transport may add to it the room for reasoning that the selected
+    model cannot turn off. A meter compares a call's usage with this figure, never with the caller's own cap.
+    """
+    cap = payload['options']['num_predict'] if cap is None else cap
+    resolve = getattr(client, 'wire_output_cap', None)
+    return resolve(payload, cap) if callable(resolve) else cap
+
+
 class CallContextError(AgentError):
     def __init__(self, message, details):
         super().__init__(message)
@@ -96,7 +107,12 @@ implied when absent. The input is never mutated or clipped.
     context = options.get('num_ctx') if isinstance(options, dict) else None
     if type(context) is not int or context <= 0:
         raise ValueError('A model call needs a positive physical context limit')
-    options['num_predict'] = desired
+    capacity = getattr(client, 'model_capacity', None)
+    model_context, model_output = capacity(fitted['model']) if capacity else (context, desired)
+    options['num_predict'] = min(desired, model_output)
+    # A floor is a share of what one call can produce: a role that needs its whole ceiling needs the
+    # selected model's whole ceiling, and the remaining check is that it fits the context.
+    minimum = min(minimum, model_output)
     # Tokenization discovers model capacity on some backends. The configured
     # request limit is not prompt material: leave it out only for this preflight
     # so a smaller discovered server limit can be reconciled before dispatch.
@@ -109,9 +125,10 @@ implied when absent. The input is never mutated or clipped.
     configured_context = context
     if server_context is not None:
         context = min(context, server_context)
+    context = min(context, model_context)
     options['num_ctx'] = context
     room = max(0, context - count - CONTEXT_MARGIN)
-    cap = min(desired, room, explicit_cap if explicit_cap is not None else desired)
+    cap = min(desired, model_output, room, explicit_cap if explicit_cap is not None else desired)
     allocation = {'policy_version': POLICY_VERSION, 'input_tokens': count, 'method': method,
                   'requested_output_tokens': desired, 'output_tokens': cap,
                   'minimum_output_tokens': minimum, 'context_tokens': context,

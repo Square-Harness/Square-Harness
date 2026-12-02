@@ -14,9 +14,11 @@ import re
 from .model_limits import DEFAULT_TEMPERATURE, output_limit
 
 JOB_MODES = ('prove', 'explore', 'check', 'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain',
-             'writeup', 'summarize')
+             'writeup', 'summarize', 'document', 'revise', 'tikz')
+# Skills that run only when the user selects them (@tikz): never offered to the routing step or the main agent.
+EXPLICIT_MODES = ('tikz',)
 # detailed_review is the former name of the review: still accepted (saved chats, explicit calls), never offered.
-OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review')
+OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review' and mode not in EXPLICIT_MODES)
 # Old clients and saved jobs can still name the previous levels. New work uses High.
 EFFORTS = ('low', 'medium', 'high')
 LEGACY_EFFORTS = ('xhigh', 'poincare')
@@ -41,6 +43,12 @@ TASK_SCHEMA = {
         'files': {'type': 'array', 'items': {'type': 'string'}},
         'effort': {'type': 'string', 'enum': ['high']},
         'reason': {'type': 'string'},
+        # Only for document: the file's format, as an extension (md, tex, py, csv...).
+        'format': {'type': 'string', 'description': 'document only: the format of the file, as an extension '
+                                                    '(md, tex, py, csv...). Omit it for other modes.'},
+        # Only for revise: the one existing file of the folder to modify.
+        'target': {'type': 'string', 'description': 'revise only: the one file of the folder to modify, by its path '
+                                                    'as listed in the folder. Omit it for other modes.'},
     },
 }
 
@@ -189,12 +197,22 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
 - quick_review: check whether a given proof of a given statement is correct, with a saved verdict and
   located issues, e.g. "is this proof right?", "check the proof of Lemma 3.2 in paper.tex". The request
   must contain the statement and its proof word for word, or name the file and the result.
-- explain: a precise, step-by-step explanation of a given lemma, theorem or proof for a mathematician from
-  another field, e.g. "explain this lemma", "walk me through the proof of Theorem 2 in notes.md".
+- explain: a precise, step-by-step explanation of a text or a part of it (a lemma, a theorem and its proof, a
+  page, a section) for a mathematician from another field, e.g. "explain this lemma", "walk me through the
+  proof of Theorem 2 in notes.md".
 - writeup: turn notes, a draft or a PDF the user names or attaches, or results obtained earlier in the
   conversation, into a clean LaTeX document in the user's saved style (an article, notes, an exercise sheet,
   an exam, or the Beamer slides of a talk).
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.
+- document: any other document the user asks to have written as a file, when it is not a mathematical text (a
+  report of many points, remarks, a plan, long code, data), in the format that suits it; a .tex file is compiled. A
+  short text to copy (an email, a message, a command, a short function) is answered in the reply, not as a document.
+- revise: modify an existing file of the folder that the user names or attaches (fix its typos, errors or bugs,
+  edit, complete, rename, reformat, translate part of it); the change is saved in place and listed, and a .tex
+  file is compiled. typo_check and quick_review only list problems.
+  document and revise only write: a proof, a reference or a computation they are to write in is its own task,
+  before them (a missing proof to complete in a file is a prove task, then a revise). A mathematical text in any
+  form (a note, an article, lecture notes, an exercise sheet, slides or a Beamer talk) is a writeup, never a document.
 An ordinary mathematical discussion is answered with explore. A request for a
 reference or citation to a known result is a check, not a literature review. A given proof to verify is
 a quick_review; a whole manuscript to referee, or all of its proofs to check, is a referee report. Choose prove,

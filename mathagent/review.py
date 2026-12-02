@@ -30,7 +30,7 @@ from .agent import AgentError
 from .backends import TokenBudgetError
 from .ledger import _atomic_write, _bytes, _read
 from .research import ResearchBudget, ResearchRunner, _estimate, _working_reference_prompt, _reference_snapshot, remaining_limit, usable_completion, _job_directory, _read_state
-from .call_policy import allocate_call, CallContextError, prefer_different_upstream, retry_repeated_prompt
+from .call_policy import allocate_call, CallContextError, prefer_different_upstream, retry_repeated_prompt, wire_output_cap
 from .proof import count_input
 from .worker_errors import WorkerInputError
 from .jsonutil import loads as json_loads
@@ -43,8 +43,11 @@ from .typocheck import TypoLanes
 
 # 'review' is the referee report on a whole paper (every proof checked, one depth, no effort to choose); 'typos' is
 # the typo check, the paper read for typos and presentation only.
-VARIANTS = ('quick', 'review', 'typos', 'explain')
-PIPELINES = {'quick': 'proof-check-v1', 'review': 'review-v2', 'typos': 'typo-check-v1', 'explain': 'explain-v1'}
+VARIANTS = ('quick', 'review', 'typos')
+PIPELINES = {'quick': 'proof-check-v1', 'review': 'review-v2', 'typos': 'typo-check-v1'}
+# Explanations saved by the retired Explain job (Explain is now an Explore worker, mathagent.prompts): their reports
+# stay readable; they cannot be resumed.
+RETIRED_PIPELINES = {'explain-v1': 'explain'}
 # Saved jobs of the retired split between a review (overview and typos) and a detailed review (also the proofs):
 # both are read, and resumed, as one review.
 LEGACY_PIPELINES = {'review-v1': 'review', 'journal-v1': 'review'}
@@ -52,10 +55,10 @@ LEGACY_PIPELINES = {'review-v1': 'review', 'journal-v1': 'review'}
 # this module) when the whole paper does not fit the model's context.
 V4_PIPELINE = 'review-v4'
 READINGS_PIPELINE = 'review-readings-v1'
-SKILLS = {'quick': 'review-quick', 'review': 'review', 'typos': 'typo-check', 'explain': 'explain'}
+SKILLS = {'quick': 'review-quick', 'review': 'review', 'typos': 'typo-check'}
 TITLES = {'quick': 'Proof check', 'review': 'Referee report', 'typos': 'Typos and presentation', 'explain': 'Explanation'}
 MANUSCRIPT_VARIANTS = ('review', 'typos')  # they need a pinned manuscript
-LEVELS = ('low', 'medium', 'high')  # of a quick check and an explanation; a review and a typo check have none
+LEVELS = ('low', 'medium', 'high')  # of a quick check; a review and a typo check have none
 
 
 def full_review_requested(query):
@@ -76,28 +79,21 @@ def full_review_requested(query):
                      r'\b(?:relis|relire)\s+(?:tout\s+)?(?:le\s+|cet\s+|ce\s+|l.)?(?:article|papier|manuscrit)\b', clause):
             return True
     return False
-# Per effort, for a quick check and an explanation: verifier passes and whether alleged errors are re-checked;
-# explanation extras. Jobs saved with the retired 'xhigh' and 'poincare' levels resume as 'high'.
+# Per effort, for a quick check: verifier passes and whether alleged errors are re-checked.
+# Jobs saved with the retired 'xhigh' and 'poincare' levels resume as 'high'.
 EFFORT = {
-    'low': dict(passes=1, confirm=False, explain_check=False),
-    'medium': dict(passes=2, confirm=True, explain_check=True),
-    'high': dict(passes=3, confirm=True, explain_check=True),
+    'low': dict(passes=1, confirm=False),
+    'medium': dict(passes=2, confirm=True),
+    'high': dict(passes=3, confirm=True),
 }
 # The one depth of a paper review (the High of the retired Low/Medium/High): passes on the main results and what
 # they use directly (depth 1) and on the other proofs, the sweeps across the paper, and how many findings get a
 # second opinion. A saved Medium or High review resumes at this depth; a saved Low review resumes as a typo check.
 PAPER = dict(main_passes=2, other_passes=1, depth=1, sweeps=('consistency', 'completeness'))
-FINE_LINES = 60  # proofs up to this many lines are explained line by line
-# Explain: the part of a text a request names when it names no numbered result.
+# A request that names a page or a section of a document (routing sends it to Explain).
 PAGE_REQUEST = re.compile(r'\b(?:pages?|p\.|pp\.)\s*(\d{1,4})(?:\s*(?:-|–|—|to|à|and|et)\s*(\d{1,4}))?\b', re.I)
 SECTION_REQUEST = re.compile(r'(?:\b(?:sections?|sect\.|subsections?)\s+|§\s*)((?:\d+|[A-Z])(?:\.\d+)*)\b'
                              r'|\b(?:appendix|annexe)\s+([A-Z])\b', re.I)
-WHOLE_REQUEST = re.compile(r'\b(?:this|these|the whole|cette|ces|tout(?:e)?\s+(?:la|le|ce|cette))\s+(?:page|pages|passage|'
-                           r'paragraph|text|texte|notes?|computations?|calculations?|calculs?|excerpt|extrait|lines|'
-                           r'document|sheet|feuille)\b'
-                           r'|^\s*(?:please\s+)?(?:explain|explique\w*)(?:\s+(?:this|it|that|ceci|cela|ça|ca))?\s*[.!?]?\s*$', re.I)
-PROOF_REQUEST = re.compile(r'\b(?:proof|proves?|proved|strategy|argument|preuve|démonstration|demonstration|'
-                           r'stratégie|strategie|démontr\w*|prouv\w*)\b', re.I)
 # A quick review checks one proof. These requests are about every proof of a document, never one of them.
 ALL_UNITS_REQUEST = re.compile(r"\b(?:all|every|each|whole|entire|tou(?:te)?s\s+les|chaque)\b"
                                r"(?:\s+(?:the|of|its|their|my|these|those|des|ses|mes))*\s+"
@@ -164,14 +160,14 @@ def runner_class(variant):
     if variant in ('review', 'journal'):
         from .reading_review import ReadingReviewRunner
         return ReadingReviewRunner
-    return {'quick': QuickReviewRunner, 'typos': TypoCheckRunner, 'explain': ExplainRunner}[variant]
+    return {'quick': QuickReviewRunner, 'typos': TypoCheckRunner}[variant]
 
 
 def variant_for_state(state):
     """quick, review, typos or explain for a saved review job; None for older referee jobs. A review saved at Low
     effort, when the typo check was the review's lowest effort, is a typo check."""
     variant = next((variant for variant, pipeline in PIPELINES.items() if state.get('pipeline') == pipeline),
-                   LEGACY_PIPELINES.get(state.get('pipeline')))
+                   LEGACY_PIPELINES.get(state.get('pipeline')) or RETIRED_PIPELINES.get(state.get('pipeline')))
     if state.get('pipeline') in (V4_PIPELINE, READINGS_PIPELINE):
         variant = 'review'
     return 'typos' if variant == 'review' and state.get('level') == 'low' else variant
@@ -180,6 +176,9 @@ def variant_for_state(state):
 def runner_for_state(state):
     """The runner that resumes a saved referee job (older jobs keep the generic research loop)."""
     variant = variant_for_state(state)
+    if state.get('pipeline') in RETIRED_PIPELINES:
+        raise ValueError('This explanation was written by an earlier Explain and cannot be resumed. '
+                         'Ask @explain again in a conversation.')
     if variant == 'review' and state.get('pipeline') == V4_PIPELINE:
         from .referee import RefereeRunner
         return RefereeRunner
@@ -397,10 +396,8 @@ class ReviewBase(ResearchRunner):
             elif self.VARIANT in MANUSCRIPT_VARIANTS:
                 phase = self._resume_phase()
                 self.state.update(write=None, merged=None)
-            elif self.VARIANT == 'quick':
-                phase = 'verify'
             else:
-                phase = 'explain'
+                phase = 'verify'
             self.state.update(status='paused', phase=phase, active_checkpoint_wall=None)
             self._save()
         return super().resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
@@ -453,7 +450,7 @@ class ReviewBase(ResearchRunner):
         # get merged by the manuscript parser. The selected message stays byte-for-byte.
         mapping = manuscript.build(content, 'pasted-text.md')
         has_proof = bool(manuscript.checkable(mapping)) or bool(manuscript.INLINE_PROOF.search(content))
-        has_source = has_proof or (self.VARIANT == 'explain' and bool(mapping['units']))
+        has_source = has_proof
         if getattr(self.agent, 'image_refs', None) and not has_source:
             return []  # The charged image-reading step supplies a derived manuscript before mapping.
         if self._reference is not None and not has_source:
@@ -491,11 +488,7 @@ class ReviewBase(ResearchRunner):
 
     def _progress(self):
         s = self.state
-        if self.VARIANT == 'explain':
-            plan = s.get('explain_plan') or []
-            completed = sum(bool(s.get('explain_parts', {}).get(p['key'], {}).get('usable')) for p in plan)
-            total, unit = len(plan), 'explanation parts'
-        elif self.VARIANT == 'quick' or s.get('phase') in ('check', 'confirm'):
+        if self.VARIANT == 'quick' or s.get('phase') in ('check', 'confirm'):
             plan = [p for parts in s.get('check_plan', {}).values() for p in parts]
             completed = sum(bool(s.get('checks', {}).get(p['key'], {}).get('usable')) for p in plan)
             total, unit = len(plan), 'proof checks'
@@ -631,29 +624,12 @@ class ReviewBase(ResearchRunner):
                 return result
             if not any('it was asked again without thinking' in w and role in w for w in self.state['warnings']):
                 self._warn(f'A {role} answer was not usable after thinking; it was asked again without thinking.')
-            if role == 'explain' and result.get('complete') is False:
-                return self._larger_explanation(result, role, prompt, cap, schema, key)
             return self._ask(role, prompt, cap=min(cap, direct_cap), schema=schema, key=key + ':direct')
         result = self._ask(role, prompt, cap=min(cap, direct_cap), schema=schema, key=key)
-        if role == 'explain' and result.get('complete') is False:
-            return self._larger_explanation(result, role, prompt, cap, schema, key)
         if result['value'] is None and result['complete'] and self._affordable(min(cap, direct_cap), 2000):
             self._warn(f'A {role} answer was not usable; it was asked again.')
             result = self._ask(role, prompt, cap=min(cap, direct_cap), schema=schema, key=key + ':again')
         return result
-
-    def _larger_explanation(self, result, role, prompt, cap, schema, key):
-        previous = result.get('output_limit', self._cap(cap))
-        wanted = min(output_limit(self.agent, 'review_recovery', 32768), max(cap, previous * 2))
-        if wanted <= previous or self._cap(wanted) <= previous:
-            return result
-        try:
-            return self._ask(role, prompt, cap=wanted, schema=schema, key=key + ':larger',
-                             minimum_output=previous + 1)
-        except WorkerInputError as exc:
-            if exc.code != 'context_overflow':
-                raise
-            return result
 
     def _admit_call(self, role, cap, input_tokens):
         """A last check before a call is charged (under the mutex): raise to refuse it. The Review keeps a share of
@@ -720,7 +696,7 @@ class ReviewBase(ResearchRunner):
                     self._check_time()
             if not done:
                 raise AgentError('Model stream ended without completion; partial output saved')
-            if type(stats.get('eval_count')) is int and stats['eval_count'] > cap:
+            if type(stats.get('eval_count')) is int and stats['eval_count'] > wire_output_cap(self.agent.client, payload, cap):
                 raise TokenBudgetError(stats, cap)
             with self._mutex:
                 for field, counter, reservation in [('eval_count', 'tokens_charged', cap), ('prompt_eval_count', 'input_tokens_charged', estimated)]:
@@ -985,7 +961,7 @@ class ReviewBase(ResearchRunner):
 
         With a small local context the paper is read in parts and each check gets what its proof cites.
         """
-        if self.VARIANT == 'explain' or self._is_pasted() or self.state.get('conversation_sources'):
+        if self._is_pasted() or self.state.get('conversation_sources'):
             return False
         sid = self.state['sources'][0]['id']
         source = (self._block(preview=True) if isinstance(self, PaperReviewRunner)
@@ -1044,7 +1020,7 @@ class ReviewBase(ResearchRunner):
             archives = documents([source for source in selectable if source.get('source_archive')
                                   and (named(source['source_archive']) or named(Path(source['source_archive']).name))])
             matches = archives if len(archives) == 1 else []
-        if not matches and self.VARIANT in ('quick', 'explain'):
+        if not matches and self.VARIANT == 'quick':
             # A .bib, a .sty or an .aux pinned with the paper is not where a result is stated.
             matches = documents([source for source in (manuscripts or sources) if manuscript.resolve(
                 manuscript.build(source['content'], source['path']), self.state.get('target') or request)])
@@ -1095,25 +1071,8 @@ class ReviewBase(ResearchRunner):
             source_id = (result['value'] or {}).get('source')
             chosen = next((source for source in sources if source['id'] == source_id), None)
             if chosen is None:
-                raise WorkerInputError('Say which result or conversation message to check or explain.', code='target_not_found')
+                raise WorkerInputError('Say which result or conversation message to check.', code='target_not_found')
         self.state['sources'] = [chosen] + [source for source in sources if source is not chosen]
-
-    def _passage(self, span, name):
-        """A passage unit: its lines take the place of proof lines, so the walkthrough covers every one of them."""
-        lines = self._lines(self.state['sources'][0]['id'])
-        a, b = span
-        while a < b and not lines[a - 1].strip():
-            a += 1
-        while b > a and not lines[b - 1].strip():
-            b -= 1
-        refs = []  # results the passage cites, given as context
-        for match in re.finditer(r'\b(?:Theorem|Lemma|Proposition|Corollary|Definition|Assumption|Remark|Example)\s+[A-Z]?\d+(?:\.\d+)*',
-                                 '\n'.join(lines[a - 1:b])):
-            other = manuscript.resolve(self.state['map'], match.group(0))
-            if other and other['id'] not in refs and not (other['statement'] and a <= other['statement'][0] <= b):
-                refs.append(other['id'])
-        return {'id': 'S', 'name': name, 'statement': None, 'proofs': [[a, b]], 'refs': refs,
-                'statement_refs': [], 'equations': [], 'title': '', 'passage': True}
 
     def _locate_result(self, request, proof_of=None):
         """Ask the model which lines the request means; None when it cannot tell or the text does not fit."""
@@ -1122,11 +1081,9 @@ class ReviewBase(ResearchRunner):
         numbered = self._numbered(sid, 1, len(lines), mark=False).split('\n')
         for page, start in reversed(list(enumerate(self._source(sid).get('pages') or [], 1))):
             numbered.insert(start - 1, f'[page {page}]')
+        quick_search = not proof_of
         policy = (P.LOCATE_PROOF_POLICY.format(name=proof_of['name'], start=proof_of['statement'][0], end=proof_of['statement'][1])
-                  if proof_of else P.LOCATE_POLICY)
-        quick_search = self.VARIANT == 'quick' and not proof_of
-        if quick_search:
-            policy = P.LOCATE_QUICK_PROOF_POLICY
+                  if proof_of else P.LOCATE_QUICK_PROOF_POLICY)
         prompt = policy + '\n\nREQUEST:\n' + request + '\n\nTEXT:\n' + '\n'.join(numbered)
         if len(prompt.encode()) > self._room(400, policy):
             return None
@@ -1153,8 +1110,6 @@ class ReviewBase(ResearchRunner):
         name = ' '.join(str(value.get('name') or '').split())
         if len(name) > 60:  # a heading, not a sentence: cut at a word
             name = name[:60].rsplit(' ', 1)[0].rstrip(' ,;:(—-')
-        if self.VARIANT == 'explain' and value.get('kind') == 'passage' and proof:
-            return self._passage(proof, name or 'the requested passage')
         statement = span(value.get('statement_start'), value.get('statement_end'))
         if value.get('kind') == 'result' and (statement or proof):
             return {'id': 'L', 'name': name or 'the requested result', 'statement': statement, 'proofs': [proof] if proof else [],
@@ -1162,7 +1117,7 @@ class ReviewBase(ResearchRunner):
         return None
 
     def _pick_unit(self):
-        """Quick and explain: the one result to work on, from the target, the request or the text itself.
+        """Quick review: the one result to work on, from the target, the request or the text itself.
 
         A quick review asked about a whole document with several proofs does not pick one of them: it says that it
         checks one result and lists them, so a one-proof check never reads as a verdict on the document."""
@@ -1197,7 +1152,7 @@ class ReviewBase(ResearchRunner):
             if chosen is None:
                 self._nothing_to_check(mapping)
         else:
-            raise WorkerInputError('Say which result to ' + ('check' if quick else 'explain') +
+            raise WorkerInputError('Say which result to check' +
                                    f', for example "Lemma 3.2"; {source["path"]} contains: {_contents(mapping)}.',
                                    code='target_not_found', details={'target': target})
         chosen['source'] = source['id']
@@ -1207,7 +1162,7 @@ class ReviewBase(ResearchRunner):
             if not chosen['proofs']:
                 self._nothing_to_check(mapping, None if unit is None else chosen['name'])
         self.state['unit'] = chosen
-        self.emit('notice', ('Checking ' if quick else 'Explaining ') + chosen['name'])
+        self.emit('notice', 'Checking ' + chosen['name'])
 
     def _nothing_to_check(self, mapping, name=None):
         """Quick review without a proof: it says so and judges nothing (no verdict on a statement or formula)."""
@@ -1290,7 +1245,7 @@ class ReviewBase(ResearchRunner):
                      'lines, symbols split). Never guess a missing mathematical symbol or hypothesis. '
                      'Flag ambiguous extraction explicitly and keep the assessment conditional on it.\n')
         ranges, parts = [], []
-        whole = context and self.VARIANT != 'explain' and bool(self.state.get('whole'))
+        whole = context and bool(self.state.get('whole'))
         if whole:
             # Every definition, standing assumption and earlier result is in view: a check no longer objects
             # to what the paper provides elsewhere. The same long prefix comes first in every call.
@@ -1940,424 +1895,6 @@ class QuickReviewRunner(ReviewBase):
         failed = [s['checks'][key] for key in sorted(s['checks']) if not s['checks'][key].get('usable')]
         if failed:
             appendix += ['', f'{len(failed)} proof-part check(s) gave no usable answer: ' + '; '.join(c.get('error', '') for c in failed)]
-        return body, appendix
-
-
-class ExplainRunner(ReviewBase):
-    VARIANT = 'explain'
-    PIPELINE = PIPELINES['explain']
-
-    def start(self, goal, **kwargs):
-        self._prepare(goal, kwargs)
-        return super().start(goal, **kwargs)
-
-    def _extra_state(self):
-        return {**super()._extra_state(), 'explanation': None, 'explain_problems': None, 'fills': 0,
-                'explain_plan': [], 'explain_parts': {}}
-
-    # -- what to explain: a named result, else a page, a section or a short text, else the model's location --
-
-    def _pick_unit(self):
-        request = self.state.get('target') or self.state['goal']
-        unit = self._passage_unit(request)
-        if unit == 'locate':
-            unit = self._locate_result(request)
-            if unit is None:
-                source = self.state['sources'][0]
-                raise WorkerInputError(f'The requested part was not found in {source["path"]}, which contains: '
-                                       f'{_contents(self.state["map"])}. Say which result, page or section to explain, '
-                                       'for example "Lemma 3.2" or "page 4".',
-                                       code='target_not_found', details={'target': self.state.get('target') or ''})
-        if unit is None:
-            try:
-                super()._pick_unit()
-            except WorkerInputError as exc:
-                # No numbered result fits (a theorem stated in prose, an unnumbered paper): ask where it is.
-                if exc.code != 'target_not_found' or self._is_pasted():
-                    raise
-                unit = self._locate_result(request)
-                if unit is None:
-                    raise
-            else:
-                unit = self.state['unit']
-                if not unit['proofs'] and unit.get('statement') and PROOF_REQUEST.search(request):
-                    # A proof given elsewhere (another section, an appendix, a paragraph without "Proof").
-                    proof = self._locate_result(request, proof_of=unit)
-                    if proof:
-                        unit['proofs'] = proof
-                return
-        self.state['unit'] = {**unit, 'source': self.state['sources'][0]['id']}
-        self.emit('notice', 'Explaining ' + unit['name'])
-
-    def _passage_unit(self, request):
-        """The page, section or whole short text the request names; None when it names a result or no such part,
-        'locate' when only the model can find it (a subsection, an unrecognised heading)."""
-        source, mapping = self.state['sources'][0], self.state['map']
-        if manuscript.resolve(mapping, request):
-            return None
-        lines = self._lines(source['id'])
-        page = PAGE_REQUEST.search(request) if not self._is_pasted() else None
-        if page:
-            starts = source.get('pages') or []
-            first, last = int(page.group(1)), int(page.group(2) or page.group(1))
-            if not starts:
-                raise WorkerInputError(f'{source["path"]} has no page numbers; say which result, section or passage to explain.',
-                                       code='target_not_found')
-            if not 1 <= first <= last <= len(starts):
-                raise WorkerInputError(f'{source["path"]} has {len(starts)} pages; say which one to explain.',
-                                       code='target_not_found')
-            end = starts[last] - 1 if last < len(starts) else len(lines)
-            return self._passage([starts[first - 1], end], f'page {first}' if first == last else f'pages {first}–{last}')
-        section = SECTION_REQUEST.search(request) if not self._is_pasted() else None
-        if section:
-            label = (section.group(1) or section.group(2)).upper()
-            known = next((s for s in mapping['sections'] if str(s['number']).upper() == label), None)
-            if known is None:
-                top = label.split('.')[0]
-                text = '\n'.join(lines)
-                reliable = (mapping['sections'] and not re.search(
-                    r'\\(?:chapter|setcounter\s*\{\s*(?:section|chapter)|input|include|subfile|import)\b', text))
-                if (mapping['format'] == 'tex' and reliable
-                        and not any(str(s['number']).upper() == top for s in mapping['sections'])):
-                    # Plain numbered TeX sections: an absent one is reported without a model call. Chapters, reset
-                    # counters or unexpanded inputs make the map unreliable, so the model locates the part instead.
-                    raise WorkerInputError(f'{source["path"]} has no {"Appendix" if top.isalpha() else "Section"} {top}; '
-                                           f'it contains: {_contents(mapping)}. Say which part to explain.',
-                                           code='target_not_found', details={'target': label})
-                return 'locate'
-            ends = [s['line'] - 1 for s in mapping['sections'] if s['line'] > known['line']]
-            ends += [n - 1 for n in range(known['line'] + 1, len(lines) + 1)
-                     if re.match(r'^(?:\d+\.\s+)?(?:references|bibliography)$', lines[n - 1].strip(), re.I)][:1]
-            name = f'Appendix {label}' if label.isalpha() else f'Section {label}'
-            return self._passage([known['line'], min(ends or [len(lines)])], name)
-        if WHOLE_REQUEST.search(request) or re.search(r'(?i)\b(?:whole|entire) (?:article|paper|manuscript)\b', request):
-            if re.search(r'(?i)\b(?:this|cette) page\b', request) and len(source.get('pages') or []) > 1:
-                raise WorkerInputError('Which page of the attached document should be explained?', code='target_not_found')
-            return self._passage([1, len(lines)], 'the text')
-        return None
-
-    def _mechanism(self):
-        request = self.state.get('target') or self.state['goal']
-        if self._is_pasted():
-            match = manuscript.TEXT_STATEMENT.search(request)
-            request = request[:match.start()] if match else request.split('Proof.', 1)[0]
-        return bool(re.search(r'\b(?:explain|describe|expliquer|décrire)\b[^\n.]{0,50}\b(?:mechanism|strategy|architecture|mecanisme|mécanisme|stratégie|strategie)\b', request, re.I))
-
-    def _fine(self):
-        unit = self.state['unit']
-        requested = re.search(r'(?i)line[ -]by[ -]line|each line|every line|ligne (?:par|à) ligne', self.state['goal'])
-        return not self._mechanism() and (bool(requested) or not unit['proofs'] or len(self._proof_lines(unit)) <= FINE_LINES)
-
-    def _explain_cap(self):
-        wanted = self._model_cap('review_explain', 16384)
-        return wanted if self._thinks(wanted) else self._model_cap('review_direct', 8000)
-
-    def _optional(self, fn, phase):
-        try:
-            fn()
-        except WorkerInputError as exc:
-            if exc.code != 'context_overflow':
-                raise
-            self._warn(f'The explanation {phase} did not fit the model context; the saved explanation is retained and this phase remains unchecked.')
-
-    def _step(self, phase):
-        if phase == 'plan':
-            self._map()
-            self.state['phase'] = 'extract'
-        elif phase == 'extract':
-            self._pick_unit()
-            self.state['phase'] = 'explain'
-        elif phase == 'explain':
-            self._explain_parts()
-            self.state['phase'] = 'fill'
-        elif phase == 'fill':
-            missing = self._missing()
-            if missing and self._time_left(1) and self._tokens_left() >= 512 and self._input_left() > 0:
-                self._optional(lambda: self._fill(missing), 'fill')
-                self.state['fills'] += 1
-                remaining = self._missing()
-                if remaining != missing:
-                    return  # Continue only while the set of unexplained lines is shrinking.
-            if missing:
-                self._warn(('Lines' if self.state['unit'].get('passage') else 'Proof lines') + ' not explained one by one: ' + _span(missing) + '.')
-            self.state['phase'] = 'check' if self.effort['explain_check'] else 'done'
-        elif phase == 'check':
-            if self._time_left(1) and self._tokens_left() >= 512 and self._input_left() > 0:
-                self._optional(self._check_explanation, 'accuracy check')
-            else:
-                self._warn('The explanation accuracy check was not run within the remaining budget.')
-            self.state['phase'] = 'fix' if self.state.get('explain_problems') else 'done'
-        elif phase == 'fix':
-            if self._time_left(1) and self._tokens_left() >= 512 and self._input_left() > 0:
-                self._optional(self._fix, 'correction')
-            else:
-                self._warn('The accuracy check found problems that could not be corrected within the budget; they are listed below.')
-            self.state['phase'] = 'done'
-        else:
-            raise ValueError('Unknown review phase: ' + phase)
-
-    def _explain_parts(self):
-        unit = self.state['unit']
-        passage = bool(unit.get('passage'))
-        granularity = (P.FINE_PASSAGE if passage else P.FINE) if self._fine() else (P.COARSE_PASSAGE if passage else P.COARSE)
-        if self._mechanism():
-            granularity = ('Explain the proof mechanism and decisive estimates, their hypotheses and dependencies. '
-                           'Group the argument into source-located steps; a line-by-line commentary was not requested.')
-        if passage:
-            policy = P.PASSAGE_POLICY.format(granularity=granularity)
-        else:
-            policy = P.EXPLAIN_POLICY.format(granularity=granularity if unit['proofs'] else 'There is no proof: give steps = [] and explain the statement.')
-        room = self._room(self._explain_cap(), policy)
-        self.state.setdefault('explain_plan', [])
-        self.state.setdefault('explain_parts', {})
-        if not self.state['explain_plan']:
-            segments = self._segments(unit, room, prompt=lambda packet: policy + '\n\n' + packet,
-                                      cap=self._explain_cap(), output_schema=P.EXPLAIN_SCHEMA)
-            self.state['explain_plan'] = [{'key': f'explain.{i}', 'segment': segment, 'depth': 0}
-                                          for i, (segment, _, _) in enumerate(segments)]
-            self._save()
-        index = 0
-        while index < len(self.state['explain_plan']):
-            item = self.state['explain_plan'][index]
-            if self.state['explain_parts'].get(item['key'], {}).get('usable'):
-                index += 1
-                continue
-            packet, fits, ranges = self._packet(unit, room, segment=item['segment'], context=True)
-            self._mark(unit['source'], ranges)
-            with self._timeout():
-                # Measured on DS4 with blind grading: a page explained without hidden reasoning took 36 s
-                # instead of 178 s and was judged more accurate; a proof walkthrough kept a small gain
-                # from reasoning, so proofs still reason.
-                result = self._judge('explain', policy + '\n\n' + packet, cap=self._explain_cap(), schema=P.EXPLAIN_SCHEMA,
-                                     key=item['key'], direct_cap=12000, reason=not (passage and is_ds4(self.agent)))
-            value = self._clean_explanation(result['value'], segment=item['segment'])
-            if value is None:
-                numbers = [n for a, b in (item['segment'] or unit['proofs']) for n in range(a, b + 1)]
-                if len(numbers) > 1:
-                    middle = len(numbers) // 2
-                    children = [{'key': item['key'] + suffix, 'segment': _ranges(part), 'depth': item['depth'] + 1}
-                                for suffix, part in (('.a', numbers[:middle]), ('.b', numbers[middle:]))]
-                    self.state['explain_plan'][index:index + 1] = children
-                    self._warn('An explanation answer was unusable; its source part was split into smaller, complete packets.')
-                    self._save()
-                    continue
-            self.state['explain_parts'][item['key']] = {'usable': value is not None, 'value': value,
-                'complete': result['complete'], 'segment': item['segment'], 'source_ranges': ranges}
-            self._save()
-            index += 1
-        values = [self.state['explain_parts'][p['key']]['value'] for p in self.state['explain_plan']
-                  if self.state['explain_parts'].get(p['key'], {}).get('usable')]
-        if not values:
-            raise WorkerInputError('No usable explanation was produced after bounded larger-output and source-part recovery.',
-                code='explanation_generation_failed', scope='generation', details={'parts': len(self.state['explain_plan'])})
-        combined = dict(values[0])
-        if len(self.state['explain_plan']) > 1:
-            combined['idea'] = '\n\n'.join(
-                f'**{"Part" if passage else "Proof part"} {_span(part["segment"] or unit["proofs"])}:** ' + part['value']['idea']
-                for item in self.state['explain_plan']
-                for part in [self.state['explain_parts'].get(item['key'])]
-                if part and part.get('usable') and part['value']['idea'])
-            self._warn('The explanation was produced in source parts; its local ideas are listed separately, without a synthesis of the whole '
-                       + ('passage.' if passage else 'proof mechanism.'))
-        combined['steps'] = [step for value in values for step in value['steps']]
-        combined['facts'] = list({fact['name']: fact for value in values for fact in value['facts']}.values())
-        for key in ('hypotheses', 'gaps'):
-            combined[key] = '\n\n'.join(dict.fromkeys(v[key] for v in values if v[key]))
-        self.state['explanation'] = self._clean_explanation(combined)
-        failed = len(self.state['explain_plan']) - len(values)
-        if failed:
-            self._warn(f'{failed} explanation part(s) have no usable answer; the explanation is partial.')
-
-    def _clean_explanation(self, value, segment=None):
-        if not isinstance(value, dict) or not str(value.get('says') or '').strip():
-            return None
-        unit = self.state['unit']
-        allowed = set(n for a, b in (segment or unit['proofs']) for n in range(a, b + 1))
-        steps = []
-        invalid = False
-        for item in value.get('steps') or []:
-            if not isinstance(item, dict):
-                continue
-            a, b = _int(item.get('start_line')), _int(item.get('end_line'))
-            if b < a:
-                a, b = b, a
-            if not allowed:
-                continue
-            if a < 1 or b > len(self._lines(unit['source'])) or not set(range(a, b + 1)) <= allowed:
-                invalid = True
-                self._warn('An explanation step cited lines outside its supplied proof part; the response was rejected instead of changing its citation.')
-                continue
-            steps.append({'start_line': a, 'end_line': b, 'what': str(item.get('what') or ''),
-                          'why': str(item.get('why') or ''), 'uses': str(item.get('uses') or '')})
-        if invalid:
-            return None
-        facts = [{'name': str(f.get('name') or ''), 'statement': str(f.get('statement') or '')}
-                 for f in value.get('facts') or [] if isinstance(f, dict) and f.get('name')]
-        return {'says': str(value.get('says')), 'idea': str(value.get('idea') or ''),
-                'steps': sorted(steps, key=lambda s: (s['start_line'], s['end_line'])), 'facts': facts,
-                'hypotheses': str(value.get('hypotheses') or ''), 'gaps': str(value.get('gaps') or '')}
-
-    def _missing(self):
-        unit, value = self.state['unit'], self.state['explanation']
-        if not unit['proofs'] or not self._fine():
-            return []
-        covered = set(n for s in value['steps'] for n in range(s['start_line'], s['end_line'] + 1))
-        return _ranges([n for n in self._proof_lines(unit) if n not in covered])
-
-    def _fill(self, missing):
-        unit = self.state['unit']
-        policy = P.FILL_PASSAGE_POLICY if unit.get('passage') else P.FILL_POLICY
-        packet, _, _ = self._packet(unit, self._room(self._analysis_cap(), policy), segment=missing, context=True)
-        prompt = (policy + '\nMISSING LINES: ' + _span(missing) + '\n\nWALKTHROUGH SO FAR:\n' +
-                  json.dumps(self.state['explanation']['steps'], ensure_ascii=False) + '\n\n' + packet)
-        with self._timeout():
-            result = self._ask('fill', prompt, cap=self._analysis_cap(), schema=P.STEPS_SCHEMA, key=f'fill{self.state["fills"]}')
-        wanted = set(n for a, b in missing for n in range(a, b + 1))
-        added = []
-        for item in (result['value'] or {}).get('steps') or []:
-            if isinstance(item, dict):
-                a, b = _int(item.get('start_line')), _int(item.get('end_line'))
-                if a > 0 and b >= a and set(range(a, b + 1)) <= wanted:
-                    added.append(item)
-                else:
-                    self._warn('A fill step cited lines outside its supplied missing range and was not included.')
-        if added:
-            merged = dict(self.state['explanation'], steps=self.state['explanation']['steps'] + added)
-            self.state['explanation'] = self._clean_explanation(merged) or self.state['explanation']
-
-    def _check_explanation(self):
-        unit = self.state['unit']
-        plan = self.state.get('explain_plan') or [{'key': 'legacy', 'segment': None}]
-        outcomes, pending = {}, []
-        cap = self._analysis_cap(1500)
-
-        def check(item, part, value):
-            if len(plan) > 1:
-                allowed = {n for a, b in (item['segment'] or unit['proofs']) for n in range(a, b + 1)}
-                value = dict(value, steps=[step for step in self.state['explanation']['steps']
-                                          if set(range(step['start_line'], step['end_line'] + 1)) <= allowed])
-            explanation = json.dumps(value, ensure_ascii=False)
-            policy = P.EXPLAIN_CHECK_PASSAGE_POLICY if unit.get('passage') else P.EXPLAIN_CHECK_POLICY
-            packet, _, _ = self._packet(unit, self._room(cap, policy) - len(explanation.encode()),
-                                        segment=item['segment'], context=True)
-            prompt = policy + '\n\nEXPLANATION:\n' + explanation + '\n\n' + packet
-            result = self._ask('explain-check', prompt, cap=cap, schema=P.EXPLAIN_CHECK_SCHEMA, key='check:' + item['key'])
-            found = [{'where': str(p.get('where') or ''), 'problem': str(p.get('problem') or ''), 'fix': str(p.get('fix') or '')}
-                     for p in (result['value'] or {}).get('problems') or [] if isinstance(p, dict) and p.get('problem')]
-            with self._mutex:
-                checked = result['value'] is not None
-                outcomes[item['key']] = checked, found
-                if part is not None:
-                    part.update(checked=checked, problems=found)
-                    self._save()
-
-        for item in plan:
-            key = item['key']
-            part = self.state.get('explain_parts', {}).get(key)
-            value = self.state['explanation'] if len(plan) == 1 or not part else part.get('value')
-            if not value:
-                outcomes[key] = False, []
-            elif part and part.get('checked'):
-                outcomes[key] = True, part.get('problems', [])
-            else:
-                pending.append((key, lambda i=item, p=part, v=value: check(i, p, v)))
-
-        while pending:
-            # Admit full checks together only when even their largest possible inputs and outputs fit.
-            # At the budget boundary the next source part keeps the same priority as in a serial run.
-            output = min(self._tokens_left(), getattr(self.agent.client, 'remaining_tokens', math.inf))
-            inputs = min(self._input_left(), getattr(self.agent.client, 'remaining_input_tokens', math.inf))
-            width = min(self.concurrency, len(pending))
-            while width > 1 and (output < width * cap or inputs < width * self.agent.ctx):
-                width -= 1
-            if width == 1:
-                with self._timeout():
-                    pending[0][1]()
-            else:
-                self._wave(pending[:width])
-            del pending[:width]
-        self.state['explain_problems'] = [problem for item in plan for problem in outcomes[item['key']][1]]
-        self.state['explain_checked'] = all(outcomes[item['key']][0] for item in plan)
-
-    def _fix(self):
-        if len(self.state.get('explain_plan') or []) > 1:
-            self._warn('Accuracy concerns in a segmented explanation remain listed; no whole-proof rewrite was attempted.')
-            return
-        unit = self.state['unit']
-        material = ('\n\nPROBLEMS:\n' + json.dumps(self.state['explain_problems'], ensure_ascii=False) +
-                    '\n\nEXPLANATION:\n' + json.dumps(self.state['explanation'], ensure_ascii=False))
-        packet, _, _ = self._packet(unit, self._room(self._explain_cap(), P.EXPLAIN_FIX_POLICY) - len(material.encode()), context=False)
-        prompt = P.EXPLAIN_FIX_POLICY + material + '\n\n' + packet
-        with self._timeout():
-            result = self._ask('explain-fix', prompt, cap=self._explain_cap(), schema=P.EXPLAIN_SCHEMA, key='fix')
-        fixed = self._clean_explanation(result['value'])
-        if fixed is None:
-            self._warn('The corrected explanation was not usable; the first version is kept and the problems are listed.')
-            return
-        before = sum(b - a + 1 for a, b in self._missing())
-        previous = self.state['explanation']
-        self.state['explanation'] = fixed
-        if sum(b - a + 1 for a, b in self._missing()) > before:
-            self.state['explanation'] = previous
-            self._warn('The proposed correction lost proof-line coverage and was not applied; accuracy concerns remain unresolved.')
-            return
-        self.state['explain_fixed'] = True
-
-    def _complete(self):
-        plan = self.state.get('explain_plan') or []
-        coverage = all(self.state.get('explain_parts', {}).get(p['key'], {}).get('usable') for p in plan)
-        return (bool(self.state.get('explanation')) and coverage and not self._missing()
-                and not (self.effort['explain_check'] and not self.state.get('explain_checked'))
-                and not (self.state.get('explain_problems') and not self.state.get('explain_fixed')))
-
-    def _render(self):
-        s, unit, value = self.state, self.state.get('unit'), self.state.get('explanation')
-        if not unit:
-            return ['*No result was selected yet.*'], []
-        if not value:
-            return [f'## {unit["name"]}', '', '*The explanation is not written yet.*'], []
-        sid = unit['source']
-        lines = self._lines(sid)
-        show_source = self._source(sid)['path'].lower().endswith(('.tex', '.ltx', '.latex', '.md', '.txt')) or sid == 'P1'
-        passage = bool(unit.get('passage'))
-        name = unit['name'][:1].upper() + unit['name'][1:] if unit['id'] in ('P', 'S', 'L') else unit['name']
-        parts = len(s.get('explain_plan') or []) > 1
-        body = [f'## {name}', '', '### ' + ('What it is about' if passage else 'What it says'), '', value['says'],
-                '', '### ' + (('Ideas for the parts' if passage else 'Ideas for the proof parts') if parts
-                              else ('The thread' if passage else 'The idea')), '', value['idea'] or '—']
-        if value['steps']:
-            body += ['', '### Step by step', '']
-            for step in value['steps']:
-                a, b = step['start_line'], step['end_line']
-                body += [f'**{"Line" if a == b else "Lines"} {a if a == b else f"{a}–{b}"}** {self._loc(sid, a, b)}', '']
-                if show_source:
-                    excerpt = [lines[n - 1].strip() for n in range(max(1, a), min(b, a + 3, len(lines)) + 1) if lines[n - 1].strip()]
-                    body += ['> ' + line for line in excerpt] + ([''] if excerpt else [])
-                body += [step['what'], '']
-                if step['why']:
-                    body += [f'*Why:* {step["why"]}', '']
-                if step['uses']:
-                    body += [f'*Uses:* {step["uses"]}', '']
-            missing = self._missing()
-            body += [(f'Every line of the {"passage" if passage else "proof"} is explained.' if not missing
-                      else f'Lines not explained one by one: {_span(missing)}.')
-                     if self._fine() else ('The requested proof mechanism is explained in grouped steps.' if self._mechanism()
-                                          else f'The {"passage" if passage else "proof"} is long: lines are grouped into steps.')]
-        if value['facts']:
-            body += ['', '### Standard facts used', '']
-            body += [f'- **{f["name"]}** — {f["statement"]}' for f in value['facts']]
-        if value['hypotheses']:
-            body += ['', '### Where the hypotheses matter', '', value['hypotheses']]
-        if value['gaps']:
-            body += ['', '### What the ' + ('text' if passage else 'proof') + ' leaves implicit', '', value['gaps']]
-        problems = s.get('explain_problems') or []
-        appendix = []
-        if problems:
-            appendix += ['## Accuracy check', '', ('Problems found and corrected in the text above (corrections are themselves model output):'
-                                                    if s.get('explain_fixed') else 'Problems found by the accuracy check (not corrected):'), '']
-            appendix += [f'- {p["where"]}: {p["problem"]}' for p in problems]
-        elif s.get('explain_checked'):
-            appendix += ['## Accuracy check', '', 'An independent pass found no problem in the explanation.']
         return body, appendix
 
 

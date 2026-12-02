@@ -28,7 +28,7 @@ import time
 from . import manuscript
 from . import review_policy as P
 from .agent import Agent, AgentError
-from .call_policy import count_input
+from .call_policy import count_input, wire_output_cap
 from .backends import TokenBudgetError
 from .deepinfra import DeepInfraGenerationError, TesterAllowanceInsufficient
 from .jsonutil import loads as json_loads
@@ -598,7 +598,7 @@ class MeteredClient:
                     elif runner._abort.is_set() or runner._elapsed() >= self.stop_at + 90:
                         raise RefereeStop(runner._stop_note() if runner._fatal else 'Stopped by the review clock during a round.')
                     yield event
-            if type(stats.get('eval_count')) is int and stats['eval_count'] > cap:
+            if type(stats.get('eval_count')) is int and stats['eval_count'] > wire_output_cap(self.client, payload, cap):
                 raise TokenBudgetError(stats, cap)
             with runner._mutex:
                 for field, counter, reservation in (('eval_count', 'tokens_charged', cap),

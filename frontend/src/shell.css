@@ -26,6 +26,9 @@
 .mode-referee, .mode-proof_check, .mode-typo { background: #694394; }
 .mode-explain { background: #566a1c; }
 .mode-writeup { background: #255e87; }
+.mode-document { background: #4a5a74; }
+.mode-revise { background: #5b5470; }
+.mode-tikz { background: #904c54; } /* sanguine, the red chalk of sketches */
 .mode-style { background: #85446f; }
 .mode-python_lab { background: #176c6f; }
 .mode-sanity_check { background: #9e4731; }
@@ -124,6 +127,21 @@
   padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); display: grid; gap: 8px;
 }
 .model-card { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 2px 0 8px; }
+.model-card:has(.model-picker) { padding-left: 0; }
+.model-picker { flex: 1; min-width: 0; position: relative; }
+.model-trigger, .model-option { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; font-family: var(--font-ui); color: var(--text); cursor: pointer; }
+.model-trigger { min-height: 40px; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--sheet); box-shadow: var(--shadow-sm); }
+.model-trigger:hover, .model-trigger[aria-expanded="true"] { border-color: var(--ink); }
+.model-picker .model-name { flex: 1; }
+.model-mark { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; background: #fafbff; color: #242a3b; box-shadow: inset 0 0 0 1px rgba(40, 52, 80, 0.1); }
+.model-mark img { width: 19px; height: 19px; }
+.model-chevron { display: grid; color: var(--text-3); transform: rotate(-90deg); }
+.model-trigger[aria-expanded="true"] .model-chevron { transform: rotate(90deg); }
+.model-options { position: absolute; z-index: 20; bottom: calc(100% + 6px); left: 0; width: min(276px, calc(100vw - 32px)); overflow-y: auto; max-height: 48dvh; padding: 4px; background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow-lg); }
+.model-menu-label { margin: 4px 8px; font-size: 12px; color: var(--text-2); }
+.model-option { border: 0; border-radius: 6px; background: transparent; padding: 7px; }
+.model-option:hover, .model-option:focus-visible { background: var(--hover); }
+.model-option[aria-checked="true"] { color: var(--ink); background: var(--ink-soft); }
 .model-card .icon-btn { width: 32px; height: 32px; }
 .model-text { display: grid; flex: 1; min-width: 0; line-height: 1.3; }
 .model-name { font-size: 13px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -655,6 +673,7 @@ select {
 .ws-file-ext { flex: none; padding: 1px 7px; border-radius: 5px; background: var(--ink-soft); color: var(--ink); font: 12px var(--font-mono); }
 .ws-file-ext-pdf { background: var(--red-soft); color: var(--red); }
 .ws-file-ext-image { background: var(--green-soft); color: var(--green-text); }
+.ws-file-ext-xlsx { background: var(--green-soft); color: var(--green-text); }
 .ws-file-size { flex: none; width: 78px; text-align: right; color: var(--text-3); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ws-file-date { flex: none; width: 92px; text-align: right; color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
 .ws-file-status { min-height: 1.5em; margin: 0; overflow-wrap: anywhere; }
@@ -718,6 +737,13 @@ select {
 /* "View file" on a file row of the explorer: shown on hover or keyboard focus. */
 .ws-file-view { flex: none; gap: 5px; min-height: 26px; padding: 0 8px; visibility: hidden; }
 .ws-file-row:hover .ws-file-view, .ws-file-row:focus-within .ws-file-view, .ws-file-row-selected .ws-file-view { visibility: visible; }
+.ws-file-delete:hover { color: var(--red); background: var(--red-soft); }
+/* My files' delete mode: a check box on each file, a click selects it. */
+.ws-file-row-checking { cursor: pointer; }
+.ws-file-check { flex: none; display: inline-grid; place-items: center; width: 15px; height: 15px; box-sizing: border-box;
+  border: 1.5px solid var(--line-strong); border-radius: 4px; background: var(--sheet); color: var(--sheet); }
+.ws-file-check-on { border-color: var(--red); background: var(--red); }
+.ws-file-row-checking.ws-file-row-selected, .ws-file-row-checking.ws-file-row-selected:hover { background: var(--red-soft); box-shadow: inset 3px 0 0 var(--red); }
 .chip-viewable { cursor: default; user-select: none; }
 .chip-viewable:hover { border-color: var(--ink); }
 
