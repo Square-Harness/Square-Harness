@@ -139,6 +139,9 @@ As the holes shrink, $\lambda = C_d \Keo\,(1+\mathrm{O}(\Keo))$.
                          'tiny ones \\\\\n\\[ a \\Rightarrow b \\]\n\\begin{align}x &\\to y ⇒\\end{align}\n'
                          'A $\\to$ B in the middle.\n\\end{frame}')
         self.assertEqual(plain_slide_text(plain), plain)
+        # a skip alone on its line between two statements ends the first (else the lines run together)
+        self.assertEqual(plain_slide_text('one\n\\medskip\ntwo\n\n\\medskip\nthree'),
+                         'one\n\\par\\medskip\ntwo\n\n\\medskip\nthree')
 
     @unittest.skipIf(shutil.which('pdflatex') is None or shutil.which('pdftoppm') is None, 'pdflatex or poppler is not installed')
     def test_the_figures_of_a_pdf_are_cut_out_by_their_captions(self):

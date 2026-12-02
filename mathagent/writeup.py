@@ -1289,7 +1289,7 @@ SLIDES_WRITING = (
     'lead-ins where they help (\\textbf{Setting:}, \\textbf{Idea:}); not bullets: a list is rare, for three or four '
     'truly parallel items, on a few frames of the whole talk at most. At most one block on a main frame; nothing in '
     'small type except the references. A frame with little on it is '
-    'merged with its neighbour or given its picture, with more it is shortened.\n'
+    'given its picture or its statement set larger (it is never merged with its neighbour), with more it is shortened.\n'
     'WORDING. Say things plainly, in the words of the field. Between words and phrases there is no arrow or '
     'implication sign (\\to, \\Rightarrow, \\implies), no em dash (---), no semicolon, no \\textbullet{} or | : write a '
     'sentence, a colon or a new line (arrows inside a formula are mathematics and stay). No "not X but Y" or "it is '
@@ -1324,8 +1324,9 @@ LOOK_ADVICE = {
     'cut off at the bottom': 'say the same in fewer words, drop the least important line, or limit the height of the picture',
     'elements overlap': 'give each column only what fits its width (the column widths sum to at most 0.96\\textwidth), '
                         'and put a wide formula below the columns at full width',
-    'nearly empty': 'merge the frame with the one before it (both are given), or give it its picture and the sentences '
-                    'that make its point',
+    'nearly empty': 'use the room of the slide for what the frame already holds: set its main statement or formula '
+                    'larger (\\Large), put its statement in a block, give its figure more height, or space its '
+                    'lines out (\\bigskip); add no claim, and keep the frame (it is one step of the talk)',
     'too crowded': 'keep the one thing the frame is for and cut the rest',
     'figure or caption misplaced': 'put each picture directly above its one-line caption, one picture to a column',
     'too small to read': 'enlarge the picture or the text concerned, removing what the frame can do without'}
@@ -1413,6 +1414,7 @@ _WORD_ARROW = r'(?:\$\s*\\(?:Rightarrow|implies|rightarrow|to|longrightarrow|Lon
 # A statement of a slide that ends on such an arrow (a closing line that leads to the next one, rule B6/B23).
 _TRAILING_ARROW = re.compile(r'[ \t]*(?:~|\\,|\;|\\quad)*[ \t]*' + _WORD_ARROW + r'[ \t]*(?=(?:\\\\|\\par\b)?[ \t]*(?:%[^\n]*)?$)', re.M)
 _EM_DASH = re.compile(r'(?<=[^\s-])[ \t]*(?:---|—)[ \t]*(?=[^\s-])')
+_LONE_SKIP = re.compile(r'(?m)(?<=[^\n]\n)([ \t]*)(\\(?:small|med|big)skip)(?=[ \t]*$)')
 _FRAME_TITLE = re.compile(r'(\\begin\{frame\}(?:<[^>]*>)?(?:\[[^\]]*\])?[ \t]*\{|\\frametitle\{)([^{}\n]*)\}')
 
 
@@ -1429,13 +1431,15 @@ def plain_slide_text(body):
         for m in pattern.finditer(text):
             if inside(m.start()) or inside(m.end() - 1) and not re.fullmatch(r'\s*' + _WORD_ARROW + r'\s*', m.group(0)):
                 continue
-            out += [text[last:m.start()], replacement]
+            out += [text[last:m.start()], replacement(m) if callable(replacement) else replacement]
             last = m.end()
         return ''.join(out) + text[last:]
     new = mend(_TRAILING_ARROW, '', body)
     if new != body:
         body, kept = new, [m.span() for m in _UNMARKED.finditer(new)]
     new = mend(_EM_DASH, ', ', body)
+    # A skip on a line of its own between two statements ends the first one: without \\par the lines run together.
+    new = mend(_LONE_SKIP, lambda m: m.group(1) + '\\par' + m.group(2), new)
 
     def title(m):
         text = m.group(2)
@@ -8270,8 +8274,6 @@ class WriteupRunner(ResearchRunner):
             items = by_frame[index]
             defects = list(dict.fromkeys(d for item in items for d in item['defects']))
             begin, end = spans[index]
-            if 'nearly empty' in defects and index > 0 and spans[index - 1][1] < begin and index - 1 not in by_frame:
-                begin = spans[index - 1][0]  # with the frame before it: the two can become one
             chunk = '\n'.join(rows[begin:end + 1])
             if not self._rewritable('\n'.join(rows[spans[index][0]:end + 1])):
                 continue
@@ -8296,12 +8298,13 @@ class WriteupRunner(ResearchRunner):
 
     def _rewrite_frame(self, frame, defects, where, ref=None):
         """One call that repairs the layout of a frame seen on its slide (attached when `ref` is given): the frame
-        rewritten, or two frames merged, never more frames than given; None when the answer is not usable."""
+        rewritten, never more or fewer frames than given (a merge drops a step of the talk: the theorem, the
+        conclusion); None when the answer is not usable."""
         advice = ' '.join(f'For "{d}": {LOOK_ADVICE[d]}.' for d in defects)
         instruction = ('This frame of a Beamer presentation (16:9) has a defect of layout, seen on the compiled slide'
                        + (', which is attached' if ref else '') + ': ' + ', '.join(defects) + (f' ({where})' if where else '')
                        + '. Rewrite it so that the defect is gone and the frame still makes its point. ' + advice
-                       + ' Do not add a frame: the talk keeps its number of frames. Keep its headline, its closing line, the same use of \\key and \\alert, the labels and '
+                       + ' Do not add, drop or merge a frame: the talk keeps its frames. Keep its headline, its closing line, the same use of \\key and \\alert, the labels and '
                        'the figure files; change no formula or statement that you keep. Output the frame, or the frames, '
                        'only: no commentary.\n\n' + self._notation() + '\n\nFRAME:\n' + frame)
         remaining = remaining_limit(self.state['settings'], 'max_tokens', self.state['tokens_charged'])
@@ -8316,7 +8319,7 @@ class WriteupRunner(ResearchRunner):
         labels = lambda text: {label.strip() for label in _LABEL.findall(_uncommented(text))}
         frames = len(re.findall(r'\\begin\{frame\}', fixed))
         given = len(re.findall(r'\\begin\{frame\}', frame))
-        if (not result['complete'] or not 1 <= frames <= given or frames != len(re.findall(r'\\end\{frame\}', fixed))
+        if (not result['complete'] or frames != given or frames != len(re.findall(r'\\end\{frame\}', fixed))
                 or not fixed.lstrip().startswith(('\\begin{frame}', '%', '\\section')) or fixed.strip() == frame.strip()
                 or labels(frame) - labels(fixed) or set(_GRAPHIC.findall(fixed)) - set(_GRAPHIC.findall(frame))):
             return None
