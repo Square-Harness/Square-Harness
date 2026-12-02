@@ -99,6 +99,9 @@ implied when absent. The input is never mutated or clipped.
     capacity = getattr(client, 'model_capacity', None)
     model_context, model_output = capacity(fitted['model']) if capacity else (context, desired)
     options['num_predict'] = min(desired, model_output)
+    # A floor is a share of what one call can produce: a role that needs its whole ceiling needs the
+    # selected model's whole ceiling, and the remaining check is that it fits the context.
+    minimum = min(minimum, model_output)
     # Tokenization discovers model capacity on some backends. The configured
     # request limit is not prompt material: leave it out only for this preflight
     # so a smaller discovered server limit can be reconciled before dispatch.
@@ -124,10 +127,6 @@ implied when absent. The input is never mutated or clipped.
                   'context_margin_tokens': CONTEXT_MARGIN,
                   'available_output_tokens': room, 'explicit_cap': explicit_cap}
     if cap < minimum:
-        if model_output < minimum:
-            raise CallContextError(
-                f'The selected endpoint allows {model_output} output tokens, below the required {minimum}.',
-                allocation)
         if explicit_cap is not None and explicit_cap < minimum:
             raise CallContextError(
                 f'The explicit output allowance {explicit_cap} is below the required {minimum}. '

@@ -31,8 +31,10 @@ from ..format_request import (can_recover_previous_markdown, compile_followup_re
                               package_removal_target, previous_markdown_request)
 from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, RepetitionLoop, create_client
 from ..api_profiles import MLX, DeepInfra, create_profile_client, resolve_api_profile
+from ..deepinfra import TITLE_OUTPUT_TOKENS, TITLE_SECONDS
 from ..openrouter import MODEL as LEGACY_OPENROUTER_MODEL, MODEL_CHOICES, OpenRouter
-from ..model_limits import MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, PROOF_CALL_SECONDS, workflow_budget, HOSTED_DS4, ProviderChanged
+from ..model_limits import (MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, PROOF_CALL_SECONDS, workflow_budget,
+                            HOSTED_DS4, ProviderChanged, for_model)
 from ..ledger import LedgerError, ProofStore
 from ..literature import LiteratureTools, UNLIMITED_SOURCE
 from ..proof import TERMINAL as PROOF_TERMINAL, ProofRunner, budget_stop, unsettled_interrupts
@@ -75,7 +77,7 @@ class _ChatWorkerHost:
     def __init__(self, hub, task, root, chat_id, request):
         self.hub, self.task, self.root, self.chat_id, self.request = hub, task, root, chat_id, request
         self.online = not excludes_external_sources(request)
-        self.args, self.base, self.cancel = hub.args, hub.base, task.cancel
+        self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, task.cancel
 
     def check_files(self, files, image_refs=()):
         return self.hub.check_files(files, image_refs=image_refs, model=self.task.model)
@@ -596,6 +598,15 @@ class Hub:
             return model
         raise ValueError('This model is unavailable on the configured provider.')
 
+    def model_args(self, model=None):
+        """The launch settings as they apply to the model of one task: per-call ceilings and cumulative
+        allowances follow that model's capacity (model_limits.for_model). DS4's are the launch settings."""
+        model = self.selected_model(model)
+        if getattr(self.args, 'api_profile', None) != 'openrouter':
+            return self.args
+        choice = MODEL_CHOICES[model]
+        return for_model(self.args, choice.context_tokens, choice.output_tokens)
+
     def _publish_uploads(self, chat, content, files, upload_ids, model):
         def validate(selected, pending):
             staged = {item.path: item for item in pending}
@@ -944,9 +955,13 @@ class Hub:
                         return
                     self.inference.register(task.id)
                 agent, _ = self._engine(task, think=False)
-                agent.client.timeout = min(agent.client.timeout, 15)
-                client = BudgetClient(agent.client, max_tokens=64, max_input_tokens=4096,
-                                      max_seconds=15, concurrency=1)
+                # A model that cannot turn reasoning off reasons inside this call: it gets room and time for that.
+                bound = getattr(agent.client, 'bounded_call', None)
+                title_tokens, title_seconds = (bound(agent.model, TITLE_OUTPUT_TOKENS, TITLE_SECONDS) if bound else
+                                               (TITLE_OUTPUT_TOKENS, TITLE_SECONDS))
+                agent.client.timeout = min(agent.client.timeout, title_seconds)
+                client = BudgetClient(agent.client, max_tokens=title_tokens, max_input_tokens=4096,
+                                      max_seconds=title_seconds, concurrency=1)
                 # store.title_material bounds the material: the user's first words and, of LaTeX
                 # documents, only their title and abstract. Never notes, replies or hidden reasoning.
                 excerpt = query.encode('utf-8')[:store.TITLE_JSON_BYTES].decode('utf-8', errors='ignore')
@@ -957,7 +972,7 @@ class Hub:
                         'Do not solve the task. Use the language the user writes in; when there is no clear language '
                         '(code, LaTeX, formulas), English. No quotes or formatting.'},
                         {'role': 'user', 'content': excerpt}],
-                    'options': {'num_ctx': agent.ctx, 'num_predict': 64, 'temperature': agent.temperature}}
+                    'options': {'num_ctx': agent.ctx, 'num_predict': title_tokens, 'temperature': agent.temperature}}
                 parts, done = [], False
                 for event in client.stream(payload):
                     parts.append(event.get('message', {}).get('content', ''))
@@ -1378,8 +1393,8 @@ class Hub:
     # -- engine construction (mirrors the terminal interface) ----------
 
     def _engine(self, task, *, mode='prove', think=None, ctx=None, source_request=''):
-        args = self.args
         model = self.selected_model(task.model)
+        args = self.model_args(model)
         context, predict = ctx or args.ctx, args.predict
         if getattr(args, 'api_profile', None) == 'openrouter':
             choice = MODEL_CHOICES[model]
@@ -1518,7 +1533,7 @@ class Hub:
 
     def start_proof(self, goal, *, source_files=(), rounds=None, tokens=None, seconds=None,
                     solve_tokens=None, verify_tokens=None, ctx=None, queue=False, on_update=None, model=None):
-        args = self.args
+        args = self.model_args(model)
         rounds = args.proof_rounds if rounds is None else rounds
         tokens = args.proof_tokens if tokens is None else tokens
         seconds = args.proof_seconds if seconds is None else seconds
@@ -1526,6 +1541,9 @@ class Hub:
         verify = args.proof_verify_tokens if verify_tokens is None else verify_tokens
         repair = args.proof_repair_tokens
         if getattr(args, 'api_profile', None) in HOSTED_DS4:
+            # A ceiling sent with the request (the interface's preset) is one call of the selected model too.
+            output = getattr(args, 'model_output_tokens', MODEL_OUTPUT_TOKENS)
+            solve, verify = min(solve, output), min(verify, output)
             repair = min(solve, repair or solve)
         # Proof allocates its own output from the actual prompt and context.
         # A DS4 context override is independent of the ordinary-chat ceiling.
@@ -1631,8 +1649,8 @@ class Hub:
 
     # -- literature, referee and write-up reports -----------------------
 
-    def _research_budgets(self, rounds=None, tokens=None, input_tokens=None, seconds=None, requests=None, chars=None):
-        args = self.args
+    def _research_budgets(self, rounds=None, tokens=None, input_tokens=None, seconds=None, requests=None, chars=None, *, model=None):
+        args = self.model_args(model)
         return dict(max_rounds=args.research_rounds if rounds is None else rounds,
                     max_tokens=args.research_tokens if tokens is None else tokens,
                     max_input_tokens=args.research_input_tokens if input_tokens is None else input_tokens,
@@ -1651,7 +1669,7 @@ class Hub:
         if kind not in ('literature', 'referee'):
             raise ValueError('Research kind must be literature or referee')
         self._check_pinned(source_files)  # before any slot check: a wrong request is answered as such
-        budgets = self._research_budgets(**limits)
+        budgets = self._research_budgets(**limits, model=model)
         if kind == 'literature':
             if getattr(self.args, 'research_seconds_explicit', False):
                 budgets['max_seconds'] = min(self.args.research_seconds, budgets['max_seconds'])
@@ -1702,7 +1720,7 @@ class Hub:
     def start_writeup(self, goal, *, source_files=(), template_files=(), template=None, save_template=None,
                       notes='', output='', conversation='', variant=None, scoped=False, deliver='folder', experiment_ids=(),
                       reference_records=(), ask_review=False, queue=False, on_update=None, model=None, **limits):
-        budgets = self._research_budgets(**limits)
+        budgets = self._research_budgets(**limits, model=model)
         if budgets['max_requests'] is None:
             budgets['max_requests'] = 12
         texts = store.load_template(self.base, template) if template else []
@@ -1736,7 +1754,7 @@ class Hub:
         return self._started(self._begin('research', None, label, goal, work, queue=queue, on_update=on_update, model=model))
 
     def start_style(self, goal, *, name, source_files=(), template_files=(), queue=False, on_update=None, model=None, **limits):
-        budgets = self._research_budgets(**limits)
+        budgets = self._research_budgets(**limits, model=model)
         if budgets['max_requests'] is None:  # adaptive by default; a style never searches anyway
             budgets['max_requests'] = 12
         style_path(self.base, name)  # an invalid name fails before the job is queued
@@ -1973,7 +1991,7 @@ class Hub:
             try:
                 limits = {}
                 if is_ds4(agent):
-                    work_limit = workflow_budget('high', self.args)
+                    work_limit = workflow_budget('high', self.model_args(task.model))
                     limits = dict(max_tokens=work_limit['tokens'], max_seconds=work_limit['seconds'],
                                   max_input_tokens=self.args.research_input_tokens)
                 # An attached .bib (or reference list) is checked entry by entry.
@@ -2399,7 +2417,7 @@ class Hub:
                     self.bus.publish('chat_saved', chat=chat_id)
 
             concurrency = getattr(self.args, 'assistant_concurrency', 2) if self.args.backend == 'openai' else 1
-            configured = {key: getattr(self.args, argument, None) for key, argument in (
+            configured = {key: getattr(self.model_args(task.model), argument, None) for key, argument in (
                 ('max_tokens', 'assistant_tokens'), ('max_input_tokens', 'assistant_input_tokens'),
                 ('max_seconds', 'assistant_seconds'))}
             adaptive_seconds = max(effort.level(mode, 'high', self.args)['minutes'] * 60 for mode in JOB_MODES) + 300
@@ -2508,7 +2526,7 @@ class Hub:
                                           (parent.state.get('answer_source') or {}).get('kind') == 'notebook_display' else None))
                 suggestion = parent.state.get('open_problem_suggestion')
                 if suggestion:
-                    store.append_items(root, chat_id, [self._open_problem_card(suggestion)])
+                    store.append_items(root, chat_id, [self._open_problem_card(suggestion, task.model)])
             else:
                 store.append_items(root, chat_id, [{'role': 'assistant', 'content': result.get('answer', ''),
                                                   'mode': 'free', 'time': store._now(), 'discarded': True,
@@ -2557,10 +2575,10 @@ class Hub:
             with self._lock:
                 self.routing.pop(chat_id, None)
 
-    def _open_problem_card(self, suggestion):
+    def _open_problem_card(self, suggestion, model=None):
         """A Proof the user starts (Start on the card), never the Assistant, with its cost stated."""
         level = suggestion['effort']
-        budget = effort.limits('prove', level, self.args)
+        budget = effort.limits('prove', level, self.model_args(model))
         cost = [f'{budget["rounds"]} rounds' if budget.get('rounds') else '',
                 f'{budget["tokens"]:,} output tokens' if budget.get('tokens') else '',
                 (f'about {budget["seconds"] / 3600:.0f} h' if budget['seconds'] >= 3600 else

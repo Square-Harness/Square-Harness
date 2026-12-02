@@ -51,6 +51,7 @@ MAX_OUTPUT_TOKENS = MODEL_OUTPUT_TOKENS
 RETRIES, REPLAYS = 4, 2
 BACKOFF = (2, 5, 15, 30, 60)  # seconds before a new request after a refusal without Retry-After
 LONGEST_RETRY_AFTER = 120  # a provider asking for a longer wait is not retried automatically
+TITLE_OUTPUT_TOKENS, TITLE_SECONDS = 64, 15  # the bounded conversation-title call: its answer and its time
 START_SECONDS = 30  # an accepted stream silent this long (plus prefill time) is closed and sent again
 # A refusal made before any generation (HTTP 429 "Model busy", 500-504) costs nothing, and DeepInfra's overloads come in
 # waves of a minute or more (measured 2026-11-26: about 37% of calls refused for hours, whatever the request size,
@@ -704,6 +705,11 @@ class DeepInfra(OpenAICompatible):
             data['messages'][0] = {**data['messages'][0], 'content': ' ' * window.retries + data['messages'][0]['content']}
         return data
 
+    def bounded_call(self, model, answer_tokens, seconds):
+        """The output cap and time of a call that asks for ``answer_tokens`` without reasoning. A model that
+        cannot turn reasoning off needs room and time for it in the same call (see mathagent.openrouter)."""
+        return answer_tokens, seconds
+
     @staticmethod
     def _bytes(value):
         return len(json.dumps(value, ensure_ascii=False).encode('utf-8'))
@@ -743,7 +749,8 @@ class DeepInfra(OpenAICompatible):
                  and payload.get('stream') is True
                  and not keys - {'model', 'messages', 'options', 'think', 'stream', '_sh_bounded_title'}
                  and isinstance(options, dict) and not set(options) - {'num_ctx', 'num_predict', 'temperature'}
-                 and type(data['max_tokens']) is int and 0 < data['max_tokens'] <= 64
+                 and type(data['max_tokens']) is int
+                 and 0 < data['max_tokens'] <= self.bounded_call(payload['model'], TITLE_OUTPUT_TOKENS, TITLE_SECONDS)[0]
                  and isinstance(messages, list) and len(messages) == 2)
         if valid:
             valid = all(isinstance(message, dict) and set(message) == {'role', 'content'}

@@ -15,6 +15,25 @@ title call. A queued turn captures its own choice. Resumed work uses its saved
 model. OpenRouter settlement uses the reported cost when available and the
 request’s price caps when it must estimate a charge.
 
+Limits follow the selected model. `model_limits.py` holds the DS4 deployment
+values, which are multiples of DS4's output per call. For a model that
+generates less per call, `Hub.model_args` gives each task the launch settings
+scoped by `model_limits.for_model`: a per-call ceiling is capped at the
+model's output, a cumulative output allowance keeps the same number of calls.
+Workers read their budgets from `host.args`, which is that scoped view.
+`output_limit` and `substantive_output` cap at the capacity of the agent's own
+model, and `allocate_call` caps a required floor the same way. A model with
+DS4's capacity gets the launch settings object itself, so DS4 is unchanged.
+When you add a limit, derive it from these helpers and never from
+`MODEL_OUTPUT_TOKENS` directly. Time allowances and stall guards are still the
+DS4 measurements for every model.
+
+A model that cannot turn reasoning off receives its lowest level for a
+non-reasoning call. The conversation-title call then gets room and time for
+that reasoning (`OpenRouter.bounded_call`); its answer keeps 64 tokens.
+Amazon Ergo's Bedrock endpoints accept no sampling field, so none is sent and
+a launch `--seed` has no effect on that model.
+
 ## Worker limits
 
 An explicit `sanity.max_runs: null` allows unlimited automatic Python runs.

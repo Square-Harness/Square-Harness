@@ -64,6 +64,19 @@ MODEL_CHOICES = {
 }
 
 
+# The sampling fields the shared client can send (backends.OpenAICompatible._payload) that the Bedrock
+# endpoints do not list among their supported parameters (endpoint catalog, 2026-12-02).
+_SAMPLING_FIELDS = ('temperature', 'top_p', 'seed', 'min_p', 'presence_penalty', 'frequency_penalty',
+                    'repetition_penalty')
+# Room for the reasoning of a model that cannot turn it off, in a call that asks for a few words without
+# reasoning. Measured 2026-12-02 on Mistral Large 4, Amazon Ergo and Kimi K3.1 Pro at their lowest level:
+# with 64 tokens the title call spent them all on reasoning and gave no title; over 15 title calls the
+# reasoning and title together took 105 to 2,077 tokens and 2 to 17 seconds (Mistral the most). These are
+# guards against a runaway, about four times the largest measured need; the answer keeps its own cap.
+FORCED_REASONING_TOKENS = 8_192
+FORCED_REASONING_SECONDS = 60
+
+
 def model_choices():
     return [{'id': key, 'name': choice.name, 'image_support': choice.image_support,
              'reasoning_efforts': list(choice.reasoning_efforts)} for key, choice in MODEL_CHOICES.items()]
@@ -136,6 +149,12 @@ class OpenRouter(DeepInfra):
 
     routing_for = staticmethod(routing)
 
+    def bounded_call(self, model, answer_tokens, seconds):
+        choice = MODEL_CHOICES.get(model)
+        if choice is None or 'none' in choice.reasoning_efforts:
+            return answer_tokens, seconds
+        return answer_tokens + FORCED_REASONING_TOKENS, max(seconds, FORCED_REASONING_SECONDS)
+
     def _read_service_tier(self):
         # OpenRouter is always sent the standard tier ('default'); SH_DEEPINFRA_SERVICE_TIER is DeepInfra's.
         return 'standard'
@@ -183,8 +202,10 @@ class OpenRouter(DeepInfra):
             effort = choice.reasoning_efforts[0] if effort == 'none' else choice.reasoning_efforts[-1]
         data['reasoning_effort'] = effort
         if choice.provider_sampling:
-            # Bedrock's endpoint owns sampling and advertises the OpenRouter reasoning parameter.
-            for field in ('temperature', 'top_p'):
+            # Bedrock's endpoints own sampling and advertise the OpenRouter reasoning parameter. With
+            # require_parameters, one sampling field they do not list leaves no endpoint for the request
+            # (HTTP 404, seen live 2026-12-02 with a seed), so none is sent: a launch seed has no effect here.
+            for field in _SAMPLING_FIELDS:
                 data.pop(field, None)
             data['reasoning'] = {'effort': data.pop('reasoning_effort')}
         if provider := payload.get('_sh_repeated_provider'):

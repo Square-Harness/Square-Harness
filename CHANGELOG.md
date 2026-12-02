@@ -5,7 +5,10 @@
 - Choose DeepSeek V4.1 Flash 1017, Mistral Large 4, Amazon Ergo 1.0 or
   Kimi K3.1 Pro in the OpenRouter sidebar. Each turn keeps its model through
   queuing, routing and worker calls. Each model has a ZDR endpoint allowlist
-  and input/output price caps.
+  and input/output price caps. Output ceilings and allowances follow the
+  selected model's output per call; DeepSeek's are unchanged. Conversations
+  on Mistral, Ergo and Kimi get their automatic title, and Ergo works when
+  the server is started with a seed.
 
 - Use **Document** (`@document`) to create a report, plan, script or data
   file. The conversation and Results link to the saved file. An explicit
