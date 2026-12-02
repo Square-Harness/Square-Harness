@@ -164,6 +164,11 @@ _PER_CALL = ('predict', 'proof_solve_tokens', 'proof_verify_tokens', 'proof_repa
 _CUMULATIVE = ('proof_tokens', 'research_tokens', 'assistant_tokens')
 
 
+def _within_context(predict, ctx):
+    """An ordinary call's output leaves room in the context for a minimal prompt."""
+    return min(predict, ctx - 1025)
+
+
 def for_model(args, context, output):
     """The hosted launch settings as they apply to a model with this context and output per call.
 
@@ -179,7 +184,7 @@ def for_model(args, context, output):
     for name in _PER_CALL:
         if getattr(args, name, None) is not None:
             setattr(scoped, name, min(getattr(args, name), output))
-    scoped.predict = min(scoped.predict, scoped.ctx - 1025)
+    scoped.predict = _within_context(scoped.predict, scoped.ctx)
     for name in _CUMULATIVE:
         if getattr(args, name, None) is not None:
             setattr(scoped, name, getattr(args, name) * output // MODEL_OUTPUT_TOKENS)
@@ -207,7 +212,7 @@ def apply_defaults(args, arguments):
         if '--' + name.replace('_', '-') not in explicit:
             setattr(args, name, value)
     if '--predict' not in explicit:
-        args.predict = min(args.predict, args.ctx - 1025)
+        args.predict = _within_context(args.predict, args.ctx)
     if '--request-timeout' not in explicit:
         args.request_timeout = args.proof_call_seconds
     # Both entry points derive their cumulative ceiling from the actual pass count.

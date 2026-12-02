@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Requests behave the same on every hosted model. A workbook, Word file or
+  other source that the planned worker cannot read is handled by the Assistant
+  instead of ending the turn. A short table arrives whole, and a longer one
+  says how many rows remain, so a mean or a total is computed on all of it.
+  Proof stops searching and writes once its evidence fills most of the context,
+  and a proof that stops says whether any text was written; a later message
+  can read what it saved. Long tool loops no longer stop as "context full" at
+  about a third of the model's context. Proof Check, titles and other short
+  calls work on models that always reason. The Proof and Literature forms
+  start from the selected model's limits.
+
 - Choose DeepSeek V4.1 Flash 1017, Mistral Large 4, Amazon Ergo 1.0 or
   Kimi K3.1 Pro in the OpenRouter sidebar. Each turn keeps its model through
   queuing, routing and worker calls. Each model has a ZDR endpoint allowlist

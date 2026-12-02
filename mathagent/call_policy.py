@@ -49,6 +49,17 @@ def retry_repeated_prompt(method):
     return wrapped
 
 
+def wire_output_cap(client, payload, cap=None):
+    """The output cap the provider receives for this call.
+
+    A caller sizes its cap for its answer. A transport may add to it the room for reasoning that the selected
+    model cannot turn off. A meter compares a call's usage with this figure, never with the caller's own cap.
+    """
+    cap = payload['options']['num_predict'] if cap is None else cap
+    resolve = getattr(client, 'wire_output_cap', None)
+    return resolve(payload, cap) if callable(resolve) else cap
+
+
 class CallContextError(AgentError):
     def __init__(self, message, details):
         super().__init__(message)

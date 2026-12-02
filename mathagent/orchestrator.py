@@ -776,7 +776,8 @@ class Orchestrator:
 
     def _tools(self):
         tools = [_delegate_schema(), schema('read_result',
-            'Retrieve a previously delegated worker result without rerunning the worker.',
+            'Retrieve a previously delegated worker result without rerunning the worker. A job_id from an earlier turn '
+            'of this conversation returns what that job saved.',
             {'job_id': {'type': 'string'}}, ['job_id']), schema('read_conversation',
             'Read complete lines from an exact archived previous conversation message. Preserve hypotheses and verify source evidence before relying on it.',
             {'index': {'type': 'integer'}, 'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}},
@@ -1673,7 +1674,12 @@ class Orchestrator:
                 child = next((item for item in self.state['children']
                               if args['job_id'] in {item['id'], item['job_id']}), None)
                 if child is None:
-                    raise ValueError('Unknown child job_id')
+                    # A worker of an earlier turn: what it saved stays readable, whatever its outcome.
+                    earlier = getattr(self.agent, 'earlier_result', None)
+                    saved = earlier(args['job_id']) if earlier is not None else None
+                    if saved is None:
+                        raise ValueError('Unknown child job_id')
+                    return saved
                 return {'job_id': child['job_id'], 'child_id': child['id'], 'status': child['status'],
                         'result': copy.deepcopy(child['result'])}
             if name in NUMERICS_TOOLS:

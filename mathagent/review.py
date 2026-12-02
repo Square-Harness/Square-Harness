@@ -30,7 +30,7 @@ from .agent import AgentError
 from .backends import TokenBudgetError
 from .ledger import _atomic_write, _bytes, _read
 from .research import ResearchBudget, ResearchRunner, _estimate, _working_reference_prompt, _reference_snapshot, remaining_limit, usable_completion, _job_directory, _read_state
-from .call_policy import allocate_call, CallContextError, prefer_different_upstream, retry_repeated_prompt
+from .call_policy import allocate_call, CallContextError, prefer_different_upstream, retry_repeated_prompt, wire_output_cap
 from .proof import count_input
 from .worker_errors import WorkerInputError
 from .jsonutil import loads as json_loads
@@ -696,7 +696,7 @@ class ReviewBase(ResearchRunner):
                     self._check_time()
             if not done:
                 raise AgentError('Model stream ended without completion; partial output saved')
-            if type(stats.get('eval_count')) is int and stats['eval_count'] > cap:
+            if type(stats.get('eval_count')) is int and stats['eval_count'] > wire_output_cap(self.agent.client, payload, cap):
                 raise TokenBudgetError(stats, cap)
             with self._mutex:
                 for field, counter, reservation in [('eval_count', 'tokens_charged', cap), ('prompt_eval_count', 'input_tokens_charged', estimated)]:

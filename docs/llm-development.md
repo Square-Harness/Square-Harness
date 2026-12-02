@@ -29,8 +29,46 @@ When you add a limit, derive it from these helpers and never from
 DS4 measurements for every model.
 
 A model that cannot turn reasoning off receives its lowest level for a
-non-reasoning call. The conversation-title call then gets room and time for
-that reasoning (`OpenRouter.bounded_call`); its answer keeps 64 tokens.
+non-reasoning call, and reasons inside that call's cap. Such a call is a
+reasoning call: `OpenRouter._payload` gives it the model's own output cap, as
+for every other reasoning call, so a caller sizes a cap for its answer only
+and never for one model. Measured on the three such models of the picker, this
+reasoning takes 35 to 3,243 tokens whatever the cap, and a cap of 1,024 cut
+half of the answers. A meter compares usage with the cap really sent
+(`call_policy.wire_output_cap`), never with the caller's own.
+
+Keep the harness independent of the model:
+
+- A model's facts live in its catalog entry: context, output per call,
+  reasoning levels, sampling fields, images. Code asks the entry or the helpers
+  above. It never tests a model's name.
+- A routing decision is a plan, and a plan that cannot run is not an error. When
+  a planned worker cannot start (a source it does not read, a missing file),
+  `mode_calls` records it under `proof_routing.unrunnable`, starts the workers
+  that can run, and tells the Assistant to do the rest with its own tools. The
+  turn fails only when the Assistant itself cannot do the work.
+- Without a tokenizer, input is counted from what the provider reported.
+  `DeepInfra.count_input_tokens` takes the reported prompt tokens of the longest
+  message prefix already sent and bounds only the new messages by their bytes.
+  Bytes alone overstate a prompt about 3.3 times (measured on OpenRouter), which
+  made a tool loop stop as "context full" at 30% of the context.
+- A role keeps the room to write its answer. A Proof role's tool turns stop
+  when one more tool reply could leave less context than its answer needs; it
+  then writes from the evidence gathered. This mirrors the existing rule for
+  output tokens (`ProofTurns.available_for_turn`).
+- A reading tool states where a source ends, and its page grows with the
+  context (`office.page_for`, `tools.result_budget`). A page that silently
+  stops gives a confident answer about part of a table.
+- A stopped worker says what it kept. `ProofRunner._kept` reports a candidate
+  only when text was written, and `read_result` returns what a worker of an
+  earlier turn saved (`agent.earlier_result`).
+- The forms start from the selected model's limits: `/api/status` gives each
+  entry of `model_choices` its own `defaults`.
+
+Before a model is added to the picker, and after a change to routing, limits
+or the transport, run `scripts/test-models-live.py`. It sends the same short
+scenarios to every model of the picker on a real server and prints one row
+per model and scenario.
 Amazon Ergo's Bedrock endpoints accept no sampling field, so none is sent and
 a launch `--seed` has no effect on that model.
 

@@ -955,12 +955,14 @@ class Hub:
                         return
                     self.inference.register(task.id)
                 agent, _ = self._engine(task, think=False)
-                # A model that cannot turn reasoning off reasons inside this call: it gets room and time for that.
-                bound = getattr(agent.client, 'bounded_call', None)
-                title_tokens, title_seconds = (bound(agent.model, TITLE_OUTPUT_TOKENS, TITLE_SECONDS) if bound else
-                                               (TITLE_OUTPUT_TOKENS, TITLE_SECONDS))
+                # The short deadline is that of an answer without reasoning. On a model that reasons in every
+                # call, the title is a reasoning call: it is given up when the transport would call a stream dead.
+                reasons = getattr(agent.client, 'always_reasons', None)
+                title_seconds = TITLE_SECONDS
+                if reasons is not None and reasons(agent.model):
+                    title_seconds = getattr(agent.client, 'stall_seconds', None) or TITLE_SECONDS
                 agent.client.timeout = min(agent.client.timeout, title_seconds)
-                client = BudgetClient(agent.client, max_tokens=title_tokens, max_input_tokens=4096,
+                client = BudgetClient(agent.client, max_tokens=TITLE_OUTPUT_TOKENS, max_input_tokens=4096,
                                       max_seconds=title_seconds, concurrency=1)
                 # store.title_material bounds the material: the user's first words and, of LaTeX
                 # documents, only their title and abstract. Never notes, replies or hidden reasoning.
@@ -972,7 +974,7 @@ class Hub:
                         'Do not solve the task. Use the language the user writes in; when there is no clear language '
                         '(code, LaTeX, formulas), English. No quotes or formatting.'},
                         {'role': 'user', 'content': excerpt}],
-                    'options': {'num_ctx': agent.ctx, 'num_predict': title_tokens, 'temperature': agent.temperature}}
+                    'options': {'num_ctx': agent.ctx, 'num_predict': TITLE_OUTPUT_TOKENS, 'temperature': agent.temperature}}
                 parts, done = [], False
                 for event in client.stream(payload):
                     parts.append(event.get('message', {}).get('content', ''))
@@ -2352,6 +2354,29 @@ class Hub:
             main.review_reference = review_reference
             main.scope_chat_id = chat_id
             main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
+
+            def earlier_result(job_id, transcript=fresh['transcript']):
+                """What a worker of an earlier turn of this conversation saved (read_result), whatever its outcome."""
+                item = next((entry for entry in transcript if entry.get('role') == 'route' and entry.get('job_id') == job_id), None)
+                if item is None:
+                    return None
+                try:
+                    if item.get('mode') == 'prove':
+                        directory = ProofStore.load(root, job_id).directory
+                        saved = {name: (directory / (name + '.md')).read_text(encoding='utf-8', errors='replace')
+                                 if (directory / (name + '.md')).is_file() else '' for name in ('proof', 'report')}
+                        saved = {'answer': saved['proof'], 'report': saved['report']}
+                    else:
+                        saved = {'report': store.research_state(root, job_id).get('report') or ''}
+                except (OSError, ValueError, LedgerError, store.NotFound):
+                    return None
+                room = main.workspace.result_chars
+                cut = [name for name, text in saved.items() if len(text) > room]
+                return {'job_id': job_id, 'mode': item.get('mode'), 'status': item.get('status'),
+                        **({'error': item['error']} if item.get('error') else {}),
+                        **{name: text[:room] for name, text in saved.items()},
+                        **({'cut': cut, 'note': 'The saved text is longer than one result.'} if cut else {})}
+            main.earlier_result = earlier_result
             main.index_view = (previous.get('index_view') if previous is not None else
                                briefs.freeze_view(root, fresh, workspace=getattr(self.args, 'terminal_investigation', False)))
             if main.index_view and (project_snapshot or main.index_view.get('entries') or main.index_view.get('pages')):
@@ -2464,7 +2489,7 @@ class Hub:
                            max_children=previous['limits']['children'] if previous else None)
             def investigation(effort):
                 from ..investigation import Investigation
-                return Investigation(main, delegate, args=self.args, chat_id=chat_id, requested_effort=effort, **options)
+                return Investigation(main, delegate, args=self.model_args(task.model), chat_id=chat_id, requested_effort=effort, **options)
 
             if selected_mode == 'investigate':
                 parent = investigation(required_effort or (previous or {}).get('required_effort') or 'high')

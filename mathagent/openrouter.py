@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from .agent import AgentError
 from .deepinfra import (DeepInfra, HINTS, MODEL, _BUSY, _credit_limit, _generation_failure, _mentions,
                         _provider_signals, _read_error_body)
+from .call_policy import CONTEXT_MARGIN
 from .model_limits import MODEL_OUTPUT_TOKENS
 
 WIRE_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
@@ -68,13 +69,6 @@ MODEL_CHOICES = {
 # endpoints do not list among their supported parameters (endpoint catalog, 2026-12-02).
 _SAMPLING_FIELDS = ('temperature', 'top_p', 'seed', 'min_p', 'presence_penalty', 'frequency_penalty',
                     'repetition_penalty')
-# Room for the reasoning of a model that cannot turn it off, in a call that asks for a few words without
-# reasoning. Measured 2026-12-02 on Mistral Large 4, Amazon Ergo and Kimi K3.1 Pro at their lowest level:
-# with 64 tokens the title call spent them all on reasoning and gave no title; over 15 title calls the
-# reasoning and title together took 105 to 2,077 tokens and 2 to 17 seconds (Mistral the most). These are
-# guards against a runaway, about four times the largest measured need; the answer keeps its own cap.
-FORCED_REASONING_TOKENS = 8_192
-FORCED_REASONING_SECONDS = 60
 
 
 def model_choices():
@@ -149,11 +143,13 @@ class OpenRouter(DeepInfra):
 
     routing_for = staticmethod(routing)
 
-    def bounded_call(self, model, answer_tokens, seconds):
+    def always_reasons(self, model):
         choice = MODEL_CHOICES.get(model)
-        if choice is None or 'none' in choice.reasoning_efforts:
-            return answer_tokens, seconds
-        return answer_tokens + FORCED_REASONING_TOKENS, max(seconds, FORCED_REASONING_SECONDS)
+        return choice is not None and 'none' not in choice.reasoning_efforts
+
+    def wire_output_cap(self, payload, cap):
+        """The cap _payload sends for this call (call_policy.wire_output_cap)."""
+        return self._payload({**payload, 'options': {**payload['options'], 'num_predict': cap}}, include_images=False)['max_tokens']
 
     def _read_service_tier(self):
         # OpenRouter is always sent the standard tier ('default'); SH_DEEPINFRA_SERVICE_TIER is DeepInfra's.
@@ -196,8 +192,18 @@ class OpenRouter(DeepInfra):
         data['service_tier'] = 'default'
         choice = MODEL_CHOICES[payload['model']]
         data['provider'] = self.routing_for(payload['model'])
-        data['max_tokens'] = min(data['max_tokens'], choice.output_tokens)
         effort = data['reasoning_effort']
+        data['max_tokens'] = min(data['max_tokens'], choice.output_tokens)
+        if effort == 'none' and 'none' not in choice.reasoning_efforts:
+            # The caller sized its cap for an answer without reasoning. This model cannot turn reasoning off:
+            # it reasons at its lowest level inside the same cap, so the call is a reasoning call and gets the
+            # cap of one, the model's own, as far as the context holds it beside this prompt. No smaller figure
+            # is right for every call: measured 2026-12-02 on Mistral Large 4, Amazon Ergo and Kimi K3.1 Pro
+            # (72 short calls), this reasoning took the same 35 to 3,243 tokens whether the cap was 4,096 or
+            # 65,536, and cut the answer in half of the calls at 1,024. The guards of every reasoning call
+            # apply: repetition, stalls, time and the job's allowance.
+            room = choice.context_tokens - self._byte_bound(payload, data) - CONTEXT_MARGIN
+            data['max_tokens'] = max(data['max_tokens'], min(choice.output_tokens, room))
         if effort not in choice.reasoning_efforts:
             effort = choice.reasoning_efforts[0] if effort == 'none' else choice.reasoning_efforts[-1]
         data['reasoning_effort'] = effort

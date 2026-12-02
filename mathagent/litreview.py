@@ -27,7 +27,7 @@ from xml.etree.ElementTree import ParseError
 
 from .agent import AgentError
 from .backends import RepetitionLoop, TokenBudgetError
-from .call_policy import allocate_call, CallContextError, prefer_different_upstream, REPETITION_RECOVERY
+from .call_policy import allocate_call, CallContextError, prefer_different_upstream, REPETITION_RECOVERY, wire_output_cap
 from .jsonutil import complete_fields, loads
 from .ledger import _atomic_write, _bytes
 from .literature import ARXIV_ID, UNLIMITED_SOURCE, LiteratureError, _fold, _crossref_title
@@ -1450,7 +1450,7 @@ class ReviewRunner(ResearchRunner):
                 return {'text': text, 'complete': False, 'value': self._decode(text, schema), 'stopped': stopped}
             if not done:
                 raise AgentError('Model stream ended without completion; partial output saved')
-            if type(stats.get('eval_count')) is int and stats['eval_count'] > cap:
+            if type(stats.get('eval_count')) is int and stats['eval_count'] > wire_output_cap(self.agent.client, payload, cap):
                 raise TokenBudgetError(stats, cap)
             with self._mutex:
                 for field, counter, reservation in (('eval_count', 'tokens_charged', cap),

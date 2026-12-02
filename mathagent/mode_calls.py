@@ -164,6 +164,16 @@ def automatic_reference_action(query, files=(), history=()):
             'reason': 'Find an appropriate scholarly reference for the exact request and verify its bibliographic metadata.'}
 
 
+def _handed_back(decision):
+    """What the Assistant is told about planned workers that could not start: their task is now its own."""
+    refused = decision.get('unrunnable')
+    if not refused:
+        return ''
+    return ('\nThe routing step planned these workers, and they could not start for the reason given. Do that part of '
+            'the request yourself with your own tools, or delegate it in a way that can run; a nontrivial proof still '
+            'goes to Proof. Do not mention this handover unless the part cannot be done.\n' + json.dumps(refused, ensure_ascii=False))
+
+
 def _routed_tasks(decision):
     """The validated assignments of a workers decision: those started at once, then those that wait for a result."""
     return [*decision.get('tasks', ()), *decision.get('later', ())]
@@ -713,6 +723,7 @@ class ModeOrchestrator(Orchestrator):
                                                                   for item in decision['inspected']))
                 if decision.get('chat_recap'):
                     instruction += ' ' + recap
+                instruction += _handed_back(decision)
                 if decision.get('question'):
                     instruction += ('\nThis branch is waiting for the user to specify its subject. Ask the '
                                     'following question directly. Do not guess titles or make claims about '
@@ -737,7 +748,9 @@ class ModeOrchestrator(Orchestrator):
                 modes_to_start = [task['mode'] for task in startable]
                 if retry:
                     modes_to_start.append(retry['action']['mode'])
-                narrowed = bool(self.state.get('children')) and not decision.get('assignment_recovery')
+                # With a part of the plan handed back, the Assistant keeps its tools: that part is its own to do.
+                narrowed = (bool(self.state.get('children')) and not decision.get('assignment_recovery')
+                            and not decision.get('unrunnable'))
                 if narrowed:
                     # Every branch that could start has run. The parent reads full results for
                     # synthesis and can start a deferred objective or retry a write-up that asked for material.
@@ -775,7 +788,7 @@ class ModeOrchestrator(Orchestrator):
                     'another workspace file. A filename by itself is not evidence of its contents.'
                     + (' For the selected PDF, use inspect_office to try local OCR before reporting it unreadable.'
                        if self.state.get('unreadable_pdfs') else '')))
-            return super()._payload(tools, instruction=NAMING if self.state.get('children') else '')
+            return super()._payload(tools, instruction=(NAMING if self.state.get('children') else '') + _handed_back(decision))
         if not tools:
             raise AgentError('Proof needs a prepared delegation, but further actions are unavailable; saved work is unchanged')
         prep = self._preparation()
@@ -1071,8 +1084,30 @@ class ModeOrchestrator(Orchestrator):
                 state['force_final'] = True
                 self._save()
                 return
+            # A plan chosen before the Assistant's first call can name a worker that cannot run as planned (a
+            # source it does not read, a file that is not there). That is never the end of the turn: the
+            # Assistant gets the reason and does that part with its own tools, or delegates it another way.
+            runnable, refused = [], []
             for action in actions:
-                self._validate_delegate(action)
+                try:
+                    self._validate_delegate(action)
+                except ValueError as exc:
+                    refused.append({'mode': action['mode'], 'request': action['request'], 'files': action['files'],
+                                    'reason': str(exc)})
+                else:
+                    runnable.append(action)
+            if refused:
+                decision['unrunnable'] = refused
+                if decision['route'] == 'workers':
+                    planned = {(task['mode'], task['request']) for task in refused}
+                    decision['tasks'] = [task for task in decision['tasks'] if (task['mode'], task['request']) not in planned]
+                if not runnable:
+                    decision['route'] = 'other'
+                state['proof_routing'] = decision
+                self._save()
+                if not runnable:
+                    return
+            actions = runnable
             if decision['route'] == 'suggested':
                 state['automatic_source_mode'] = actions[0]['mode']
                 state['automatic_reference_mode'] = actions[0]['mode'] == 'check'

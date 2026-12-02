@@ -294,7 +294,7 @@ class OfficeTurn:
             sources.append(source)
 
     def execute(self, name, args, turn_id, sources=None, *, unreadable_pdfs=()):
-        from ..office import inspect_file
+        from ..office import inspect_file, page_for
         tools = {item['function']['name']: item['function']['parameters'] for item in self.schemas(unreadable_pdfs)}
         args = {key: value for key, value in args.items() if value is not None}  # null means "not used"
         parameters = tools.get(name)
@@ -315,7 +315,7 @@ class OfficeTurn:
             _regular(source)
         else:
             source, display = self._input(args['path'])
-        result = inspect_file(source, **selection)
+        result = inspect_file(source, **selection, **page_for(getattr(self.workspace, 'result_chars', None)))
         if self.cancelled():
             raise KeyboardInterrupt
         if sources is not None and 'path' in args:
