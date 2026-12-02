@@ -51,6 +51,7 @@ MAX_OUTPUT_TOKENS = MODEL_OUTPUT_TOKENS
 RETRIES, REPLAYS = 4, 2
 BACKOFF = (2, 5, 15, 30, 60)  # seconds before a new request after a refusal without Retry-After
 LONGEST_RETRY_AFTER = 120  # a provider asking for a longer wait is not retried automatically
+TITLE_OUTPUT_TOKENS, TITLE_SECONDS = 64, 15  # the bounded conversation-title call: its answer and its time
 START_SECONDS = 30  # an accepted stream silent this long (plus prefill time) is closed and sent again
 # A refusal made before any generation (HTTP 429 "Model busy", 500-504) costs nothing, and DeepInfra's overloads come in
 # waves of a minute or more (measured 2026-11-26: about 37% of calls refused for hours, whatever the request size,
@@ -666,8 +667,7 @@ class DeepInfra(OpenAICompatible):
 
     def _payload(self, payload, *, include_images=True):
         if payload.get('model') not in self.model_ids:
-            raise AgentError(f'The {self.display} test profile requires model ' + MODEL +
-                             (' (or ' + LEGACY_MODEL + ' for saved work)' if LEGACY_MODEL in self.model_ids else ''))
+            raise AgentError(f'Unsupported model for {self.display}. Choose one of: ' + ', '.join(self.model_ids))
         refs = getattr(self, 'image_refs', [])
         if refs and '_sh_bounded_title' in payload:
             raise AgentError('A bounded conversation-title call cannot include images')
@@ -704,6 +704,11 @@ class DeepInfra(OpenAICompatible):
             # often than an identical one. Leading spaces change nothing for the model.
             data['messages'][0] = {**data['messages'][0], 'content': ' ' * window.retries + data['messages'][0]['content']}
         return data
+
+    def bounded_call(self, model, answer_tokens, seconds):
+        """The output cap and time of a call that asks for ``answer_tokens`` without reasoning. A model that
+        cannot turn reasoning off needs room and time for it in the same call (see mathagent.openrouter)."""
+        return answer_tokens, seconds
 
     @staticmethod
     def _bytes(value):
@@ -744,7 +749,8 @@ class DeepInfra(OpenAICompatible):
                  and payload.get('stream') is True
                  and not keys - {'model', 'messages', 'options', 'think', 'stream', '_sh_bounded_title'}
                  and isinstance(options, dict) and not set(options) - {'num_ctx', 'num_predict', 'temperature'}
-                 and type(data['max_tokens']) is int and 0 < data['max_tokens'] <= 64
+                 and type(data['max_tokens']) is int
+                 and 0 < data['max_tokens'] <= self.bounded_call(payload['model'], TITLE_OUTPUT_TOKENS, TITLE_SECONDS)[0]
                  and isinstance(messages, list) and len(messages) == 2)
         if valid:
             valid = all(isinstance(message, dict) and set(message) == {'role', 'content'}
@@ -854,14 +860,15 @@ class DeepInfra(OpenAICompatible):
             nonlocal accounting_warning
             try:
                 if stats is not None:
-                    quota.charge(stats['prompt_eval_count'], stats['eval_count'], stats.get('cost_usd'))
+                    quota.charge(stats['prompt_eval_count'], stats['eval_count'], stats.get('cost_usd'),
+                                 fallback_prices=fallback_prices)
                 else:
                     # Never count base64 transport as input tokens. Unknown usage stays out of the measured totals.
                     data = self._payload(payload, include_images=False)
                     inputs = self._bytes(data['messages']) + 1024 + 128 * len(data['messages'])
                     inputs += images.input_allowance(getattr(self, 'image_refs', []), payload['messages'])
                     quota.charge(min(CONTEXT_TOKENS, inputs), min(data['max_tokens'], sum(progress.values()) + 256),
-                                 estimated=True)
+                                 estimated=True, fallback_prices=fallback_prices)
             except AgentError:
                 accounting_warning = 'The tester allowance could not record this call.'
             return accounting_warning
@@ -870,7 +877,9 @@ class DeepInfra(OpenAICompatible):
             if quota is None:
                 yield from super().stream(payload)
             else:
-                yield from self._stream(self._payload(payload), output_char_limit=payload.get('_output_char_limit'),
+                request = self._payload(payload)
+                fallback_prices = request.get('provider', {}).get('max_price')
+                yield from self._stream(request, output_char_limit=payload.get('_output_char_limit'),
                                         start_seconds=payload.get('_start_seconds'), before_send=quota.admit,
                                         on_usage=record_usage)
         except (AgentError, MeasuredStreamCancellation, _RejectedRetryCancelled) as exc:

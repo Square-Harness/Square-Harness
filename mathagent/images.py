@@ -22,7 +22,7 @@ MAX_SIDE = 8192
 MAX_PIXELS = 32_000_000
 # DeepSeek documents <=1024 tokens/image after resizing. Keep extra provider/framing room.
 VISION_TOKEN_ESTIMATE = 4096
-UNSUPPORTED = 'Image attachments require DS4.1 Flash 1017 through DeepInfra or OpenRouter.'
+UNSUPPORTED = 'The selected model does not support image attachments.'
 VISUAL_SOURCE_NOTICE = (
     'These attachments contain the original frozen image bytes in native image_url blocks, not a text '
     'transcription or rendered description. Visually inspect them directly: no read_file call or tool result '
@@ -42,7 +42,11 @@ def _fail(message):
 
 
 def supported(profile, model):
-    return profile in ('deepinfra', 'openrouter') and model == 'deepseek-ai/DeepSeek-V4.1-Flash-1017'
+    if profile == 'openrouter':
+        from .openrouter import MODEL_CHOICES
+        choice = MODEL_CHOICES.get(model)
+        return bool(choice and choice.image_support)
+    return profile == 'deepinfra' and model == 'deepseek-ai/DeepSeek-V4.1-Flash-1017'
 
 
 def is_image(path):

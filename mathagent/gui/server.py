@@ -44,6 +44,7 @@ from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
+from ..openrouter import model_choices
 from .. import images, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, store, texsync
@@ -273,7 +274,7 @@ def status(h, body):
     out = {'version': VERSION, 'build': build_id(), 'instance': hub.bus.instance, 'seq': hub.bus.seq,
            'workspace': str(hub.root), 'model': args.model, 'host': args.host, 'backend': args.backend,
            'model_default': bool(getattr(args, 'model_default', False)),
-           'image_support': hub.image_support(),
+           'image_support': hub.image_support(), 'model_choices': model_choices() if api_profile == 'openrouter' else [],
            'allow_python': bool(args.allow_python), 'lan': not h.server.loopback,
            'concurrency': hub.limits(),
            'thinking': hub.thinking if api_profile in HOSTED_DS4 else None,
@@ -309,7 +310,7 @@ def status(h, body):
 def thinking_save(h, body):
     hub = h.server.hub
     if getattr(hub.args, 'api_profile', 'default') not in HOSTED_DS4:
-        raise ValueError('Thinking levels apply to the hosted DeepSeek model only')
+        raise ValueError('This API profile does not support selectable reasoning levels')
     return {'thinking': hub.set_thinking(body.get('level'))}
 
 
@@ -487,7 +488,7 @@ def proofs(h, body):
 
 @route('POST', '/api/proofs')
 def proof_start(h, body):
-    unknown = set(body) - {'goal', 'source_files', 'rounds', 'tokens', 'seconds', 'solve_tokens', 'verify_tokens', 'ctx', 'queue', 'online', 'literature'}
+    unknown = set(body) - {'model', 'goal', 'source_files', 'rounds', 'tokens', 'seconds', 'solve_tokens', 'verify_tokens', 'ctx', 'queue', 'online', 'literature'}
     if unknown:
         raise ValueError('Unknown proof options: ' + ', '.join(sorted(unknown)))
     task = h.server.hub.start_proof(
@@ -495,7 +496,7 @@ def proof_start(h, body):
         rounds=_int(body, 'rounds', 1, MAX_ADD_ROUNDS), tokens=_int(body, 'tokens', 512),
         seconds=_seconds(body, 'seconds'), solve_tokens=_int(body, 'solve_tokens', 128, MAX_ADD_TOKENS),
         verify_tokens=_int(body, 'verify_tokens', 128, MAX_ADD_TOKENS), ctx=_int(body, 'ctx', 2048),
-        queue=bool(_flag(body, 'queue')))
+        model=body.get('model'), queue=bool(_flag(body, 'queue')))
     return {'task': task.summary(), 'id': task.target}
 
 
@@ -575,7 +576,7 @@ def research_start(h, body):
         rounds=_int(body, 'rounds', 1, UNLIMITED_SOURCE), tokens=_int(body, 'tokens', 1024),
         input_tokens=_int(body, 'input_tokens', 2048), seconds=_seconds(body, 'seconds'),
         requests=_int(body, 'requests', 0, UNLIMITED_SOURCE), chars=_int(body, 'chars', 1000, UNLIMITED_SOURCE),
-        queue=bool(_flag(body, 'queue')))
+        model=body.get('model'), queue=bool(_flag(body, 'queue')))
     return {'task': task.summary(), 'id': task.target}
 
 
@@ -638,7 +639,7 @@ def chat_create(h, body):
     hub = h.server.hub
     think = _flag(body, 'think')
     chat = store.create_chat(hub.root, body.get('mode'), (not hub.args.no_think) if think is None else think,
-                             hub.args.model, project_id=body.get('project_id'))
+                             hub.selected_model(body.get('model')), project_id=body.get('project_id'))
     hub.bus.publish('chat_saved', chat=chat['id'])
     return _chat_view(chat, hub.root)
 
@@ -803,7 +804,7 @@ def chat_settings(h, body, id):
 @route('POST', '/api/chats/' + UUID + '/messages')
 def chat_message(h, body, id):
     task = h.server.hub.chat(id, _text(body, 'content'), files=_files(body, 'files'),
-                             queue=bool(_flag(body, 'queue')), reasoning_effort=body.get('reasoning_effort'),
+                             model=body.get('model'), queue=bool(_flag(body, 'queue')), reasoning_effort=body.get('reasoning_effort'),
                              upload_ids=_files(body, 'upload_ids'))
     return {'task': task.summary()}
 
@@ -812,7 +813,7 @@ def chat_message(h, body, id):
 def chat_route(h, body, id):
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
     task = h.server.hub.route(id, content, _files(body, 'files'), required_mode=mode,
-                              required_effort=(body.get('mode_call') or {}).get('effort'), queue=bool(_flag(body, 'queue')),
+                              required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'), queue=bool(_flag(body, 'queue')),
                               reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'))
     # A follow-up queued behind the running turn has state 'queued'; cancel it with /api/queue/<task>/cancel.
     return {'ok': True, 'task': task.summary()}
@@ -848,7 +849,7 @@ def route_start(h, body, id, index):
         ('input_tokens', _int(raw, 'input_tokens', 2048)), ('seconds', _seconds(raw, 'seconds')),
         ('requests', _int(raw, 'requests', 0, UNLIMITED_SOURCE)), ('chars', _int(raw, 'chars', 1000, UNLIMITED_SOURCE))) if value is not None}
     task = h.server.hub.start_route(id, int(index), body.get('mode'), _text(body, 'request'),
-                                    _files(body, 'files'), limits)
+                                    _files(body, 'files'), limits, model=body.get('model'))
     return {'task': task.summary()}
 
 
@@ -1118,7 +1119,7 @@ def templates(h, body):
     return {'templates': store.list_templates(h.server.hub.base)}
 
 
-_WRITEUP_KEYS = {'goal', 'source_files', 'files', 'template_files', 'template', 'save_template', 'notes', 'output',
+_WRITEUP_KEYS = {'model', 'goal', 'source_files', 'files', 'template_files', 'template', 'save_template', 'notes', 'output',
                  'rounds', 'tokens', 'input_tokens', 'seconds', 'queue', 'ask_review'}
 
 
@@ -1143,7 +1144,7 @@ def writeup_start(h, body):
         notes=notes, output=body.get('output') or '', ask_review=bool(_flag(body, 'ask_review')),
         rounds=_int(body, 'rounds', 1, UNLIMITED_SOURCE), tokens=_int(body, 'tokens', 1024),
         input_tokens=_int(body, 'input_tokens', 2048), seconds=_seconds(body, 'seconds'),
-        queue=bool(_flag(body, 'queue')))
+        model=body.get('model'), queue=bool(_flag(body, 'queue')))
     return {'task': task.summary(), 'id': task.target}
 
 
@@ -1241,7 +1242,7 @@ def style_start(h, body):
         goal, name=name.strip(), source_files=_files(body), template_files=_files(body, 'template_files'),
         rounds=_int(body, 'rounds', 1, UNLIMITED_SOURCE), tokens=_int(body, 'tokens', 1024),
         input_tokens=_int(body, 'input_tokens', 2048), seconds=_seconds(body, 'seconds'),
-        queue=bool(_flag(body, 'queue')))
+        model=body.get('model'), queue=bool(_flag(body, 'queue')))
     return {'task': task.summary(), 'id': task.target}
 @route('GET', '/api/research/' + UUID + '/pdf')
 def research_pdf(h, body, id):
@@ -1335,7 +1336,7 @@ def _review_file(h, id, output, content_type):
 
 @route('POST', '/api/chats/' + UUID + '/review')
 def chat_review(h, body, id):
-    return {'task': h.server.hub.review(id, queue=bool(_flag(body, 'queue'))).summary()}
+    return {'task': h.server.hub.review(id, queue=bool(_flag(body, 'queue')), model=body.get('model')).summary()}
 
 
 def _investigation_view(record, can_stop=False, *, current=False, usage=None):

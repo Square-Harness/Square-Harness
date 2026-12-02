@@ -30,7 +30,8 @@ from .tools import schema, unicode_source, is_source_archive
 from .worker_errors import WorkerInputError
 from .call_policy import (allocate_call, CallContextError, interrupted_charge, prefer_different_upstream,
                           retry_repeated_prompt, streamed_characters)
-from .model_limits import input_limit, is_ds4, output_limit, substantive_output, workflow_budget, HOSTED_DS4, ProviderChanged
+from .model_limits import (input_limit, is_ds4, model_capacity, output_limit, substantive_output, workflow_budget,
+                           HOSTED_DS4, ProviderChanged)
 from .deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, rejected_before_inference, retry_generation_call
 from . import images
 
@@ -258,7 +259,7 @@ class ResearchRunner:
                                    code='goal_too_large', details={'field': 'goal', 'limit_bytes': PINNED_SOURCE_BYTES})
         reference = _reference_snapshot(reference_context) if reference_context is not None else None
         if is_ds4(self.agent) and type(max_rounds) is int:
-            budget = workflow_budget('high')
+            budget = workflow_budget('high', output=model_capacity(self.agent)[1])
             if max_tokens is None:
                 max_tokens = budget['tokens']
             if max_seconds is None:

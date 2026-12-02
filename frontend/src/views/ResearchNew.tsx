@@ -72,7 +72,7 @@ function savedVariant(): ReviewVariant {
 }
 
 export function ResearchNew({ kind }: { kind: Kind }) {
-  const { status, snapshot } = useApp()
+  const { status, snapshot, selectedModel } = useApp()
   const d = status?.defaults
   const [variant, setVariant] = useState<ReviewVariant>(savedVariant)
   const review = kind === 'referee'
@@ -138,6 +138,7 @@ export function ResearchNew({ kind }: { kind: Kind }) {
       : `Check the proof of ${target.trim()}.`)
     try {
       const result = await api.startResearch({
+        model: selectedModel?.id,
         kind, goal: request, source_files: files, rounds, tokens, seconds: minutes * 60,
         input_tokens: inputTokens, requests, chars, queue: true,
         ...(review ? { variant, target: files.length ? target.trim() : '' } : {}),

@@ -143,7 +143,7 @@ class HostedQuota:
             if db.execute('SELECT COALESCE(SUM(charged),0) FROM calls').fetchone()[0] >= self.budget:
                 raise TesterAllowanceInsufficient()
 
-    def charge(self, input_tokens, output_tokens, cost_usd=None, estimated=False):
+    def charge(self, input_tokens, output_tokens, cost_usd=None, estimated=False, *, fallback_prices=None):
         """Record a finished call: the provider's reported price in USD when it gives one, otherwise the tokens at
         the configured rates. With estimated=True the tokens are an upper estimate for a stream whose usage the
         provider never reported; they are charged but left out of the token counters."""
@@ -152,7 +152,11 @@ class HostedQuota:
         if (type(cost_usd) in (int, float) and math.isfinite(cost_usd) and cost_usd >= 0 and not estimated):
             amount = Decimal(repr(cost_usd)) * NANODOLLARS
         else:
-            amount = (input_tokens * self.input_rate + output_tokens * self.output_rate) * 1000
+            input_rate, output_rate = self.input_rate, self.output_rate
+            if fallback_prices is not None:
+                input_rate = _decimal(fallback_prices['prompt'])
+                output_rate = _decimal(fallback_prices['completion'])
+            amount = (input_tokens * input_rate + output_tokens * output_rate) * 1000
         charged = int(amount.to_integral_value(rounding=ROUND_CEILING))
         if not 0 <= charged <= MAX_INTEGER:
             raise AgentError('Tester allowance cost exceeds its supported range')

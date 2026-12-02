@@ -31,8 +31,10 @@ from ..format_request import (can_recover_previous_markdown, compile_followup_re
                               package_removal_target, previous_markdown_request)
 from ..backends import LlamaCpp, MeasuredStreamCancellation, OpenAICompatible, RepetitionLoop, create_client
 from ..api_profiles import MLX, DeepInfra, create_profile_client, resolve_api_profile
-from ..openrouter import OpenRouter
-from ..model_limits import MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, PROOF_CALL_SECONDS, workflow_budget, HOSTED_DS4, ProviderChanged
+from ..deepinfra import TITLE_OUTPUT_TOKENS, TITLE_SECONDS
+from ..openrouter import MODEL as LEGACY_OPENROUTER_MODEL, MODEL_CHOICES, OpenRouter
+from ..model_limits import (MODEL_OUTPUT_TOKENS, substantive_output, output_limit, is_ds4, PROOF_CALL_SECONDS, workflow_budget,
+                            HOSTED_DS4, ProviderChanged, for_model)
 from ..ledger import LedgerError, ProofStore
 from ..literature import LiteratureTools, UNLIMITED_SOURCE
 from ..proof import TERMINAL as PROOF_TERMINAL, ProofRunner, budget_stop, unsettled_interrupts
@@ -75,10 +77,10 @@ class _ChatWorkerHost:
     def __init__(self, hub, task, root, chat_id, request):
         self.hub, self.task, self.root, self.chat_id, self.request = hub, task, root, chat_id, request
         self.online = not excludes_external_sources(request)
-        self.args, self.base, self.cancel = hub.args, hub.base, task.cancel
+        self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, task.cancel
 
     def check_files(self, files, image_refs=()):
-        return self.hub.check_files(files, image_refs=image_refs)
+        return self.hub.check_files(files, image_refs=image_refs, model=self.task.model)
 
     def project_context(self, snapshot):
         return projects.context(snapshot)
@@ -420,9 +422,10 @@ INTERRUPTIBLE = {'ollama': InterruptibleOllama, 'openai': InterruptibleOpenAI, '
 
 
 class Task:
-    def __init__(self, kind, target, label, title='', on_update=None, *, reasoning_effort=None):
+    def __init__(self, kind, target, label, title='', on_update=None, *, model=None, reasoning_effort=None):
         self.id = uuid.uuid4().hex[:12]
         self.kind, self.target, self.label, self.title = kind, target, label, title
+        self.model = model
         self.reasoning_effort = reasoning_effort
         self.cancel = threading.Event()
         self.ready = threading.Event()
@@ -452,7 +455,7 @@ class Task:
 
     def summary(self):
         return {'id': self.id, 'kind': self.kind, 'target': self.target, 'label': self.label,
-                'title': self.title[:500], 'state': self.state, 'error': self.error,
+                'model': self.model, 'title': self.title[:500], 'state': self.state, 'error': self.error,
                 'result_status': self.result_status, 'started': self.started, 'finished': self.finished,
                 'origin_chat': self.origin_chat, 'waiting_model_calls': self.waiting_model_calls,
                 'queued_at': self.queued_at, 'slot': self.slot,
@@ -584,7 +587,27 @@ class Hub:
         # DS4 default reasoning effort for new work; the interface's Thinking picker sets it.
         self.thinking = thinking.load(self.base)
 
-    def _publish_uploads(self, chat, content, files, upload_ids):
+    def selected_model(self, model=None):
+        """Resolve the model at admission. Only the OpenRouter profile offers a choice."""
+        if model is None:
+            model = self.args.model
+        if getattr(self.args, 'api_profile', None) == 'openrouter':
+            if isinstance(model, str) and model in MODEL_CHOICES:
+                return model
+        elif model == self.args.model:
+            return model
+        raise ValueError('This model is unavailable on the configured provider.')
+
+    def model_args(self, model=None):
+        """The launch settings as they apply to the model of one task: per-call ceilings and cumulative
+        allowances follow that model's capacity (model_limits.for_model). DS4's are the launch settings."""
+        model = self.selected_model(model)
+        if getattr(self.args, 'api_profile', None) != 'openrouter':
+            return self.args
+        choice = MODEL_CHOICES[model]
+        return for_model(self.args, choice.context_tokens, choice.output_tokens)
+
+    def _publish_uploads(self, chat, content, files, upload_ids, model):
         def validate(selected, pending):
             staged = {item.path: item for item in pending}
             renamed = []
@@ -594,11 +617,11 @@ class Hub:
                     renamed.append((original.as_posix(), item.path))
             check_upload_mentions(content, selected, renamed)
             self.check_files([name for name in selected if name not in staged and not images.is_image(name)])
-            self._capture_images(selected, chat, explicit=selected, draft=staged)
+            self._capture_images(selected, chat, explicit=selected, draft=staged, model=model)
         return self.uploads.publish(self.root, files, upload_ids, validate)
 
     def set_thinking(self, level):
-        """Set the DS4 thinking level for work started from now on; running work keeps its own."""
+        """Set the default reasoning level for new work."""
         def save():
             self.thinking = thinking.save(self.base, level)
         self.bus.publish('thinking', level=level, mutate=save)
@@ -608,7 +631,7 @@ class Hub:
         """Resolve the optional composer selection once when admitting the task."""
         if getattr(self.args, 'api_profile', None) not in HOSTED_DS4:
             if value is not None:
-                raise ValueError('Reasoning levels apply to the hosted DeepSeek model only')
+                raise ValueError('This API profile does not support selectable reasoning levels')
             return None
         value = self.thinking if value is None else value
         if value not in ('none', *thinking.LEVELS):
@@ -672,7 +695,7 @@ class Hub:
             self.bus.publish('queue', queue=queue)
 
     def _begin(self, kind, target, label, title, work, live=None, queue=False, on_update=None,
-               *, reasoning_effort=None, prepare_work=None):
+               *, model=None, reasoning_effort=None, prepare_work=None):
         """Admit work to a worker slot or its queue, preparing staged inputs once admission succeeds."""
         with self._lock:
             if self._closing:
@@ -691,7 +714,8 @@ class Hub:
             queued = self._held() >= TASK_SLOTS or bool(self.queue)
             if queued and not queue:
                 raise Busy('All active task slots are occupied. Queue this request or wait for a slot.')
-            task = Task(kind, target, label, title, on_update, reasoning_effort=self._reasoning_effort(reasoning_effort))
+            task = Task(kind, target, label, title, on_update, model=self.selected_model(model),
+                        reasoning_effort=self._reasoning_effort(reasoning_effort))
             task.origin_chat = origin_chat
             task.live, task.work = live, prepare_work() if prepare_work else work
             if queued:
@@ -813,7 +837,7 @@ class Hub:
         if finished is not None and finished.origin_chat and finished.state == 'done':
             self._schedule_title(self.root, finished.origin_chat)
 
-    def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, upload_ids=()):
+    def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids=()):
         """Hold a message sent while the conversation is busy; None when it can start now."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
@@ -828,9 +852,9 @@ class Hub:
             if not (chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id
                                                    for t in [*self._tasks.values(), *self.queue])):
                 return None
-            task = Task('chat', chat_id, 'Assistant', content, reasoning_effort=reasoning_effort)
+            task = Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
             task.state, task.queued_at = 'queued', time.time()
-            with self._publish_uploads(chat, content, files, upload_ids) as accepted:
+            with self._publish_uploads(chat, content, files, upload_ids, model) as accepted:
                 image_paths = [name for name in accepted if images.is_image(name)]
                 frozen = images.snapshot(self.root, image_paths) if upload_ids and image_paths else []
                 task.followup = (content, accepted, required_mode, required_effort, frozen)
@@ -905,16 +929,17 @@ class Hub:
                 self._title_queue[(str(root), chat_id)] = None
             if self._closing or self._titles:
                 return
-            query = None
-            while self._title_queue and query is None:
+            claim = None
+            while self._title_queue and claim is None:
                 (root, chat_id), _ = self._title_queue.popitem(last=False)
                 try:
-                    query = store.claim_auto_title(root, chat_id)
+                    claim = store.claim_auto_title(root, chat_id)
                 except (OSError, ValueError, store.NotFound):
                     continue
-            if query is None:
+            if claim is None:
                 return
-            task = Task('title', chat_id, 'Conversation title')
+            query, model = claim
+            task = Task('title', chat_id, 'Conversation title', model=model)
             self._titles[chat_id] = task
 
         def work():
@@ -930,9 +955,13 @@ class Hub:
                         return
                     self.inference.register(task.id)
                 agent, _ = self._engine(task, think=False)
-                agent.client.timeout = min(agent.client.timeout, 15)
-                client = BudgetClient(agent.client, max_tokens=64, max_input_tokens=4096,
-                                      max_seconds=15, concurrency=1)
+                # A model that cannot turn reasoning off reasons inside this call: it gets room and time for that.
+                bound = getattr(agent.client, 'bounded_call', None)
+                title_tokens, title_seconds = (bound(agent.model, TITLE_OUTPUT_TOKENS, TITLE_SECONDS) if bound else
+                                               (TITLE_OUTPUT_TOKENS, TITLE_SECONDS))
+                agent.client.timeout = min(agent.client.timeout, title_seconds)
+                client = BudgetClient(agent.client, max_tokens=title_tokens, max_input_tokens=4096,
+                                      max_seconds=title_seconds, concurrency=1)
                 # store.title_material bounds the material: the user's first words and, of LaTeX
                 # documents, only their title and abstract. Never notes, replies or hidden reasoning.
                 excerpt = query.encode('utf-8')[:store.TITLE_JSON_BYTES].decode('utf-8', errors='ignore')
@@ -943,7 +972,7 @@ class Hub:
                         'Do not solve the task. Use the language the user writes in; when there is no clear language '
                         '(code, LaTeX, formulas), English. No quotes or formatting.'},
                         {'role': 'user', 'content': excerpt}],
-                    'options': {'num_ctx': agent.ctx, 'num_predict': 64, 'temperature': agent.temperature}}
+                    'options': {'num_ctx': agent.ctx, 'num_predict': title_tokens, 'temperature': agent.temperature}}
                 parts, done = [], False
                 for event in client.stream(payload):
                     parts.append(event.get('message', {}).get('content', ''))
@@ -1217,14 +1246,14 @@ class Hub:
         with self.uploads.publication:
             return [f['path'] for f in store.list_files(self.root)]
 
-    def image_support(self):
-        return self.args.backend == 'openai' and images.supported(getattr(self.args, 'api_profile', None), self.args.model)
+    def image_support(self, model=None):
+        return self.args.backend == 'openai' and images.supported(getattr(self.args, 'api_profile', None), self.selected_model(model))
 
-    def _capture_images(self, selected, chat, *, explicit=(), saved=None, draft=None, queued=()):
+    def _capture_images(self, selected, chat, *, explicit=(), saved=None, draft=None, queued=(), model=None):
         """Freeze new selections now, retaining original bytes for follow-ups."""
         known = copy.deepcopy(saved if saved is not None else store.chat_images(chat))
         paths = [name for name in selected if images.is_image(name)]
-        if (known or paths) and not self.image_support():
+        if (known or paths) and not self.image_support(model):
             raise ValueError(images.UNSUPPORTED)
         by_name = {ref['name']: ref for ref in known}
         new = [name for name in paths if name in explicit or name not in by_name]
@@ -1341,7 +1370,7 @@ class Hub:
             return f'The PDF was not recompiled: {exc}'
         return ''
 
-    def check_files(self, files, pdf=True, image_refs=()):
+    def check_files(self, files, pdf=True, image_refs=(), model=None):
         """Workspace-relative files that exist; used before pinning them."""
         if not isinstance(files, (list, tuple)):
             raise ValueError('Give a list of files')
@@ -1349,7 +1378,7 @@ class Hub:
         checked = []
         for name in files:
             if images.is_image(name):
-                if not self.image_support():
+                if not self.image_support(model):
                     raise ValueError(images.UNSUPPORTED)
                 cached = next((ref for ref in image_refs if ref['name'] == name), None)
                 ref = images.validate(self.root, cached) if cached else images.snapshot(self.root, [name])[0]
@@ -1364,12 +1393,18 @@ class Hub:
     # -- engine construction (mirrors the terminal interface) ----------
 
     def _engine(self, task, *, mode='prove', think=None, ctx=None, source_request=''):
-        args = self.args
+        model = self.selected_model(task.model)
+        args = self.model_args(model)
+        context, predict = ctx or args.ctx, args.predict
+        if getattr(args, 'api_profile', None) == 'openrouter':
+            choice = MODEL_CHOICES[model]
+            context = min(context, choice.context_tokens)
+            predict = min(predict, choice.output_tokens)
         library = LiteratureTools(self.root, online=not excludes_external_sources(source_request),
                                   max_requests=args.research_requests if args.research_requests is not None else UNLIMITED_SOURCE,
                                   max_chars=args.research_chars)
         # Proof and Explore can use the configured automatic numerical sandbox.
-        numerics = (self.sandbox.automatic_session(self.root, cancel=task.cancel, ctx=ctx or args.ctx)
+        numerics = (self.sandbox.automatic_session(self.root, cancel=task.cancel, ctx=context)
                     if mode in ('explore', 'prove') else None)
         workspace = Workspace(self.root, lambda preview: self._approve(task, preview),
                               args.allow_python, literature=library, read_types=store.read_types(self.root),
@@ -1391,7 +1426,7 @@ class Hub:
                     if task.state in RUNNING:
                         self.bus.publish('task', task=task.summary())
             client.on_model_wait = update_wait
-        agent = Agent(client, workspace, args.model, ctx or args.ctx, args.predict,
+        agent = Agent(client, workspace, model, context, predict,
                       (not args.no_think) if think is None else bool(think), mode, args.max_rounds,
                       seed=args.seed, temperature=args.temperature, top_p=args.top_p)
         agent.document_output_cap = getattr(args, 'specialist_output_tokens', None)
@@ -1497,8 +1532,8 @@ class Hub:
     # -- proofs --------------------------------------------------------
 
     def start_proof(self, goal, *, source_files=(), rounds=None, tokens=None, seconds=None,
-                    solve_tokens=None, verify_tokens=None, ctx=None, queue=False, on_update=None):
-        args = self.args
+                    solve_tokens=None, verify_tokens=None, ctx=None, queue=False, on_update=None, model=None):
+        args = self.model_args(model)
         rounds = args.proof_rounds if rounds is None else rounds
         tokens = args.proof_tokens if tokens is None else tokens
         seconds = args.proof_seconds if seconds is None else seconds
@@ -1506,12 +1541,15 @@ class Hub:
         verify = args.proof_verify_tokens if verify_tokens is None else verify_tokens
         repair = args.proof_repair_tokens
         if getattr(args, 'api_profile', None) in HOSTED_DS4:
+            # A ceiling sent with the request (the interface's preset) is one call of the selected model too.
+            output = getattr(args, 'model_output_tokens', MODEL_OUTPUT_TOKENS)
+            solve, verify = min(solve, output), min(verify, output)
             repair = min(solve, repair or solve)
         # Proof allocates its own output from the actual prompt and context.
         # A DS4 context override is independent of the ordinary-chat ceiling.
         _check_ctx(ctx, None if getattr(args, 'api_profile', None) in HOSTED_DS4 else args.predict)
         _check_proof(args, tokens=tokens, solve=solve, verify=verify)
-        image_refs, _ = self._capture_images(source_files, {}, explicit=source_files)
+        image_refs, _ = self._capture_images(source_files, {}, explicit=source_files, model=model)
         job_id = str(uuid.uuid4())  # known at once, so a queued proof can be followed by its id
 
         def work(task):
@@ -1526,7 +1564,7 @@ class Hub:
                                 source_files=list(source_files), job_id=job_id)
             return complete_proof_evidence(runner, result)
         return self._started(self._reserve_id(self._begin('proof', None, 'Proof', goal, work, queue=queue,
-                                                          on_update=on_update), job_id))
+                                                          on_update=on_update, model=model), job_id))
 
     def _reserve_id(self, task, job_id):
         """A queued job already has its id: the one its runner will create when the task starts."""
@@ -1551,6 +1589,12 @@ class Hub:
             if any(c.get('job_id') == proof_id and c.get('status') == 'running'
                    for c in (chat.get('assistant_state') or {}).get('children', [])):
                 return task
+        return None
+
+    def _saved_job_model(self, state):
+        settings = state.get('settings') or {}
+        if settings.get('api_profile') == getattr(self.args, 'api_profile', None) == 'openrouter':
+            return settings.get('model')
         return None
 
     def resume_proof(self, proof_id, queue=False, *, add_tokens=0, add_seconds=0, add_rounds=0):
@@ -1580,7 +1624,8 @@ class Hub:
             runner.emit = self._job_emit(task, runner, 'proof')
             result = runner.resume(proof_id, add_tokens=add_tokens, add_seconds=add_seconds, add_rounds=add_rounds)
             return complete_proof_evidence(runner, result)
-        task = self._begin('proof', proof_id, 'Proof', state['goal'], work, queue=queue)
+        task = self._begin('proof', proof_id, 'Proof', state['goal'], work, queue=queue,
+                           model=self._saved_job_model(state))
         task.ready.set()
         return task
 
@@ -1604,8 +1649,8 @@ class Hub:
 
     # -- literature, referee and write-up reports -----------------------
 
-    def _research_budgets(self, rounds=None, tokens=None, input_tokens=None, seconds=None, requests=None, chars=None):
-        args = self.args
+    def _research_budgets(self, rounds=None, tokens=None, input_tokens=None, seconds=None, requests=None, chars=None, *, model=None):
+        args = self.model_args(model)
         return dict(max_rounds=args.research_rounds if rounds is None else rounds,
                     max_tokens=args.research_tokens if tokens is None else tokens,
                     max_input_tokens=args.research_input_tokens if input_tokens is None else input_tokens,
@@ -1620,18 +1665,18 @@ class Hub:
         return min(limit, self.inference.capacity) if self.args.backend == 'openai' else 1
 
     def start_research(self, kind, goal, *, source_files=(), queue=False, on_update=None,
-                       variant=None, target='', **limits):
+                       variant=None, target='', model=None, **limits):
         if kind not in ('literature', 'referee'):
             raise ValueError('Research kind must be literature or referee')
         self._check_pinned(source_files)  # before any slot check: a wrong request is answered as such
-        budgets = self._research_budgets(**limits)
+        budgets = self._research_budgets(**limits, model=model)
         if kind == 'literature':
             if getattr(self.args, 'research_seconds_explicit', False):
                 budgets['max_seconds'] = min(self.args.research_seconds, budgets['max_seconds'])
             elif limits.get('seconds') is None:
                 budgets['max_seconds'] = None
         variant = ('review' if variant in (None, 'journal') else variant) if kind == 'referee' else None
-        image_refs, _ = self._capture_images(source_files, {}, explicit=source_files)
+        image_refs, _ = self._capture_images(source_files, {}, explicit=source_files, model=model)
         job_id = str(uuid.uuid4())  # known at once, so a queued job can be followed by its id
 
         def work(task):
@@ -1652,7 +1697,7 @@ class Hub:
             return runner.start(goal, source_files=list(source_files), target=target, job_id=job_id, **budgets)
         label = VARIANT_LABELS[variant] if variant else LABELS[kind]
         return self._started(self._reserve_id(self._begin('research', None, label, goal, work, queue=queue,
-                                                          on_update=on_update), job_id))
+                                                          on_update=on_update, model=model), job_id))
 
     def _check_pinned(self, source_files):
         """Pinned files are existing files inside the workspace. The messages name the file as given, never a
@@ -1674,14 +1719,14 @@ class Hub:
 
     def start_writeup(self, goal, *, source_files=(), template_files=(), template=None, save_template=None,
                       notes='', output='', conversation='', variant=None, scoped=False, deliver='folder', experiment_ids=(),
-                      reference_records=(), ask_review=False, queue=False, on_update=None, **limits):
-        budgets = self._research_budgets(**limits)
+                      reference_records=(), ask_review=False, queue=False, on_update=None, model=None, **limits):
+        budgets = self._research_budgets(**limits, model=model)
         if budgets['max_requests'] is None:
             budgets['max_requests'] = 12
         texts = store.load_template(self.base, template) if template else []
         if save_template:
             store.check_template(save_template, list(template_files))  # a bad name fails before the job starts
-        image_refs, _ = self._capture_images(source_files, {}, explicit=source_files)
+        image_refs, _ = self._capture_images(source_files, {}, explicit=source_files, model=model)
         personal_context = personalization.context(personalization.load(self.base))
 
         def work(task):
@@ -1706,14 +1751,14 @@ class Hub:
                                 variant=variant, scoped=scoped, deliver=deliver, style_choice=style_choice,
                                 ask_review=ask_review, **budgets)
         label = LABELS['summarize' if variant == 'summary' else 'writeup']
-        return self._started(self._begin('research', None, label, goal, work, queue=queue, on_update=on_update))
+        return self._started(self._begin('research', None, label, goal, work, queue=queue, on_update=on_update, model=model))
 
-    def start_style(self, goal, *, name, source_files=(), template_files=(), queue=False, on_update=None, **limits):
-        budgets = self._research_budgets(**limits)
+    def start_style(self, goal, *, name, source_files=(), template_files=(), queue=False, on_update=None, model=None, **limits):
+        budgets = self._research_budgets(**limits, model=model)
         if budgets['max_requests'] is None:  # adaptive by default; a style never searches anyway
             budgets['max_requests'] = 12
         style_path(self.base, name)  # an invalid name fails before the job is queued
-        image_refs, _ = self._capture_images(source_files, {}, explicit=source_files)
+        image_refs, _ = self._capture_images(source_files, {}, explicit=source_files, model=model)
 
         def work(task):
             # A style is learnt from the pinned articles only; it never searches.
@@ -1723,7 +1768,7 @@ class Hub:
             runner = StyleRunner(agent, styles_root=self.base)
             runner.emit = self._job_emit(task, runner, 'research')
             return runner.start(goal, name=name, source_files=list(source_files), template_files=list(template_files), **budgets)
-        return self._started(self._begin('research', None, LABELS['style'], goal or name, work, queue=queue, on_update=on_update))
+        return self._started(self._begin('research', None, LABELS['style'], goal or name, work, queue=queue, on_update=on_update, model=model))
 
     def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0):
         state = store.research_state(self.root, job_id)
@@ -1747,7 +1792,8 @@ class Hub:
             return runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
         label = (LABELS['summarize'] if state.get('variant') == 'summary' else
                  VARIANT_LABELS.get(store._variant(state)) or LABELS.get(state['kind'], LABELS['writeup']))
-        task = self._begin('research', job_id, label, state['goal'], work, queue=queue)
+        task = self._begin('research', job_id, label, state['goal'], work, queue=queue,
+                           model=self._saved_job_model(state))
         task.ready.set()
         return task
 
@@ -1777,7 +1823,8 @@ class Hub:
     # -- conversational modes -----------------------------------------
 
     def chat(self, chat_id, content, *, files=(), mode=None, echo_user=True, on_update=None, queue=False,
-             reasoning_effort=None, upload_ids=()):
+             reasoning_effort=None, upload_ids=(), model=None):
+        model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
         session = store.load_chat(self.root, chat_id)
         if not isinstance(content, str) or not content.strip():
@@ -1789,25 +1836,25 @@ class Hub:
         turn_mode = 'free' if legacy else mode
 
         def prepare():
-            with self._publish_uploads(session, content, files, upload_ids) as supplied:
-                return self._chat_work(chat_id, session, content, supplied, legacy, turn_mode, echo_user)
+            with self._publish_uploads(session, content, files, upload_ids, model) as supplied:
+                return self._chat_work(chat_id, session, content, supplied, legacy, turn_mode, echo_user, model)
 
         live = {'chat': chat_id, 'kind': 'message', 'user': content if echo_user else '', 'steps': [], 'mode': turn_mode}
         label = 'Conversation' if legacy else 'Exploration'
         task = self._begin('chat', chat_id, label, content, None if upload_ids else prepare(), live, queue=queue, on_update=on_update,
-                           reasoning_effort=reasoning_effort, prepare_work=prepare if upload_ids else None)
+                           reasoning_effort=reasoning_effort, model=model, prepare_work=prepare if upload_ids else None)
         if upload_ids:
             self.bus.publish('files')
         return task
 
-    def _chat_work(self, chat_id, session, content, files, legacy, turn_mode, echo_user):
+    def _chat_work(self, chat_id, session, content, files, legacy, turn_mode, echo_user, model):
         attached_files = list(files)
         selected = self._turn_sources(content, files, session)
         selected_documents = any(not images.is_image(name) for name in selected)
         if not files:
             selected = [name for name in selected if (self.root / name).is_file()]
-        image_refs, attached_images = self._capture_images(selected, session, explicit=files)
-        files = self.check_files(selected, image_refs=image_refs)
+        image_refs, attached_images = self._capture_images(selected, session, explicit=files, model=model)
+        files = self.check_files(selected, image_refs=image_refs, model=model)
         files = [name for name in files if not images.is_image(name) or any(ref['name'] == name for ref in attached_images)]
         text_files = [name for name in files if not images.is_image(name)]
         source_scope = Workspace(self.root, read_types=store.read_types(self.root))
@@ -1854,7 +1901,8 @@ class Hub:
             previous = fresh.get('direct_reading') or {}
             signature = {'request': content, 'attached': list(attached_files), 'project': fresh.get('project_id'),
                          'history_length': len(agent.history), 'images': [ref['sha256'] for ref in image_refs]}
-            previous = previous if previous.get('signature') == signature else {}
+            previous = previous if (previous.get('signature') == signature
+                                    and previous.get('model', self.args.model) == model) else {}
             try:
                 if not agent.notebook_answer or previous:
                     self._ensure_model(agent)
@@ -1867,7 +1915,7 @@ class Hub:
                     transport = assistant_transport(agent.client)
                     def remember(state):
                         store.save_direct_reading(self.root, chat_id, {'signature': signature, 'transport': transport,
-                            'reading': state, 'reasoning_effort': task.reasoning_effort})
+                            'reading': state, 'reasoning_effort': task.reasoning_effort, 'model': model})
                     history = list(agent.history)
                     reading = previous.get('reading')
                     paths = [doc['path'] for doc in reading['documents']] if reading else text_files
@@ -1905,7 +1953,7 @@ class Hub:
                               echo_user=echo_user, mode=turn_mode, files=files, attached_files=attached_files, source_coverage=coverage,
                               user_content=content, display_answer=agent.notebook_answer if coverage is None else None,
                               project_snapshot=project_snapshot, image_refs=attached_images, readings=readings,
-                              reasoning_effort=task.reasoning_effort)
+                              reasoning_effort=task.reasoning_effort, model=task.model)
             self.bus.publish('chat_saved', chat=chat_id)
             return {'status': 'done', 'answer': answer}
         return work
@@ -1918,14 +1966,14 @@ class Hub:
             return value
         return getattr(self.args, 'explore_samples', 1) or 1
 
-    def check(self, chat_id, question, *, effort='high', on_update=None, queue=False, files=()):
+    def check(self, chat_id, question, *, effort='high', on_update=None, queue=False, files=(), model=None):
         """A literature check answered in a Default conversation (its evidence stays in .mathagent/checks)."""
         session = store.load_chat(self.root, chat_id)
         if not isinstance(question, str) or not question.strip():
             raise ValueError('Describe the result to find a reference for')
         root = self.root
         image_refs = store.chat_images(session)
-        if image_refs and not self.image_support():
+        if image_refs and not self.image_support(model):
             raise ValueError(images.UNSUPPORTED)
 
         def work(task):
@@ -1943,7 +1991,7 @@ class Hub:
             try:
                 limits = {}
                 if is_ds4(agent):
-                    work_limit = workflow_budget('high', self.args)
+                    work_limit = workflow_budget('high', self.model_args(task.model))
                     limits = dict(max_tokens=work_limit['tokens'], max_seconds=work_limit['seconds'],
                                   max_input_tokens=self.args.research_input_tokens)
                 # An attached .bib (or reference list) is checked entry by entry.
@@ -1964,9 +2012,9 @@ class Hub:
             self.bus.publish('chat_saved', chat=chat_id)
             return {'status': 'done', 'answer': answer}
         live = {'chat': chat_id, 'kind': 'message', 'user': '', 'steps': [], 'mode': 'check'}
-        return self._begin('chat', chat_id, LABELS['check'], question, work, live, queue=queue, on_update=on_update)
+        return self._begin('chat', chat_id, LABELS['check'], question, work, live, queue=queue, on_update=on_update, model=model)
 
-    def review(self, chat_id, *, queue=False):
+    def review(self, chat_id, *, queue=False, model=None):
         def last_exchange(session):
             history = session['history']
             if not history or history[-1].get('role') != 'assistant':
@@ -1976,6 +2024,8 @@ class Hub:
         last_user, _ = last_exchange(session)
         project_snapshot = projects.snapshot(self.root, session.get('project_id'))
         image_refs = store.chat_images(session)
+        if image_refs and not self.image_support(model):
+            raise ValueError(images.UNSUPPORTED)
 
         def work(task):
             # A fresh review context, as /review does in the terminal.
@@ -2006,7 +2056,7 @@ class Hub:
             self.bus.publish('chat_saved', chat=chat_id)
             return {'status': 'done', 'answer': result}
         live = {'chat': chat_id, 'kind': 'review', 'user': '', 'steps': [], 'mode': 'free'}
-        return self._begin('chat', chat_id, 'Fresh review', last_user, work, live, queue=queue)
+        return self._begin('chat', chat_id, 'Fresh review', last_user, work, live, queue=queue, model=model)
 
     def _discarded(self, chat_id, content, exc, *, files=(), attached_files=(), image_refs=()):
         # As in the terminal, an unfinished turn never enters the model context;
@@ -2022,19 +2072,20 @@ class Hub:
     # -- Assistant: bounded main agent and existing workers -----------------
 
     def route(self, chat_id, content, files=(), *, required_mode=None, required_effort=None, queue=False,
-              reasoning_effort=None, upload_ids=()):
+              reasoning_effort=None, upload_ids=(), model=None):
         """Start an Assistant turn; with ``queue``, a busy conversation runs it after its current turn."""
+        model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
         with self._lock:
             waiting = self.followups.get(chat_id)
         if waiting is not None:
             raise Busy('A follow-up message is already queued for this conversation. Cancel it to send another.')
         if queue:
-            task = self._queue_followup(chat_id, content, files, required_mode, required_effort, reasoning_effort, upload_ids)
+            task = self._queue_followup(chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids)
             if task is not None:
                 return task
         return self._assistant_turn(chat_id, content, files, required_mode=required_mode, required_effort=required_effort,
-                                    reasoning_effort=reasoning_effort, upload_ids=upload_ids)
+                                    reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model)
 
     def resume_assistant(self, chat_id):
         return self._assistant_turn(chat_id, '', resume=True)
@@ -2112,7 +2163,7 @@ class Hub:
                 'report': previous['draft'], 'followup': not full_review_requested(content)}
 
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
-                        reasoning_effort=None, upload_ids=(), queued_images=()):
+                        reasoning_effort=None, upload_ids=(), queued_images=(), model=None):
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
@@ -2126,10 +2177,14 @@ class Hub:
                 check_assistant_transport(saved['transport'], current_transport)
             else:
                 self._check_legacy_child_endpoints(saved, current_transport)
-            if saved.get('images') and not self.image_support():
+            if current_transport['api_profile'] == 'openrouter':
+                # Before the picker this profile served a single model, even in migrated chats.
+                model = saved.get('model', LEGACY_OPENROUTER_MODEL)
+            if saved.get('images') and not self.image_support(model):
                 raise ProviderChanged(images.UNSUPPORTED)
             content, files = saved['query'], saved.get('files', ())
             reasoning_effort = saved.get('reasoning_effort')
+        model = self.selected_model(task.model if task is not None else model)
         reasoning_effort = task.reasoning_effort if task is not None else self._reasoning_effort(reasoning_effort)
         if not isinstance(content, str) or not content.strip():
             raise ValueError('Write a nonempty message.')
@@ -2190,7 +2245,7 @@ class Hub:
             if upload_ids:
                 admission.enter_context(self._lock)
                 current = admission_chat()
-                files = admission.enter_context(self._publish_uploads(current, content, files, upload_ids))
+                files = admission.enter_context(self._publish_uploads(current, content, files, upload_ids, model))
             attached_files = list(files) if not resume else []
             selected = ([name for name in files if not is_project_notebook(name)] if resume else
                         [] if review_reference or previous_markdown or previous_experiments or compile_job else
@@ -2208,8 +2263,8 @@ class Hub:
                     image_refs = [images.validate(self.root, ref) for ref in saved.get('images', [])]
                     attached_images = []
                 else:
-                    image_refs, attached_images = self._capture_images(selected, chat, explicit=files, queued=queued_images)
-                files = self.check_files(selected, image_refs=image_refs)
+                    image_refs, attached_images = self._capture_images(selected, chat, explicit=files, queued=queued_images, model=model)
+                files = self.check_files(selected, image_refs=image_refs, model=model)
                 if not resume:
                     files = [name for name in files if not images.is_image(name) or any(ref['name'] == name for ref in attached_images)]
             except (ValueError, OSError) as exc:
@@ -2245,7 +2300,7 @@ class Hub:
                         items.append({'role': 'notice', 'discarded': True, 'time': store._now(),
                                       'content': 'Not added to the conversation: the paused turn was set aside by a new message. '
                                                  'Jobs it started keep their saved work.'})
-                    items.append({'role': 'user', 'content': content, 'files': files, 'attached_files': attached_files,
+                    items.append({'role': 'user', 'content': content, 'model': model, 'files': files, 'attached_files': attached_files,
                                   **({'reasoning_effort': reasoning_effort} if reasoning_effort is not None else {}),
                                   **({'local_conversion': True} if local_conversion else {}),
                                   **({'compile_job': compile_job} if compile_job else {}),
@@ -2255,7 +2310,7 @@ class Hub:
                                        assistant_state={**latest, 'status': 'set_aside'} if set_aside else None)
                 # A light Assistant task takes no worker slot. Register it in the admission that saved
                 # its message. A shutdown after this point pauses the accepted turn when it launches.
-                task = task or Task('chat', chat_id, 'Assistant', content, reasoning_effort=reasoning_effort)
+                task = task or Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
                 task.state = 'starting'
                 self._register(task)
             except BaseException:
@@ -2345,6 +2400,7 @@ class Hub:
                     with budget.pool.lock:
                         state = _copy(parent.state)
                         state['budget'] = budget.snapshot()
+                    state['model'] = task.model
                     state['web_budget'] = main.workspace.literature.snapshot()
                     if task.reasoning_effort is not None:
                         state['reasoning_effort'] = task.reasoning_effort
@@ -2361,7 +2417,7 @@ class Hub:
                     self.bus.publish('chat_saved', chat=chat_id)
 
             concurrency = getattr(self.args, 'assistant_concurrency', 2) if self.args.backend == 'openai' else 1
-            configured = {key: getattr(self.args, argument, None) for key, argument in (
+            configured = {key: getattr(self.model_args(task.model), argument, None) for key, argument in (
                 ('max_tokens', 'assistant_tokens'), ('max_input_tokens', 'assistant_input_tokens'),
                 ('max_seconds', 'assistant_seconds'))}
             adaptive_seconds = max(effort.level(mode, 'high', self.args)['minutes'] * 60 for mode in JOB_MODES) + 300
@@ -2470,7 +2526,7 @@ class Hub:
                                           (parent.state.get('answer_source') or {}).get('kind') == 'notebook_display' else None))
                 suggestion = parent.state.get('open_problem_suggestion')
                 if suggestion:
-                    store.append_items(root, chat_id, [self._open_problem_card(suggestion)])
+                    store.append_items(root, chat_id, [self._open_problem_card(suggestion, task.model)])
             else:
                 store.append_items(root, chat_id, [{'role': 'assistant', 'content': result.get('answer', ''),
                                                   'mode': 'free', 'time': store._now(), 'discarded': True,
@@ -2519,10 +2575,10 @@ class Hub:
             with self._lock:
                 self.routing.pop(chat_id, None)
 
-    def _open_problem_card(self, suggestion):
+    def _open_problem_card(self, suggestion, model=None):
         """A Proof the user starts (Start on the card), never the Assistant, with its cost stated."""
         level = suggestion['effort']
-        budget = effort.limits('prove', level, self.args)
+        budget = effort.limits('prove', level, self.model_args(model))
         cost = [f'{budget["rounds"]} rounds' if budget.get('rounds') else '',
                 f'{budget["tokens"]:,} output tokens' if budget.get('tokens') else '',
                 (f'about {budget["seconds"] / 3600:.0f} h' if budget['seconds'] >= 3600 else
@@ -2591,7 +2647,8 @@ class Hub:
             return ''
         return ''
 
-    def start_route(self, chat_id, index, mode, request, files=(), limits=None):
+    def start_route(self, chat_id, index, mode, request, files=(), limits=None, *, model=None):
+        model = self.selected_model(model)
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Default conversations have suggestions')
@@ -2603,7 +2660,7 @@ class Hub:
             raise ValueError('Choose one of these modes: ' + ', '.join(m for m in JOB_MODES if m not in ('document', 'revise', 'tikz')))
         if not isinstance(request, str) or not request.strip():
             raise ValueError('The request cannot be empty')
-        files = self.check_files(list(files))
+        files = self.check_files(list(files), model=model)
         root = self.root
 
         def on_update(task):
@@ -2639,26 +2696,26 @@ class Hub:
                           previous_downloads=downloads, job_id=None, outputs=None, outcome='')
         try:
             if mode == 'prove':
-                task = self.start_proof(request, source_files=files, queue=True, on_update=on_update,
+                task = self.start_proof(request, source_files=files, queue=True, on_update=on_update, model=model,
                                         **{k: v for k, v in limits.items()
                                            if k in ('rounds', 'tokens', 'seconds', 'solve_tokens', 'verify_tokens')})
             elif mode == 'literature' or mode in REVIEW_MODES:
                 task = self.start_research('literature' if mode == 'literature' else 'referee', request, source_files=files,
-                                           variant=REVIEW_MODES.get(mode), queue=True, on_update=on_update,
+                                           variant=REVIEW_MODES.get(mode), queue=True, on_update=on_update, model=model,
                                            **{k: v for k, v in limits.items() if k in ('rounds', 'tokens', 'input_tokens', 'seconds', 'requests', 'chars')})
             elif mode == 'check':
                 task = self.check(chat_id, request, files=files, effort='high',
-                                  queue=True, on_update=on_update)
+                                  queue=True, on_update=on_update, model=model)
             elif mode in ('writeup', 'summarize'):
                 task = self.start_writeup(request, source_files=files,
                                           reference_records=store.conversation_references(root, chat_id, before=index),
                                           conversation=store.conversation_record(root, chat_id, before=index),
                                           experiment_ids=store.conversation_experiments(root, chat_id, before=index),
                                           variant='summary' if mode == 'summarize' else None, scoped=True, deliver='download',
-                                          queue=True, on_update=on_update,
+                                          queue=True, on_update=on_update, model=model,
                                           **{k: v for k, v in limits.items() if k in ('tokens', 'input_tokens', 'seconds')})
             else:
-                task = self.chat(chat_id, request, files=files, mode=mode, echo_user=False, on_update=on_update, queue=True)
+                task = self.chat(chat_id, request, files=files, mode=mode, echo_user=False, on_update=on_update, model=model, queue=True)
         except (Busy, ValueError, OSError, AgentError) as exc:
             store.update_item(root, chat_id, index, status='failed', error=str(exc))
             self.bus.publish('chat_saved', chat=chat_id)

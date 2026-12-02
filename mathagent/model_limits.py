@@ -8,6 +8,8 @@ separate settings. These are starting allowances, not measured optimal values.
 Call allocation and each job's saved explicit limits still take precedence.
 """
 
+import copy
+
 PROFILE = 'ds4.1-flash-1017'
 PROFILE_VERSION = 3
 DEFAULT_TEMPERATURE = 1.0
@@ -88,10 +90,15 @@ def proof_limits(name, args):
                 repair_tokens=min(solve, getattr(args, 'proof_repair_tokens', None) or solve))
 
 
-def workflow_budget(name, args=None):
-    """Cumulative inference allowance for a DS4 worker at its selected effort."""
+def workflow_budget(name, args=None, *, output=None):
+    """Cumulative inference allowance for a hosted worker at its selected effort.
+
+    The allowance is a number of full calls. A model that generates less per call (``output``, or the
+    launch settings scoped by ``for_model``) keeps that number of calls.
+    """
     effort = EFFORTS.get(name, LEGACY_EFFORTS.get(name, EFFORTS['high']))
-    tokens, seconds = effort['research_tokens'], effort['minutes'] * 60
+    output = output or getattr(args, 'model_output_tokens', MODEL_OUTPUT_TOKENS)
+    tokens, seconds = effort['research_tokens'] * output // MODEL_OUTPUT_TOKENS, effort['minutes'] * 60
     configured = getattr(args, 'research_tokens', None)
     if configured is not None:
         tokens = min(tokens, configured)
@@ -139,12 +146,52 @@ def is_ds4(subject):
     return getattr(client, 'profile', 'default') in HOSTED_DS4
 
 
+def model_capacity(subject):
+    """Context and output tokens of one call to the model that ``subject`` (an agent or a client) uses.
+
+    A client that serves several models reports each one's capacity (``model_capacity``). Every other
+    hosted subject has DS4's.
+    """
+    client = getattr(subject, 'client', subject)
+    model, capacity = getattr(subject, 'model', None), getattr(client, 'model_capacity', None)
+    if callable(capacity) and isinstance(model, str):
+        return capacity(model)
+    return DEFAULTS['ctx'], MODEL_OUTPUT_TOKENS
+
+
+# Launch settings that are one call's output, and those that are a number of such calls.
+_PER_CALL = ('predict', 'proof_solve_tokens', 'proof_verify_tokens', 'proof_repair_tokens')
+_CUMULATIVE = ('proof_tokens', 'research_tokens', 'assistant_tokens')
+
+
+def for_model(args, context, output):
+    """The hosted launch settings as they apply to a model with this context and output per call.
+
+    The DS4 defaults are multiples of DS4's output per call. A model that generates less per call gets
+    the same number of calls: a per-call ceiling is capped at its output, a cumulative output allowance
+    keeps its ratio to it. A model with DS4's capacity or more gets ``args`` itself, unchanged.
+    """
+    if not ds4_args(args) or (output >= MODEL_OUTPUT_TOKENS and context >= args.ctx):
+        return args
+    scoped = copy.copy(args)
+    scoped.model_output_tokens = output = min(output, MODEL_OUTPUT_TOKENS)
+    scoped.ctx = min(args.ctx, context)
+    for name in _PER_CALL:
+        if getattr(args, name, None) is not None:
+            setattr(scoped, name, min(getattr(args, name), output))
+    scoped.predict = min(scoped.predict, scoped.ctx - 1025)
+    for name in _CUMULATIVE:
+        if getattr(args, name, None) is not None:
+            setattr(scoped, name, getattr(args, name) * output // MODEL_OUTPUT_TOKENS)
+    return scoped
+
+
 def substantive_output(subject, fallback):
-    return MODEL_OUTPUT_TOKENS if is_ds4(subject) else fallback
+    return model_capacity(subject)[1] if is_ds4(subject) else fallback
 
 
 def output_limit(subject, name, fallback):
-    return OUTPUTS.get(name, fallback) if is_ds4(subject) else fallback
+    return min(OUTPUTS.get(name, fallback), model_capacity(subject)[1]) if is_ds4(subject) else fallback
 
 
 def input_limit(subject, name, fallback):

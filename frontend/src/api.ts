@@ -93,7 +93,15 @@ export type FileUpload = { path: string; upload_id?: string; size?: number; imag
 export type ImageRef = { sha256: string; mime: string; name: string; width: number; height: number; bytes: number }
 
 export type ThinkingLevel = 'low' | 'high' | 'max'
+export type ModelChoice = {
+  id: string
+  name: string
+  image_support: boolean
+  reasoning_efforts?: (ThinkingLevel | 'none')[]
+}
+
 type ChatSubmission = {
+  model?: string
   content: string
   files: string[]
   upload_ids: string[]
@@ -106,6 +114,7 @@ export type Status = {
   seq: number
   workspace: string
   model: string
+  model_choices?: ModelChoice[]
   /** The model is the built-in default: the user configured none. */
   model_default?: boolean
   host: string
@@ -968,7 +977,7 @@ export const api = {
     `/api/chats/${id}/investigation/stop`, expectedId ? { investigation_id: expectedId } : {}),
   resumeAssistant: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/assistant/resume`),
   stopAssistant: (id: string) => post<{ status: string }>(`/api/chats/${id}/assistant/stop`),
-  startRoute: (id: string, index: number, body: { mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
+  startRoute: (id: string, index: number, body: { model?: string; mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/start`, body),
   cancelRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/cancel`),
   dismissRoute: (id: string, index: number) => post<{ item: TranscriptItem }>(`/api/chats/${id}/routes/${index}/dismiss`),
@@ -983,11 +992,11 @@ export const api = {
   chatTitle: (id: string, title: string) => post<Chat>(`/api/chats/${id}/title`, { title }),
   chatProject: (id: string, project_id: string | null) => post<Chat>(`/api/chats/${id}/project`, { project_id }),
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),
-  createChat: (mode: string, think?: boolean, project_id: string | null = null) => post<Chat>('/api/chats', { mode, think, project_id }),
+  createChat: (mode: string, think?: boolean, project_id: string | null = null, model?: string) => post<Chat>('/api/chats', { mode, think, project_id, model }),
   chatSettings: (id: string, settings: { think: boolean }) => post<Chat>(`/api/chats/${id}/settings`, settings),
   send: (id: string, message: ChatSubmission) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/messages`, { ...message, queue: true }),
-  review: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/review`, { queue: true }),
+  review: (id: string, model?: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/review`, { queue: true, model }),
   feedbackConfig: () => get<FeedbackConfig>('/api/feedback/config'),
   previewFeedbackTrace: (chat_id: string) => post<FeedbackPreview>('/api/feedback/preview', { chat_id }),
   exportFeedbackTrace: (chat_id: string) => zip('/api/feedback/export', { chat_id }),

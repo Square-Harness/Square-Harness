@@ -96,7 +96,12 @@ implied when absent. The input is never mutated or clipped.
     context = options.get('num_ctx') if isinstance(options, dict) else None
     if type(context) is not int or context <= 0:
         raise ValueError('A model call needs a positive physical context limit')
-    options['num_predict'] = desired
+    capacity = getattr(client, 'model_capacity', None)
+    model_context, model_output = capacity(fitted['model']) if capacity else (context, desired)
+    options['num_predict'] = min(desired, model_output)
+    # A floor is a share of what one call can produce: a role that needs its whole ceiling needs the
+    # selected model's whole ceiling, and the remaining check is that it fits the context.
+    minimum = min(minimum, model_output)
     # Tokenization discovers model capacity on some backends. The configured
     # request limit is not prompt material: leave it out only for this preflight
     # so a smaller discovered server limit can be reconciled before dispatch.
@@ -109,9 +114,10 @@ implied when absent. The input is never mutated or clipped.
     configured_context = context
     if server_context is not None:
         context = min(context, server_context)
+    context = min(context, model_context)
     options['num_ctx'] = context
     room = max(0, context - count - CONTEXT_MARGIN)
-    cap = min(desired, room, explicit_cap if explicit_cap is not None else desired)
+    cap = min(desired, model_output, room, explicit_cap if explicit_cap is not None else desired)
     allocation = {'policy_version': POLICY_VERSION, 'input_tokens': count, 'method': method,
                   'requested_output_tokens': desired, 'output_tokens': cap,
                   'minimum_output_tokens': minimum, 'context_tokens': context,

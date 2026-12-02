@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Choose DeepSeek V4.1 Flash 1017, Mistral Large 4, Amazon Ergo 1.0 or
+  Kimi K3.1 Pro in the OpenRouter sidebar. Each turn keeps its model through
+  queuing, routing and worker calls. Each model has a ZDR endpoint allowlist
+  and input/output price caps. Output ceilings and allowances follow the
+  selected model's output per call; DeepSeek's are unchanged. Conversations
+  on Mistral, Ergo and Kimi get their automatic title, and Ergo works when
+  the server is started with a seed.
+
 - Use **TikZ** (`@tikz`) to draw one figure as a standalone TikZ file, from a
   description or an attached picture (a sketch, a photo of a board, a figure
   to redraw), in the style of a figure in a mathematics paper. The file is
@@ -10,6 +18,7 @@
   select it. With a photo, one line saying what the figure is and naming its
   labels avoids most misreadings. The model does not look at the compiled
   figure: say what to change in your next message and Revise edits it in place.
+
 - Use **Document** (`@document`) to create a report, plan, script or data
   file. The conversation and Results link to the saved file. An explicit
   output filename is used when available. A collision gives the new document

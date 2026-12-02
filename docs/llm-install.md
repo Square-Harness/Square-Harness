@@ -19,7 +19,7 @@ step 1.
   team's tested setup (Qwen 3.8 27B with 4-bit weights and speculative
   decoding), with fallbacks.
 - **Plan C, API trial only:** the harness and web app run on this computer, and
-  OpenRouter or DeepInfra serves DeepSeek V4.1 Flash 1017. Use only when the user explicitly
+  OpenRouter offers a hosted model picker. DeepInfra serves DeepSeek V4.1 Flash 1017. Use only when the user explicitly
   agrees to send model prompts and selected source text to the provider. No
   GPU, SSH tunnel or Cloudflare account is needed for this local interface test.
   Follow the hosted-API section below after installing the harness.
@@ -363,7 +363,7 @@ Both profiles run the Assistant and its workers at temperature 1 by default.
 
 ### OpenRouter
 
-The hosted DeepSeek profiles check incoming streams for sustained repetitive prose locally. This uses the existing client process and requires no additional service or credential.
+The hosted profiles check incoming streams for sustained repetitive prose locally. This uses the existing client process and requires no additional service or credential.
 
 Save the OpenRouter key at the hidden prompt, then start the interface:
 
@@ -377,6 +377,10 @@ The launcher opens a paired browser window with online scholarly search.
 For hosted services, use `--backend openai --api-profile openrouter --allow-remote-model`
 and set `OPENROUTER_API_KEY_FILE` to the backend account's private key file outside its workspace.
 Keep each tester's existing quota path, budget and rates when changing providers.
+The OpenRouter GUI offers a curated model menu. Each request uses the selected
+model’s endpoint allowlist, standard service tier, ZDR requirement and price caps.
+A key with model restrictions must permit the models you intend to use.
+`SH_OPENROUTER_PROVIDERS` customizes the DeepSeek provider order.
 Existing launch commands can omit `--gui-concurrency` and
 `--gui-model-concurrency`. The GUI uses ten job slots and 200 model-request
 slots even when an older service passes these flags.
