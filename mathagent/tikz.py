@@ -11,10 +11,6 @@ The model never sees the compiled figure: a figure that compiles but looks wrong
 message (tests on a separate description call and on a review of the rendered figure did not improve the figures).
 """
 import re
-import shutil
-import subprocess
-import tempfile
-from pathlib import Path
 
 from . import skill_catalog
 
@@ -64,20 +60,3 @@ def outline(text, room=1200):
     parts = [('Comment: ' + title) if title else '', ('Loads: ' + ', '.join(loads)) if loads else '',
              ('Labels: ' + ', '.join('$' + label + '$' for label in labels)) if labels else '']
     return '\n'.join(part for part in parts if part)[:room]
-
-
-def render_png(pdf, dpi=200):
-    """The first page of a compiled figure as PNG bytes (poppler's pdftoppm), or None without poppler."""
-    exe = shutil.which('pdftoppm')
-    if exe is None or not pdf:
-        return None
-    with tempfile.TemporaryDirectory(prefix='square-tikz-') as folder:
-        source = Path(folder, 'figure.pdf')
-        source.write_bytes(pdf)
-        try:
-            subprocess.run([exe, '-png', '-r', str(dpi), '-singlefile', '-f', '1', '-l', '1', str(source),
-                            str(Path(folder, 'figure'))], check=True, timeout=60, capture_output=True)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        image = Path(folder, 'figure.png')
-        return image.read_bytes() if image.is_file() else None
