@@ -8,6 +8,7 @@ records: the terminal keeps chat in memory, while a browser tab or phone needs
 the conversation to survive a reload.
 """
 import codecs
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import copy
 import errno
@@ -111,27 +112,63 @@ _chat_lock = threading.RLock()
 CHAT_BYTES = 16 * 1024 * 1024
 STREAM_BYTES = 4 * 1024 * 1024
 _RESEARCH_ARTIFACT = re.compile(r'[0-9]{4,}-[A-Za-z0-9_-]+\.md\Z')
-_cache_lock = threading.Lock()
+_cache_lock = threading.RLock()
 _cache = {}
+_cached_files = {}  # path -> (file version, keys for this file in _cache)
+_UNREAD = object()
 
 
 class NotFound(LookupError):
     """A requested job, chat, artifact or approval does not exist."""
 
 
-def _cached(path, load, revision=None):
-    """Parse a state file once per (mtime, size); listings run on every job event."""
-    info = path.lstat()
-    key = (str(path), info.st_mtime_ns, info.st_size, revision)
+@dataclass
+class _CachedView:
+    file_version: tuple
+    revision: object
+    value: object = _UNREAD
+
+    def read(self, load):
+        if self.value is _UNREAD:
+            self.value = load()
+        return self.value
+
+
+def _forget_cached_file(path):
     with _cache_lock:
-        if key in _cache:
-            return _cache[key]
-    value = load()
+        group = _cached_files.pop(path, None)
+        if group is not None:
+            for key in group[1]:
+                del _cache[key]
+
+
+def _cache_view(path, use, revision=None, *, create=True):
+    """Keep the current view for each use of a file. Parse outside the lock."""
+    key = (path, use)
     with _cache_lock:
-        if len(_cache) > 512:
+        info = path.lstat()
+        version = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size)
+        view = _cache.get(key)
+        if view is not None and view.file_version == version and view.revision == revision:
+            return view
+        if not create:
+            return None
+        # A save invalidates the other uses too, even if nobody requests them again.
+        group = _cached_files.get(path)
+        if group is not None and group[0] != version:
+            _forget_cached_file(path)
+        if key not in _cache and len(_cache) >= 512:
             _cache.clear()
-        _cache[key] = value
-    return value
+            _cached_files.clear()
+        # An in-flight reader can finish filling its old view without replacing this one.
+        view = _CachedView(version, revision)
+        _cache[key] = view
+        _cached_files.setdefault(path, (version, set()))[1].add(key)
+        return view
+
+
+def _cached(path, load, use='state', *, revision=None):
+    return _cache_view(path, use, revision).read(load)
 
 
 def locked(directory, filename='run.lock'):
@@ -376,6 +413,7 @@ def trash_proof(root, proof_id):
     store = ProofStore.load(root, proof_id)
     with store._file_lock('evidence-service.lock'), store.lock():
         os.rename(directory, target)
+    _forget_cached_file(directory / 'state.json')
     _sync_directory(directory.parent)
     return target
 
@@ -642,6 +680,7 @@ def discard_download(root, job_id):
     if state['kind'] != 'writeup' or state.get('deliver') != 'download' or locked(directory):
         return False
     shutil.rmtree(directory)
+    _forget_cached_file(directory / 'state.json')
     return True
 
 
@@ -1076,9 +1115,7 @@ def delete_chat(root, chat_id):
     delete_versions(root, chat_id)  # the files keep their latest version; the earlier ones go with the chat
     path.unlink()
     _sync_directory(base)
-    with _cache_lock:
-        for key in [key for key in _cache if key[0] == str(path)]:
-            del _cache[key]
+    _forget_cached_file(path)
     return {'id': chat_id, 'deleted': True}
 
 
@@ -1139,7 +1176,7 @@ def _excerpt(text, folded, query):
     return ' '.join(excerpt.split())
 
 
-def _chat_match(path, chat, query, search):
+def _chat_match(path, chat, file_version, query, search):
     """'' for a title match, an excerpt for a message match, None for no match."""
     if query in search_fold(chat.get('title') or 'New conversation'):
         return ''
@@ -1147,16 +1184,18 @@ def _chat_match(path, chat, query, search):
         texts = _search_texts(chat)
         search['folded'] = search.get('folded', 0) + sum(map(len, texts))
         return [(text, search_fold(text)) for text in texts]
+    within_budget = search.get('folded', 0) <= SEARCH_BUDGET
     try:
-        info = path.lstat()
+        view = _cache_view(path, 'search', create=within_budget)
     except OSError:
         return None
-    with _cache_lock:
-        cached = _cache.get((str(path), info.st_mtime_ns, info.st_size, 'search'))
-    if cached is None and search.get('folded', 0) > SEARCH_BUDGET:
+    # A save between listing and search must not index the old transcript as the new one.
+    if view is None or view.file_version != file_version:
+        view = _CachedView(file_version, None)
+    if view.value is _UNREAD and not within_budget:
         search['truncated'] = True
         return None
-    for text, folded in cached if cached is not None else _cached(path, fold, 'search'):
+    for text, folded in view.read(fold):
         if query in folded:
             return _excerpt(text, folded, query)
     return None
@@ -1187,10 +1226,11 @@ def list_chats(root, templates_root=None, *, query=None, search=None):
         if not path.name.endswith('.json') or not _ID.fullmatch(path.name[:-5]) or path.is_symlink():
             continue
         try:
-            chat = _cached(path, lambda: load(path), preferences['revision'])
+            view = _cache_view(path, 'chat-list', preferences['revision'])
+            chat = view.read(lambda: load(path))
         except (OSError, ValueError, NotFound):
             continue
-        match = _chat_match(path, chat, folded_query, search) if folded_query else None
+        match = _chat_match(path, chat, view.file_version, folded_query, search) if folded_query else None
         if folded_query and match is None:
             continue
         last = next((item['content'] if item.get('role') != 'route' else
@@ -1962,8 +2002,8 @@ def _locate_manuscript(base, library, meta, chat_id, start, end):
                     _, lines = library._document(meta['document_id'])
                     return PaperSourceLines(lines, source['text']), source['sha256']
 
-            revision = ('citation-lines', meta['document_id'], meta['text_sha256'], title, path.stat().st_ctime_ns)
-            indexed = _cached(path, align, revision)
+            indexed = _cached(path, align, ('citation-lines', meta['document_id']),
+                              revision=(meta['text_sha256'], title))
             if indexed and (span := indexed[0].range(start, end)):
                 matches.append({'path': path.relative_to(base).as_posix(), 'start': span[0], 'end': span[1],
                                 'sha256': indexed[1]})
@@ -2096,6 +2136,7 @@ def delete_file(base, relative):
     if path.name.casefold() in ('project.md', projects.DELETED.casefold()) and projects.folder_label(path.parent):
         raise ValueError("A project's notes are deleted with the project")
     path.unlink()
+    _forget_cached_file(path)
     return path.relative_to(root).as_posix()
 
 
@@ -2812,8 +2853,7 @@ def evidence_links(root):
                 chat = load_chat(root, path.stem)
                 return chat.get('project_id'), _chat_evidence(chat)
             try:
-                info = path.lstat()
-                project, jobs = _cached(path, read, ('evidence-links-v1', info.st_ino, info.st_ctime_ns))
+                project, jobs = _cached(path, read, 'evidence-links-v1')
             except (NotFound, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 continue
             chats[path.stem] = 'project:' + project if project else 'chat:' + path.stem

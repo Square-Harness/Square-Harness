@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The GUI releases older cached copies of chats and jobs when it reads a new
+  revision, reducing memory use during long sessions.
+
 - Requests behave the same on every hosted model. A workbook, Word file or
   other source that the planned worker cannot read is handled by the Assistant
   instead of ending the turn. A short table arrives whole, and a longer one

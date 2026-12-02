@@ -983,9 +983,10 @@ holds them, which would otherwise start a nested workspace.
 `GET /api/chats?q=` (`store.list_chats(query=…)`) filters conversations by
 title, user and Assistant messages, reviews and route requests, case- and
 accent-insensitively (`store.search_fold`), and adds `match`, an excerpt ('' for
-a title match). Folded transcripts are cached with the file's stat; a request
-stops folding new transcripts after `SEARCH_BUDGET` characters and reports
-`truncated`.
+a title match). The GUI caches one view per file and use, including the folded
+transcript for search. Reading a new file version invalidates all its old
+views. A request stops folding new transcripts after `SEARCH_BUDGET` characters
+and reports `truncated`. It can still search transcripts already indexed.
 
 Capture the selected project notebook at turn submission, including queued
 turns, and persist it in the Assistant checkpoint and child context. Resume
