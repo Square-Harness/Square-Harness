@@ -908,6 +908,8 @@ class ModeOrchestrator(Orchestrator):
             # Proof. Its saved budget still governs the controller handoff.
             allow_tools = True
         super()._complete_pending(allow_tools=allow_tools)
+        if self._slides_steps(allow_tools):
+            return
         state = self.state
         if (getattr(self.agent.client, 'profile', 'default') not in HOSTED_DS4
                 or self.required_mode is not None or state.get('required_mode')
@@ -979,6 +981,10 @@ class ModeOrchestrator(Orchestrator):
             if not actions:
                 state['force_final'] = True
                 self._save()
+                return
+            if decision['route'] == 'workers' and self._slides_documents():
+                # Slides about an attached document take two steps, which the Assistant runs itself: an Explore
+                # reading of the document, then the write-up, which receives that reading.
                 return
             for action in actions:
                 self._validate_delegate(action)

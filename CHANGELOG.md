@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Write-Up makes the slides of a talk: asked for slides, it writes a Beamer
+  presentation (16:9, one frame per idea, a title frame, results called by
+  name rather than numbered, no outline frame, frames shown whole, links
+  between frames left to the speaker, the main theorem in a block early on,
+  and a conclusion with one message and the paper's reference) instead of an
+  article. Frame titles name the subject of a setup frame and state the
+  finding of a result frame; slide text is plain, and arrows or em dashes
+  used between words are removed before the first compile. The talk is one
+  story built around the paper's main result, with its main concepts under
+  the paper's own names and nothing the paper does not contain; references
+  are short and numbered in the order the talk cites them. A paper attached as a complete
+  `.tex` file is then the material to present, not a template, and a paper's
+  style file gives its macros and theorem environments only. For slides about
+  an attached paper, the Assistant first has the paper read, then starts the
+  write-up.
 - Write-Up reports a failed build as a draft. Asking to remove the reported
   missing package and compile again applies the change to the saved Write-Up.
   PDF downloads with unresolved references carry the draft diagnosis.

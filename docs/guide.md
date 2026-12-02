@@ -1288,7 +1288,9 @@ sections and results it does have.
 
 Turns rough notes, a draft, a PDF or the results of a conversation into a LaTeX
 document in your own style: an article, cleaned-up notes, lecture notes, an
-exercise sheet, an exam, or one part of a paper (an introduction, a section). It
+exercise sheet, an exam, one part of a paper (an introduction, a section), or the
+slides of a talk (a Beamer presentation: attach the paper as a PDF or a `.tex`
+file and its figures as images; the Assistant has the paper read first). It
 is exposition, not research: every statement, hypothesis and constant of the
 material is kept as it is, and nothing reviews the mathematics, so write up
 results you have checked. What the request asks for beyond the material (an
@@ -1398,7 +1400,7 @@ How it works:
    a paper's style rules for articles, notes and parts of papers; an
    introduction's required parts (motivation, literature, positioning, main
    result, method, organisation); an exam's header, points and recalled
-   notation; rules for exercise sheets and lecture notes. Your request comes
+   notation; rules for exercise sheets, lecture notes and slides. Your request comes
    before these rules, and your active style comes between them (see
    [Writing styles](#writing-styles)): when the request asks in so many words
    for what a rule forbids, the plan notes it with your words, and that rule is

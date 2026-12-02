@@ -19,7 +19,7 @@ from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
 from .call_policy import MIN_PROOF_REVIEW_TOKENS, CallContextError
 from .deepinfra import DeepInfraGenerationError, TesterAllowanceInsufficient
-from .format_request import manuscript_append_request, package_removal_target
+from .format_request import SLIDES_REQUEST, manuscript_append_request, package_removal_target
 from .ledger import ProofStore, _ID, _atomic_write, _bytes, _directory, _now, _read, _regular
 from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
@@ -760,8 +760,13 @@ def run_worker(host, parent, budget, action, child, save):
                 elif mode in ('writeup', 'summarize'):
                     # A complete manuscript is mathematical material when the user asks to append to it.
                     append = mode == 'writeup' and manuscript_append_request(context['query'])
-                    templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or
-                                 (not append and f.lower().endswith('.tex') and '\\begin{document}' in agent.workspace.text(agent.workspace.path(f)))]
+                    # So is the paper to present when the user asks for slides: only a Beamer document is their template.
+                    slides = mode == 'writeup' and bool(SLIDES_REQUEST.search(context['query']))
+                    def template(f):
+                        text = agent.workspace.text(agent.workspace.path(f)) if f.lower().endswith('.tex') else ''
+                        return ('\\begin{document}' in text and not append
+                                and (not slides or bool(re.search(r'\\documentclass\s*(?:\[[^\]]*\]\s*)?\{beamer\}', text))))
+                    templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or template(f)]
                     kwargs['append_requested'] = append
                     kwargs['template_files'] = templates
                     kwargs['source_files'] = [f for f in selected_files if f not in templates]

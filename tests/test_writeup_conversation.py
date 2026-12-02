@@ -77,3 +77,89 @@ by \cite{HS04}, see also \cite{Invented13}. By (\ref{eq:exit}) and \eqref{eq:mis
             self.assertEqual(len(figures), 1)
             self.assertIn('{' + figures[0] + '}', state['document'])
             self.assertEqual(bundle.read(figures[0]), (paper / 'fig.png').read_bytes())
+
+    @unittest.skipIf(shutil.which('latexmk') is None, 'latexmk is not installed')
+    def test_slides_are_a_beamer_presentation(self):
+        paper = self.root / 'paper'
+        paper.mkdir()
+        # A paper's style file: its macro is kept, the packages that break Beamer are not loaded.
+        (paper / 'paper.sty').write_text('\\usepackage[colorlinks=true]{hyperref}\n\\usepackage{enumitem}\n\\usepackage{cleveref}\n'
+                                         '\\newcommand{\\Keo}{\\overline{K}_\\varepsilon}\n'
+                                         '\\renewcommand{\\labelenumi}{\\alph{enumi})}\n')
+        (paper / 'notes.md').write_text('Theorem: lambda = C_d K (1 + O(K)) as the holes shrink.')
+        plan = json.loads(PLAN) | {'kind': 'slides', 'title': 'Narrow escape', 'pages': 2,
+                                  'storyline': 'How long does a particle take to find a small hole? The rate is explicit.', 'sections': [
+            {'heading': 'Result', 'role': 'body', 'source': 'material', 'covers': [], 'parts': [], 'requested_by': '',
+             'purpose': 'The main result.', 'thread': ['Main result: the eigenvalue expansion'], 'level': 1}]}
+        self.fake.replies = [text(json.dumps(plan)), text(r"""\title{Narrow escape}
+\section{Result}
+A sentence outside any frame.
+\begin{frame}{Main result}
+\begin{theorem}\label{thm:main}
+As the holes shrink, $\lambda = C_d \Keo\,(1+\mathrm{O}(\Keo))$.
+\end{theorem}
+\begin{itemize}[<+->]
+\item One term per hole.
+\end{itemize}
+\end{frame}""")]
+        started = self.ok('POST', '/api/writeup', {'goal': 'Slides for a 2-minute talk.', 'seconds': 300,
+                                                   'source_files': ['paper/notes.md'], 'template_files': ['paper/paper.sty']})
+        self.assertEqual(self.wait_task(timeout=240)['state'], 'done')
+        state = self.ok('GET', f'/api/research/{started["id"]}')
+        self.assertTrue(state['compile']['ok'], state['compile']['errors'])
+        document = state['document']
+        self.assertIn('{beamer}', document)
+        self.assertIn('[Speaker]', document)  # no title frame was written: one of placeholders stands for it
+        self.assertIn('\\newcommand{\\Keo}', document)
+        for absent in ('hyperref}', 'enumitem', 'cleveref}', 'labelenumi', 'geometry', '\\usepackage{paper}'):
+            self.assertNotIn(absent, document)
+        self.assertEqual(state['compile']['pages']['thm:main'], 2)  # after the title frame; the stray sentence is not printed
+
+    def test_a_frame_too_tall_for_its_slide_is_made_to_fit(self):
+        from mathagent import texcheck
+        frame = ('\\begin{frame}{Numerics}\nA line.\n\\begin{figure}\n\\includegraphics[width=0.48\\linewidth]{plot}\n'
+                 '\\caption{What to see.}\n\\end{figure}\n\\end{frame}')
+        log = 'Overfull \\vbox (40.5pt too high) detected at line 7\nOverfull \\vbox (2pt too high) detected at line 3'
+        self.assertEqual(texcheck.tall_frames(log), [(40.5, 7)])
+        limited = texcheck.fit_frame(frame, 7)  # the figure is limited in height, its width kept
+        self.assertIn('\\includegraphics[width=0.48\\linewidth,height=0.55\\textheight,keepaspectratio]{plot}', limited)
+        self.assertEqual(texcheck.fit_frame(limited, 7), limited)  # no frame is ever added: what is left is reported
+        self.assertIn('[shrink=5]', texcheck.fit_frame('\\begin{frame}{Long}\ntext\n\\end{frame}', 3, 6))  # slightly too tall
+        from mathagent.writeup import fit_slide_pictures
+        bounded = fit_slide_pictures('\\begin{tikzpicture}\\draw (0,0)--(1,1);\\end{tikzpicture} \\includegraphics{plot}')
+        self.assertTrue(bounded.startswith('\\fitpicture{\\begin{tikzpicture}'))
+        self.assertIn('\\includegraphics[width=\\linewidth,height=0.6\\textheight,keepaspectratio]{plot}', bounded)
+        self.assertEqual(fit_slide_pictures(bounded), bounded)
+        from mathagent.writeup import plain_slide_text  # rule B23, what code can mend
+        deck = ('\\begin{frame}{The hole does not matter.}\nThe escape time grows $\\Rightarrow$\n'
+                'Small holes --- even tiny ones \\\\ ⇒\n\\[ a \\Rightarrow b \\]\n'
+                '\\begin{align}x &\\to y ⇒\\end{align}\nA $\\to$ B in the middle.\n\\end{frame}')
+        plain = plain_slide_text(deck)
+        self.assertEqual(plain, '\\begin{frame}{The hole does not matter}\nThe escape time grows\nSmall holes, even '
+                         'tiny ones \\\\\n\\[ a \\Rightarrow b \\]\n\\begin{align}x &\\to y ⇒\\end{align}\n'
+                         'A $\\to$ B in the middle.\n\\end{frame}')
+        self.assertEqual(plain_slide_text(plain), plain)
+
+    @unittest.skipIf(shutil.which('pdflatex') is None or shutil.which('pdftoppm') is None, 'pdflatex or poppler is not installed')
+    def test_the_figures_of_a_pdf_are_cut_out_by_their_captions(self):
+        import subprocess
+        from mathagent import pdf_figures
+        (self.root / 'p.tex').write_text(r"""\documentclass{article}\begin{document}
+A paragraph of ordinary text that comes before the picture and is long enough to count as a paragraph of the page,
+with a second line so that it is not mistaken for a label of the picture.
+\begin{figure}[h]\centering\rule{6cm}{3cm}\caption{A black box.}\end{figure}
+Some text after the figure, with no picture, and \emph{Figure 1 shows} a box.
+\end{document}""")
+        subprocess.run(['pdflatex', '-interaction=nonstopmode', 'p.tex'], cwd=self.root, capture_output=True, timeout=120)
+        figures = pdf_figures.extract((self.root / 'p.pdf').read_bytes(), 'my paper')
+        self.assertEqual([(f['number'], f['page'], f['name']) for f in figures], [(1, 1, 'my-paper-figure-1.png')])
+        self.assertIn('A black box.', figures[0]['caption'])
+        data = figures[0]['data']
+        self.assertTrue(data.startswith(b'\x89PNG'))
+        width, height = int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')
+        self.assertAlmostEqual(width / height, 2, delta=0.25)  # the box and nothing else: no text above, no caption
+        # The pages of a compiled document as numbered contact sheets, for a model to look at.
+        pages = pdf_figures.page_pixels((self.root / 'p.pdf').read_bytes(), dpi=40)
+        sheets = pdf_figures.contact_sheets(pages * 5)
+        self.assertEqual([numbers for numbers, _ in sheets], [[1, 2, 3, 4], [5]])
+        self.assertTrue(all(png.startswith(b'\x89PNG') for _, png in sheets))

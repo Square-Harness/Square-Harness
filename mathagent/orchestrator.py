@@ -83,7 +83,15 @@ observations and suggested approaches from that shared objective. writeup and su
 also receive the conversation's results (proofs, reports) as their source and write
 a .tex file; summarize recaps the important results obtained so far. Delegate a
 write-up only when the user asks for one, with the user's own words as its request
-(do not restate or correct the mathematics). A write-up that returns status
+(do not restate or correct the mathematics). Slides for a talk are a write-up: it
+writes a Beamer presentation. For slides about a paper or another long document the
+user attaches (a PDF or a .tex file), the controller itself starts the two steps, in
+this order: an explore worker that reads the document in full and designs the talk
+(its main result, the concepts it needs, how it is obtained, the story built around
+it, the storyboard frame by frame), then the write-up, which receives that design
+with the conversation's results, follows it, and cuts the paper's numbered figures
+out of a PDF itself. Do not start either step again; report the result of the
+write-up. A write-up that returns status
 needs_input has written nothing. Its needs are its planner's reading, not checked
 facts: first look for each one in the conversation and the files (read the place);
 a need they already meet needs nothing. Obtain only what is really missing (check
@@ -255,6 +263,36 @@ WRITEUP_HAND_BACK = ('The write-up stopped before writing. Its planner listed po
                      'available material and marks remaining gaps. Report unresolved needs if further delegation '
                      'is unavailable.')
 WRITEUP_NEEDS = 'The write-up needs more material before it can be written.'
+
+# The request of the reading that designs a talk (an Explore worker), started by the controller before the write-up of
+# slides about an attached document. The story is what makes a talk: the brief asks for it before anything else.
+SLIDES_BRIEF = """Read the attached document in full and design a talk about it. Another worker will write the slides from your design: write no slides and no LaTeX.
+
+The user's request, at the end, gives the duration, the audience and whatever else they want. When it names no audience, take mathematicians who are not specialists of the topic: they know analysis and probability at the level of a first year of a PhD, and none of the words of the field. Where the request itself gives the message, the story, the plan or the frames of the talk, keep them as they are (the same frames in the same order, their titles word for word) and fill each of them in from the document: do not replace, rename, add or split them. Follow what the request says the audience wants or does not want to see.
+
+A talk is not the paper read aloud, and it does not tell the paper's whole story: it tells one coherent and interesting story, built around the main result. A listener cannot go back a page: every notion they have not been given is lost, every formula they cannot read in five seconds is lost. So first understand the main result, then build the story around it, and report this, in this order.
+
+(1) The main result, as you understand it: state it as the document does, then say in plain sentences what it means: which objects it is about, what it computes or proves, in which regime, and what it adds to what was known before (as the document says). Name the notions it cannot be stated without and the key object or idea of its proof, in the document's own words. This section is for the design: it may use formulas.
+
+(2) The message: the one sentence the audience must leave with, at most twenty-five words, in the document's own terms. It says what the document proves, nothing more.
+
+(3) The main concepts: the notions of the document that the audience must understand before the result can mean anything (at most three). Each keeps the document's own name, which the talk uses from then on: a metaphor may explain it, never replace it. For each: its definition, said precisely in words, with its defining formula or property when that helps; why it is the natural object; an example; and the picture that shows it. Say exactly what each picture draws: the shapes, what is coloured or shaded, the labels, the arrows. Every other word of the field is left out of the talk.
+
+(4) The idea of the proof: what in the proof would interest the audience, not its technical points. That is usually not how the key object is built, but how it is related to what the theorem is about: why it gives the result (the identity, comparison or principle that turns it into the result). Name the key object by the document's name and say in a few sentences what it is, then give this idea, with a picture, or with the one identity of the document that carries it, as the document writes it, if it helps. Its construction, the geometry, the estimates, the regularity and the error terms are not this idea: they stay out of the talk or go to the backup frames.
+
+(5) The story, six to eight steps of one or two sentences, each following from the one before by "but" or "therefore", never by "and then", in this order: the introduction and its motivation (what the problem is, said with an everyday picture or a concrete situation; why it is interesting; what was missing before and what the authors set out to answer); the main concepts; the main theorem, stated early, right after the concepts; its explanation (what it says, its simplest special case, its striking consequences); the idea of the proof; and the conclusion. Write it in plain sentences, with the document's names for its notions: no formula, no reference number, no page or line number.
+
+(6) What to leave out: the parts of the document that do not serve the story (generalisations, refinements, side remarks, secondary results, technical conditions, and the technical lemmas with their constructions, geometry and estimates), each in a few words. What is left out appears nowhere on the main frames, neither in words nor as a picture: a figure that illustrates a technical step belongs to that step. A second main result gets one frame of its own if the story needs it, and is otherwise only mentioned.
+
+(7) The storyboard: the frames in the order of the story, one for every two minutes (about ten for twenty minutes, fifteen for thirty), opening frames included, no outline frame. The main theorem has a frame of its own right after the main concepts, in a theorem block: its statement as the document gives it, with long technical hypotheses said in a few words (and said to be shortened); the frames after it explain it. The idea of the proof takes one or two frames in a talk of up to thirty minutes. For each frame: its headline, at most eight words, with no final full stop (the name of its subject for a frame that defines or sets up something, the finding itself for a frame that establishes one, or the question the frame answers; never an order to the audience and never "From X to Y"); its picture, specified exactly as in (3), or "none"; at most one displayed formula besides the theorem block, one that the document displays, as it writes it; and its text as it will be written on the slide: two to four short statements in the written style of a slide, not the sentences of a speaker ("we ask", "let us", "now" are said, not written), in plain words (no arrow, em dash or semicolon between phrases, no slogan, no empty label, no "not X but Y"), and not a bullet list (a list only for truly parallel items, on few frames). The links between frames are said by the speaker, not written on the slides: a frame ends with its content. The last frame, headed "Conclusion", gives the one message of (2) and the reference of the presented document (its authors, title, identifier and year), which the opening frames do not cite. No other headline is a word about the talk itself (such as "The message" or "Keep this one sentence"), and there is no frame on what the result does not cover. The conclusion needs none of the frames before it, so that the speaker can jump to it. The full statements, with all their hypotheses and constants, are listed after the storyboard as backup frames: at most four, one statement each.
+
+(8) For the title frame: the authors and their institutions as the document gives them, and whatever the request says of the speaker, the event, the place and the date.
+
+(9) Sources: for each notion, claim and interpretation used in (2) to (7), the place in the document that says it (section, page or numbered result). Everything in the talk is the document's own: bring in no notion, name, reading of a formula or claim that the document does not contain, even one you believe is true. What you cannot point to is left out.
+
+THE USER'S REQUEST:
+"""
+
 
 
 _PROMISE = re.compile(r"(?:(?:now|next|then|first|so)\s*,?\s+)?(?:let me|let's|i will|i'll|i am going to|i'm going to|"
@@ -1236,6 +1274,64 @@ class Orchestrator:
                                          'turn with search_text or read_file: ' + filename)
         if sandbox_files:
             args['files'] = [f for f in files if f not in sandbox_files]
+        if self._slides_unread(args):
+            raise ValueError('Slides about an attached document are written after a reading that designs the talk; the '
+                             'controller starts both. Do not start the write-up yourself.')
+
+    def _slides_unread(self, args):
+        """Whether this write-up would make slides about a document attached to the request (a PDF or a .tex file)
+        that no Explore worker has read yet. Slides select from a document: a reading of it comes first, and the
+        write-up receives it with the conversation's results. An explicit @writeup starts at once."""
+        if args.get('mode') != 'writeup':
+            return False
+        documents = self._slides_documents()
+        readings = [c for c in self.state['children'] if c['action']['mode'] == 'explore'
+                    and any(f in c['action']['files'] or f.rsplit('/', 1)[-1] in c['action']['request'] for f in documents)]
+        return bool(documents) and not any(c['status'] not in ('pending', 'running') for c in readings)
+
+    def _slides_steps(self, allow_tools):
+        """Slides about an attached document take two steps, which the controller starts itself: an Explore worker
+        that reads the document and designs the talk (SLIDES_BRIEF), then the write-up, with the user's own request
+        and files. The main model is not asked to arrange them: it skipped the reading, or asked it to write slides,
+        too often. Returns whether a step was started."""
+        documents, state = self._slides_documents(), self.state
+        if not documents or not allow_tools or state.get('pending_calls'):
+            return False
+        started = False
+        for step in ('explore', 'writeup'):
+            call_id = f"{state['id']}_slides_{step}"
+            if (any(call.get('id') == call_id for message in state['messages'] for call in message.get('tool_calls', []))
+                    or not self._action_room()):
+                continue
+            reading = [c for c in state['children'] if c['action']['mode'] == 'explore'
+                       and any(f in c['action']['files'] for f in documents)]
+            if step == 'explore':
+                if state['children']:
+                    continue
+                action = {'mode': 'explore', 'request': SLIDES_BRIEF + state['query'], 'files': list(documents),
+                          'effort': 'high', 'reason': 'A talk is designed from a reading of its document.'}
+            else:
+                if (not reading or reading[-1]['status'] != 'complete'
+                        or any(c['action']['mode'] == 'writeup' for c in state['children'])):
+                    continue
+                action = {'mode': 'writeup', 'request': state['query'], 'files': list(state['files']),
+                          'effort': 'high', 'reason': 'The slides are written from that design.'}
+            self._validate_delegate(action)
+            self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': [
+                {'id': call_id, 'type': 'function', 'function': {'name': 'delegate', 'arguments': action}}]})
+            started = True
+            self._complete_pending_base(allow_tools)
+        return started
+
+    def _complete_pending_base(self, allow_tools):
+        Orchestrator._complete_pending(self, allow_tools=allow_tools)
+
+    def _slides_documents(self):
+        """The documents (PDF or .tex files) attached to a request for slides; none for an explicit @ mode."""
+        from .format_request import SLIDES_REQUEST
+        if self.state.get('required_mode') or not SLIDES_REQUEST.search(self.state['query']):
+            return []
+        return [f for f in self.state['files'] if isinstance(f, str) and f.lower().endswith(('.pdf', '.tex'))]
 
     def _child(self, pending, args, *, shared_proof_objective=None):
         child = next((item for item in self.state['children'] if item['id'] == pending['child_id']), None)

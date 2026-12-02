@@ -192,7 +192,8 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
 - explain: a precise, step-by-step explanation of a given lemma, theorem or proof for a mathematician from
   another field, e.g. "explain this lemma", "walk me through the proof of Theorem 2 in notes.md".
 - writeup: turn notes, a draft or a PDF the user names or attaches, or results obtained earlier in the
-  conversation, into a clean LaTeX document in the user's saved style.
+  conversation, into a clean LaTeX document in the user's saved style (an article, notes, an exercise sheet,
+  an exam, or the Beamer slides of a talk).
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.
 An ordinary mathematical discussion is answered with explore. A request for a
 reference or citation to a known result is a check, not a literature review. A given proof to verify is

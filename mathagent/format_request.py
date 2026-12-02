@@ -176,3 +176,8 @@ def can_recover_previous_markdown(state, snapshot):
     inputs = [s for s in state['sources'] if not s.get('catalog')]
     return (len(inputs) == 1 and inputs[0]['id'] == 'M0' and inputs[0]['path'] == 'conversation.md'
             and '\n\n' + snapshot['source']['content'].strip() + '\n\n' in '\n\n' + inputs[0]['content'].strip() + '\n\n')
+
+
+# A request for the slides of a talk. A complete .tex attached with it is the paper to present, not a template
+# (workers.py), and the Assistant has an attached document read before the write-up (orchestrator.py).
+SLIDES_REQUEST = re.compile(r'\b(?:slides?|beamer|slide[ -]?decks?|diapos?|diapositives?|diaporama|transparents|folien)\b', re.I)
