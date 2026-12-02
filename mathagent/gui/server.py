@@ -266,33 +266,42 @@ def account(h, body):
     return {}
 
 
+def _defaults(args):
+    """The limits the forms start from, for the given launch settings (those of one model: Hub.model_args)."""
+    from ..model_limits import PROFILE, effort_presets
+    api_profile = getattr(args, 'api_profile', 'default')
+    return {'ctx': args.ctx, 'predict': args.predict, 'think': not args.no_think,
+            'api_profile': api_profile,
+            'budget_profile': PROFILE if api_profile in HOSTED_DS4 else 'default',
+            'effort_presets': effort_presets(args) if api_profile in HOSTED_DS4 else None,
+            'literature_presets': {'high': effort.limits('literature', 'high', args)},
+            'proof_rounds': args.proof_rounds, 'proof_tokens': args.proof_tokens,
+            'proof_seconds': args.proof_seconds, 'proof_solve_tokens': args.proof_solve_tokens,
+            'proof_call_seconds': getattr(args, 'proof_call_seconds', None),
+            'proof_verify_tokens': args.proof_verify_tokens,
+            'proof_repair_tokens': args.proof_repair_tokens,
+            'proof_min_solve_tokens': args.proof_min_solve_tokens,
+            'research_rounds': args.research_rounds, 'research_tokens': args.research_tokens,
+            'research_input_tokens': args.research_input_tokens,
+            'research_seconds': args.research_seconds, 'research_requests': args.research_requests,
+            'research_chars': args.research_chars}
+
+
 @route('GET', '/api/status')
 def status(h, body):
     hub, args = h.server.hub, h.server.hub.args
-    from ..model_limits import PROFILE, effort_presets
     api_profile = getattr(args, 'api_profile', 'default')
     out = {'version': VERSION, 'build': build_id(), 'instance': hub.bus.instance, 'seq': hub.bus.seq,
            'workspace': str(hub.root), 'model': args.model, 'host': args.host, 'backend': args.backend,
            'model_default': bool(getattr(args, 'model_default', False)),
-           'image_support': hub.image_support(), 'model_choices': model_choices() if api_profile == 'openrouter' else [],
+           'image_support': hub.image_support(),
+           # Each model carries the limits its forms start from: a job is then created with that model's figures.
+           'model_choices': ([{**choice, 'defaults': _defaults(hub.model_args(choice['id']))} for choice in model_choices()]
+                             if api_profile == 'openrouter' else []),
            'allow_python': bool(args.allow_python), 'lan': not h.server.loopback,
            'concurrency': hub.limits(),
            'thinking': hub.thinking if api_profile in HOSTED_DS4 else None,
-           'defaults': {'ctx': args.ctx, 'predict': args.predict, 'think': not args.no_think,
-                        'api_profile': api_profile,
-                        'budget_profile': PROFILE if api_profile in HOSTED_DS4 else 'default',
-                        'effort_presets': effort_presets(args) if api_profile in HOSTED_DS4 else None,
-                        'literature_presets': {'high': effort.limits('literature', 'high', args)},
-                        'proof_rounds': args.proof_rounds, 'proof_tokens': args.proof_tokens,
-                        'proof_seconds': args.proof_seconds, 'proof_solve_tokens': args.proof_solve_tokens,
-                        'proof_call_seconds': getattr(args, 'proof_call_seconds', None),
-                        'proof_verify_tokens': args.proof_verify_tokens,
-                        'proof_repair_tokens': args.proof_repair_tokens,
-                        'proof_min_solve_tokens': args.proof_min_solve_tokens,
-                        'research_rounds': args.research_rounds, 'research_tokens': args.research_tokens,
-                        'research_input_tokens': args.research_input_tokens,
-                        'research_seconds': args.research_seconds, 'research_requests': args.research_requests,
-                        'research_chars': args.research_chars},
+           'defaults': _defaults(args),
            'ollama': hub.models(), 'root': str(hub.base),
            'workspace_path': '' if hub.root == hub.base else hub.root.relative_to(hub.base).as_posix(),
            'read': store.load_settings(hub.root)['read'], 'latex': shutil.which('latexmk') is not None,

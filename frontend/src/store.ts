@@ -213,7 +213,9 @@ function modelState(status: Status) {
   const choices = status.model_choices
   const selectedModel = choices?.find(choice => choice.id === preferredModel)
     ?? choices?.find(choice => choice.id === status.model) ?? choices?.[0]
-  return { selectedModel, status: selectedModel ? { ...status, image_support: selectedModel.image_support } : status }
+  // The forms start from the limits of the selected model, which the server computes for each choice.
+  return { selectedModel, status: selectedModel ? { ...status, image_support: selectedModel.image_support,
+    defaults: { ...status.defaults, ...selectedModel.defaults } } : status }
 }
 
 export function selectModel(id: string) {

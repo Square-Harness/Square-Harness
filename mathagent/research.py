@@ -29,7 +29,7 @@ from .proof import count_input
 from .tools import schema, unicode_source, is_source_archive
 from .worker_errors import WorkerInputError
 from .call_policy import (allocate_call, CallContextError, interrupted_charge, prefer_different_upstream,
-                          retry_repeated_prompt, streamed_characters)
+                          retry_repeated_prompt, streamed_characters, wire_output_cap)
 from .model_limits import (input_limit, is_ds4, model_capacity, output_limit, substantive_output, workflow_budget,
                            HOSTED_DS4, ProviderChanged)
 from .deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, rejected_before_inference, retry_generation_call
@@ -1148,7 +1148,7 @@ class ResearchRunner:
                 return {'text': text, 'calls': [], 'complete': False, 'output_limit': cap, 'stopped': stopped}
             if not done:
                 raise AgentError('Model stream ended without completion; partial output saved')
-            if type(stats.get('eval_count')) is int and stats['eval_count'] > cap:
+            if type(stats.get('eval_count')) is int and stats['eval_count'] > wire_output_cap(client, payload, cap):
                 raise TokenBudgetError(stats, cap)
             for field, counter, reservation in [('eval_count', 'tokens_charged', cap), ('prompt_eval_count', 'input_tokens_charged', estimated)]:
                 count = stats.get(field)

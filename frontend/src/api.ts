@@ -98,6 +98,7 @@ export type ModelChoice = {
   name: string
   image_support: boolean
   reasoning_efforts?: (ThinkingLevel | 'none')[]
+  defaults?: Partial<Defaults>  // the limits the forms start from for this model
 }
 
 type ChatSubmission = {

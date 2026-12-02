@@ -30,6 +30,7 @@ from .model_limits import is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics.artifacts import EXPERIMENT_ID
 from .proof_tools import ProofDesk
 from .proof_turns import ProofTurns, SUBMIT, review_evidence
+from .tools import result_budget
 from .proof_policy import (
     CONTINUE_POLICY, LEGACY_VERIFIER_SCHEMA, REPAIR_HISTORY_POLICY, REPAIR_POLICY,
     VERIFIER_SCHEMA, VERIFIER_SCHEMA_V2, VERIFIER_SCHEMA_V3, initial_request, review_request,
@@ -831,6 +832,11 @@ class ProofRunner:
     def _find_call(self, key):
         return next((c for c in self.state['calls'] if c['key'] == key), None)
 
+    def _kept(self):
+        """What a stopped job still holds, said as it is: an empty candidate is not a candidate."""
+        written = any(self.store.read_artifact(candidate['artifact']).strip() for candidate in self.state.get('candidates', ()))
+        return ' Candidate retained.' if written else ' No candidate was written; the evidence gathered is saved.'
+
     def _payload(self, role, messages, cap, format_schema=None, *, tools=True):
         schemas = self.turns.schemas(role) if tools and self.turns.names else []
         if self.turns.names and self.store and self.state.get('pending'):
@@ -1035,7 +1041,7 @@ class ProofRunner:
                     minimum=settings.get('initial_min_solve_tokens', settings['min_solve_tokens']),
                     explicit_cap=settings.get('specialist_output_cap'))
             except CallContextError as exc:
-                raise ProofContext(str(exc) + ' Saved candidate retained.') from exc
+                raise ProofContext(str(exc) + self._kept()) from exc
             if allocation['output_tokens'] <= previous_call['reserved_tokens']:
                 raise ProofContext('Saved written work cannot fit a useful continuation, and a fresh solve would repeat '
                                    'the same exhausted output allowance. The original problem, candidate and notes remain saved; '
@@ -1368,10 +1374,22 @@ class ProofRunner:
                 payload = self._payload(role, base, cap, format_schema)
                 if not pending.get(role + '_indexed'):
                     try:
-                        return allocate(payload)
+                        fitted = allocate(payload)
                     except CallContextError:
                         if not (self.turns.names and self.turns.visible(role)):
                             return allocate(self._payload(role, base, cap, format_schema, tools=False))
+                    else:
+                        # A role keeps the context it needs to write. Its tool turns are bounded by the output
+                        # they leave for its answer (available_for_turn); this is the same rule for the context:
+                        # once one more tool reply could leave less than its answer needs, it writes from what
+                        # it has gathered, instead of gathering until nothing fits.
+                        room = fitted[1]['available_output_tokens']
+                        if (payload.get('tools') and pending.get(role + '_turns')
+                                and room < self._call_cap(cap) + result_budget(self.agent.ctx)):
+                            self.emit('notice', f'{role.capitalize()} evidence fills most of the context; '
+                                      'it now writes from the evidence gathered.')
+                            return allocate(self._payload(role, base, cap, format_schema, tools=False))
+                        return fitted
                     self.emit('notice', f'{role.capitalize()} evidence history exceeds the context; '
                               'preserving the exact task and candidate and fitting the latest observation.')
                     pending[role + '_indexed'] = True
@@ -1397,7 +1415,7 @@ class ProofRunner:
                 payload, context = fit(messages)
             except CallContextError as exc:
                 if role != 'solver' or not (pending.get('repair_history_chars') or leads):
-                    raise ProofContext(str(exc) + ' Candidate retained.') from exc
+                    raise ProofContext(str(exc) + self._kept()) from exc
                 payload = None
             # Optional history must never displace exact mathematical input or
             # reduce the output room available without it. Retry preflight only.
@@ -1408,7 +1426,7 @@ class ProofRunner:
                     payload, context = fit(self._solve_messages(pending))
                 except CallContextError as exc:
                     if not pending.get('repair_history_chars'):
-                        raise ProofContext(str(exc) + ' Candidate retained.') from exc
+                        raise ProofContext(str(exc) + self._kept()) from exc
                     payload = None
             if role == 'solver' and pending.get('repair_history_chars') and (
                     payload is None or payload['options']['num_predict'] < self._call_cap(cap)):
@@ -1417,7 +1435,7 @@ class ProofRunner:
                 try:
                     payload, context = fit(self._solve_messages(pending))
                 except CallContextError as exc:
-                    raise ProofContext(str(exc) + ' Candidate retained.') from exc
+                    raise ProofContext(str(exc) + self._kept()) from exc
             surplus_limited = bool(payload.get('tools') and pending.get(role + '_turns') and
                                    context['requested_output_tokens'] < self._call_cap(cap))
             cap = payload['options']['num_predict']

@@ -34,7 +34,7 @@ MAX_EXPANDED_BYTES = 64 * 1024 * 1024
 MAX_MEMBERS = 1024
 PAGE_CHARS = 6000
 PAGE_ROWS = 16
-VIEW_ROWS = 50  # a page of the file viewer; the model reads PAGE_ROWS at a time
+VIEW_ROWS = 50  # a page of the file viewer
 PAGE_COLUMNS = 16
 PREVIEW_ROWS = 8
 MAX_FIELDS = 40
@@ -351,7 +351,35 @@ def _table_preview(name, rows, left, start, width):
     return view
 
 
-def _read_workbook(path, sheet, cell_range, offset, page):
+def page_for(result_chars):
+    """Rows and characters of one page for a reader whose tool replies hold ``result_chars`` characters.
+
+    Every workspace tool sizes its reply from the model's context (tools.result_budget, on the workspace as
+    result_chars). The default page here is a reply of the default size; a larger reply holds as many such
+    pages as fit, so a short table arrives whole."""
+    scale = max(1, (result_chars or PAGE_CHARS) // PAGE_CHARS)
+    return {'rows': PAGE_ROWS * scale, 'chars': PAGE_CHARS * scale}
+
+
+def _fit_rows(rows, chars):
+    """The leading rows whose text fits one page (always at least one)."""
+    used = 0
+    for count, row in enumerate(rows):
+        used += len(json.dumps(row, ensure_ascii=False, default=str))
+        if used > chars and count:
+            return count
+    return len(rows)
+
+
+def _continues(view, last, next_offset):
+    """Tell the reader plainly that a table goes on: a figure computed from one page is not the table's."""
+    view['last_row'] = last
+    first, shown = view['start_row'], view['start_row'] + len(view['rows']) - 1
+    return (f'This page holds rows {first} to {shown} of {last}. Read the remaining rows (offset {next_offset}) '
+            'before computing or stating anything about the whole table.')
+
+
+def _read_workbook(path, sheet, cell_range, offset, page, chars=PAGE_CHARS):
     validate_ooxml(path, '.xlsx')
     openpyxl = _library('openpyxl')
     book = openpyxl.load_workbook(path, read_only=True, keep_links=False)
@@ -379,6 +407,9 @@ def _read_workbook(path, sheet, cell_range, offset, page):
             right = max(used, declared)
             raw = [row[:right] for row in raw]
         width = right - left + 1
+        fitted = _fit_rows([[cell.value for cell in row] for row in raw[:page]], chars)
+        if fitted < min(page, len(raw)):
+            page = fitted  # the next page starts at the first row left out
         rows, formulas = [], []
         for row_number, row in enumerate(raw[:page], start):
             values = []
@@ -415,6 +446,13 @@ def _read_workbook(path, sheet, cell_range, offset, page):
             result['warnings'] = warnings
         if len(raw) > page:
             result['next_offset'] = offset + page
+            # The recorded sheet size can be wrong, so the rows after this page are counted.
+            last = start + len(rows) - 1
+            for number, row in enumerate(worksheet.iter_rows(min_row=last + 1, max_row=bottom, min_col=left,
+                                                             max_col=right, values_only=True), last + 1):
+                if any(value is not None for value in row):
+                    last = number
+            result.setdefault('warnings', []).append(_continues(result['sheets'][0], last, offset + page))
         return result
     finally:
         book.close()
@@ -439,34 +477,42 @@ def _csv_delimiter(text):
     return best[1]
 
 
-def _read_csv(path, cell_range, offset, page):
+def _read_csv(path, cell_range, offset, page, chars=PAGE_CHARS):
     from .tools import decode_text
 
     text, _ = decode_text(path.read_bytes(), path.name)
     reader = csv.reader(io.StringIO(text, newline=''), delimiter=_csv_delimiter(text), strict=True)
     top, left, bottom, right = _table_range(cell_range, PAGE_COLUMNS, 1_048_576)
     start = top + offset
-    rows, width, more, wide = [], 1, False, False
+    rows, width, last, wide, used = [], 1, 0, False, 0
     try:
         for number, row in enumerate(reader, 1):
             if number < start:
                 continue
             if number > bottom:
                 break
+            last = number
             if len(rows) >= page:
-                more = True
-                break
+                continue  # past this page: only counted
             values = [_short(value, 120) for value in row[left - 1:right]]
+            used += len(json.dumps(values, ensure_ascii=False))
+            if used > chars and rows:
+                page = len(rows)
+                continue
             rows.append(values)
             width = max(width, len(values))
             wide |= len(row) > PAGE_COLUMNS
     except csv.Error as exc:
         raise ValueError('The CSV has unbalanced quotes or an oversized field. read_file shows its raw lines.') from exc
     result = {'sheets': [_table_preview(path.stem, rows, left, start, width)]}
-    if more:
-        result['next_offset'] = offset + page
+    warnings = []
+    if rows and last > start + len(rows) - 1:
+        result['next_offset'] = offset + len(rows)
+        warnings.append(_continues(result['sheets'][0], last, offset + len(rows)))
     if wide and cell_range is None:
-        result['warnings'] = [f'Showing the first {PAGE_COLUMNS} columns. Request a cell range to read other columns.']
+        warnings.append(f'Showing the first {PAGE_COLUMNS} columns. Request a cell range to read other columns.')
+    if warnings:
+        result['warnings'] = warnings
     return result
 
 
@@ -804,7 +850,7 @@ def _ocr_page(path, page, directory):
     return text, warnings
 
 
-def _read_pdf(path, page, offset):
+def _read_pdf(path, page, offset, chars=PAGE_CHARS):
     if page is None:
         page = 1
     if type(page) is not int or page < 1:
@@ -836,25 +882,26 @@ def _read_pdf(path, page, offset):
                             f"{len(info['fields'])} on page {page}. Read the other pages for their fields.")
         if not text:
             method = 'missing'
-        info['pages'] = [{'number': page, 'text': text[offset:offset + PAGE_CHARS], 'method': method,
+        info['pages'] = [{'number': page, 'text': text[offset:offset + chars], 'method': method,
                           'start_character': offset}]
-        if len(text) > offset + PAGE_CHARS:
-            info['next_offset'] = offset + PAGE_CHARS
+        if len(text) > offset + chars:
+            info['next_offset'] = offset + chars
         if warnings:
             info['warnings'] = warnings
         return info
 
 
-def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0, rows=PAGE_ROWS):
+def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0, rows=PAGE_ROWS, chars=PAGE_CHARS):
     """Return a bounded preview and continuation for an authorized local source.
 
-    rows is the number of table rows, or Word paragraphs and table rows, in one preview."""
+    rows is the number of table rows, or Word paragraphs and table rows, in one preview; chars bounds the text
+    of a table preview and of a PDF page excerpt. page_for gives both for a model's context."""
     path = Path(path).absolute()
     _check_file(path)
     suffix = path.suffix.lower()
     if type(offset) is not int or not 0 <= offset <= 1_048_576:
         raise ValueError('Office preview offset must be a nonnegative integer.')
-    if rows not in (PAGE_ROWS, VIEW_ROWS):
+    if type(rows) is not int or rows < 1 or type(chars) is not int or chars < 1:
         raise ValueError('Unsupported Office preview size.')
     if suffix == '.xlsx' and isinstance(cell_range, str) and '!' in cell_range:
         # Excel's own notation, Sheet1!B2:F20, names the sheet with the range.
@@ -872,11 +919,11 @@ def inspect_file(path: Path, *, page=None, sheet=None, cell_range=None, offset=0
         if suffix == '.docx':
             result = _read_word(path, offset, rows)
         elif suffix == '.xlsx':
-            result = _read_workbook(path, sheet, cell_range, offset, rows)
+            result = _read_workbook(path, sheet, cell_range, offset, rows, chars)
         elif suffix == '.csv':
-            result = _read_csv(path, cell_range, offset, rows)
+            result = _read_csv(path, cell_range, offset, rows, chars)
         elif suffix == '.pdf':
-            result = _read_pdf(path, page, offset)
+            result = _read_pdf(path, page, offset, chars)
         else:
             raise ValueError('Office inspection supports PDF, DOCX, XLSX, and CSV.')
     except ValueError:

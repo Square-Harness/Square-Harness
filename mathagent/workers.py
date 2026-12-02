@@ -689,6 +689,9 @@ def run_worker(host, parent, budget, action, child, save):
                       'warnings': [reviewed + ': the model verifier found no issue. This does not certify the requested claim.'
                                    if reviewed else result['stop_reason']],
                       'artifact': str(Path(result['proof_path']).relative_to(root))}
+            if not result['answer'].strip():
+                # No text was written: there is no proof file to point to, and read_result holds what was saved.
+                del result['artifact']
         elif mode == 'check':
             # A quick verified lookup: its own small budgets (refcheck.EFFORTS), capped by
             # this worker's share. Reference context preserves the hypotheses; public queries must omit private source text.

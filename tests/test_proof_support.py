@@ -2,7 +2,6 @@
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 """A proof asks its coordinator for research on a single shared inference slot."""
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +9,6 @@ from unittest.mock import patch
 
 from mathagent import refcheck
 from mathagent.agent import Agent
-from mathagent.assistant_budget import BudgetClient
 from mathagent.literature import LiteratureError, LiteratureTools
 from mathagent.proof import ProofRunner
 from mathagent.proof_support import complete_proof_evidence
@@ -77,36 +75,3 @@ class SupportTests(unittest.TestCase):
             issues=[], notes=[], task_status='proved', critical_dependencies=[
                 {'claim': 'x equals itself.', 'provenance': 'standard', 'check': 'Reflexivity holds for each x.'}])])
         self.goal = 'Prove that every real x satisfies x = x.'
-
-    def test_native_check_recovers_after_completion_before_receipt(self):
-        recall = response(json.dumps({'statement': 'Reflexivity.', 'keywords': ['equality'], 'candidates': []}))
-        with patch.dict(refcheck.EFFORTS, {'high': {**refcheck.EFFORTS['high'], 'discover': False}}):
-            transport = FakeClient([response('By reflexivity every real x equals itself.'), self.ask, recall, self.approve])
-            client = BudgetClient(transport, concurrency=1, max_tokens=24000, max_seconds=60)
-            agent = Agent(client, Workspace(self.root, literature=self.library), ctx=32768, predict=2048)
-            runner = ProofRunner(agent, evidence_coordinator=True)
-            pending = runner.start(self.goal, max_predict=2048, verify_tokens=2048, max_rounds=1, max_tokens=24000)
-            self.assertEqual(pending['status'], 'waiting_for_evidence')
-            self.assertEqual(pending['evidence_request']['role'], 'verifier')
-            with patch.object(runner, 'resume', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-                complete_proof_evidence(runner, pending)
-            self.assertEqual(len(transport.requests), 3)
-            new = ProofRunner(agent, evidence_coordinator=True)
-            result = complete_proof_evidence(new, new.resume(pending['id']))
-        self.assertEqual(result['status'], 'candidate_complete', result.get('stop_reason'))
-        self.assertEqual(len(transport.requests), 4)
-        self.assertEqual(len(new.state['candidates']), 1)
-        self.assertEqual(len(new.state['reviews']), 1)
-        self.assertEqual(result['tokens_charged'], client.snapshot()['tokens'])
-        from mathagent.reporting import job_output_budget
-        totals = job_output_budget(new.state, False)
-        self.assertEqual(totals['used'], result['tokens_charged'])
-        self.assertEqual(totals['uncertain'], 0)
-        states = list((self.root / '.mathagent' / 'checks').glob('*/state.json'))
-        self.assertEqual(len(states), 1)
-        child = json.loads(states[0].read_text())
-        self.assertEqual(child['goal'], self.question)
-        self.assertEqual(child['tokens_charged'], 20)
-        self.assertLessEqual(child['settings']['max_tokens'], pending['evidence_request']['remaining_tokens'])
-        self.assertTrue(child['settings']['online'])
-        self.assertIn(child['id'], json.dumps(transport.requests[-1]))

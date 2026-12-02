@@ -12,6 +12,7 @@ tester ledger). Its provider-specific values are class attributes; another hoste
 subclass that overrides them (mathagent.openrouter.OpenRouter). Which one runs is the --api-profile.
 """
 import copy
+import hashlib
 import ipaddress
 import json
 import os
@@ -524,6 +525,7 @@ class DeepInfra(OpenAICompatible):
         self._api_key = read_api_key(self.key_file_env, self.key_env, self.display)
         self.observed_context_tokens = CONTEXT_TOKENS
         self.input_token_count_method = f'{self.display} preflight estimate'
+        self._counted_prompts = {}  # fingerprint of a sent request -> the prompt tokens its provider reported
 
     def _read_service_tier(self):
         tier = os.environ.get('SH_DEEPINFRA_SERVICE_TIER', 'standard')
@@ -705,10 +707,9 @@ class DeepInfra(OpenAICompatible):
             data['messages'][0] = {**data['messages'][0], 'content': ' ' * window.retries + data['messages'][0]['content']}
         return data
 
-    def bounded_call(self, model, answer_tokens, seconds):
-        """The output cap and time of a call that asks for ``answer_tokens`` without reasoning. A model that
-        cannot turn reasoning off needs room and time for it in the same call (see mathagent.openrouter)."""
-        return answer_tokens, seconds
+    def always_reasons(self, model):
+        """Whether this model reasons even in a call that asks for none (see mathagent.openrouter)."""
+        return False
 
     @staticmethod
     def _bytes(value):
@@ -736,7 +737,7 @@ class DeepInfra(OpenAICompatible):
                             and message.get('images', []) == []
                             for message, role in zip(messages, ('system', 'user')))
             if valid and messages[0]['content'] == POLICY:
-                bound = (self._bytes(data['messages']) + 1024 + 128 * len(messages)
+                bound = (self._bytes(data['messages']) + self._framing(messages)
                          + 2 * self._bytes({'response_format': data['response_format']}))
                 if bound <= 65_536:
                     return bound
@@ -749,8 +750,8 @@ class DeepInfra(OpenAICompatible):
                  and payload.get('stream') is True
                  and not keys - {'model', 'messages', 'options', 'think', 'stream', '_sh_bounded_title'}
                  and isinstance(options, dict) and not set(options) - {'num_ctx', 'num_predict', 'temperature'}
-                 and type(data['max_tokens']) is int
-                 and 0 < data['max_tokens'] <= self.bounded_call(payload['model'], TITLE_OUTPUT_TOKENS, TITLE_SECONDS)[0]
+                 # The cap its caller chose for the title; a transport may add reasoning room to the wire cap.
+                 and type(options.get('num_predict')) is int and 0 < options['num_predict'] <= TITLE_OUTPUT_TOKENS
                  and isinstance(messages, list) and len(messages) == 2)
         if valid:
             valid = all(isinstance(message, dict) and set(message) == {'role', 'content'}
@@ -759,7 +760,7 @@ class DeepInfra(OpenAICompatible):
         if not valid:
             raise AgentError('Invalid bounded conversation-title payload')
         # UTF-8 bytes upper-bound text tokens; preserve the normal framing allowance.
-        bound = self._bytes(data['messages']) + 1024 + 128 * len(messages) + 2 * self._bytes({})
+        bound = self._bytes(data['messages']) + self._framing(messages) + 2 * self._bytes({})
         if bound > 4096:
             raise AgentError('Bounded conversation-title input exceeds 4096 tokens')
         return bound
@@ -781,18 +782,10 @@ class DeepInfra(OpenAICompatible):
         if '_sh_bounded_title' in payload:
             self.input_token_count_method = 'Bounded title UTF-8 byte and framing estimate'
             return self._bounded_input_tokens(payload, data)
-        framing = 1024 + 128 * len(data['messages'])
-        extras = {key: data[key] for key in ('tools', 'response_format') if key in data}
-        # Tool schemas are rendered once into the prompt: twice their JSON bytes, one fixed tool-calling
-        # preamble and a small per-tool header bound them (a flat 1024 per tool was the
-        # largest part of an Assistant estimate about ten times its billed prompt).
-        tools = data.get('tools', [])
-        extra_allowance = 2 * self._bytes(extras) + (1024 + 256 * len(tools) if tools else 0)
-        refs = getattr(self, 'image_refs', [])
-        image_allowance, image_method = 0, ''
-        if refs:
-            image_allowance = images.input_allowance(refs, payload['messages'])
-            image_method = ' + conservative 4096-token/image vision allowance (not base64 text tokens)'
+        framing = self._framing(data['messages'])
+        extra_allowance = self._extras(data)
+        image_allowance = self._image_allowance(payload)
+        image_method = ' + conservative 4096-token/image vision allowance (not base64 text tokens)' if image_allowance else ''
         if self._tokenize_supported is not False:
             request = {'model': data['model'], 'messages': data['messages'], 'return_token_strs': False}
             cached = self._cached_token_count(request)
@@ -815,6 +808,15 @@ class DeepInfra(OpenAICompatible):
                 self.input_token_count_method = f'{self.display} message token count plus framing/tool/schema estimate' + image_method
                 return count + framing + extra_allowance + image_allowance
             self._tokenize_supported = False
+        size, counted = self._counted_prefix(data)
+        if counted is not None:
+            # The reported count already holds the tools, the answer format and the framing of the prefix. Earlier
+            # reasoning is the one part a provider may leave out of a prompt and another may keep: it is added.
+            new = data['messages'][size:]
+            replayed = sum(len(str(message.get('reasoning_content') or '').encode()) for message in data['messages'][:size])
+            self.input_token_count_method = (f'{self.display} reported count of the first {size} messages plus a UTF-8 '
+                                             'byte and framing estimate of the rest (tokenizer unavailable)' + image_method)
+            return counted + replayed + self._bytes(new) + self._framing(new) + image_allowance
         self.input_token_count_method = f'{self.display} UTF-8 byte and framing estimate (tokenizer unavailable)' + image_method
         return self._bytes(data['messages']) + framing + extra_allowance + image_allowance
 
@@ -849,7 +851,76 @@ class DeepInfra(OpenAICompatible):
                 # own error. Prefill of a long prompt comes first: about 2,500 input tokens a second.
                 size = sum(len(str(m.get('content') or '').encode()) for m in payload.get('messages') or [])
                 payload = {**payload, '_start_seconds': START_SECONDS + size / 3 / 2500}
-            yield from self._generation(payload)
+            for event in self._generation(payload):
+                if event.get('done'):
+                    self._remember_prompt_tokens(payload, event.get('prompt_eval_count'))
+                yield event
+
+    def _prompt_fingerprints(self, data):
+        """One fingerprint per message prefix of a wire request, under its model, tools and answer format."""
+        digest = hashlib.sha256(json.dumps([data.get('model'), data.get('tools'), data.get('response_format')],
+                                           sort_keys=True, ensure_ascii=False).encode())
+        prints = []
+        for index, message in enumerate(data['messages']):
+            if index == 0 and isinstance(message.get('content'), str):
+                # A resent request starts with extra spaces (see _payload); the prompt is otherwise the same.
+                message = {**message, 'content': message['content'].lstrip(' ')}
+            digest.update(json.dumps(message, sort_keys=True, ensure_ascii=False).encode())
+            prints.append(digest.copy().hexdigest())
+        return prints
+
+    @staticmethod
+    def _framing(messages):
+        """The allowance for the chat template around these messages."""
+        return 1024 + 128 * len(messages)
+
+    def _extras(self, data):
+        """The allowance for the tools and the answer format of a wire request."""
+        extras = {key: data[key] for key in ('tools', 'response_format') if key in data}
+        # Tool schemas are rendered once into the prompt: twice their JSON bytes, one fixed tool-calling
+        # preamble and a small per-tool header bound them (a flat 1024 per tool was the
+        # largest part of an Assistant estimate about ten times its billed prompt).
+        tools = data.get('tools', [])
+        return 2 * self._bytes(extras) + (1024 + 256 * len(tools) if tools else 0)
+
+    def _image_allowance(self, payload):
+        refs = getattr(self, 'image_refs', [])
+        return images.input_allowance(refs, payload['messages']) if refs else 0
+
+    def _byte_bound(self, payload, data):
+        """An upper bound of a request's input tokens from its UTF-8 bytes alone."""
+        return (self._bytes(data['messages']) + self._framing(data['messages']) + self._extras(data)
+                + self._image_allowance(payload))
+
+    def _remember_prompt_tokens(self, payload, count):
+        if type(count) is not int or count <= 0 or '_sh_bounded_title' in payload or '_sh_bounded_routing' in payload:
+            return
+        try:
+            prints = self._prompt_fingerprints(self._payload(payload, include_images=False))
+        except AgentError:
+            return
+        if prints:
+            # The count of a request replaces those of its own prefixes: one entry remains for each
+            # conversation this client is carrying, so nothing here needs a size limit.
+            for earlier in prints[:-1]:
+                self._counted_prompts.pop(earlier, None)
+            self._counted_prompts[prints[-1]] = count
+
+    def _counted_prefix(self, data):
+        """The longest message prefix of this request that a provider has already counted, as
+        (messages in the prefix, reported prompt tokens), or (0, None).
+
+        Without a tokenizer, UTF-8 bytes bound the tokens of a text from above, by a wide margin (measured on
+        OpenRouter, 2026-12-02: 3.3 to 3.8 bytes per token over 47 calls of one tool loop, so a request was
+        refused as full at about 30% of the context). A tool loop resends its earlier messages unchanged, and
+        the provider reported their exact count with the previous answer: only the new messages need the bound.
+        """
+        prints = self._prompt_fingerprints(data)
+        for size in range(len(prints), 0, -1):
+            count = self._counted_prompts.get(prints[size - 1])
+            if count is not None:
+                return size, count
+        return 0, None
 
     def _generation(self, payload):
         from .hosted_quota import HostedQuota
@@ -865,7 +936,7 @@ class DeepInfra(OpenAICompatible):
                 else:
                     # Never count base64 transport as input tokens. Unknown usage stays out of the measured totals.
                     data = self._payload(payload, include_images=False)
-                    inputs = self._bytes(data['messages']) + 1024 + 128 * len(data['messages'])
+                    inputs = self._bytes(data['messages']) + self._framing(data['messages'])
                     inputs += images.input_allowance(getattr(self, 'image_refs', []), payload['messages'])
                     quota.charge(min(CONTEXT_TOKENS, inputs), min(data['max_tokens'], sum(progress.values()) + 256),
                                  estimated=True, fallback_prices=fallback_prices)
