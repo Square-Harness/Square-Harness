@@ -5,11 +5,11 @@ import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type Account, type ChatListItem, type TaskSummary, type TesterAllowance } from '../api'
 import { activeTasks, chatWork, concurrencyLimits } from '../concurrency'
 import { chatDeleteBlocked } from '../chatDeletion'
-import { ago, count, findFolded } from '../format'
+import { ago, count, elapsed, findFolded } from '../format'
 import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
 import { href, notebook, type Mode, type Route } from '../router'
-import { deleteConversation, refreshLists, refreshStatus, useApp, type AppState } from '../store'
+import { deleteConversation, refreshLists, refreshStatus, useApp, useNow, type AppState } from '../store'
 import { ModelPicker } from './ModelPicker'
 import { ProjectNav } from './Projects'
 import { ErrorNote, Meter, Modal } from './common'
@@ -21,8 +21,7 @@ import { ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoreIcon, Panel
 import { clearDrafts } from '../drafts'
 import { proofLook, researchLook, reviewStatusLook, Square } from './Square'
 import { VARIANT_NAMES, VERDICTS } from '../review'
-import { AgentSquares } from './AgentGroup'
-import { activeAgent } from '../agents'
+import { skillName } from '../agents'
 
 /** The Square Harness logo: an ink square with a small square in its corner. */
 export function BrandMark({ size = 28 }: { size?: number }) {
@@ -74,6 +73,10 @@ function HistoryMark({ mode }: { mode: Mode }) {
 export function Sidebar({ route, account }: { route: Route; account: Account | null }) {
   const app = useApp()
   const info = MODES[notebook(route.mode)]
+  const [query, setQuery] = useState('')
+  const chats = info.kind === 'chat' || info.kind === 'free'
+  // Inside a project its card leads the list; otherwise projects are one quiet section after the conversations.
+  const inProject = info.kind === 'free' && !!app.projects?.some((project) => project.id === app.projectFilter)
   return (
     <aside className="sidebar" aria-label={info.historyLabel}>
       <div className="sidebar-inner">
@@ -85,12 +88,14 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
               <PanelLeftIcon />
             </button>
           </div>
-          <a className="btn btn-primary btn-block" href={href(info.mode)}><PlusIcon size={16} /> {info.newLabel}</a>
+          <a className="btn btn-block side-new" href={href(info.mode)}><PlusIcon size={16} /> {info.newLabel}</a>
+          {chats && <ChatSearch value={query} onChange={setQuery} />}
         </header>
         <div className="side-list">
           <ErrorNote>{app.listError}</ErrorNote>
-          {info.kind === 'free' && <ProjectNav />}
-          <SideList route={route} app={app} />
+          {inProject && <ProjectNav />}
+          {chats ? <ChatSideList route={route} app={app} query={query} /> : <SideList route={route} app={app} />}
+          {info.kind === 'free' && !inProject && <ProjectNav />}
         </div>
         <WorkspacePanel about={route.mode === 'about'} account={account} />
       </div>
@@ -141,9 +146,6 @@ function SideList({ route, app }: { route: Route; app: AppState }) {
         })}
       </>
     )
-  }
-  if (info.kind === 'chat' || info.kind === 'free') {
-    return <ChatSideList route={route} app={app} />
   }
   if (!app.research) return <p className="side-empty muted">Loading…</p>
   const jobs = app.research.filter((job) => job.kind === info.mode)
@@ -227,10 +229,10 @@ function ChatSearch({ value, onChange }: { value: string; onChange: (value: stri
   )
 }
 
-function ChatSideList({ route, app }: { route: Route; app: AppState }) {
+function ChatSideList({ route, app, query }: { route: Route; app: AppState; query: string }) {
   const [selected, setSelected] = useState<ChatListItem | null>(null)
   const [actions, setActions] = useState<ChatListItem | null>(null)
-  const [query, setQuery] = useState('')
+  const now = useNow()
   const opener = useRef<HTMLButtonElement | null>(null)
   const search = useChatSearch(query, app.chats?.map((chat) => chat.id + chat.updated_at).join(' '))
   useEffect(() => {
@@ -248,7 +250,6 @@ function ChatSideList({ route, app }: { route: Route; app: AppState }) {
   const plainTitle = (title: string) => !/[$\\]/.test(title)
   return (
     <>
-      <ChatSearch value={query} onChange={setQuery} />
       <div className="side-label"><span>{searching ? (project ? 'Matches in this project' : 'Matching conversations') : project ? 'In this project' : 'Conversations'}</span></div>
       {searching && <ErrorNote>{search.error}</ErrorNote>}
       {searching && search.searching && !search.result && <p className="side-empty muted" role="status">Searching…</p>}
@@ -260,23 +261,27 @@ function ChatSideList({ route, app }: { route: Route; app: AppState }) {
       {chats.map((chat) => {
         const work = chatWork(app.snapshot, chat.id)
         const agents = chat.agent_statuses || []
-        const agentActivity = agents.some(activeAgent)
+        const running = agents.filter((agent) => agent.status === 'running')
+        const started = work.active?.task.started
+        // One status line: what runs and for how long, that it waits, or the start of its last answer.
+        const working = running.length > 1 ? `${running.length} agents running` : running.length ? `${skillName(running[0].mode)} running`
+          : work.active ? 'Answering' : ''
+        const project = projectName(chat.project_id)
         return (
           <MathMacrosProvider key={chat.id} definitions={chat.math_macros}>
           <div className={'side-chat-row' + (route.id === chat.id ? ' side-item-active' : '')}>
             <a href={href(chat.kind, chat.id)} className="side-item" aria-current={route.id === chat.id ? 'page' : undefined}>
-              {agentActivity && <AgentSquares agents={agents} />}
-              {!agentActivity && work.active && <Square variant="running" size={12} label="Active conversation" />}
-              {work.queued && <Square variant="ready" size={12} label="Queued conversation" />}
               <span className="side-body">
                 <span className="side-name">{searching && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
                 {searching && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}
                 <span className="side-meta">
-                  {chat.kind !== 'free' && <span className="side-kind" title="A conversation from an earlier version">{MODES[chat.kind].label}</span>}
-                  {work.queued && <span>Queued</span>}
-                  {projectName(chat.project_id) && <span className="side-project" title={`Project: ${projectName(chat.project_id)}`}><ProjectIcon size={12} /><span>{projectName(chat.project_id)}</span></span>}
-                  {!(searching && chat.match) && <span className="side-preview">{/^\s*(?:##\s*)?Investigation report\b/i.test(chat.preview || '') ? 'Investigation report' : chat.preview ? <Inline mathProse limit={80}>{chat.preview}</Inline> : 'No answer yet'}</span>}
-                  <span className="side-time">{ago(chat.updated_at)}</span>
+                  {working ? <><span className="dot" aria-hidden="true" /><span className="side-status">{working}{started ? ', ' + elapsed(now / 1000 - started) : ''}</span></>
+                    : work.queued ? <><Square variant="ready" size={12} /><span className="side-status">Queued</span></>
+                    : <>
+                      {chat.kind !== 'free' && <span className="side-kind" title="A conversation from an earlier version">{MODES[chat.kind].label}</span>}
+                      {project && <span className="side-project" title={`Project: ${project}`}><ProjectIcon size={12} /><span>{project}</span></span>}
+                      {!(searching && chat.match) && <span className="side-preview">{/^\s*(?:##\s*)?Investigation report\b/i.test(chat.preview || '') ? 'Investigation report' : chat.preview ? <Inline mathProse limit={80}>{chat.preview}</Inline> : 'No answer yet'}</span>}
+                    </>}
                 </span>
               </span>
             </a>
@@ -544,9 +549,9 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
       {!ready && <p className="workspace-warning">{modelHint}</p>}
       <nav className="side-menu" aria-label="Settings and information">
         <button type="button" className="side-menu-item" title={`See running and queued work. ${active} of ${limits.chats} slots in use${queued ? `, ${queued} queued` : ''}.`} onClick={() => setParallel(true)}>
-          {active ? <Square variant="running" size={16} /> : <StackIcon size={16} />}
+          <StackIcon size={16} />
           <span className="side-menu-label">Parallel work</span>
-          {(active > 0 || queued > 0) && <span className="side-menu-value">{active}/{limits.chats}{queued > 0 && ` +${queued}`}</span>}
+          <span className="side-menu-value">{active}/{limits.chats}{queued > 0 && ` +${queued}`}</span>
         </button>
         <button type="button" className="side-menu-item" title="Standing instructions and LaTeX macros for every conversation" onClick={() => setPersonalization(true)}>
           <SlidersIcon size={16} />

@@ -50,9 +50,7 @@ export function ProjectNav() {
     <div className="side-label"><span>Projects</span>
       <button type="button" className="icon-btn side-label-action" title="New project" aria-label="New project" onClick={() => setEditing('new')}><PlusIcon size={15} /></button>
     </div>
-    {app.projects && !projects.length && <button type="button" className="project-empty" onClick={() => setEditing('new')}>
-      <ProjectIcon size={16} /><span>Group conversations around one problem, with shared notes.</span>
-    </button>}
+    {app.projects && !projects.length && <p className="side-empty side-quiet">None yet. A project groups conversations around one problem.</p>}
     {shown.map((project) => <div key={project.id} className="project-row">
       <button type="button" className="project-open" title={`Open ${project.name}`} onClick={() => selectProject(project.id)}>
         <ProjectIcon size={16} /><span className="project-name">{project.name}</span><span className="project-count">{count(project.id)}</span>

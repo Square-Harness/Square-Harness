@@ -44,12 +44,12 @@
 /* Sidebar: the notebook's cover page. Brand and the two entry points on top, then
    projects and conversations, then the model and settings. */
 .sidebar {
-  flex: none; width: 304px; background: var(--paper-2); border-right: 1px solid var(--line);
+  flex: none; width: 264px; background: var(--paper-2); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; min-height: 0; overflow: hidden;
   transition: width 0.22s ease, visibility 0s;
 }
 /* A fixed-width page inside, so the list slides away instead of squeezing. */
-.sidebar-inner { width: 304px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sidebar-inner { width: 264px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .side-head { display: grid; gap: 8px; padding: calc(16px + env(safe-area-inset-top)) 14px 14px; border-bottom: 1px solid var(--line); }
 .side-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .side-title { display: flex; align-items: center; gap: 10px; min-width: 0; font: 700 20px/28px var(--font-text); margin: 0; }
@@ -791,3 +791,44 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .ink-swatch-on .ink-chip { outline: 2px solid var(--ink); outline-offset: 3px; }
 .ink-swatch:has(input:focus-visible) .ink-chip { outline: 2px solid var(--focus); outline-offset: 3px; }
 @media (max-width: 560px) { .theme-cards { grid-template-columns: minmax(0, 1fr); } .theme-swatch { height: 40px; } }
+
+/* Sidebar (2026 layout): logo and name, New conversation outlined, search; the conversations, each with one
+   status line; projects as one quiet section; the model and the settings box at the bottom. */
+.side-head { gap: 8px; padding: calc(16px + env(safe-area-inset-top)) 12px 12px; border-bottom: 0; }
+.side-title-row { margin-bottom: 12px; padding: 0 0 0 4px; }
+.side-title { gap: 10px; font: var(--title); font-weight: 400; }
+.side-title .brand-mark { border-radius: 0; }
+.side-new { height: 36px; min-height: 36px; font-weight: 600; border-color: var(--line-strong); background: transparent; }
+.side-new:hover { background: var(--hover); }
+.side-search { margin: 0; height: 36px; padding: 0 6px 0 10px; gap: 8px; border-color: var(--line); border-radius: var(--r-control); background: var(--paper); }
+.side-search-input { height: 34px; font: var(--ui); }
+.side-search-key { border: 0; padding: 0; font: var(--small); }
+.side-list { padding: 8px 12px 12px; }
+.side-label { min-height: 24px; margin: 0 0 6px; padding: 0 2px 0 6px; }
+.side-section { margin-top: 20px; padding-bottom: 0; border-bottom: 0; }
+.side-quiet { padding: 0 6px; font: var(--small); color: var(--text-3); }
+.side-item { padding: 10px 12px; margin-bottom: 0; border-radius: var(--r-control); }
+.side-chat-row { margin-bottom: 2px; border-radius: var(--r-control); }
+.side-item-active { background: var(--sheet); box-shadow: none; }
+.side-chat-row .side-item { padding-right: 4px; }
+.side-body { gap: 4px; }
+.side-name { font: 600 14px/20px var(--font-ui); }
+.side-name .prose-inline { font-weight: 600; }
+.side-meta { gap: 8px; font: var(--small); color: var(--text-2); }
+.side-meta > .dot { margin: 0 1px; }
+.side-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-preview { color: var(--text-3); }
+.workspace { gap: 8px; padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); border-top: 0; background: transparent; }
+.model-card { padding: 0; }
+.model-card:not(:has(.model-picker)) { min-height: 40px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet); }
+.model-trigger { min-height: 40px; padding: 0 8px; border-color: var(--line); border-radius: var(--r-control); box-shadow: none; }
+.model-mark { width: 24px; height: 24px; border-radius: var(--r-control); background: var(--ink-soft); box-shadow: none; }
+.model-mark img { width: 16px; height: 16px; }
+.model-name { font: var(--ui); }
+.model-chevron { transform: rotate(-90deg); }
+.side-menu { border-radius: var(--r-control); background: transparent; }
+.side-menu-item { min-height: 36px; padding: 0 10px; gap: 8px; color: var(--text); font: var(--ui); }
+.side-menu-item > svg { color: var(--text-2); }
+.side-menu-value { font: 600 14px/20px var(--font-ui); }
+.side-menu { grid-template-columns: minmax(0, 1fr) auto; }
+.side-menu-item:nth-child(3) { padding-right: 14px; }
