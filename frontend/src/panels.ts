@@ -47,13 +47,14 @@ export function isPanelHidden(panel: Panel): boolean {
   return hidden[panel]
 }
 
-type WorkPreference = { open?: boolean; width?: number; tab?: WorkTab }
+type WorkPreference = { open?: boolean; width?: number; tab?: WorkTab; expanded?: boolean }
 
 export function workPreferences(): WorkPreference {
   try {
     const value = JSON.parse(localStorage.getItem('square-work-panel') || '{}')
     return {
       open: typeof value?.open === 'boolean' ? value.open : undefined,
+      expanded: value?.expanded === true || undefined,
       width: typeof value?.width === 'number' && Number.isFinite(value.width) ? value.width : undefined,
       // The earlier Agents and Results tabs are now Contents.
       tab: ['agents', 'outputs', 'contents'].includes(value?.tab) ? 'contents' : ['record', 'plan'].includes(value?.tab) ? value.tab : undefined,
@@ -64,6 +65,20 @@ export function workPreferences(): WorkPreference {
 export function rememberWorkPanel(change: WorkPreference) {
   try { localStorage.setItem('square-work-panel', JSON.stringify({ ...workPreferences(), ...change })) }
   catch { /* Navigation and resizing still work without browser storage. */ }
+}
+
+/** Whether the notebook is expanded over the conversation (everything but the conversation list). Remembered per
+ * browser like its open state; the two remembered widths are not touched. */
+let notebookExpanded = workPreferences().expanded === true
+
+export function setNotebookExpanded(value: boolean) {
+  notebookExpanded = value
+  rememberWorkPanel({ expanded: value })
+  listeners.forEach((listener) => listener())
+}
+
+export function useNotebookExpanded(): boolean {
+  return useSyncExternalStore(subscribe, () => notebookExpanded)
 }
 
 /** The skill pages a conversation has open as notebook tabs, in the order they were opened; remembered per

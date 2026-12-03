@@ -9,7 +9,8 @@
   **Advanced** fold for what it used. The notebook's **Contents** replaces
   Agents and Results; a proof, review, literature review, write-up or file
   opens as a closable notebook tab beside the conversation (older page links
-  open the conversation with that tab). **Esc** no longer pauses: use
+  open the conversation with that tab); a button in its header expands it over
+  the conversation, and again brings it back to its width. **Esc** no longer pauses: use
   **Pause**. Unknown LaTeX commands show their name instead of raw source, and
   inline mathematics may span a line break.
 

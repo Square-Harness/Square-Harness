@@ -725,7 +725,14 @@ On a wide screen the notebook opens beside the conversation. Drag its divider
 or focus the divider and use the arrow keys to resize it (End widens it fully).
 It can cover up to 75% of the window; the conversation narrows to make room and
 switches to compact margins and controls. On a smaller screen
-the panel overlays the page. On a phone it fills the screen. Close it with
+the panel overlays the page. On a phone it fills the screen. The button with two
+outward arrows, left of the notebook's close button, expands it over the
+conversation, its title bar and the message box, up to the conversation list
+(the whole window when the list is hidden); the same button, its arrows now
+pointing inwards, brings it back to its width. Your unsent message, attachments
+and running work stay as they were underneath. The expanded notebook stays
+expanded after a reload; closing it ends that, so it reopens beside the
+conversation. Close it with
 Escape or its close button. The URL identifies the tab and selected item, so
 you can reload or share a link within the same authorized workspace.
 
