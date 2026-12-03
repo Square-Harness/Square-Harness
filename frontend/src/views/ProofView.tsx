@@ -9,7 +9,7 @@ import { DeleteProof, ResumeMore, StopTurn } from '../components/JobActions'
 import { Inline, Markdown } from '../components/Markdown'
 import { candidateLook, proofLook, proofResumable, Square, type Variant } from '../components/Square'
 import { ago, bytes, count, duration, plural } from '../format'
-import { go, href, useRoute } from '../router'
+import { go, href, useRouteValue } from '../router'
 import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { ActivityLog, ArtifactViewer, BusyNote, JobAside, JobFrame, ReviewBody, ROLES, StreamBody, useJobClass, useLiveStream, type Embedded } from './shared'
@@ -50,12 +50,12 @@ function attempts(data: ProofDetail): Attempt[] {
 export function ProofView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
   const app = useApp()
-  const route = useRoute()
+  const from = useRouteValue((route) => route.from)
   const { data, error } = useLoad(() => api.proof(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
   const active = tab || 'work'
   const jobClass = useJobClass()
-  const task = taskForJob(app.snapshot, 'proof', id)?.task || data?.owner_task || (data?.running && route.from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === route.from)?.task : undefined)
+  const task = taskForJob(app.snapshot, 'proof', id)?.task || data?.owner_task || (data?.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
   const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
 
   const goTab = (next: string | null) => embedded ? embedded.onTab(next) : go('prove', id, next)
@@ -94,8 +94,8 @@ function ProofHeader({ data, ours, pausing }: { data: ProofDetail; ours: boolean
   const [expanded, setExpanded] = useState(false)
   const app = useApp()
   const busy = capacityFull(app.snapshot, app.status)
-  const route = useRoute()
-  const ownTask = taskForJob(app.snapshot, 'proof', data.id)?.task || data.owner_task || (data.running && route.from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === route.from)?.task : undefined)
+  const from = useRouteValue((route) => route.from)
+  const ownTask = taskForJob(app.snapshot, 'proof', data.id)?.task || data.owner_task || (data.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
   const queued = app.snapshot.queue.some((item) => item.target === data.id)
   const long = data.goal.length > 420
   const resumable = proofResumable(data.status, data.version)
@@ -154,8 +154,8 @@ function ProofHeader({ data, ours, pausing }: { data: ProofDetail; ours: boolean
         {extendable && <ResumeMore kind="proof" id={data.id} disabled={queued} tokenStep={step}
           usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds, rounds: data.budget.rounds }} />}
         {!data.legacy && !data.running && !queued && <DeleteProof id={data.id} />}
-        {data.running && (ownTask?.kind === 'chat' || route.from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : route.from)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === (ownTask?.target || route.from))?.title || 'the conversation'}</Inline></a>.</span>}
-        {data.running && !ours && !route.from && ownTask?.kind !== 'chat' && <span className="muted">Running in another process, such as a terminal.</span>}
+        {data.running && (ownTask?.kind === 'chat' || from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : from)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === (ownTask?.target || from))?.title || 'the conversation'}</Inline></a>.</span>}
+        {data.running && !ours && !from && ownTask?.kind !== 'chat' && <span className="muted">Running in another process, such as a terminal.</span>}
       </div>
       {!ours && busy && resumable && !queued && <BusyNote queue />}
       <ErrorNote>{error}</ErrorNote>

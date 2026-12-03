@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { Activity, memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
@@ -76,6 +76,13 @@ function PageTab({ page, front, onClose, onKey }: { page: NotebookPage; front: b
   </div>
 }
 
+/** A file's name in its tab, split so that a long name shortens before its extension ("A very long tit….pdf"). */
+function FileName({ name }: { name: string }) {
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0 || name.length - dot > 6) return <>{name}</>
+  return <><span className="work-page-stem">{name.slice(0, dot)}</span><span className="work-page-ext">{name.slice(dot)}</span></>
+}
+
 /** A file's tab: a document icon, the file's name and its ×. */
 function FileTab({ chat, tabKey, front, onClose, onKey }: { chat: Chat; tabKey: string; front: boolean; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {
   const { proofs, research } = useApp()
@@ -90,11 +97,16 @@ function FileTab({ chat, tabKey, front, onClose, onKey }: { chat: Chat; tabKey: 
   return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}>
     <span className="work-file-mark" aria-hidden="true"><FileIcon size={15} /></span>
     <button type="button" role="tab" id={'work-tab-' + tabKey} aria-selected={front} tabIndex={front ? 0 : -1} aria-controls="work-panel-content"
-      className="work-page-name" title={kind === 'file' ? path : name} onKeyDown={onKey} onClick={() => openFileTab(tabKey)}>{name}</button>
+      className="work-page-name" title={kind === 'file' ? path : name} onKeyDown={onKey} onClick={() => openFileTab(tabKey)}><FileName name={name} /></button>
     <button type="button" className="work-page-close" aria-label={`Close the ${name} tab`} title={`Close the ${name} tab`} onClick={onClose}>
       <CloseIcon size={13} /></button>
   </div>
 }
+
+/** A kept tab's content: rendered only while it is in front. Going to the back it keeps what it last showed, instead
+ * of rendering once more with the props of a moment it is no longer seen. */
+const Kept = memo(function Kept({ children }: { active: boolean; children: ReactNode }) { return <>{children}</> },
+  (_, next) => !next.active)
 
 /** A skill's page in a notebook tab: its own sections switch in place and are kept while the tab stays open. */
 function SkillPage({ page }: { page: NotebookPage }) {
@@ -128,6 +140,16 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     rememberNotebookPages(chat.id, next)
   }, [frontKey, pages, chat.id])
   const shownPages = frontKey && !pages.includes(frontKey) ? [...pages, frontKey] : pages
+  // Every tab but a file's is kept, hidden (React's Activity), once it has been in front: coming back to it is
+  // immediate, with its scroll position and its loaded data, instead of a new mount (Findings alone can take a fifth
+  // of a second to render). Hidden, its effects are off and its updates wait until the browser is idle, so it never
+  // slows the tab in front. A file's tab still mounts when it comes to front, as the viewer always has.
+  const shown = fileKey ? null : frontKey || tab
+  const [kept, setKept] = useState<string[]>([])
+  useEffect(() => { if (shown && !kept.includes(shown)) setKept([...kept, shown]) }, [shown, kept])
+  useEffect(() => { if (!open) setKept([]) }, [open])  // reopened, the notebook mounts only the tab it shows
+  const live = [...kept, ...(shown && !kept.includes(shown) ? [shown] : [])]
+    .filter((key) => (tabs as string[]).includes(key) || shownPages.includes(key))
   const closePage = (key: string) => {
     // A file with unsaved edits asks first, as the viewer always has; nothing is lost silently.
     if (key === fileKey && route.viewer && !leaveFile()) return
@@ -198,6 +220,16 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     }
     return release
   }, [open, wide])
+  // The tab in front is always in view: when the open tabs overflow the strip (it scrolls, without a scrollbar),
+  // opening or choosing a tab scrolls the strip to it.
+  useEffect(() => {
+    const strip = tablist.current
+    const tab = strip?.querySelector<HTMLElement>('.work-page-tab-on')
+    if (!strip || !tab) return
+    const bounds = strip.getBoundingClientRect(), box = tab.getBoundingClientRect()
+    if (box.left < bounds.left) strip.scrollLeft -= bounds.left - box.left + 12
+    else if (box.right > bounds.right) strip.scrollLeft += box.right - bounds.right + 12
+  }, [open, frontKey, shownPages.length, width, expanded])
   useEffect(() => {
     if (!open) return
     const keys = (event: globalThis.KeyboardEvent) => {
@@ -251,7 +283,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
           onClick={() => setNotebookExpanded(!expanded)}>{expanded ? <RestoreIcon size={18} /> : <ExpandIcon size={18} />}</button>
         <button type="button" className="icon-btn" aria-label="Close the notebook" title="Close the notebook" onClick={closeNotebook}><CloseIcon size={18} /></button>
       </header>
-      <div ref={tablist} role="tablist" aria-label="Notebook sections and open pages" className="work-panel-tabs">
+      <div ref={tablist} role="tablist" aria-label="Notebook sections and open pages" className="work-panel-tabs"
+        onWheel={(event) => { if (!event.deltaX && event.deltaY) event.currentTarget.scrollLeft += event.deltaY }}>
         {tabs.map((key, i) => <button type="button" key={key} id={'work-tab-' + key} className="work-tab-fixed"
           role="tab" tabIndex={!frontKey && key === tab ? 0 : -1} aria-selected={!frontKey && key === tab} aria-controls="work-panel-content"
           onKeyDown={(event) => keys(event, i)} onClick={() => choose(key)}>{LABELS[key]}
@@ -264,17 +297,26 @@ export function WorkPanel({ chat }: { chat: Chat }) {
             : <FileTab key={key} chat={chat} tabKey={key} front={key === frontKey} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
         })}</div>}
       </div>
-      <div role="tabpanel" id="work-panel-content" aria-labelledby={'work-tab-' + (frontKey || tab)} tabIndex={0}
-        className={'work-panel-scroll' + (fileKey ? ' work-panel-file' : front ? ' work-panel-page' : '')} key={frontKey || tab}>
-        {fileKey ? <InNotebookTab.Provider value={true}>
+      {fileKey && <div role="tabpanel" id="work-panel-content" aria-labelledby={'work-tab-' + fileKey} tabIndex={0}
+        className="work-panel-scroll work-panel-file" key={fileKey}>
+        <InNotebookTab.Provider value={true}>
           {route.viewer ? <FilePanel key={fileKey} target={route.viewer} /> : <ResultPanel key={fileKey} chat={chat} id={route.result!} />}
         </InNotebookTab.Provider>
-        : front ? <SkillPage key={frontKey} page={front} /> : <>
-        {tab === 'contents' && <ContentsTab chat={chat} selection={selection || { tab: 'contents', selected: null }} index={index} />}
-        {tab === 'record' && <RecordTab chat={chat} index={index} onOutput={(id) => openWorkPanel('outputs', id)} />}
-        {tab === 'plan' && <PlanTab chat={chat} />}
-        </>}
-      </div>
+      </div>}
+      {live.map((key) => {
+        const page = parsePage(key), active = key === shown
+        return <Activity key={key} mode={active ? 'visible' : 'hidden'}>
+          <div role="tabpanel" id={active ? 'work-panel-content' : undefined} hidden={!active} aria-labelledby={'work-tab-' + key}
+            tabIndex={0} className={'work-panel-scroll' + (page ? ' work-panel-page' : '')}>
+            <Kept active={active}>
+              {page ? <SkillPage page={page} />
+                : key === 'contents' ? <ContentsTab chat={chat} selection={active && selection || { tab: 'contents', selected: null }} index={index} />
+                : key === 'record' ? <RecordTab chat={chat} index={index} onOutput={(id) => openWorkPanel('outputs', id)} />
+                : <PlanTab chat={chat} />}
+            </Kept>
+          </div>
+        </Activity>
+      })}
     </aside>
   </>
 }

@@ -9,7 +9,7 @@ import { workProgressText } from '../workProgress'
 import { taskById } from '../concurrency'
 import { bytes, count, duration } from '../format'
 import { useApp, useTick } from '../store'
-import { useRoute } from '../router'
+import { useRouteValue } from '../router'
 import { CheckIcon, CloseIcon, CopyIcon, FileIcon, PinIcon } from './Icons'
 import { isImagePath, PinnedImages } from './ImageAttachments'
 
@@ -161,8 +161,7 @@ export function FilePicker({ selected, onChange, allowPdf = false, allowImages =
   selected: string[]; onChange: (files: string[]) => void; allowPdf?: boolean; allowImages?: boolean; accept?: string[]; label?: string
 }) {
   const app = useApp()
-  const route = useRoute()
-  const chatId = ['free', 'critic', 'explore'].includes(route.mode) ? route.id : route.from
+  const chatId = useRouteValue((route) => ['free', 'critic', 'explore'].includes(route.mode) ? route.id : route.from)
   const projectId = chatId ? app.chats?.find((chat) => chat.id === chatId)?.project_id : app.projectFilter
   const project = app.projects?.find((item) => item.id === projectId)
   const [open, setOpen] = useState(false)

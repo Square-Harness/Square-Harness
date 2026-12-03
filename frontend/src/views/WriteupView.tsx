@@ -10,7 +10,7 @@ import { Inline, Markdown } from '../components/Markdown'
 import { researchLook, researchResumable, Square, type Variant } from '../components/Square'
 import { ago } from '../format'
 import { isPanelHidden } from '../panels'
-import { go, href, useRoute } from '../router'
+import { go, href, useRouteValue } from '../router'
 import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files } from './ProofView'
@@ -27,14 +27,14 @@ const STEP_NAMES: Record<string, string> = {
 export function WriteupView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
   const app = useApp()
-  const route = useRoute()
+  const from = useRouteValue((route) => route.from)
   const { data, error } = useLoad(() => api.research(id), [id, tick])
   const sources = useLoad(() => api.researchSources(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
   const [cite, setCite] = useState<string | null>(null)
   const active = tab || 'document'
   const jobClass = useJobClass()
-  const task = taskForJob(app.snapshot, 'research', id)?.task || data?.owner_task || (data?.running && route.from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === route.from)?.task : undefined)
+  const task = taskForJob(app.snapshot, 'research', id)?.task || data?.owner_task || (data?.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
   const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
   const goTab = (next: string | null) => embedded ? embedded.onTab(next) : go('writeup', id, next)
   const openCite = (ref: string) => {
@@ -75,8 +75,8 @@ function Header({ data, ours, pausing }: { data: ResearchDetail; ours: boolean; 
   const look = researchLook(data.status, data.running)
   const [error, setError] = useState('')
   const busy = capacityFull(app.snapshot, app.status)
-  const route = useRoute()
-  const ownTask = taskForJob(app.snapshot, 'research', data.id)?.task || data.owner_task || (data.running && route.from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === route.from)?.task : undefined)
+  const from = useRouteValue((route) => route.from)
+  const ownTask = taskForJob(app.snapshot, 'research', data.id)?.task || data.owner_task || (data.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
   const queued = app.snapshot.queue.some((item) => item.target === data.id)
   const resumable = data.progress?.resumable ?? researchResumable(data.status)
   const act = (action: Promise<unknown>) => { setError(''); action.catch((reason: Error) => setError(reason.message)) }
@@ -126,7 +126,7 @@ function Header({ data, ours, pausing }: { data: ResearchDetail; ours: boolean; 
           </button>
         ) : null}
         {ours && <StopTurn task={ownTask} onError={setError} />}
-        {data.running && (ownTask?.kind === 'chat' || route.from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : route.from)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === (ownTask?.target || route.from))?.title || 'the conversation'}</Inline></a>.</span>}
+        {data.running && (ownTask?.kind === 'chat' || from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : from)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === (ownTask?.target || from))?.title || 'the conversation'}</Inline></a>.</span>}
       </div>
       {!ours && busy && resumable && !queued && <BusyNote queue />}
       <ErrorNote>{error}</ErrorNote>

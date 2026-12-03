@@ -139,6 +139,12 @@ export function useRoute(): Route {
   return parse(hash)
 }
 
+/** One value read from the address (a string or null): the component renders again only when that value changes,
+ * not on every change of the address. A notebook tab kept hidden then stays still while other tabs are chosen. */
+export function useRouteValue<T extends string | null | undefined>(read: (route: Route) => T): T {
+  return useSyncExternalStore(subscribe, () => read(parse(window.location.hash)))
+}
+
 export function href(mode: Route['mode'], id?: string | null, tab?: string | null, from?: string | null, panel?: WorkSelection,
   viewer?: ViewerTarget, result?: string) {
   const path = '#/' + [mode, id, id ? tab : null].filter(Boolean).join('/')

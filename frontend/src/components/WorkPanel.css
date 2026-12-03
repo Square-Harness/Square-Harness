@@ -53,6 +53,7 @@
 .work-tab-fixed[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--ink); }
 .work-tab-count { font-weight: 400; color: var(--text-3); }
 .work-tab-live { display: inline-block; width: 6px; height: 6px; margin-inline-start: 6px; vertical-align: 1px; background: var(--green); }
+.work-panel-scroll[hidden] { display: none; }
 .work-panel-scroll { min-width: 0; min-height: 0; flex: 1; padding: 20px 24px 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; background: var(--paper); }
 .work-panel-grip { position: absolute; z-index: 2; left: -5px; top: 0; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; }
 .work-panel-grip:is(:hover,:focus-visible)::after { content: ''; display: block; height: 100%; width: 2px; margin: auto; background: var(--ink); }
@@ -138,20 +139,29 @@
 .contents-link { flex: none; font: var(--small); color: var(--ink); }
 .contents .waiting-for-results { margin-top: 12px; }
 
-/* Open skill pages: closable tabs after the fixed ones. The tab in front keeps its full name; the others shorten. */
+/* Open skill pages and files: closable tabs after the fixed ones. The others shorten first, down to a width that still
+   shows the start of their name (about eight letters); the tab in front keeps its full name up to a cap, so a long
+   file name never pushes the other tabs out of view. Past that the strip scrolls, and the tab in front is kept in view.
+   The width is only the floor a tab shrinks to (its size comes from its name, `flex-basis: content`): a short name
+   ("Proof") is never padded out to it. */
 .work-tab-sep { flex: none; align-self: center; width: 1px; height: 20px; background: var(--line-strong); }
 .work-page-tabs { flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; gap: 2px; }
 .work-page-tab {
-  flex: 0 1 auto; min-width: 84px; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 2px 0 8px;
+  flex: 0 1 content; width: 124px; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 2px 0 8px;
   border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0;
 }
-.work-page-tab-on { flex: none; border-color: var(--line-strong); background: var(--paper); }
+.work-page-tab-on { flex: 0 0 content; max-width: min(260px, 55%); border-color: var(--line-strong); background: var(--paper); }
 .work-page-tab:not(.work-page-tab-on):hover { background: var(--hover); }
 .work-page-name {
   flex: 0 1 auto; min-width: 0; padding: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   border: 0; background: transparent; color: var(--text-2); font: var(--ui); cursor: pointer;
 }
 .work-page-tab-on .work-page-name { color: var(--text); font-weight: 600; }
+/* A file's name shortens in its middle: the extension (".pdf") stays readable, and the name keeps its first letters. */
+.work-page-name:has(.work-page-ext) { display: flex; }
+.work-page-name:has(.work-page-ext) .work-page-stem { min-width: 3ch; }
+.work-page-stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.work-page-ext { flex: none; }
 .work-page-close { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); cursor: pointer; }
 .work-page-close:hover { background: var(--hover); color: var(--text); }
 
@@ -208,6 +218,7 @@
   .composer-send-tall { min-height: 92px; }
   .work-panel-head .icon-btn, .work-tab-fixed, .work-page-tab, .work-page-close { min-height: 44px; }
   .work-page-close { width: 44px; }
+  .work-page-tab { width: 144px; }
   .contents-row, .contents-file { min-height: 52px; }
   .contents-link { padding: 12px 4px; }
   .work-panel-tabs { padding-left: 16px; }
