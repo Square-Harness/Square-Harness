@@ -112,6 +112,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // Reloaded when a turn ends too: its last save may have arrived before the turn was marked done.
   const [ended, setEnded] = useState(0)
   const { data, error } = useLoad(() => (id ? api.chat(id) : Promise.resolve(null)), [id], [tick, ended, personalizationTick].join('/'))
+  // The running turn's own working time, kept across a pause and a resume (the task restarts its clock on Resume).
+  const dataRead = useMemo(() => Date.now(), [data])
+  const turnSeconds = data?.assistant_status === 'running' ? data.assistant_budget?.seconds.used : undefined
   const agentLanes = useMemo(() => data && data.id === id ? deriveAgents(data, app.proofs || [], app.research || []) : [],
     [data, id, app.proofs, app.research])
   const work = chatWork(app.snapshot, id)
@@ -401,7 +404,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <header className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         <h1 className="chat-title" title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>
-        <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours} queued={!!work.queued && !ours && !routing} />
+        <StatusPill started={ours || routing ? task?.started ?? null : undefined} worked={turnSeconds} read={dataRead}
+          paused={paused && !ours} queued={!!work.queued && !ours && !routing} />
         <span className="chat-titlebar-space" />
         <div className="chat-actions">
           {actions}
@@ -537,10 +541,13 @@ function StopButton({ disabled, investigation, compact, onClick }: { disabled: b
 }
 
 /** The conversation's state in its title bar: how long its work has run, or that it is paused or queued. */
-function StatusPill({ started, paused, queued }: { started?: number | null; paused: boolean; queued: boolean }) {
+/** The turn's working time, pauses left out, goes on from the moment the conversation was read (`read`). Without it
+ * (the work is not an Assistant turn), the time since the task started. */
+function StatusPill({ started, worked, read, paused, queued }: { started?: number | null; worked?: number; read: number; paused: boolean; queued: boolean }) {
   const now = useNow()
+  const seconds = worked !== undefined ? worked + Math.max(0, now - read) / 1000 : started ? now / 1000 - started : null
   if (started !== undefined) return <span className="status-pill" role="status">
-    <Square variant="running" size={14} />Running{started ? ', ' + elapsed(now / 1000 - started) : ''}</span>
+    <Square variant="running" size={14} />Running{seconds !== null ? ', ' + elapsed(seconds) : ''}</span>
   if (paused) return <span className="status-pill status-pill-quiet" role="status">Paused</span>
   if (queued) return <span className="status-pill status-pill-quiet" role="status">Queued</span>
   return null

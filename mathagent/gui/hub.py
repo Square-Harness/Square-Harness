@@ -2424,7 +2424,8 @@ class Hub:
                     # never combine an earlier child copy with a newer refund.
                     with budget.pool.lock:
                         state = _copy(parent.state)
-                        state['budget'] = budget.snapshot()
+                        # When the snapshot was taken: the interface counts the turn's time on from it while the turn runs.
+                        state['budget'] = {**budget.snapshot(), 'seconds_at': round(time.time(), 1)}
                     state['model'] = task.model
                     state['web_budget'] = main.workspace.literature.snapshot()
                     if task.reasoning_effort is not None:

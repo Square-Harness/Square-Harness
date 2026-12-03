@@ -268,6 +268,9 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
         const agents = chat.agent_statuses || []
         const running = agents.filter((agent) => agent.status === 'running')
         const started = work.active?.task.started
+        // The turn's own working time (it survives a pause and a resume), as the title bar shows; else the task's.
+        const seconds = chat.turn_seconds !== undefined ? chat.turn_seconds + (chat.received ? Math.max(0, now - chat.received) / 1000 : 0)
+          : started ? now / 1000 - started : null
         // One status line: what runs and for how long, that it waits, or the start of its last answer.
         const working = running.length > 1 ? `${running.length} agents running` : running.length ? `${skillName(running[0].mode)} running`
           : work.active ? 'Answering' : ''
@@ -280,7 +283,7 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
                 <span className="side-name">{searching && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
                 {searching && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}
                 <span className="side-meta">
-                  {working ? <><Square variant="running" size={14} /><span className="side-status">{working}{started ? ', ' + elapsed(now / 1000 - started) : ''}</span></>
+                  {working ? <><Square variant="running" size={14} /><span className="side-status">{working}{seconds !== null ? ', ' + elapsed(seconds) : ''}</span></>
                     : work.queued ? <><Square variant="ready" size={12} /><span className="side-status">Queued</span></>
                     : <>
                       {chat.kind !== 'free' && <span className="side-kind" title="A conversation from an earlier version">{MODES[chat.kind].label}</span>}
