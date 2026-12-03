@@ -348,9 +348,8 @@
 .notice-discarded { color: var(--red); }
 .notice-history { font-style: italic; }
 /* Under an answer: quiet actions, shown in full on hover or focus. */
-.message-actions { display: flex; gap: 6px; margin-top: 6px; opacity: 0.55; transition: opacity 0.15s; }
-.message-model:hover .message-actions, .message-actions:focus-within { opacity: 1; }
-@media (hover: none) { .message-actions { opacity: 1; } }
+/* Copy is already quiet in the third text colour; faded further it fell to 2.2:1 against the page. */
+.message-actions { display: flex; gap: 6px; margin-top: 6px; }
 .copy-btn { gap: 5px; min-height: 26px; padding: 0 8px; font-size: 12px; color: var(--text-3); }
 .copy-btn:hover { color: var(--ink); }
 .md-code { position: relative; }
