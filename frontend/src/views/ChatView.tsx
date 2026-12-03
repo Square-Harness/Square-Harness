@@ -476,7 +476,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           <div className={'composer-actions' + (crowded ? ' composer-actions-crowded' : '')}>
           {ours && canQueue && (draft.trim() || hasImages) && (
             <button type="submit" className="btn btn-primary composer-send" disabled={sending || !!uploading || (hasImages && !app.status?.image_support)}
-              title="Send this message after the current turn finishes">
+              title="Send this message after the current turn finishes (Enter or Ctrl+Enter)">
               <SendIcon size={16} /> {sending ? 'Queueing…' : 'Queue'}
             </button>
           )}

@@ -566,6 +566,7 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .skill-card-row { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 8px 12px; }
 .skill-card-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .skill-card-name { font-weight: 600; }
+.skill-card-facts { margin-left: 8px; font: var(--small); font-weight: 400; color: var(--text-3); white-space: nowrap; }
 .skill-card-status { display: flex; align-items: center; gap: 8px; font: var(--small); color: var(--text-2); }
 .skill-card-status > .sq { flex: none; }
 .skill-card-time { flex: none; font: var(--small); color: var(--text-3); white-space: nowrap; }

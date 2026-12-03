@@ -16,12 +16,13 @@ const THEMES: { id: Exclude<Theme, 'system'>; name: string; text: string }[] = [
   { id: 'paper', name: 'Paper', text: 'Neutral white.' },
 ]
 
-/** Theme and ink: applied at once and remembered in this browser, apart from the preferences saved below. */
-function Appearance() {
-  const [theme, setTheme] = useState<Theme>(readTheme)
-  const [ink, setInk] = useState<Ink>(readInk)
+type Look = { theme: Theme; ink: Ink }
+
+/** Theme and ink: applied and remembered in this browser as soon as they are chosen. */
+function Appearance({ look, onChoose }: { look: Look; onChoose: (theme: Theme, ink: Ink) => void }) {
+  const { theme, ink } = look
   const shown = resolvedTheme(theme)
-  const choose = (nextTheme: Theme, nextInk: Ink) => { setTheme(nextTheme); setInk(nextInk); applyTheme(nextTheme, nextInk) }
+  const choose = onChoose
   return <div className="appearance">
     <fieldset className="appearance-group">
       <legend className="field-label">Theme</legend>
@@ -56,9 +57,16 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const value = draft || data
+  // Theme and ink save themselves when chosen. Cancel puts back the ones the dialog opened with.
+  const [opened] = useState<Look>(() => ({ theme: readTheme(), ink: readInk() }))
+  const [look, setLook] = useState<Look>(opened)
+  const lookChanged = look.theme !== opened.theme || look.ink !== opened.ink
+  const chooseLook = (theme: Theme, ink: Ink) => { setLook({ theme, ink }); applyTheme(theme, ink) }
+  const cancel = () => { if (lookChanged) applyTheme(opened.theme, opened.ink); onClose() }
   async function save(event: FormEvent) {
     event.preventDefault()
     if (!value || saving) return
+    if (!draft) { onClose(); return }  // only the theme or the ink changed, and those are already saved
     setSaving(true)
     setSaveError('')
     try {
@@ -71,7 +79,7 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   }
   return (
     <Modal title="Personalization" icon={<SlidersIcon />} onClose={saving ? undefined : onClose}>
-      <Appearance />
+      <Appearance look={look} onChoose={chooseLook} />
       <p className="modal-lede">Preferences that every new chat message follows, in all your folders. They add to the request and to any project notes.</p>
       <ErrorNote>{error || saveError}</ErrorNote>
       {!value && !error && <Loading />}
@@ -101,8 +109,8 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
               onChange={(event) => setDraft({ ...value, macros: event.target.value })} />
           </label>
           <div className="modal-actions">
-            <button type="button" className="btn" disabled={saving} onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn-primary" disabled={saving || !draft}>{saving ? 'Saving…' : 'Save preferences'}</button>
+            <button type="button" className="btn" disabled={saving} onClick={cancel}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={saving || (!draft && !lookChanged)}>{saving ? 'Saving…' : 'Save preferences'}</button>
           </div>
         </form>
       )}

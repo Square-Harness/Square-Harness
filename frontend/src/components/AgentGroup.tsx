@@ -77,21 +77,39 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const now = useNow()
   const shown = notebookShowing(route, lane)
   const seconds = laneSeconds(lane, now)
+  const app = useApp()
+  const rate = laneRate(lane, seconds, [...(app.proofs || []), ...(app.research || [])])
+  const facts = [Number.isFinite(seconds) && seconds >= 1 ? span(seconds) : '', rate ? '≈ ' + (rate < 10 ? rate.toFixed(1) : count(Math.round(rate))) + ' tokens/s' : ''].filter(Boolean)
   const open = () => openLane(lane)
   return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
       <span className="skill-card-text">
-        <span className="skill-card-name">{skillName(lane.mode)}</span>
+        <span className="skill-card-name">{skillName(lane.mode)}{facts.length > 0 &&
+          <span className="skill-card-facts" title="Time since this work started, and its output tokens divided by that time">{facts.join(', ')}</span>}</span>
         <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span></span>
       </span>
-      {!activeAgent(lane) && Number.isFinite(seconds) && <time className="skill-card-time">{elapsed(seconds)}</time>}
       {shown ? <span className="btn skill-card-open skill-card-shown" role="status">Shown in the notebook</span>
         : <button type="button" className={'btn skill-card-open' + (activeAgent(lane) ? ' btn-primary' : '')} onClick={open}><span className="phone-hidden">Open in notebook</span><span className="phone-only">Open</span></button>}
     </div>
     {(lane.documents || (chatId && lane.answer_id && activeAgent(lane))) && <div className="skill-card-more"><LaneDocuments lane={lane} /></div>}
     <SkillAdvanced lane={lane} />
   </section>
+}
+
+/** An estimate of the work's speed: its output tokens so far over the time it has taken. */
+function laneRate(lane: AgentLane, seconds: number, jobs: { id: string; tokens?: { used: number } }[]) {
+  const usage = lane.usage || {}
+  const tokens = usage.output_tokens ?? jobs.find((job) => job.id === lane.job_id)?.tokens?.used
+  const time = usage.seconds || seconds
+  return tokens && Number.isFinite(time) && time >= 5 ? tokens / time : 0
+}
+
+/** The model a job ran on, by its name in the model menu when it is one of them. */
+function ModelLine({ model }: { model?: string }) {
+  const choices = useApp().status?.model_choices
+  if (!model) return null
+  return <span>Model {choices?.find((choice) => choice.id === model)?.name || model}</span>
 }
 
 const ADVANCED = 'square-advanced-open'
@@ -138,6 +156,7 @@ function ProofFigures({ job }: { job: string }) {
       <Figure label="Working time" used={b.seconds.used} limit={b.seconds.limit} format={span} />
     </div>
     <p className="figure-line">
+      <ModelLine model={data.settings?.model} />
       <span>{plural(data.calls.length, 'model call')}</span>
       {b.context && <span>Input context {count(b.context.used)}{b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens</span>}
       {reviewed.length > 0 && <span>{plural(reviewed.length, 'answer')} so far, {same ? (reviewed.length === 2 ? 'both ' : 'all ') + reviewed[0] : reviewed.join(', ')}</span>}
@@ -157,6 +176,7 @@ function ResearchFigures({ job }: { job: string }) {
       <Figure label="Working time" used={b.seconds.used} limit={b.seconds.limit} format={span} />
     </div>
     <p className="figure-line">
+      <ModelLine model={data.settings?.model} />
       <span>{plural(b.requests?.used ?? data.calls.length, 'model call')}</span>
       {b.context && <span>Input context {count(b.context.used)}{b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens</span>}
       {b.input_tokens?.used ? <span>{count(b.input_tokens.used)} input tokens in all</span> : null}
