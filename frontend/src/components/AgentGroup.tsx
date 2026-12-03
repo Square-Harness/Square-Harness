@@ -14,7 +14,7 @@ import { candidateLook } from './Square'
 import { BackIcon, ChevronIcon } from './Icons'
 import { Glyph } from './Glyph'
 import { changesId, RevisionActions } from './Changes'
-import { DocumentActions, hasDocument, JobDownloads } from './JobDownloads'
+import { DocumentActions, hasDocument, JobDownloads, writeupFiles } from './JobDownloads'
 import { Inline, Markdown } from './Markdown'
 import { Square, type Variant } from './Square'
 import '../agentGroups.css'
@@ -345,10 +345,12 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
 /** The document of a worker that has stopped working, if it saved one. */
 const documentOf = (lane: AgentLane) => !activeAgent(lane) && lane.documents && hasDocument(lane.documents.outputs) ? lane.documents : null
 
-/** A finished write-up, summary or review in its box: View opens it in the file viewer beside the conversation;
- * the downloads are the files it was saved as. */
+/** A finished write-up, summary or review in its box: View opens it in a notebook tab; the other actions are the files
+ * it was saved as. A write-up still at work shows what it already has to open, with Open in notebook as the main
+ * action. */
 function LaneDocuments({ lane }: { lane: AgentLane }) {
-  const documents = documentOf(lane)
+  const active = activeAgent(lane)
+  const documents = !active ? documentOf(lane) : lane.documents?.job && writeupFiles(lane.documents.outputs) ? lane.documents : null
   if (!documents) return null
   // A Document worker's file is in the folder: View opens it in the file viewer. A Revision also shows its changes.
   if (documents.outputs.revision) return <div className="agent-document-actions">
@@ -357,8 +359,7 @@ function LaneDocuments({ lane }: { lane: AgentLane }) {
   if (!documents.job) return null
   const output = lane.result.outputId
   return <div className="agent-document-actions">
-    {output && <button type="button" className="btn btn-small" onClick={() => openResult(output)}>View</button>}
-    <JobDownloads job={documents.job} outputs={documents.outputs} partial={lane.status === 'stopped'} />
+    <JobDownloads job={documents.job} outputs={documents.outputs} partial={lane.status === 'stopped'} view={output} lead={!active} />
   </div>
 }
 

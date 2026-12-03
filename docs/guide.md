@@ -1693,15 +1693,18 @@ How it works:
    uses, a citation outside your bibliography, and a command or environment your
    paper does not define each keep it a draft.
 
-From a conversation, the card offers **Download PDF** when compilation succeeds
-and **Sources (.zip)** containing the LaTeX and the exact code, figures and
-template files it needs. Extract that ZIP into a folder to compile it yourself.
-**Main .tex only** gives only the main file, without those dependencies.
-**Body .tex** gives the text alone, without preamble, title, block,
-bibliography commands or the review's comments, to paste into your paper or
-`\input`; definitions it uses that your preamble may lack are listed at its
-top, as comments, and a draft says there how many `% TODO` comments it still
-holds.
+From a conversation, the card has three actions. **View** opens the compiled
+PDF in a notebook tab (download it from the viewer's toolbar); a write-up that
+did not compile has no View. **.tex** opens the main LaTeX file in a notebook
+tab, read-only: it is kept with the job, not in your folder. **Download all
+(.zip)** gives the LaTeX and the exact code, figures and template files it
+needs, and the body alone as `document-body.tex`; extract it into a folder to
+compile it yourself. The notebook's **Contents** also lists, under Files
+produced, the main `.tex` alone and the body alone: the text without preamble,
+title, block, bibliography commands or the review's comments, to paste into
+your paper or `\input`; definitions it uses that your preamble may lack are
+listed at its top, as comments, and a draft says there how many `% TODO`
+comments it still holds.
 The saved copy is deleted with the conversation. From the New write-up
 form or the terminal, the `.tex`, the PDF and the body alone (`-body.tex`) are
 written in your folder, and an existing file is never replaced. A sources ZIP,

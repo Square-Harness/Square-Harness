@@ -878,7 +878,8 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
           )}
           {item.outputs?.revision ? <RevisionActions outputs={item.outputs} />
             : item.outputs?.document ? <DocumentActions outputs={item.outputs} />
-            : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
+            : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} lead={!queued && !running}
+              partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
           {link && <a className="btn btn-small btn-quiet" href={link.url}>{link.label}</a>}
           {mode !== 'critic' && mode !== 'free' && !item.orchestrated && ['proposed', 'failed', 'cancelled'].includes(item.status || '') && (
             <button type="button" className="btn btn-small" disabled={acting} onClick={() => start(mode)}>
