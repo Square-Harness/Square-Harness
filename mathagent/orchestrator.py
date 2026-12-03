@@ -128,7 +128,9 @@ typeset document (it is then compiled and repaired). When the user asks for such
 document holds the detailed answer: your reply is a short recap of it, never its content.
 revise modifies an existing file of the folder when the user asks for a change to it (complete, fix,
 edit, shorten, rename, reorganise, translate or reformat it or a part of it), in any format: set target to
-that one file, by its path in the folder, and give in the request every change to make, in full. A request
+that one file, by its path in the folder, and give in the request every change to make, in full. When the user
+names a slide, a page or a frame of a presentation by its number, keep their own words in the request ("slide 3"):
+the worker has the pages of each frame, and a frame shown in steps takes several. A request
 to correct the file itself (fix its typos, errors or bugs) is a revise; typo_check, quick_review and referee
 only list problems. document and revise only write: they read the user's files but cannot search, prove or
 compute. Plan what they are to write as you would if the user asked for it in the conversation, and
@@ -834,6 +836,28 @@ class Orchestrator:
                 paths.append(path)
             return f'Tool error: {path} has no extractable text for read_file. Use inspect_office with its path and page for local OCR.'
         return excerpt
+
+    def _presentation_frames(self, workspace, name, args, excerpt, remember=True):
+        """With the first excerpt read from a Beamer source in a turn: the table of its frames (revisions.frame_table,
+        without pages: nothing is compiled here), so that the Assistant does not count frames itself. The routing step
+        gets it with each read (`remember` false): it writes a revise objective before the Assistant reads anything."""
+        path = args.get('path')
+        if (name != 'read_file' or not isinstance(path, str) or not path.lower().endswith('.tex')
+                or excerpt.startswith('Tool error') or (remember and path in self.state.get('presentation_frames', ()))):
+            return ''
+        from . import revisions
+        try:
+            source = workspace.path(path)
+            if not revisions.is_revisable(source):
+                return ''
+            rows = revisions.slides(revisions.decode_text(source.read_bytes(), source.name)[0].replace('\r\n', '\n'))
+        except (ValueError, OSError):
+            return ''
+        if not rows:
+            return ''
+        if remember:
+            self.state.setdefault('presentation_frames', []).append(path)
+        return revisions.frame_table(path, rows, worker=False)
 
     def _numerics(self):
         """The sandbox session bound by the controller, if any (never a python-lab binding here)."""
@@ -1756,6 +1780,9 @@ class Orchestrator:
                         and isinstance(args.get('path'), str) and source_suffix(args['path']) in OFFICE_SUFFIXES):
                     raise ValueError('read_file reads text by lines. Read a Word or Excel file with inspect_office.')
                 result = {'source_excerpt': self._workspace_excerpt(workspace, name, args)}
+                frames = self._presentation_frames(workspace, name, args, result['source_excerpt'])
+                if frames:
+                    result['presentation_frames'] = frames
                 if name == 'read_file' and office is not None and office.active and not result['source_excerpt'].startswith('Tool error:'):
                     office.remember(self.state.setdefault('office_sources', []), args['path'])
                 if cache_key is not None:

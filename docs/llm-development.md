@@ -795,6 +795,38 @@ Version 1.1.0. The source of truth for the machine-readable version is
     revision or in `texsync.forward`. A file with mixed line endings keeps each
     line's own ending (`revisions.mixed_endings`), and a legacy-encoded LaTeX
     file is saved in the encoding its new text declares (`saved_codec`).
+    For a standalone LaTeX file, with poppler installed and a model whose
+    catalog entry reads images, the Draft also offers `look_document(line)`
+    (`revisions.LOOKS` per run). `Checker.look` compiles the working copy,
+    finds the line's page in the SyncTeX data (`revisions.page_of`: Beamer
+    records a frame at its `\end{frame}`) and renders it
+    (`pdf_figures.page_image`). When the line is in a `tikzpicture` or holds
+    an `\includegraphics`, a second compile hides that picture in a box of
+    the same size (`revisions.picture_at`) and the page is cut to what
+    changed (`pdf_figures.changed_box`): the picture alone, enlarged. The
+    images reach the model as a user message after the round's tool results
+    (`Agent._run` asks `workspace.take_images`, `images.shown` binds them),
+    and are unbound before the call that lists the changes. Without one of
+    the three conditions the tool is not offered and Revise is unchanged.
+    For a Beamer file the worker's instructions start with the table of its
+    frames (`revisions.frame_table`): number in the source, pages of the PDF,
+    source lines, title. `revisions.frames` reads the frames from the source
+    (environments, `\frame{...}`, a bare `\maketitle`; commented-out ones
+    are skipped) and `revisions.shipped` reads from the SyncTeX data the line
+    at which each page was shipped, which for Beamer is the end of its frame.
+    The file is compiled once before the work for this. A page no frame of
+    the source makes (a section page, `\againframe`, a frame of an `\input`
+    file) has a row without a frame number. A slide the user names by its
+    number is the frame with that PDF page. The Draft gives the table again
+    after an edit that adds, removes or renames a frame and after a check
+    that changes the pages. When a changed frame's number and page differ,
+    `revisions.slide_note` tells the call that lists the changes which frame
+    was taken. The Assistant gets the same table without pages with its first
+    `read_file` of a Beamer source (`Orchestrator._presentation_frames`) and
+    is told to pass the user's slide number on as written. The routing step
+    gets it with each of its own reads (`ModeOrchestrator._routing_inspect`):
+    it writes the revise objective before the Assistant reads anything, and
+    without the table it counted the frames itself and named the wrong one.
     `documents.requested_name` and `proof_routing.writer_needs_proof` are
     wording heuristics: check a change to them against requests that name a
     file as an input or a model, and against a proof the message supplies or

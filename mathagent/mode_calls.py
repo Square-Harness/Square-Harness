@@ -689,7 +689,9 @@ class ModeOrchestrator(Orchestrator):
         if workspace is None or tool not in ('search_text', 'read_file'):
             return 'Tool error: file inspection is unavailable here'
         self.emit('progress', 'Looking at the workspace files…')
-        return self._workspace_excerpt(workspace, tool, arguments)
+        excerpt = self._workspace_excerpt(workspace, tool, arguments)
+        frames = self._presentation_frames(workspace, tool, arguments, excerpt, remember=False)
+        return excerpt + ('\n\n' + frames if frames else '')
 
     def _mode_payload(self, tools):
         if not self._proof_pending():

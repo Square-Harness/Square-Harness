@@ -1184,20 +1184,38 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         if writable_pdf:
             before_pdf = pdf_path.read_bytes()
     checks = checker.applies(working)
+    beamer = fmt == 'tex' and revisions.frames(working) is not None
+    if beamer and checks:
+        checker(working)  # compiled once before the work: the pages of the frames come from this build
     # A file read in a legacy encoding is saved in the one its new text declares (revisions.saved_codec).
     codec = (revisions.codec_of(original, name)[0] if encoding in (None, 'utf-16') else
              lambda new: revisions.saved_codec(new, original, name)[0])
-    draft = revisions.Draft(target, working, codec,
-                            check=checker if checks else None, check_note=checker.note if checks else '')
+    # The worker is shown pages of its working copy when they can be rendered and its model reads images; each look
+    # leaves images in the conversation, beside those of the task.
+    sees = (checks and checker.can_look(working)
+            and images.supported(getattr(images._transport(agent.client), 'profile', None), agent.model))
+    looks = min(revisions.LOOKS, (images.MAX_IMAGES - len(agent.image_refs)) // revisions.LOOK_IMAGES) if sees else 0
+    draft = revisions.Draft(target, working, codec, check=checker if checks else None,
+                            check_note=checker.note if checks else '', look=checker.look if looks else None, looks=looks,
+                            slides=checker.slides if beamer else None)
     draft.result_chars = agent.workspace.result_chars
     schemas, execute = agent.workspace.schemas, agent.workspace.execute
     agent.workspace.schemas = lambda: schemas() + draft.schemas()
     agent.workspace.execute = lambda name, arguments, **options: (
         draft.execute(name, arguments) if name in draft.names else execute(name, arguments, **options))
+
+    own_images = copy.deepcopy(agent.image_refs)
+
+    def take_images():
+        shown = draft.take_shown()
+        return shown and ([images.snapshot_bytes(agent.workspace.root, name, data) for name, data in shown[1]], shown[0])
+    agent.workspace.take_images = take_images
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)  # write_document carries a whole file
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
-    note = agent.run(goal + revisions.instructions(target, working.count('\n') + 1, draft.check_note)
+    table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
+    note = agent.run(goal + revisions.instructions(target, working.count('\n') + 1, draft.check_note, look=bool(draft.look),
+                                                   slides=table)
                      + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True, recover_empty_tool_answer=True)
     if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
         reason = agent.last_stop_reason or 'the worker stopped before it finished'
@@ -1239,6 +1257,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             return ({'status': 'complete', 'job_id': None, 'warnings': warnings,
                      'answer': f'No change was made to {target}: the changes were undone while fixing them.'},
                     f'No change made to {target}.')
+    images.bind(agent, own_images)  # the pages the worker looked at stay out of the call that lists the changes
     after = revisions.encode_as(revisions.mixed_endings(draft.text, text), original, name)
     if len(after) > revisions.MAX_BYTES:
         raise ValueError(f'The revised {name} exceeds {revisions.MAX_BYTES // (1024 * 1024)} MiB in its saved encoding.')
@@ -1290,7 +1309,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             texsync.remember(host.base, root, path, after, pdf, checker.synctex_result)
         except (OSError, ValueError):
             pass  # The source and PDF are already saved; the viewer can estimate the position.
-    return _finish_revision(host, agent, action, emit, child, state_lock, save, record, original, after, warnings)
+    slide = revisions.slide_note(revisions.changed_slides(working, draft.text, checker.slides(draft.text))) if beamer else ''
+    return _finish_revision(host, agent, action, emit, child, state_lock, save, record, original, after, warnings, slide)
 
 
 def _publish_revision(root, chat_id, record, path, after, pdf, warnings, *, resume=False):
@@ -1311,15 +1331,17 @@ def _publish_revision(root, chat_id, record, path, after, pdf, warnings, *, resu
     return revisions.update(root, chat_id, record['id'], kind='revise', published=True, pdf=pdf_name, warnings=warnings)
 
 
-def _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after, warnings):
-    """List a saved revision's changes from its diff, and the result the parent and the card get."""
+def _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after, warnings, slide=''):
+    """List a saved revision's changes from its diff, and the result the parent and the card get. `slide` names
+    the frames changed in a presentation whose frame numbers and pages differ (revisions.slide_note): the account
+    then says which slide was taken, so it is written by the model."""
     target, name = record['path'], Path(record['path']).name
     old, new = revisions.version_texts(before, after, name, legacy=not record.get('diff_version'))
     agent.workspace.schemas = lambda: []  # the account of the changes is written from the diff alone
-    summary = revisions.literal_summary(old, new)
+    summary = '' if slide else revisions.literal_summary(old, new)
     if not summary:
         try:
-            prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name))
+            prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide)
             summary = agent.run(prompt, emit, fresh=True).strip()
             if agent.last_stop_reason:
                 summary = ''

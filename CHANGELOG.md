@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Revise can look at what it changes in a LaTeX file. With a model that reads
+  images, the worker sees the compiled page that holds a line, and the picture
+  alone when the line is in a TikZ picture or an included graphic, before and
+  after a visual change (up to three looks in a run). This needs poppler; a
+  change of words or formulas works as before.
+
+- In a Beamer presentation, "slide 3" now means page 3 of the PDF. Revise is
+  given the list of the file's frames with their pages, source lines and
+  titles, so a frame shown in steps (`\pause`) no longer shifts the count,
+  and the reply says which frame was changed when its number in the source
+  and its page differ.
+
 - A proof searches a topic in one step: up to eight short queries at once,
   with duplicates merged. A query written as a formula (TeX markup, = or ≤)
   is not sent, since catalogues search words; `L^2` and `Tr(A)` are fine.
