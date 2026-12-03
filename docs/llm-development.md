@@ -254,14 +254,27 @@ Version 1.1.0. The source of truth for the machine-readable version is
   (`components/PdfView.tsx`, for the switch with its source); it is loaded on
   first use as its own chunk, with its worker served from this origin (`.mjs`)
   and `useWasm: false`, since the policy allows neither eval nor WebAssembly.
-- Keep the visual identity, "cahier à petits carreaux":
-  - grid paper with a red margin rule;
-  - statuses drawn as squares (the ∎ family);
-  - each skill drawn as a coloured notebook cover (Explain has its own, a
-    lightbulb; the other review kinds share the Review cover);
-  - every dialog is the shared `Modal`: a small page with its mark in the
-    margin, the red rule, a serif title and its actions (`.modal-actions`) on
-    the bottom edge. Pass an `icon`; do not style a dialog on its own;
+- Keep the visual identity (`theme.css`):
+  - three themes (Blue, White, Paper) and eight inks, set by `store.ts`
+    (`applyTheme`: `data-theme`, `data-ink`; without them the system decides).
+    Use the tokens: surfaces `--paper-2` (side panes), `--paper` (page),
+    `--sheet` (cards), and everything the ink derives (`--ink`, `--on-ink`,
+    `--you` for the reader's messages, `--halo`, `--brand`). Status colours
+    (red, ochre, green) and skill icons never follow the ink;
+  - four sizes only (`--small` 12/16, `--ui` 14/20, `--writing` 17/28 serif,
+    `--title` 20/28 serif) and two radii (`--r-control` 6px, `--r-card` 10px);
+    labels in sentence case; one filled ink button per screen;
+  - working is a round dot with a soft halo (`Square` variant `running`); the
+    other statuses are squares (the ∎ family);
+  - each skill keeps its coloured icon (`Glyph`, `.mode-*`); the assistant's
+    own mark is the logo's small square;
+  - the conversation is a title bar, a centred column (`--measure`, 760px) and
+    the message box; the notebook beside it has the fixed tabs Contents and
+    Findings, then closable tabs for skill pages (`views/*View.tsx` with
+    `embedded`) and files (the viewer, mounted unchanged);
+  - every dialog is the shared `Modal`: its mark beside a serif title and its
+    actions (`.modal-actions`) on the bottom edge. Pass an `icon`; do not style
+    a dialog on its own;
   - form controls come from `shell.css` (`.field`, `.text-input`, `select`,
     `Toggle`), icons from `Icons.tsx`;
   - Square Concrete (CMU Concrete, OFL) with KaTeX for prose, Atkinson

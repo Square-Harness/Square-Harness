@@ -154,7 +154,7 @@ function ProofHeader({ data, ours, pausing }: { data: ProofDetail; ours: boolean
         {extendable && <ResumeMore kind="proof" id={data.id} disabled={queued} tokenStep={step}
           usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds, rounds: data.budget.rounds }} />}
         {!data.legacy && !data.running && !queued && <DeleteProof id={data.id} />}
-        {data.running && (ownTask?.kind === 'chat' || route.from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : route.from)}>{app.chats?.find((chat) => chat.id === (ownTask?.target || route.from))?.title || 'the conversation'}</a>.</span>}
+        {data.running && (ownTask?.kind === 'chat' || route.from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : route.from)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === (ownTask?.target || route.from))?.title || 'the conversation'}</Inline></a>.</span>}
         {data.running && !ours && !route.from && ownTask?.kind !== 'chat' && <span className="muted">Running in another process, such as a terminal.</span>}
       </div>
       {!ours && busy && resumable && !queued && <BusyNote queue />}

@@ -6,7 +6,7 @@ import { api, type ResearchDetail, type WriteupPlan } from '../api'
 import { ErrorNote, Loading, Tabs, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
 import { PauseIcon, PlayIcon } from '../components/Icons'
 import { StopTurn } from '../components/JobActions'
-import { Markdown } from '../components/Markdown'
+import { Inline, Markdown } from '../components/Markdown'
 import { researchLook, researchResumable, Square, type Variant } from '../components/Square'
 import { ago } from '../format'
 import { isPanelHidden } from '../panels'
@@ -126,7 +126,7 @@ function Header({ data, ours, pausing }: { data: ResearchDetail; ours: boolean; 
           </button>
         ) : null}
         {ours && <StopTurn task={ownTask} onError={setError} />}
-        {data.running && (ownTask?.kind === 'chat' || route.from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : route.from)}>{app.chats?.find((chat) => chat.id === (ownTask?.target || route.from))?.title || 'the conversation'}</a>.</span>}
+        {data.running && (ownTask?.kind === 'chat' || route.from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : route.from)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === (ownTask?.target || route.from))?.title || 'the conversation'}</Inline></a>.</span>}
       </div>
       {!ours && busy && resumable && !queued && <BusyNote queue />}
       <ErrorNote>{error}</ErrorNote>

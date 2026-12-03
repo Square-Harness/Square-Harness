@@ -557,10 +557,13 @@ one with a message.
   selection is kept), and **Delete N files** removes them all from their
   folders. It cannot be undone; a deleted file open in the viewer closes.
   **View file**, or a double click on a file attached above the text box or in a
-  message, opens the file viewer beside the conversation, in the notebook's
-  place (the notebook comes back when you close the file). Resize it by its left
-  edge like the notebook, up to 75% of the window, and keep writing your message
-  while you read. In a conversation answer, click a paper citation such as
+  message, opens the file viewer as a tab of the notebook beside the
+  conversation (a document icon, the file's name and its ×); opening the same
+  file again brings its tab forward. While a file is in front the notebook keeps
+  the viewer's own width: resize it by its left edge, up to 75% of the window,
+  and keep writing your message while you read. Closing the file's tab returns
+  to the tab that was in front before, and asks first if the file has unsaved
+  changes. In a conversation answer, click a paper citation such as
   **draft.tex:42–48** to open the source at those lines. You can edit a matching
   workspace text file there. If the worker cited a published paper and the
   passage can be located in a TeX manuscript used in this chat, the link
@@ -628,7 +631,8 @@ one with a message.
   **Parallel work** before it starts. In an empty text box, the up arrow brings back
   the last message you sent, as in a terminal; the up and down arrows then walk
   through the earlier messages of the conversation (in a new conversation, those
-  sent from this browser tab). **Esc** in the text box pauses the running turn. A
+  sent from this browser tab). Pause a running turn with **Pause**; **Esc** only
+  closes a menu or a panel. A
   message you have not sent yet is kept with its conversation while the browser tab
   stays open, so it is still there after a reload or a visit to another
   conversation (attachments are not kept). When work ends while you are looking at
@@ -636,18 +640,22 @@ one with a message.
   come back. "Back to
   conversation" returns to the chat that started the job. The standalone forms (New proof, New literature review, New review, New
   write-up) start a job without a conversation.
-- **The sidebar footer** shows the model and its status, the theme and phone
-  pairing, then four buttons:
+- **The sidebar footer** shows the model and its status and phone pairing,
+  then four buttons:
   - **Parallel work** shows running and queued jobs, with controls to pause,
     stop or cancel them. It shows the fixed capacity of ten job slots and
-    200 simultaneous model requests. The button shows the count while work is
-    running, and an animated square marks active conversations in the sidebar.
+    200 simultaneous model requests. The button shows how many places are in use,
+    and a dot with a soft halo marks conversations whose work is running, with how
+    long it has run.
     A conversation turn starts at once and takes a job place only when it
     starts its first worker: a direct answer never waits behind long jobs, and
     a turn that needs a worker waits in the queue (in order of request) for a
     place; a turn you resume goes ahead of new work. Cancelling that wait
     pauses the turn, which keeps its work.
-  - **Personalization** opens **Learn my writing style** and saves standing chat
+  - **Personalization** chooses the theme (Blue, White or Paper, or following the
+    system: Blue when it is dark, Paper when it is light) and one of eight inks
+    for buttons, links, your messages and the logo; both are remembered in this
+    browser. It also opens **Learn my writing style** and saves standing chat
     instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply
     these preferences alongside the current request and any project notes.
   - **About** lists the skills with their `@` commands, explains which ones the
@@ -682,30 +690,28 @@ the same child job; cancelled queued turns leave a clear notice in the chat.
 
 ### Following agents in a conversation
 
-Open **Notebook** on the right of the conversation. On desktop its four shortcuts
-take you straight to a section. Workers that start together share a group in the
-conversation. Select a specialist to follow its work or open its result. Timing
-bars share a scale so you can see when two tasks overlapped. A dependent task
-appears as waiting until its prerequisite returns. A finished agent’s answer
-can be opened while the other agents continue. If an answer reached its output
-limit, the agent shows the failure and its partial text remains readable. A
-worker that produced a document (a write-up, a summary, a literature review)
-shows **View** and its downloads in its box once it is done: **View** opens the
-document in the file viewer beside the conversation, like any file (its name on
-top, then the document alone), and the downloads are the PDF, the sources, the
-LaTeX file, the review or the BibTeX file it saved; a worker that revised a
-file also has **View changes** (see **Revise**). Documents chosen in the
-notebook's **Results** (a PDF, LaTeX or BibTeX file, a review, a figure) open in
-the same viewer, which has more room than the notebook; closing it brings the
-notebook back. Answers, proofs and experiments
-are read in the notebook.
+Each skill the assistant delegates shows as a card in the conversation: its
+icon, its name, one sentence on what it is doing and **Open in notebook**. Its
+**Advanced** fold shows what the work has used against its limits (attempts,
+output tokens, working time), then its model calls, input context and answers
+so far. Workers that start together share one card that unfolds into their list.
 
-- **Agents** shows what each specialist is doing. While a literature worker is
-  searching or reading, **View review progress** opens its job page. Once it
-  saves a review, **Read literature review** opens the text beside the conversation.
-  A saved partial review can be read there too.
-- **Results** collects investigation reports, saved answers, proof attempts, reviews, experiments and
-  Write-Up downloads.
+Open **Notebook** with the button in the conversation's title bar. It has two
+fixed tabs, **Contents** and **Findings** (and **Plan** during an
+investigation), then one closable tab per page you open, like browser tabs.
+
+- **Contents** lists the agents (working first, each with its status and how
+  long it has run), the files you gave in this conversation, and the files
+  produced, each with what made it, **Open** and **Download**. Select an agent to
+  open its page, or, for a skill without a page of its own, its activity or
+  result.
+- A **proof**, **literature review**, **review** (with proof checks, typo
+  checks and explanations) or **write-up** opens as its own tab holding the
+  whole page: status and request, its sections (Work, Report, Sources, Files…),
+  the selected answer, attempts and model calls. Older links to these pages
+  open the conversation with the tab in front.
+- A **file** or a document an agent produced opens as a tab too, in the file
+  viewer (see **The web app**).
 - **Findings** shows results and sources available in this conversation or project.
   Work that has produced nothing yet (a proof still without a candidate, an
   answer that came back empty, a sandbox run that failed without printing
@@ -715,8 +721,7 @@ are read in the notebook.
 - **Plan** lists the research question, the steps and their dependencies in
   mathematical notation. Open **Time and usage** for the resource figures.
 
-On a wide screen the notebook opens beside the conversation. A file opened in
-the viewer takes its place until you close the file. Drag its divider
+On a wide screen the notebook opens beside the conversation. Drag its divider
 or focus the divider and use the arrow keys to resize it (End widens it fully).
 It can cover up to 75% of the window; the conversation narrows to make room and
 switches to compact margins and controls. On a smaller screen
