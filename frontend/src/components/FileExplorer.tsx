@@ -6,7 +6,7 @@ import { api, fileDownloadUrl, type FolderFiles, type WorkspaceFile, type Worksp
 import { ago, bytes, count, displayPath } from '../format'
 import { useApp, useTick } from '../store'
 import { closeFile, dropUnsavedFile, openFile, useRoute } from '../router'
-import { BackIcon, CheckIcon, ChevronIcon, DownloadIcon, ExternalIcon, FileIcon, FolderIcon, TrashIcon } from './Icons'
+import { BackIcon, CheckIcon, ChevronIcon, DownloadIcon, FileIcon, FolderIcon, TrashIcon } from './Icons'
 import { ErrorNote, Loading, Modal } from './common'
 import { dropDraft } from '../views/FileView'
 import { isImagePath } from './ImageAttachments'
@@ -275,9 +275,9 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
               <a className="btn btn-quiet btn-small ws-file-view" href={fileDownloadUrl(file.path)} download={part.name}
                 title="Download the file" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
                 <DownloadIcon size={13} /> Download</a>
-              <button type="button" className="btn btn-quiet btn-small ws-file-view" title="Open the file in the viewer, beside the conversation"
+              <button type="button" className="btn btn-quiet btn-small ws-file-view" title="Open the file in a notebook tab, beside the conversation"
                 onClick={(event) => { event.stopPropagation(); if (onView) onView(file); else openFile(file.path) }} onDoubleClick={(event) => event.stopPropagation()}>
-                View file <ExternalIcon size={13} /></button>
+                View file</button>
               </>}
               {part.extension && <span className={'ws-file-ext ws-file-ext-' + file.kind}>.{part.extension}</span>}
               <span className="ws-file-size">{bytes(file.size)}</span>
