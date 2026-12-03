@@ -4,12 +4,13 @@
 
 - A new look for the interface. Choose the theme (Blue, White or Paper) and one
   of eight inks in Personalization; the squared paper and the red margin are
-  gone. A conversation has a title bar with how long its work has run, your
+  gone. A conversation has a title bar with how long its work has run (pauses
+  left out, also after Resume), your
   messages are bubbles, and each delegated skill is one card with an
   **Advanced** fold for what it used. The notebook's **Contents** replaces
   Agents and Results; a proof, review, literature review, write-up or file
-  opens as a closable notebook tab beside the conversation (older page links
-  open the conversation with that tab); a button in its header expands it over
+  opens as a closable notebook tab beside the conversation (an older page link
+  that names its conversation opens it with that tab); a button in its header expands it over
   the conversation, and again brings it back to its width. A write-up's card
   has three actions: **View** (the PDF), **.tex** and **Download all (.zip)**.
   **Esc** no longer pauses: use
