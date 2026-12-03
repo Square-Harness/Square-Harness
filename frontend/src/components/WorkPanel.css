@@ -161,7 +161,8 @@
 .notebook-page .calls { font: var(--small); }
 .notebook-page .ledger-tab { max-width: none; }
 
-.notebook-count { display: none; color: var(--text-2); }
+.notebook-count, .phone-only { display: none; color: var(--text-2); }
+.phone-only { color: inherit; }
 
 /* Phone: one pane at a time (the list and the notebook cover the page), every control 44px tall. */
 @media (max-width: 760px) {
@@ -173,6 +174,7 @@
   .chat-actions .chat-action-label, .chat-actions .feedback-open span { display: none; }
   .notebook-count { display: inline; }
   .phone-hidden { display: none; }
+  .phone-only { display: inline; }
   .chat-scroll .sheet-inner.chat-inner { padding: 12px 12px 24px; gap: 16px; }
   .chat-scroll .chat-inner .turn { gap: 16px; }
   .chat-inner .entry { gap: 10px; }

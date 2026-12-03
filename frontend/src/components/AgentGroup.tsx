@@ -87,7 +87,7 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
       </span>
       {!activeAgent(lane) && Number.isFinite(seconds) && <time className="skill-card-time">{elapsed(seconds)}</time>}
       {shown ? <span className="btn skill-card-open skill-card-shown" role="status">Shown in the notebook</span>
-        : <button type="button" className={'btn skill-card-open' + (activeAgent(lane) ? ' btn-primary' : '')} onClick={open}>Open<span className="phone-hidden"> in notebook</span></button>}
+        : <button type="button" className={'btn skill-card-open' + (activeAgent(lane) ? ' btn-primary' : '')} onClick={open}><span className="phone-hidden">Open in notebook</span><span className="phone-only">Open</span></button>}
     </div>
     {(lane.documents || (chatId && lane.answer_id && activeAgent(lane))) && <div className="skill-card-more"><LaneDocuments lane={lane} /></div>}
     <SkillAdvanced lane={lane} />
