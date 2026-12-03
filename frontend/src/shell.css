@@ -482,8 +482,9 @@
 .sq-ready .sq-box { stroke-dasharray: 1.2 2.2; }
 .sq-paused { color: var(--text-2); }
 .sq-spent { color: var(--text-3); }
-.sq-pulse { transform-box: view-box; transform-origin: 8px 11px; animation: sq-pulse 1.8s ease-in-out infinite; }
-@keyframes sq-pulse { 0%, 100% { transform: scaleY(0.2); } 50% { transform: scaleY(1); } }
+/* Working: a round ink dot with a soft halo. */
+.dot-wrap { display: inline-grid; place-items: center; vertical-align: middle; }
+.dot { display: block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 3px var(--halo); }
 .modal { min-width: 0; max-width: 100%; }
 .modal-body code { overflow-wrap: anywhere; }
 

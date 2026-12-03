@@ -4,12 +4,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { api, type Activity, type AgentStatus, type Chat, type RouteMode } from '../api'
 import { activeAgent, agentLabels, agentSquares, deriveAgents, skillName, stamp, type AgentLane } from '../agents'
-import { duration } from '../format'
+import { count, duration, elapsed, plural } from '../format'
 import { coverOf, MODE_CALLS } from '../modeCalls'
-import { openFile, openResult, openWorkPanel } from '../router'
-import { useApp } from '../store'
+import { openFile, openResult, openWorkPanel, useRoute, type Route } from '../router'
+import { useApp, useNow, useTick } from '../store'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
+import { candidateLook } from './Square'
 import { BackIcon, ChevronIcon } from './Icons'
 import { Glyph } from './Glyph'
 import { changesId, RevisionActions } from './Changes'
@@ -32,17 +33,13 @@ function skillCover(mode: string) {
   return MODE_CALLS.some(call => call.mode === mode) ? coverOf(mode as RouteMode) : 'free'
 }
 
-function SkillCover({ mode }: { mode: string }) {
+export function SkillCover({ mode, size }: { mode: string; size?: 'small' }) {
   const cover = skillCover(mode)
-  return <span className={'agent-cover mode-' + cover} aria-hidden="true"><Glyph mode={cover} /></span>
+  return <span className={'agent-cover mode-' + cover + (size ? ' agent-cover-' + size : '')} aria-hidden="true"><Glyph mode={cover} /></span>
 }
 
 function laneEnd(lane: AgentLane, now: number) {
   return lane.ended_at ? stamp(lane.ended_at) : lane.status === 'running' ? now : NaN
-}
-
-function requestText(value: string) {
-  return value.replace(/^\s*@\w+\s*/u, '').replace(/\s+/gu, ' ').trim()
 }
 
 export function WaitingForResults({ tasks }: { tasks: Chat['waiting_for_results'] }) {
@@ -56,28 +53,148 @@ export function WaitingForResults({ tasks }: { tasks: Chat['waiting_for_results'
   </section>
 }
 
-function SingleAgent({ lane, prompt }: { lane: AgentLane; prompt?: string }) {
-  const showObjective = !!lane.objective && requestText(lane.objective) !== requestText(prompt || '')
-  return <section className="agent-single" aria-label={skillName(lane.mode) + ' activity'}>
-    <SkillCover mode={lane.mode} />
-    <div className="agent-single-copy">
-      <h3>{skillName(lane.mode)}</h3>
-      {showObjective && <div className="agent-single-question"><Inline mathProse limit={210}>{lane.objective}</Inline></div>}
-      <p className="agent-single-phase"><Square variant={lane.status === 'stopped' ? lane.result.variant : agentSquares[lane.status]} size={12} />{lane.step || lane.stateLabel}</p>
-      <div className="agent-single-actions">
-        {lane.notebook && <NotebookAction lane={lane} primary />}
-        <button type="button" className="agent-single-activity" onClick={() => openWorkPanel('agents', lane.id)}>
-          View activity <ChevronIcon size={12} />
-        </button>
-      </div>
+/** How long a worker ran (or has been running), in seconds. */
+export function laneSeconds(lane: AgentLane, now: number) {
+  const a = stamp(lane.started_at), b = laneEnd(lane, now)
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return NaN
+  const span = Math.max(0, b - a) / 1000
+  return lane.status === 'finished' && lane.usage?.seconds ? Math.min(lane.usage.seconds, span) : span
+}
+
+/** A worker's line of status: what it is doing while it works, how it ended once it stopped. */
+export function laneStatus(lane: AgentLane) {
+  return activeAgent(lane) && lane.step ? lane.step : lane.status === 'finished' ? lane.result.label : lane.step || lane.stateLabel
+}
+
+export function LaneMark({ lane }: { lane: AgentLane }) {
+  return <Square variant={lane.status === 'stopped' ? lane.result.variant : lane.status === 'finished' ? lane.result.variant : agentSquares[lane.status]} size={12} />
+}
+
+/** One skill the assistant delegated: its icon, its name, one status sentence and one way into the notebook. The
+ * Advanced fold shows what the work has used, from the skill's own record. */
+function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
+  const route = useRoute()
+  const now = useNow()
+  const shown = !!lane.notebook && notebookShowing(route, lane)
+  const seconds = laneSeconds(lane, now)
+  const open = () => openLane(lane)
+  return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
+    <div className="skill-card-row">
+      <SkillCover mode={lane.mode} />
+      <span className="skill-card-text">
+        <span className="skill-card-name">{skillName(lane.mode)}</span>
+        <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span></span>
+      </span>
+      {!activeAgent(lane) && Number.isFinite(seconds) && <time className="skill-card-time">{elapsed(seconds)}</time>}
+      {shown ? <span className="btn skill-card-open skill-card-shown" role="status">Shown in the notebook</span>
+        : <button type="button" className={'btn skill-card-open' + (activeAgent(lane) ? ' btn-primary' : '')} onClick={open}>Open in notebook</button>}
     </div>
+    {(lane.documents || (chatId && lane.answer_id && activeAgent(lane))) && <div className="skill-card-more"><LaneDocuments lane={lane} /></div>}
+    <SkillAdvanced lane={lane} />
   </section>
 }
 
-export function AgentGroup({ lanes, prompt, chatId }: { lanes: AgentLane[]; prompt?: string; chatId?: string }) {
+const ADVANCED = 'square-advanced-open'
+const advancedOpen = () => { try { return localStorage.getItem(ADVANCED) === '1' } catch { return false } }
+
+/** A figure as "value of limit", with a thin meter when there is a limit. */
+function Figure({ label, used, limit, format = count }: { label: string; used: number; limit?: number | null; format?: (value: number) => string }) {
+  const ratio = limit ? Math.max(0, Math.min(1, used / limit)) : null
+  return <div className="figure">
+    <span className="figure-label">{label}</span>
+    <span><strong>{format(used)}</strong>{limit ? <span className="figure-of"> of {format(limit)}</span> : null}</span>
+    {ratio !== null && <span className="figure-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={limit!} aria-valuenow={used}>
+      <span className="figure-bar" style={{ width: Math.max(ratio * 100, 2) + '%' }} /></span>}
+  </div>
+}
+
+const span = (seconds: number) => elapsed(seconds) || '0 s'
+
+/** The figures the skill's page shows in its Overview: attempts, output tokens and working time against their
+ * limits, then model calls, input context and answers so far. A skill shows only what its record provides. */
+function SkillAdvanced({ lane }: { lane: AgentLane }) {
+  const [open, setOpen] = useState(advancedOpen)
+  const toggle = () => { setOpen(!open); try { localStorage.setItem(ADVANCED, open ? '0' : '1') } catch { /* this page only */ } }
+  const id = useId()
+  return <div className="skill-advanced">
+    <button type="button" className="skill-advanced-toggle" aria-expanded={open} aria-controls={id} onClick={toggle}>
+      <ChevronIcon size={13} />Advanced</button>
+    {open && <div id={id} className="skill-advanced-body">{lane.mode === 'prove' && lane.job_id ? <ProofFigures job={lane.job_id} />
+      : lane.job_id && lane.notebook ? <ResearchFigures job={lane.job_id} /> : <LaneFigures lane={lane} />}</div>}
+  </div>
+}
+
+function ProofFigures({ job }: { job: string }) {
+  const tick = useTick(job)
+  const { data, error } = useLoad(() => api.proof(job), [job], tick)
+  if (!data) return <p className="figure-note">{error || 'Loading…'}</p>
+  const b = data.budget
+  const reviewed = data.candidates.map((candidate) => candidateLook(candidate).label.toLowerCase())
+  const same = reviewed.length > 1 && reviewed.every((label) => label === reviewed[0])
   return <>
-    {lanes.length === 1 && activeAgent(lanes[0])
-      ? <SingleAgent lane={lanes[0]} prompt={prompt} /> : <AgentBatch lanes={lanes} chatId={chatId} />}
+    <div className="figures">
+      <Figure label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} />
+      <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
+      <Figure label="Working time" used={b.seconds.used} limit={b.seconds.limit} format={span} />
+    </div>
+    <p className="figure-line">
+      <span>{plural(data.calls.length, 'model call')}</span>
+      {b.context && <span>Input context {count(b.context.used)}{b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens</span>}
+      {reviewed.length > 0 && <span>{plural(reviewed.length, 'answer')} so far, {same ? (reviewed.length === 2 ? 'both ' : 'all ') + reviewed[0] : reviewed.join(', ')}</span>}
+    </p>
+  </>
+}
+
+function ResearchFigures({ job }: { job: string }) {
+  const tick = useTick(job)
+  const { data, error } = useLoad(() => api.research(job), [job], tick)
+  if (!data) return <p className="figure-note">{error || 'Loading…'}</p>
+  const b = data.budget
+  return <>
+    <div className="figures">
+      {b.rounds.limit ? <Figure label="Rounds" used={b.rounds.used} limit={b.rounds.limit} /> : null}
+      <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
+      <Figure label="Working time" used={b.seconds.used} limit={b.seconds.limit} format={span} />
+    </div>
+    <p className="figure-line">
+      <span>{plural(b.requests?.used ?? data.calls.length, 'model call')}</span>
+      {b.context && <span>Input context {count(b.context.used)}{b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens</span>}
+      {b.input_tokens?.used ? <span>{count(b.input_tokens.used)} input tokens in all</span> : null}
+    </p>
+  </>
+}
+
+/** A skill without its own record: what the worker reported. */
+function LaneFigures({ lane }: { lane: AgentLane }) {
+  const usage = lane.usage || {}
+  const parts = [usage.requests ? plural(usage.requests, 'model call') : '', usage.input_tokens ? count(usage.input_tokens) + ' input tokens' : '']
+    .filter(Boolean)
+  if (!usage.output_tokens && !usage.seconds && !parts.length) return <p className="figure-note">No usage has been recorded for this worker yet.</p>
+  return <>
+    <div className="figures">
+      {usage.output_tokens !== undefined && <Figure label="Output tokens" used={usage.output_tokens} limit={lane.allowance} />}
+      {usage.seconds !== undefined && <Figure label="Working time" used={usage.seconds} format={span} />}
+    </div>
+    {parts.length > 0 && <p className="figure-line">{parts.map((part) => <span key={part}>{part}</span>)}</p>}
+  </>
+}
+
+/** Open a worker's page in the notebook (a skill with its own page), or its result as the notebook lists it. */
+export function openLane(lane: AgentLane) {
+  if (lane.notebook) { window.location.hash = lane.notebook.url; return }
+  if (lane.documents?.outputs.revision) { openResult(changesId(lane.documents.outputs.revision)); return }
+  openWorkPanel(lane.result.outputId && !activeAgent(lane) ? 'outputs' : 'agents', lane.result.outputId && !activeAgent(lane) ? lane.result.outputId : lane.id)
+}
+
+/** Whether the notebook has this worker's page in front. */
+export function notebookShowing(route: Route, lane: AgentLane) {
+  return !!route.panel && route.panel.selected === lane.id
+}
+
+/** `prompt` (the person's message) is accepted for the callers; the card names the skill, not the request. */
+export function AgentGroup({ lanes, chatId }: { lanes: AgentLane[]; prompt?: string; chatId?: string }) {
+  return <>
+    {lanes.length === 1 ? <SkillCard lane={lanes[0]} chatId={chatId} /> : <AgentBatch lanes={lanes} chatId={chatId} />}
     {lanes.map(lane => lane.hasPreliminary && lane.job_id && <FirstReading key={lane.job_id} job={lane.job_id} />)}
   </>
 }
@@ -105,6 +222,14 @@ function EarlyAnswer({ chat, lane }: { chat: string; lane: AgentLane }) {
       Read the full answer <ChevronIcon size={12} />
     </button>
   </div>
+}
+
+/** "2 literature checks": a batch of one skill, named by its count. */
+function skillCount(mode: string, n: number) {
+  const name = skillName(mode)
+  const lower = /^[A-Z][a-z]/.test(name) && !name.startsWith('Python') ? name.charAt(0).toLowerCase() + name.slice(1) : name
+  const many = /research$/.test(lower) ? lower + ' tasks' : /[^aeiou]y$/.test(lower) ? lower.slice(0, -1) + 'ies' : lower + 's'
+  return n + ' ' + many
 }
 
 function batchTitle(lanes: AgentLane[]) {
@@ -140,12 +265,16 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
   const start = Math.min(...starts), span = Math.max(1, Math.max(...ends) - start)
   const measured = starts.length > 0 && ends.length > 0
   const title = batchTitle(lanes)
+  const sameSkill = lanes.every((lane) => lane.mode === lanes[0].mode)
   return <section className={'agent-group' + (active ? ' agent-group-active' : '')} aria-label={title}>
     <button type="button" className="agent-group-toggle" aria-expanded={open} aria-controls={id}
       onClick={() => setFolded({ active, value: !open })}>
-      <AgentSquares agents={lanes} />
-      <span className="agent-group-title">{title}</span>
-      {measured && <time className="agent-group-time">{duration(span / 1000)}</time>}
+      {sameSkill ? <SkillCover mode={lanes[0].mode} /> : <AgentSquares agents={lanes} />}
+      <span className="agent-group-text">
+        <span className="agent-group-name">{sameSkill ? skillCount(lanes[0].mode, lanes.length) : plural(lanes.length, 'agent')}</span>
+        <span className="agent-group-title">{active && running > 0 && <span className="dot" aria-hidden="true" />}{title}</span>
+      </span>
+      {measured && <time className="agent-group-time">{elapsed(span / 1000)}</time>}
       <ChevronIcon size={15} />
     </button>
     {open ? <ul id={id} className="agent-lanes">{lanes.map(lane => {

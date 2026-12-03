@@ -21,6 +21,14 @@ export function duration(seconds: number): string {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
 
+/** How long work has run, to the minute: "45 s", "7 min", "1 h 7 min". */
+export function elapsed(seconds: number): string {
+  if (!isFinite(seconds) || seconds < 0) return ''
+  if (seconds < 60) return `${Math.round(seconds)} s`
+  const minutes = Math.floor(seconds / 60)
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
 // The interface is written in English: numbers follow it, not the browser's locale.
 export const NUMBER = new Intl.NumberFormat('en-US')
 export function count(value: number): string {

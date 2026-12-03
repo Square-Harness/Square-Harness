@@ -7,7 +7,7 @@ import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { assistantBudgetDisplay } from '../assistantBudget'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
-import { CloseIcon, FileIcon, FolderIcon, PauseIcon, PlayIcon, SendIcon, StopIcon } from '../components/Icons'
+import { CloseIcon, FileIcon, FolderIcon, MenuIcon, PauseIcon, PlayIcon, SendIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
@@ -23,18 +23,18 @@ import { loadDraft, saveDraft } from '../drafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
-import { ago, count, displayPath, duration } from '../format'
+import { ago, count, displayPath, duration, elapsed } from '../format'
 import { MODES } from '../modes'
 import { FIXED_EFFORT } from '../review'
 import { WorkspaceSwitch } from '../components/Shell'
-import { WorkPanel } from '../components/WorkPanel'
+import { NotebookButton, WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
 import { ResultPanel } from '../components/ResultPanel'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
 import { go, href, openFile, parse, useRoute, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
-import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useTick } from '../store'
+import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
@@ -105,9 +105,9 @@ const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
 
-export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
+export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: string | null; actions?: ReactNode; onMenu?: () => void }) {
   const app = useApp()
-  const { viewer: viewing, result } = useRoute()
+  const { viewer: viewing, result, panel } = useRoute()
   const tick = useTick(id)
   const personalizationTick = useTick('personalization')
   // Reloaded when a turn ends too: its last save may have arrived before the turn was marked done.
@@ -400,10 +400,21 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   // With Queue beside them, Pause and Stop keep only their icons on a narrow screen, so the text box keeps its room.
   const crowded = ours && canQueue && !!(draft.trim() || hasImages)
 
+  const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || (id ? '' : 'New conversation')
   return (
     <MathMacrosProvider definitions={data?.math_macros}>
     <div className="chat-workspace">
     <div className="chat">
+      <header className="chat-titlebar">
+        {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
+        <h1 className="chat-title" title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>
+        <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours} queued={!!work.queued && !ours && !routing} />
+        <span className="chat-titlebar-space" />
+        <div className="chat-actions">
+          {actions}
+          {data && !panel && <NotebookButton chat={data} />}
+        </div>
+      </header>
       <div className="chat-scroll sheet paper" ref={scroller}
         onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
         <div className="sheet-inner chat-inner">
@@ -415,7 +426,7 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
             waiting={data?.waiting_for_results} paused={paused && !ours} office={data?.office_outputs} />}
           {routing && !live && (
             <div className="entry message message-model">
-              <span className="in-margin speaker speaker-model mode-free">∀</span>
+              <span className="in-margin speaker speaker-model mode-free"><Glyph mode="free" /></span>
               <p className="muted routing"><Square variant="running" size={12} /> Reading your request…</p>
             </div>
           )}
@@ -541,11 +552,21 @@ function StopButton({ disabled, investigation, compact, onClick }: { disabled: b
   </button>
 }
 
+/** The conversation's state in its title bar: how long its work has run, or that it is paused or queued. */
+function StatusPill({ started, paused, queued }: { started?: number | null; paused: boolean; queued: boolean }) {
+  const now = useNow()
+  if (started !== undefined) return <span className="status-pill" role="status">
+    <span className="dot" aria-hidden="true" />Running{started ? ', ' + elapsed(now / 1000 - started) : ''}</span>
+  if (paused) return <span className="status-pill status-pill-quiet" role="status">Paused</span>
+  if (queued) return <span className="status-pill status-pill-quiet" role="status">Queued</span>
+  return null
+}
+
 function Intro({ mode, project, onPick }: { mode: ChatMode; project?: string; onPick: (text: string) => void }) {
   const intro = INTRO[mode]
   return (
     <div className="entry intro">
-      <span className={`in-margin speaker speaker-model mode-${mode}`}>{MODES[mode].glyph}</span>
+      <span className={`in-margin speaker speaker-model mode-${mode}`}><Glyph mode={mode} /></span>
       <div>
         <h1 className="page-title">{intro.title}</h1>
         <p className="lede">{intro.text}</p>
@@ -664,9 +685,9 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   const picked = call?.mode && call.mode !== 'clarify' ? call.mode : null
   const cover = picked && picked !== 'critic' && picked !== 'free' ? KINDS[kindOf(picked)].cover : null
   return (
-    <div className={'entry message message-user' + (item.discarded ? ' message-discarded' : '')}>
-      <span className="in-margin speaker speaker-user">You</span>
-      <div className="message-body">
+    <section className={'message message-user' + (item.discarded ? ' message-discarded' : '')} aria-label="Your message"
+      title={item.time ? 'Sent ' + ago(item.time) : undefined}>
+      <div className="message-body bubble">
         {picked && <p className="message-call" title="You selected this skill for the message">
           {cover && <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>}
           <strong>@{callName(picked)}</strong>{call?.effort && effortKind(picked as RouteMode) ? <span> · {effortLabel(call.effort)} effort</span> : null}
@@ -682,9 +703,8 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
             {' · '}{available.map(displayPath).join(', ')}</p>
         )}
         {!!item.images?.length && <ImageGallery images={item.images} />}
-        {item.time && <span className="message-time">{ago(item.time)}</span>}
       </div>
-    </div>
+    </section>
   )
 }
 
@@ -794,7 +814,7 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
   if (item.mode === 'clarify' || !item.mode) {
     return (
       <div className="entry route route-clarify">
-        <span className="in-margin speaker speaker-model mode-free">{MODES.free.glyph}</span>
+        <span className="in-margin speaker speaker-model mode-free"><Glyph mode="free" /></span>
         <div className="route-card">
           <p className="route-title">One detail first</p>
           <Markdown className="route-question">{item.question || ''}</Markdown>
@@ -990,7 +1010,7 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
             <div key={index} className="step">
               <Thinking text={step.thinking} live={!step.text} />
               {step.text && <StreamingMarkdown text={step.text} className="answer" />}
-              {!step.text && !step.thinking && !waitingForOutput && index === steps.length - 1 && (
+              {!step.text && !step.thinking && !waitingForOutput && !agentsWorking && index === steps.length - 1 && (
                 <p className="muted small">Preparing a response…</p>
               )}
             </div>

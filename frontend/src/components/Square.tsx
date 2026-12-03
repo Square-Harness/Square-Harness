@@ -11,6 +11,9 @@ export type Variant =
 const BOX = { x: 2.75, y: 2.75, width: 10.5, height: 10.5, rx: 1 }
 
 export function Square({ variant, size = 14, label }: { variant: Variant; size?: number; label?: string }) {
+  // Working is a round dot with a soft halo, never a square.
+  if (variant === 'running') return <span className="sq sq-running dot-wrap" style={{ width: size, height: size }}
+    role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} title={label}><span className="dot" /></span>
   return (
     <svg className={`sq sq-${variant}`} width={size} height={size} viewBox="0 0 16 16"
       role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
@@ -27,7 +30,6 @@ export function Square({ variant, size = 14, label }: { variant: Variant; size?:
       {variant === 'paused' && <path d="M6.5 5.5v5M9.5 5.5v5" className="sq-mark" />}
       {variant === 'spent' && <path d="M5.2 8h5.6" className="sq-mark" />}
       {variant === 'error' && <path d="M8 5v3.6M8 10.6v.4" className="sq-mark" />}
-      {variant === 'running' && <rect x="5" y="5" width="6" height="6" className="sq-fill sq-pulse" />}
     </svg>
   )
 }

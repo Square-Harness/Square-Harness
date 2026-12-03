@@ -15,8 +15,29 @@ import { Glyph } from './Glyph'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from './PanelResize'
 import './WorkPanel.css'
 
-const DEFAULT_WIDTH = 380
+const DEFAULT_WIDTH = 500
 const LABELS = { agents: 'Agents', outputs: 'Results', record: 'Findings', plan: 'Plan' }
+
+/** The tab the notebook opens on: the one last read, else what is happening in the conversation. */
+function defaultTab(chat: Chat, active: boolean): WorkTab {
+  const investigation = chat.investigation?.phase === 'clarification' ? null : chat.investigation
+  const tabs = WORK_TABS.filter((tab) => tab !== 'plan' || !!investigation)
+  const last = workPreferences().tab
+  return active ? 'agents' : last && tabs.includes(last) ? last
+    : investigation ? 'plan' : (chat.agents || []).length ? 'outputs' : 'record'
+}
+
+/** The title bar's way into a closed notebook. */
+export function NotebookButton({ chat }: { chat: Chat }) {
+  const active = (chat.agents || []).filter((agent) => agent.status === 'running' || agent.status === 'waiting')
+  const running = active.filter((agent) => agent.status === 'running').length
+  return <button type="button" className="chat-action notebook-open" data-work-trigger aria-expanded={false}
+    aria-label={'Open the notebook' + (running ? ': ' + running + ' working' : '')} title="Open the notebook: contents, findings and skill pages"
+    onClick={() => openWorkPanel(defaultTab(chat, active.length > 0))}>
+    <NotebookIcon size={16} /><span className="chat-action-label">Notebook</span>
+    {running > 0 && <span className="dot" aria-hidden="true" />}
+  </button>
+}
 
 export function WorkPanel({ chat }: { chat: Chat }) {
   const route = useRoute()
@@ -35,9 +56,6 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const running = activeLanes.filter(lane => lane.status === 'running').length
   const waiting = activeLanes.length - running
   const activity = [running ? running + ' working' : '', waiting ? waiting + ' waiting' : ''].filter(Boolean).join(' · ')
-  const lastTab = workPreferences().tab
-  const defaultTab = lastTab && tabs.includes(lastTab) ? lastTab
-    : activeLanes.length ? 'agents' : investigation ? 'plan' : (chat.agents || []).length ? 'outputs' : 'record'
   const [announcement, announce] = useState('')
   const previous = useRef<Map<string, string> | null>(null)
   useEffect(() => {
@@ -96,16 +114,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     document.addEventListener('keydown', keys)
     return () => document.removeEventListener('keydown', keys)
   }, [!!selection, wide])
-  if (!selection) return <nav className="notebook-rail" aria-label="Research notebook">
-    <button className="notebook-pull" type="button" data-work-trigger aria-expanded={false}
-      aria-label={'Open the notebook' + (activity ? ': ' + activity : '')} title="Open the notebook: agents, results and findings"
-      onClick={() => openWorkPanel(activeLanes.length ? 'agents' : defaultTab)}>
-      <span className="notebook-pull-cover"><NotebookIcon size={19} /></span>
-      <span className="notebook-pull-label">Notebook</span>
-      {activeLanes.length > 0 && <span className="notebook-pull-agents"><AgentSquares agents={activeLanes} /></span>}
-    </button>
-    <span aria-live="polite" className="sr-only">{announcement}</span>
-  </nav>
+  // Closed, the notebook leaves only its announcements; the title bar's Notebook button opens it.
+  if (!selection) return <span aria-live="polite" className="sr-only">{announcement}</span>
   const choose = (key: WorkTab) => openWorkPanel(key)
   const keys = (event: KeyboardEvent, index: number) => {
     const target = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft'

@@ -535,3 +535,90 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .experiment-limits > div { display: contents; }
 .experiment-limits dt { color: var(--text-3); }
 .experiment-limits dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+/* Conversation (2026 layout): a title bar, then one centred column of at most 760px. The reader's messages are
+   bubbles on the right in the ink's tint; the model's replies are plain text after the logo's small square. */
+.chat-titlebar {
+  flex: none; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 20px 8px 24px;
+  border-bottom: 1px solid var(--line); background: var(--paper-2);
+}
+.chat-title { min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--title); font-weight: 400; }
+.chat-title .prose-inline { font-family: var(--font-text); }
+.chat-title .katex { font-size: 1.1em; }
+.chat-titlebar-space { flex: 1; }
+.chat-menu { display: none; }
+.status-pill {
+  flex: none; display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 10px; border-radius: 12px;
+  background: var(--ink-soft); color: var(--text); font: var(--small); white-space: nowrap;
+}
+.status-pill-quiet { background: var(--track); color: var(--text-2); }
+.chat-actions { flex: none; display: flex; align-items: center; gap: 4px; }
+.chat-actions > button, .chat-actions > .share-menu > button, .chat-action {
+  display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border: 0; border-radius: var(--r-control);
+  background: transparent; color: var(--text-2); font: var(--ui); cursor: pointer;
+}
+.chat-actions > button:hover, .chat-action:hover { background: var(--hover); color: var(--text); }
+.chat-action .dot { margin-left: 2px; }
+
+.chat-scroll .sheet-inner.chat-inner {
+  display: flex; flex-direction: column; gap: 24px; max-width: calc(var(--measure) + 48px); margin: 0 auto; padding: 24px 24px 32px;
+}
+.chat-inner .turn { display: flex; flex-direction: column; gap: 24px; margin: 0; }
+.chat-inner .entry { display: flex; align-items: flex-start; gap: 16px; margin: 0; }
+.chat-inner .entry > :not(.in-margin) { flex: 1; min-width: 0; }
+.chat-inner .in-margin { flex: none; width: 20px; padding: 0; text-align: left; }
+.chat-inner .in-margin:empty { display: none; }
+.chat-inner .speaker-model {
+  width: 20px; height: 20px; margin: 4px 0 0; border-radius: 4px; box-shadow: none; font-size: 12px;
+}
+.chat-inner .speaker-model.mode-check { font-size: 8px; }
+.chat-inner .message, .chat-inner .route, .chat-inner .agent-group, .chat-inner .review-offer { margin: 0; }
+.chat-inner .route-dismissed { margin: -16px 0 0; }
+.chat-inner .message-model .message-body { display: flex; flex-direction: column; gap: 14px; max-width: none; }
+.chat-inner .message-model .message-body > .step + .step { margin-top: 0; }
+.chat-inner .notice { margin: 0; }
+.mode-free { position: relative; }
+.mode-free > .glyph-square { position: absolute; right: 20%; bottom: 20%; width: 30%; height: 30%; margin: 0; }
+.prose { line-height: 28px; }
+.message-user { display: flex; justify-content: flex-end; }
+.bubble {
+  flex: 0 1 auto; min-width: 0; max-width: 640px; padding: 14px 24px; border: 1px solid var(--you-line);
+  border-radius: 10px 10px 2px 10px; background: var(--you);
+}
+.bubble .prose { font: var(--writing); }
+.bubble .katex-display { margin: 0.3em 0; }
+.bubble .attachments, .bubble .message-sources { margin-top: 8px; }
+.message-discarded .bubble { opacity: 0.7; }
+.chat-inner .intro { margin-top: 8px; }
+
+/* A delegated skill: icon, name, one status sentence and one way into the notebook; Advanced folds the figures. */
+.skill-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--sheet); }
+.skill-card-row { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 8px 12px; }
+.skill-card-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.skill-card-name { font-weight: 600; }
+.skill-card-status { display: flex; align-items: center; gap: 8px; font: var(--small); color: var(--text-2); }
+.skill-card-status > .sq { flex: none; }
+.skill-card-time { flex: none; font: var(--small); color: var(--text-3); white-space: nowrap; }
+.skill-card-open { flex: none; height: 36px; min-height: 36px; font-weight: 600; }
+.skill-card-shown { color: var(--text-2); background: transparent; font-weight: 400; cursor: default; }
+.skill-card-shown:hover { background: transparent; }
+.skill-card-more { padding: 0 12px 10px 52px; }
+.skill-advanced { display: flex; flex-direction: column; gap: 12px; padding: 8px 12px 10px; border-top: 1px solid var(--line); }
+.skill-advanced:has(.skill-advanced-body) { padding-bottom: 14px; }
+.skill-advanced-toggle {
+  align-self: flex-start; display: flex; align-items: center; gap: 4px; height: 24px; padding: 0; border: 0; background: transparent;
+  color: var(--text-2); font: 600 12px/16px var(--font-ui); cursor: pointer;
+}
+.skill-advanced-toggle:hover { color: var(--text); }
+.skill-advanced-toggle > svg { transition: transform 0.15s ease; }
+.skill-advanced-toggle[aria-expanded='true'] > svg { transform: rotate(90deg); }
+.skill-advanced-body { display: flex; flex-direction: column; gap: 12px; }
+.figures { display: flex; flex-wrap: wrap; gap: 14px 24px; }
+.figure { flex: 1 1 150px; min-width: 0; display: flex; flex-direction: column; gap: 4px; font: var(--small); white-space: nowrap; }
+.figure-label { color: var(--text-2); }
+.figure strong { font-size: 14px; font-variant-numeric: tabular-nums; }
+.figure-of { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.figure-track { display: block; height: 4px; margin-top: 2px; border-radius: 2px; background: var(--line); }
+.figure-bar { display: block; height: 4px; min-width: 4px; border-radius: 2px; background: var(--ink); }
+.figure-line { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font: var(--small); color: var(--text-2); }
+.figure-note { margin: 0; font: var(--small); color: var(--text-3); }

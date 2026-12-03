@@ -12,34 +12,38 @@
 /* One sheet per batch of agents: a strip of status squares, then one ruled line per agent.
    The small bindings repeat the notebooks on the shelf. */
 .agent-group {
-  min-width: 0; margin: 1.1rem 0 1.4rem; border: 1px solid var(--line); border-radius: 6px;
-  background: var(--sheet); box-shadow: var(--shadow-sm); overflow: hidden;
+  min-width: 0; margin: 1.1rem 0 1.4rem; border: 1px solid var(--line); border-radius: var(--r-card);
+  background: var(--sheet); overflow: hidden;
 }
 .agent-group-active { border-color: var(--ink-soft-strong); }
 .agent-group-toggle, .agent-chip, .agent-back, .agent-row-link { font: inherit; color: inherit; border: 0; background: transparent; cursor: pointer; }
 .agent-group-toggle {
-  display: flex; align-items: center; gap: .6rem; width: 100%; min-height: 42px;
-  padding: .5rem .8rem; text-align: start;
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px;
+  padding: 8px 16px 8px 12px; text-align: start;
 }
+.agent-group-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.agent-group-name { font-weight: 600; }
 .agent-group-toggle .agent-squares { gap: 3px; }
-.agent-group-title { color: var(--text); font: 600 14px/20px var(--font-ui); }
+.agent-group-title { display: flex; align-items: center; gap: 8px; color: var(--text-2); font: var(--small); }
 .agent-group-time { margin-inline-start: auto; color: var(--text-3); font: 12px/16px var(--font-ui); font-variant-numeric: tabular-nums; }
 .agent-group-toggle > svg { flex: none; color: var(--text-3); transition: transform 140ms ease; }
 .agent-group-toggle > .agent-squares + .agent-group-title + svg { margin-inline-start: auto; }
 .agent-group-toggle[aria-expanded="true"] > svg { transform: rotate(90deg); }
 .agent-lanes, .agent-results, .agent-picker, .agent-timeline { list-style: none; margin: 0; padding: 0; }
 .agent-lane {
-  position: relative; display: grid; align-items: start; grid-template-columns: 25px minmax(0, 1fr) auto;
+  position: relative; display: grid; align-items: start; grid-template-columns: 28px minmax(0, 1fr) auto;
   column-gap: .7rem; row-gap: .35rem; min-width: 0; padding: .7rem .8rem; border-top: 1px solid var(--line);
 }
 .agent-lane-waiting { opacity: .78; }
 .agent-lane-copy { display: grid; gap: .12rem; min-width: 0; }
 .agent-cover {
-  display: inline-flex; width: 25px; height: 28px; flex: 0 0 auto; align-items: center; justify-content: center;
-  box-sizing: border-box; border-radius: 1px 3px 3px 1px; padding-inline-start: 3px; position: relative;
-  color: white; font: 16px/1 var(--font-math); box-shadow: inset 0 -2px rgb(0 0 0 / 14%);
+  display: inline-flex; width: 28px; height: 28px; flex: 0 0 auto; align-items: center; justify-content: center;
+  box-sizing: border-box; border-radius: var(--r-control); position: relative;
+  color: white; font: 17px/1 var(--font-math);
 }
-.agent-cover::before { content: ''; position: absolute; inset: 0 auto 0 3px; border-inline-start: 1px solid rgb(255 255 255 / 37%); }
+.agent-cover.mode-check { font: 12px/1 var(--font-ui); }
+.agent-cover-small { width: 18px; height: 18px; border-radius: 4px; font-size: 12px; }
+.agent-cover-small.mode-check { font-size: 9px; }
 .agent-lane > .agent-cover { margin-top: 1px; }
 .agent-row-link { padding: 0; width: fit-content; max-width: 100%; text-align: start; font: 700 14px/20px var(--font-ui); }
 .agent-row-link::after { content: ''; position: absolute; inset: 0; z-index: 1; }
@@ -50,7 +54,7 @@
 .agent-state { justify-self: end; color: var(--text-2); font: 12px/16px var(--font-ui); white-space: nowrap; padding-top: 2px; }
 .agent-state time { min-width: 3.1em; text-align: end; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .agent-objective {
-  color: var(--text); font: 17px/28px var(--font-text); overflow-wrap: anywhere;
+  color: var(--text-2); font: var(--ui); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
 .agent-step { color: var(--text-2); font: 12px/16px var(--font-ui); }
@@ -62,8 +66,8 @@
   display: inline-flex; align-items: center; gap: .4rem; min-height: 30px; padding: .2rem .6rem .2rem .3rem;
   border: 1px solid var(--line); border-radius: 6px; font: 600 14px/20px var(--font-ui); text-decoration: none; color: var(--text);
 }
-.agent-chip .agent-cover { width: 17px; height: 20px; font-size: 11px; padding-inline-start: 2px; box-shadow: none; }
-.agent-chip .agent-cover::before { inset-inline-start: 2px; }
+.agent-chip .agent-cover { width: 18px; height: 18px; border-radius: 4px; font-size: 12px; }
+.agent-chip .agent-cover.mode-check { font-size: 9px; }
 .agent-chip-outcome { color: var(--text-2); font-weight: 400; }
 
 /* The Activity tab is a table of contents. Selecting an entry gives the full page to its question. */

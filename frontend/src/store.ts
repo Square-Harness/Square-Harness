@@ -86,6 +86,21 @@ export function setProjectFilter(projectFilter: string) {
   set({ projectFilter })
 }
 
+/** The current time, refreshed every five seconds: for how long running work has run. */
+let clockNow = Date.now()
+const clockListeners = new Set<() => void>()
+let clockTimer: number | undefined
+export function useNow(): number {
+  return useSyncExternalStore((listener) => {
+    clockListeners.add(listener)
+    if (clockTimer === undefined) clockTimer = window.setInterval(() => { clockNow = Date.now(); clockListeners.forEach((l) => l()) }, 5000)
+    return () => {
+      clockListeners.delete(listener)
+      if (!clockListeners.size) { window.clearInterval(clockTimer); clockTimer = undefined }
+    }
+  }, () => clockNow)
+}
+
 /** Changes whenever the server reports a change to this job or chat, or the connection returns. */
 export function useTick(id: string | null | undefined): number {
   return useSyncExternalStore(subscribe, () => (id ? state.ticks[id] || 0 : 0) + state.resync * 1_000_000)

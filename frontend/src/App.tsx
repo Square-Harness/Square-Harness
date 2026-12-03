@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ApprovalDialog } from './components/Approval'
 import { DropZone } from './components/DropZone'
 import { FeedbackButton } from './components/Feedback'
@@ -25,7 +25,7 @@ import { WriteupNew } from './views/WriteupNew'
 import { WriteupView } from './views/WriteupView'
 import { StyleNew, StyleView } from './views/Style'
 
-function View({ route }: { route: Route }) {
+function View({ route, actions, onMenu }: { route: Route; actions?: ReactNode; onMenu: () => void }) {
   if (route.mode === 'about') return <AboutView />
   if (route.mode === 'file') return <FileView key={route.viewer && route.viewer.kind + route.viewer.path} target={route.viewer} />
   const info = MODES[route.mode]
@@ -33,7 +33,7 @@ function View({ route }: { route: Route }) {
   if (info.kind === 'chat' || info.kind === 'free') {
     // Older critique and exploration chats open as they were; new ones start in Default.
     const mode = route.id ? (route.mode as 'critic' | 'explore' | 'free') : 'free'
-    return <ChatView key={mode + (route.id || '')} mode={mode} id={route.id} />
+    return <ChatView key={mode + (route.id || '')} mode={mode} id={route.id} actions={actions} onMenu={onMenu} />
   }
   if (info.kind === 'writeup') return route.id ? <WriteupView key={route.id} id={route.id} tab={route.tab} /> : <WriteupNew />
   if (info.kind === 'style') return route.id ? <StyleView key={route.id} id={route.id} tab={route.tab} /> : <StyleNew />
@@ -73,6 +73,13 @@ export function App() {
     return <div className="splash paper"><BrandMark size={56} /></div>
   }
   if (app.auth === 'needed') return <Login />
+  // A conversation carries Feedback (and Share) in its title bar; other pages keep them in the top right corner.
+  const conversation = ['free', 'critic', 'explore'].includes(route.mode)
+  const actions = <>
+    {account?.sharing_enabled && feedbackChatId && <ShareButton key={feedbackChatId} chatId={feedbackChatId} />}
+    <FeedbackButton chatId={feedbackChatId} chatTitle={app.chats?.find((chat) => chat.id === feedbackChatId)?.title} />
+  </>
+  const openMenu = () => setDrawer(true)
   return (
     <div className={'app' + (listHidden ? ' list-hidden' : '')}>
       <button type="button" className="skip-link" onClick={() => {
@@ -86,11 +93,8 @@ export function App() {
       {listHidden && <SideSpine route={route} />}
       {drawer && <div className="scrim" onClick={() => setDrawer(false)} />}
       <main className="main" tabIndex={-1}>
-        <TopBar route={route} onMenu={() => setDrawer(true)} />
-        <div className="page-actions">
-          {account?.sharing_enabled && feedbackChatId && <ShareButton key={feedbackChatId} chatId={feedbackChatId} />}
-          <FeedbackButton chatId={feedbackChatId} chatTitle={app.chats?.find((chat) => chat.id === feedbackChatId)?.title} />
-        </div>
+        {!conversation && <TopBar route={route} onMenu={openMenu} />}
+        {!conversation && <div className="page-actions">{actions}</div>}
         {app.connection === 'reconnecting' && (
           <div className="connection" role="status">Reconnecting to the harness. Saved work is safe; live updates resume when it answers.</div>
         )}
@@ -103,10 +107,10 @@ export function App() {
         <JobNavigation route={route} />
         {route.id && ['prove', 'referee', 'literature', 'style', 'writeup'].includes(route.mode) ? (
           <div className="job-source-workspace">
-            <View route={route} />
+            <View route={route} onMenu={openMenu} />
             {route.viewer && <FilePanel key={route.viewer.kind + route.viewer.path} target={route.viewer} />}
           </div>
-        ) : <View route={route} />}
+        ) : <View route={route} actions={actions} onMenu={openMenu} />}
       </main>
       <ApprovalDialog />
       <DropZone />
