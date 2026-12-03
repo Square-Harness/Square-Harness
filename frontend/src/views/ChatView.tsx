@@ -415,7 +415,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {id && !data && !error && <Loading />}
           {data && !transcript.length && !live && !routing && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
-            waiting={data?.waiting_for_results} paused={paused && !ours} office={data?.office_outputs} />}
+            waiting={data?.waiting_for_results} paused={paused && !ours} running={ours} office={data?.office_outputs} />}
           {routing && !live && (
             <div className="entry message message-model">
               <span className="in-margin speaker speaker-model mode-free"><Glyph mode="free" /></span>
@@ -582,9 +582,9 @@ function group(items: TranscriptItem[]): Turn[] {
   return turns
 }
 
-function Transcript({ items, mode, chatId, lanes, plan, waiting, paused, office }: {
+function Transcript({ items, mode, chatId, lanes, plan, waiting, paused, running, office }: {
   items: TranscriptItem[]; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
-  waiting?: Chat['waiting_for_results']; paused: boolean; office?: OfficeOutput[]
+  waiting?: Chat['waiting_for_results']; paused: boolean; running: boolean; office?: OfficeOutput[]
 }) {
   const turns = group(items)
   const officeByTurn = new Map<number, OfficeOutput[]>()
@@ -633,7 +633,7 @@ function Transcript({ items, mode, chatId, lanes, plan, waiting, paused, office 
           {turn.user && <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} prompt={turn.user?.content}
-            paused={paused && index === turns.length - 1} office={officeByTurn.get(turn.start)} />
+            paused={paused && index === turns.length - 1} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} prompt={turn.user?.content} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -694,8 +694,8 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-function ModelSteps({ steps, mode, chatId, groups, prompt, paused, office }: {
-  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; prompt?: string; paused: boolean; office?: OfficeOutput[]
+function ModelSteps({ steps, mode, chatId, groups, prompt, paused, running, office }: {
+  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; prompt?: string; paused: boolean; running: boolean; office?: OfficeOutput[]
 }) {
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
@@ -770,7 +770,9 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused, office }: {
         // While paused, the paused note under the conversation says it once; afterwards this is history.
         const later = steps.slice(i + 1).some(({ item: next }) => next.role === 'notice' && next.content.startsWith(PAUSE_NOTICE))
         if (paused && !later) continue
-        blocks.push(<p key={index} className="notice notice-history">Paused{item.time && clock(item.time) ? ` at ${clock(item.time)}` : ''}.</p>)
+        // Once the turn went on (later steps, or it runs again now), the pause is past: say it was resumed.
+        const resumed = running || steps.slice(i + 1).some(({ item: next }) => next.role !== 'notice')
+        blocks.push(<p key={index} className="notice notice-history">Paused{item.time && clock(item.time) ? ` at ${clock(item.time)}` : ''}{resumed ? ', then resumed' : ''}.</p>)
         continue
       }
       blocks.push(<p key={index} className={'notice' + (item.discarded ? ' notice-discarded' : '')}>{item.content}</p>)

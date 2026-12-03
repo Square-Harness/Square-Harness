@@ -113,9 +113,10 @@ function inlineMath(body: string, display: boolean): string {
 
 type Span = { index: number; end: number; body: string; display: boolean }
 
-/** Mathematics delimited by $…$ or $$…$$. A single $ is only a delimiter when it pairs on the
-    same line and does not read as an amount ("$5 and $10"): the closing $ is not followed by a
-    digit, and a body that ends with a space also starts with one ("$ x $"). */
+/** Mathematics delimited by $…$ or $$…$$. A single $ is only a delimiter when it pairs within the
+    paragraph (a line break inside, as LaTeX allows, but not a blank line) and does not read as an amount
+    ("$5 and $10"): the closing $ is not followed by a digit, and a body that ends with a space also
+    starts with one ("$ x $"). */
 function mathSpans(text: string): Span[] {
   const spans: Span[] = []
   let i = 0
@@ -134,7 +135,7 @@ function mathSpans(text: string): Span[] {
     const close = text.indexOf('$', at + 1)
     const body = close < 0 ? '' : text.slice(at + 1, close)
     const amount = close >= 0 && (/\d/.test(text[close + 1] || '') || (/\s$/.test(body) && !/^\s/.test(body)))
-    if (close < 0 || !body.trim() || body.includes('\n') || amount || text[close - 1] === '\\') { i = at + 1; continue }
+    if (close < 0 || !body.trim() || /\n\s*\n/.test(body) || amount || text[close - 1] === '\\') { i = at + 1; continue }
     spans.push({ index: at, end: close + 1, body, display: false })
     i = close + 1
   }
@@ -173,7 +174,7 @@ function normalizeText(text: string, mathProse: boolean, state: Numbering): stri
         out += inlineMath(body.replace(/\s*\n\s*/g, ' '), true)
       }
     } else {
-      out += inlineMath(span.body, false)
+      out += inlineMath(span.body.replace(/\s*\n\s*/g, ' '), false)
     }
     last = span.end
   }
@@ -270,7 +271,7 @@ export const remarkPaperLinks = (papers: PaperLinks) => (tree: MdNode) => walk(t
 /** Split streaming text into stable blocks so only the growing tail re-renders. */
 /** A user's message as typed: underscores outside mathematics and code are letters (a_n, b_{n+1}), never Markdown emphasis. */
 export function literalUnderscores(text: string): string {
-  return text.split(/(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$[^$\n]*\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/)
+  return text.split(/(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$(?:[^$\n]|\n(?!\s*\n))*\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/)
     .map((part, index) => (index % 2 ? part : part.replace(/(?<!\\)_/g, '\\_'))).join('')
 }
 

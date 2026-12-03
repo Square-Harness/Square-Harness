@@ -5,7 +5,8 @@
 // no raw HTML, no external images, KaTeX with trust disabled, and only http(s)/mailto links.
 // The one image source allowed is an image saved by a sandbox run in this folder, which the
 // authenticated /api/artifacts endpoint serves after validating its id and name.
-import { memo, useContext, useEffect, useMemo, type ReactNode } from 'react'
+import { memo, useContext, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
+import { renderToString } from 'katex'
 import { KATEX, MathMacros } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -57,6 +58,54 @@ function rehypeNumericColumns() {
     for (const child of node.children || []) visit(child)
   }
   return (tree: unknown) => visit(tree as HastElement)
+}
+
+// A command KaTeX does not know (\cE, \Tr: a macro of the writer's own) is shown as its name, upright, instead of the
+// formula's raw source. Which names KaTeX knows is learnt once per name.
+const known = new Map<string, boolean>()
+function unknownCommand(name: string, macros: Record<string, unknown>) {
+  if (('\\' + name) in macros) return false
+  let defined = known.get(name)
+  if (defined === undefined) {
+    try { renderToString('\\' + name, { ...KATEX, throwOnError: true }); defined = true }
+    catch (error) { defined = !/Undefined control sequence/.test(String((error as Error).message)) }
+    known.set(name, defined)
+  }
+  return !defined
+}
+
+function rehypeUnknownMacros(settings: { macros: Record<string, string | object> }) {
+  const visit = (node: HastElement) => {
+    const classes = node.properties?.className
+    if (Array.isArray(classes) && (classes.includes('math-inline') || classes.includes('math-display'))) {
+      for (const match of hastText(node as HastNode).matchAll(/(?<!\\)\\([A-Za-z]+)/g)) {
+        if (unknownCommand(match[1], settings.macros)) settings.macros['\\' + match[1]] = `\\textrm{${match[1]}}`
+      }
+      return
+    }
+    for (const child of node.children || []) visit(child)
+  }
+  return (tree: unknown) => visit(tree as HastElement)
+}
+
+/** A display formula wider than its column scrolls sideways (without a scrollbar); its right edge fades while
+ * more of it is hidden. */
+function useWideFormulas(box: RefObject<HTMLElement | null>, text: string | null) {
+  useEffect(() => {
+    const root = box.current
+    if (!root || text === null || !text.includes('$$') || typeof ResizeObserver === 'undefined') return
+    const mark = () => root.querySelectorAll<HTMLElement>('.katex-display').forEach((formula) => {
+      const wide = formula.scrollWidth > formula.clientWidth + 1
+      formula.classList.toggle('katex-wide', wide)
+      formula.classList.toggle('katex-end', wide && formula.scrollLeft + formula.clientWidth >= formula.scrollWidth - 2)
+    })
+    const scrolled = (event: Event) => { if ((event.target as HTMLElement).classList?.contains('katex-display')) mark() }
+    const observer = new ResizeObserver(mark)
+    observer.observe(root)
+    root.addEventListener('scroll', scrolled, true)
+    mark()
+    return () => { observer.disconnect(); root.removeEventListener('scroll', scrolled, true) }
+  }, [box, text])
 }
 
 // Share concurrent lookups. A working manuscript can change between openings of the chat.
@@ -170,11 +219,13 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
     return list
   }, [onCite, papers, inline, quiet])
   const Wrapper = inline ? 'span' : 'div'
+  const box = useRef<HTMLElement>(null)
+  useWideFormulas(box, inline ? null : source)
   return (
-    <Wrapper className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
+    <Wrapper ref={box as RefObject<HTMLDivElement & HTMLSpanElement>} className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
       <ReactMarkdown
         remarkPlugins={plugins}
-        rehypePlugins={[rehypeNumericColumns, [rehypeKatex, katex]]}
+        rehypePlugins={[rehypeNumericColumns, [rehypeUnknownMacros, katex], [rehypeKatex, katex]]}
         components={components}
         urlTransform={safeUrl}
       >
