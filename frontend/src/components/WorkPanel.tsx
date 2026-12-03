@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type Keyboard
 import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
-import { filePanelWidth, notebookPages, pageSection, rememberFilePanelWidth, rememberNotebookPages, rememberWorkPanel, setPageSection, workPreferences } from '../panels'
+import { filePanelWidth, notebookPages, pageSection, rememberFilePanelWidth, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, useRoute, WORK_TABS, type NotebookPage, type WorkTab } from '../router'
 import { chatOutputs } from '../outputs'
 import { FilePanel, InNotebookTab } from '../views/FileView'
@@ -23,7 +23,7 @@ import { useLoad } from './common'
 import { ContentsTab } from './ContentsTab'
 import { PlanTab } from './PlanTab'
 import { RecordTab } from './RecordTab'
-import { CloseIcon, NotebookIcon } from './Icons'
+import { CloseIcon, ExpandIcon, NotebookIcon, RestoreIcon } from './Icons'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from './PanelResize'
 import './WorkPanel.css'
 
@@ -40,13 +40,13 @@ function defaultTab(chat: Chat, active: boolean): WorkTab {
     : investigation ? 'plan' : (chat.agents || []).length ? 'contents' : 'record'
 }
 
-/** The title bar's way into a closed notebook. */
+/** The title bar's way into a closed notebook. It opens beside the conversation, never expanded over it. */
 export function NotebookButton({ chat }: { chat: Chat }) {
   const active = (chat.agents || []).filter((agent) => agent.status === 'running' || agent.status === 'waiting')
   const running = active.filter((agent) => agent.status === 'running').length
   return <button type="button" className="chat-action notebook-open" data-work-trigger aria-expanded={false}
     aria-label={'Open the notebook' + (running ? ': ' + running + ' working' : '')} title="Open the notebook: contents, findings and skill pages"
-    onClick={() => openWorkPanel(defaultTab(chat, active.length > 0))}>
+    onClick={() => { setNotebookExpanded(false); openWorkPanel(defaultTab(chat, active.length > 0)) }}>
     <NotebookIcon size={16} /><span className="chat-action-label">Notebook</span>
     {(chat.agents || []).length > 0 && <span className="notebook-count" aria-hidden="true">{(chat.agents || []).length}</span>}
     {running > 0 && <Square variant="running" size={14} />}
@@ -137,9 +137,12 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     if (key === fileKey) closeFile()  // back to the tab that was in front before the file
     else if (key === frontKey) openWorkPanel('contents')
   }
+  const expanded = useNotebookExpanded()
   const closeNotebook = () => {
     if (route.viewer && !leaveFile()) return
     rememberWorkPanel({ open: false })
+    // Reopened later, the notebook comes back beside the conversation, never over it by surprise.
+    if (expanded) setNotebookExpanded(false)
     window.location.hash = href(route.mode, route.id, route.tab, route.from)
   }
   const tick = useTick(chat.id)
@@ -232,15 +235,20 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     tablist.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[target]?.focus()
   }
   return <>
-    {!wide && <div className="work-panel-scrim" onClick={closeNotebook} aria-hidden="true" />}
-    <aside className={'work-panel' + (fileKey ? ' file-panel' : '') + (dragging ? ' file-panel-dragging' : '')} ref={pane} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
+    {!wide && !expanded && <div className="work-panel-scrim" onClick={closeNotebook} aria-hidden="true" />}
+    {/* Expanded, the notebook covers the conversation, which stays mounted (and keeps its width) underneath. */}
+    {wide && expanded && <div className="work-panel-space" style={{ width }} aria-hidden="true" />}
+    <aside className={'work-panel' + (fileKey ? ' file-panel' : '') + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
       aria-labelledby="work-panel-title" style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
-      {wide && (fileKey
+      {wide && !expanded && (fileKey
         ? <PanelGrip key="file" label="File viewer width" width={fileWidth} onWidth={setFileWidth} onCommit={rememberFilePanelWidth} onDragging={setDragging} />
         : <PanelGrip key="notebook" label="Research panel width" width={notebookWidth} onWidth={setNotebookWidth} onCommit={(value) => rememberWorkPanel({ width: value })} />)}
       <header className="work-panel-head">
         <h2 id="work-panel-title">Notebook</h2>
         <span aria-live="polite" className="sr-only">{announcement}</span>
+        <button type="button" className="icon-btn work-panel-expand" aria-pressed={expanded}
+          aria-label={expanded ? "Restore the notebook's size" : 'Expand the notebook'} title={expanded ? "Restore the notebook's size" : 'Expand the notebook'}
+          onClick={() => setNotebookExpanded(!expanded)}>{expanded ? <RestoreIcon size={18} /> : <ExpandIcon size={18} />}</button>
         <button type="button" className="icon-btn" aria-label="Close the notebook" title="Close the notebook" onClick={closeNotebook}><CloseIcon size={18} /></button>
       </header>
       <div ref={tablist} role="tablist" aria-label="Notebook sections and open pages" className="work-panel-tabs">
