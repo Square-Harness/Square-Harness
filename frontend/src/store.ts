@@ -137,6 +137,9 @@ function resetChatDeletionCache() {
   deletedChats.clear()
   ++listGeneration
 }
+/** A running job's working time goes on from the moment its list arrived. */
+const dated = <T extends { received?: number }>(jobs: T[]) => { const now = Date.now(); return jobs.map((job) => ({ ...job, received: now })) }
+
 export function refreshLists(delay = 0, scope: 'all' | 'chats' = 'all') {
   if (pendingLists !== 'all') pendingLists = scope
   if (listTimer !== undefined || loadingLists) return
@@ -153,8 +156,8 @@ export function refreshLists(delay = 0, scope: 'all' | 'chats' = 'all') {
       const [proofs, research, chats, projects] = results
       const errors = results.flatMap(result => result.status === 'rejected' ? [String(result.reason?.message || 'Could not load saved work.')] : [])
       set({
-        ...(proofs.status === 'fulfilled' && proofs.value ? { proofs: proofs.value.jobs } : {}),
-        ...(research.status === 'fulfilled' && research.value ? { research: research.value.jobs } : {}),
+        ...(proofs.status === 'fulfilled' && proofs.value ? { proofs: dated(proofs.value.jobs) } : {}),
+        ...(research.status === 'fulfilled' && research.value ? { research: dated(research.value.jobs) } : {}),
         ...(chats.status === 'fulfilled' ? { chats: chats.value.chats.filter(chat => !deletedChats.has(chat.id)) } : {}),
         ...(projects.status === 'fulfilled' && projects.value ? { projects: projects.value.projects } : {}),
         listError: errors.join(' '),
