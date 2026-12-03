@@ -155,7 +155,11 @@ button { -webkit-tap-highlight-color: transparent; }
 a { color: var(--ink); text-underline-offset: 2px; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
 /* Scrollbars: thin, the strong border colour on a transparent track, only where the content overflows. */
-* { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+/* Chromium and Safari draw the bar from the ::-webkit rules below (no arrow buttons). Setting scrollbar-width there
+   would switch them to the standard bar, which keeps its arrows on Linux and Windows; so only Firefox gets it. */
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+}
 ::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
 ::-webkit-scrollbar-button { display: none; }

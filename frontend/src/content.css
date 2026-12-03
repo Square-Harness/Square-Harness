@@ -621,6 +621,8 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
   font: var(--writing); background: var(--sheet); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--r-card);
 }
 .composer textarea::placeholder { color: var(--text-3); opacity: 1; }
+/* An empty field never scrolls: a placeholder longer than the field would otherwise bring up a scrollbar. */
+.composer textarea:placeholder-shown { overflow: hidden; }
 .composer textarea:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
 .composer-field > .mode-message { display: flex; flex-direction: column; justify-content: flex-end; }
 .composer-actions { flex: none; display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; width: 104px; }
