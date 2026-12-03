@@ -133,6 +133,9 @@
   border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0;
 }
 .work-page-tab-on { flex: none; border-color: var(--line-strong); background: var(--paper); }
+/* A tab behind shrinks in proportion to its name: capped, a long file name no longer keeps its room while a short
+   skill name is cut to its first letter. */
+.work-page-tab:not(.work-page-tab-on) { max-width: 200px; }
 .work-page-tab:not(.work-page-tab-on):hover { background: var(--hover); }
 .work-page-name {
   flex: 0 1 auto; min-width: 0; padding: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
