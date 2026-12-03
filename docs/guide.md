@@ -1892,7 +1892,13 @@ for; the rest of the file is kept as it is, with its encoding and each line's
 own ending. A file whose bytes cannot be read in its encoding is refused at
 once, with a request to save it as UTF-8. The worker cannot run code: for a
 bug it traces the behaviour you report by hand, and says so when it does not
-find the cause.
+find the cause. For a visual change to a LaTeX file (redraw a figure, fix the
+layout of a slide, rearrange a table), a model that reads images can look at
+the compiled page, and at the picture alone, before and after its change; this
+needs poppler on the machine (`pdftoppm`). In a Beamer presentation, a slide
+you name by its number ("slide 3") is page 3 of the PDF as you see it, also
+when a frame shown in steps takes several pages; when that page is not the
+third frame of the source, the reply says which frame was changed.
 When it finishes, the file is saved in place and the reply explains the
 changes in plain words, from the actual difference between the two versions:
 what the document now says (what a new exercise asks and how it is solved, what

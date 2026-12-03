@@ -9,6 +9,7 @@ import { DeleteProof, ResumeMore, StopTurn } from '../components/JobActions'
 import { Inline, Markdown } from '../components/Markdown'
 import { candidateLook, proofLook, proofResumable, Square, type Variant } from '../components/Square'
 import { ago, bytes, count, duration, plural } from '../format'
+import { researchModeName } from '../outputs'
 import { go, href, useRoute } from '../router'
 import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
@@ -51,7 +52,15 @@ export function ProofView({ id, tab }: { id: string; tab: string | null }) {
   const tick = useTick(id)
   const app = useApp()
   const route = useRoute()
-  const { data, error } = useLoad(() => api.proof(id), [id, tick])
+  const { data, error, reload } = useLoad(() => api.proof(id), [id, tick])
+  // The job that serves an evidence request saves its own state, not this proof's: while it runs,
+  // read the page again so that its output tokens and working time keep growing here.
+  const serving = !!data?.running && !!data.evidence_request
+  useEffect(() => {
+    if (!serving) return
+    const timer = window.setInterval(reload, 3000)
+    return () => window.clearInterval(timer)
+  }, [serving, reload])
   const [artifact, setArtifact] = useState<string | null>(null)
   const active = tab || 'work'
   const jobClass = useJobClass()
@@ -142,7 +151,7 @@ function ProofHeader({ data, ours, pausing }: { data: ProofDetail; ours: boolean
           resume it: start a new proof to continue the work.
         </p>
       )}
-      {data.evidence_request && <p className="muted small">The {data.evidence_request.role} requested evidence for this question. {data.evidence_request.question}</p>}
+      {data.evidence_request && <EvidenceNote request={data.evidence_request} running={data.running} />}
       {data.recovery_notice && <p className="warning-note">{data.recovery_notice}</p>}
       {ceiling && <p className="muted small">The last solve stopped at its {count(ceiling)}-token ceiling before finishing its answer. Resume with more budget to continue it from where it stopped.</p>}
       <div className="job-actions">
@@ -308,6 +317,15 @@ function ReviewEntry({ review }: { review: Review }) {
       )}
     </div>
   )
+}
+
+/** Names the skill that works for the proof while its request is served: its usage is counted with the proof's. */
+function EvidenceNote({ request, running }: { request: NonNullable<ProofDetail['evidence_request']>; running: boolean }) {
+  const skill = researchModeName(request.kind || 'check').toLowerCase()
+  const role = (ROLES[request.role]?.name || request.role).toLowerCase()
+  return <p className="muted small">{running
+    ? `A ${skill} is running for the ${role}. Its output tokens and working time are counted under Usage.`
+    : `The ${role} asked for a ${skill}.`} Question: {request.question}</p>
 }
 
 function LiveCall({ id, role, file, ours }: { id: string; role: string; file: string; ours: boolean }) {

@@ -15,6 +15,7 @@ import ast
 import codecs
 import difflib
 import errno
+import gzip
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ import shutil
 import stat
 import tempfile
 import uuid
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,6 +36,8 @@ MAX_BYTES = 20 * 1024 * 1024  # the largest file revised, as an upload
 PDF_BYTES = 20_000_000
 CHECK_ROUNDS = 2  # rounds in which the worker fixes what its changes broke
 CHECKS = 8  # check_document calls in one run
+LOOKS = 3  # look_document calls in one run
+LOOK_IMAGES = 2  # the images of one look: the page, and the picture alone when the line is in one
 COMPILE_SECONDS = 60
 # What a LaTeX document may read beside it: inputs, packages, bibliographies, figures.
 ASSET_SUFFIXES = frozenset({'.tex', '.sty', '.cls', '.bib', '.bst', '.bbx', '.cbx', '.def', '.clo', '.cfg',
@@ -139,15 +143,23 @@ _NUMBERED = re.compile(r'^\d+: ', re.M)
 class Draft:
     """The working copy a Revise worker edits. Nothing reaches the folder until the controller saves it."""
 
-    names = frozenset({'read_document', 'search_document', 'edit_document', 'write_document', 'check_document'})
+    names = frozenset({'read_document', 'search_document', 'edit_document', 'write_document', 'check_document',
+                       'look_document'})
 
-    def __init__(self, name, text, codec='utf-8', check=None, check_note=''):
+    def __init__(self, name, text, codec='utf-8', check=None, check_note='', look=None, looks=LOOKS, slides=None):
         self.name, self.text = name, text
         self.codec = codec  # the codec the file is saved in, or a function of the working copy's text giving it
         self.check = check  # the working copy's text -> (ok, message), or None for a format without a check
         self.check_note = check_note
+        # (the working copy's text, a line) -> (what the images are, [(name, PNG bytes)]), or None when the worker
+        # cannot be shown a page: another format than LaTeX, no poppler, a model that does not read images.
+        self.look, self.max_looks = (look if looks > 0 else None), looks
         self.result_chars = 6000
-        self.checks = 0
+        self.checks, self.looks, self.shown = 0, 0, None
+        # The working copy's text -> the frames of a presentation (slides), or None for any other file. The worker
+        # has their table from its instructions, and gets it again when its frames or their pages change.
+        self.slides = slides
+        self._frames = self._outline(slides(text)) if slides else None
 
     def schemas(self):
         string, integer = {'type': 'string'}, {'type': 'integer'}
@@ -167,6 +179,9 @@ class Draft:
         ]
         if self.check:
             result.append(schema('check_document', self.check_note, {}))
+        if self.look:
+            result.append(schema('look_document', LOOK_NOTE + f' At most {self.max_looks} in a run.',
+                                 {'line': integer}, ['line']))
         return result
 
     def execute(self, name, arguments):
@@ -177,10 +192,33 @@ class Draft:
                 raise ValueError('Tool arguments must be an object')
             if name == 'check_document' and not self.check:
                 raise ValueError('This format has no check')
+            if name == 'look_document' and not self.look:
+                raise ValueError('This file cannot be shown here')
             value = str(getattr(self, name)(**arguments))
             return value if len(value) <= self.result_chars else value[:self.result_chars] + '\n[TRUNCATED]'
         except (ValueError, TypeError) as exc:
             return f'Tool error: {exc}'
+
+    @staticmethod
+    def _outline(rows):
+        return [(row['frame'], row['title'], row['pages']) for row in rows or ()]
+
+    def _slides_now(self):
+        """After a change or a compile: the table of the frames again when frames were added, removed or renamed,
+        or when a compile gives them other pages; '' otherwise (the lines of the first table then date from before
+        the changes)."""
+        if not self.slides:
+            return ''
+        rows = self.slides(self.text)
+        outline = self._outline(rows)
+        paged = bool(outline) and outline[0][2] is not None
+        named = lambda rows: [row[:2] for row in rows if row[0]]  # the frames of the source, whatever their pages
+        same = outline == self._frames if paged else named(outline) == named(self._frames)
+        if same:
+            return ''
+        self._frames = outline
+        return ('\n\nThe frames of the presentation changed' + ('' if paged else ' (their pages are known after the next '
+                'check_document)') + ':\n' + frame_table(self.name, rows).rsplit('\n', 1)[0])
 
     def _numbered(self, start, end):
         lines = self.text.split('\n')
@@ -262,7 +300,7 @@ class Draft:
         end = start + new_text.count('\n')
         changed = f'Replaced {count} occurrences' if replace_all and count > 1 else 'Replaced the passage'
         return changed + (f'; lines {max(1, start - 2)}-{end + 2} now read:\n' + self._numbered(start - 2, end + 2)
-                          if not (replace_all and count > 1) else '.')
+                          if not (replace_all and count > 1) else '.') + self._slides_now()
 
     def write_document(self, content):
         if not isinstance(content, str) or not content.strip():
@@ -270,14 +308,31 @@ class Draft:
         content = content.replace('\r\n', '\n')
         self._encodable(content)
         self.text = content
-        return f'The working copy now has {content.count(chr(10)) + 1} lines.'
+        return f'The working copy now has {content.count(chr(10)) + 1} lines.' + self._slides_now()
 
     def check_document(self):
         if self.checks >= CHECKS:
             raise ValueError('The checks of this run are used up; finish with what you have.')
         self.checks += 1
         ok, message = self.check(self.text)
-        return message if ok is None else 'The check passes.' if ok else 'The check fails:\n' + message
+        return message if ok is None else 'The check passes.' + self._slides_now() if ok else 'The check fails:\n' + message
+
+    def look_document(self, line):
+        if type(line) is not int or not 1 <= line <= self.text.count('\n') + 1:
+            raise ValueError('Give a line number of your working copy')
+        if self.looks >= self.max_looks:
+            raise ValueError('The looks of this run are used up; finish with what you have.')
+        self.looks += 1
+        said, pictures = self.look(self.text, line)
+        # The agent hands the images to the model after this round's tool results.
+        self.shown = (said + ' Look closely where a label meets a line, a curve or another label, and where a part '
+                      'meets the edge of the page or of its neighbour: that is where a layout fails.', pictures)
+        return said + f' The next message shows {"it" if len(pictures) == 1 else "them"}.' + self._slides_now()
+
+    def take_shown(self):
+        """What look_document rendered since the last call, once: (what the images are, [(name, PNG bytes)]) or None."""
+        shown, self.shown = self.shown, None
+        return shown
 
 
 # -- checks -------------------------------------------------------------------------------------------------------
@@ -328,6 +383,265 @@ def unresolved(result):
     return keys
 
 
+LOOK_NOTE = ('See your working copy as its reader will: the page of the compiled PDF that holds a line, shown to you as an '
+             'image in the next message. When the line is inside a tikzpicture or holds an \\includegraphics, a second '
+             'image shows that picture alone, enlarged. Use it for a visual change only (a figure, the layout of a page '
+             'or a slide, a table): once before you change it, to see what is wrong, and once after, to see the '
+             'result. Never for a change of words or formulas.')
+_PICTURE = re.compile(r'\\(begin|end)\{tikzpicture\}')
+_GRAPHICS = re.compile(r'\\includegraphics\*?\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}')
+# Around a picture: it is typeset in a box that is not printed, and an empty box of its size takes its place.
+_HIDDEN = ('\\leavevmode\\setbox0=\\hbox\\bgroup ', '\\egroup\\hbox to\\wd0{\\vrule width0pt height\\ht0 depth\\dp0\\hss}')
+
+
+def _synctex_rows(synctex):
+    try:
+        return gzip.decompress(synctex or b'').decode('utf-8', errors='replace').splitlines()
+    except (OSError, EOFError, zlib.error):
+        return []
+
+
+def page_of(synctex, line):
+    """The page (from 1) of a compiled document that holds a line of its main source, from its SyncTeX data: the last
+    page with output from that line, or from the first line after it that produced any. Beamer records a whole frame
+    at its \\end{frame}; of a frame shown in steps, the last page is the one with every step. None when no line from
+    there on produced output."""
+    rows = _synctex_rows(synctex)
+    main = next((row.split(':', 2)[1] for row in rows if row.startswith('Input:') and row.endswith('/document.tex')), None)
+    if main is None:
+        return None
+    record = re.compile(r'[\[(vhxkg$]' + main + r',(\d+)[,:]')
+    best, page, found = None, 0, None
+    for row in rows:
+        if row[:1] == '{' and row[1:].isdigit():
+            page = int(row[1:])
+        elif page:
+            match = record.match(row)
+            if match and line <= int(match.group(1)) and (best is None or int(match.group(1)) <= best):
+                best, found = int(match.group(1)), page
+    return found
+
+
+def picture_at(text, line):
+    """The picture a line (from 1) of a LaTeX source is in, as (first line, last line, the source with that picture
+    hidden): the outermost tikzpicture around the line, or the \\includegraphics commands on the line itself. Hidden,
+    the picture keeps its place and its size and prints nothing, and no line moves. None when the line is in no
+    picture."""
+    rows = text.split('\n')
+    bare = [re.sub(r'(?<!\\)%.*', '', row) for row in rows]
+    depth, start = 0, None
+    for number, row in enumerate(bare, 1):
+        for match in _PICTURE.finditer(row):
+            if match.group(1) == 'begin':
+                if depth == 0:
+                    start = (number, match.start())
+                depth += 1
+            elif depth:
+                depth -= 1
+                if depth == 0 and start[0] <= line <= number:
+                    rows[number - 1] = rows[number - 1][:match.end()] + _HIDDEN[1] + rows[number - 1][match.end():]
+                    rows[start[0] - 1] = rows[start[0] - 1][:start[1]] + _HIDDEN[0] + rows[start[0] - 1][start[1]:]
+                    return start[0], number, '\n'.join(rows)
+        if number >= line and depth == 0:
+            break
+    if _GRAPHICS.search(bare[line - 1]):
+        row = _GRAPHICS.sub(lambda match: _HIDDEN[0] + match.group(0) + _HIDDEN[1], bare[line - 1])
+        rows[line - 1] = row + rows[line - 1][len(bare[line - 1]):]
+        return line, line, '\n'.join(rows)
+    return None
+
+
+# -- the frames of a presentation -----------------------------------------------------------------------------------
+
+_BEAMER = re.compile(r'\\documentclass\s*(?:\[[^\]]*\])?\s*\{beamer\}')
+_FRAME = re.compile(r'\\begin\{frame\}|\\frame(?![A-Za-z@])|\\maketitle(?![A-Za-z@])')
+_FRAME_TITLE = re.compile(r'\\frametitle(?![A-Za-z@])')
+FRAME_ROWS = 150  # the frames listed for a model
+
+
+def _group(text, at):
+    """The index after the brace group that opens at text[at], or None when it is not closed."""
+    depth = 0
+    for index in range(at, len(text)):
+        if text[index] in '{}' and (index == 0 or text[index - 1] != '\\'):
+            depth += 1 if text[index] == '{' else -1
+            if depth == 0:
+                return index + 1
+    return None
+
+
+def _after_options(text, at):
+    """The index after the overlay specifications <...> and options [...] that follow a frame's opening."""
+    while True:
+        while text[at:at + 1] in (' ', '\t') or (text[at:at + 1] == '\n' and text[at + 1:at + 2] != '\n'):
+            at += 1
+        close = {'<': '>', '[': ']'}.get(text[at:at + 1])
+        end = text.find(close, at) if close else -1
+        if end < 0:
+            return at
+        at = end + 1
+
+
+def _frame_title(text, at, stop):
+    """The title of the frame whose content is text[at:stop]: the argument after its options, or its \\frametitle."""
+    head = _after_options(text, at)
+    named = _FRAME_TITLE.search(text, at, stop)
+    if text[head:head + 1] != '{' and named:
+        head = _after_options(text, named.end())
+    end = _group(text, head) if text[head:head + 1] == '{' and head < stop else None
+    title = ' '.join(text[head + 1:end - 1].split()) if end and end <= stop else ''
+    if not title:
+        body = text[at:stop]
+        return ('(title page)' if any(mark in body for mark in ('\\titlepage', '\\maketitle', '\\inserttitle')) else
+                '(table of contents)' if '\\tableofcontents' in body else '(no title)')
+    return title if len(title) <= 70 else title[:67] + '...'
+
+
+def frames(text):
+    """The frames of a Beamer source, in its order, as [(first line, last line, title)] with lines from 1: the frame
+    environments, the short form \\frame{...} and a \\maketitle outside a frame; what is commented out is not a
+    frame. None when the file is not a Beamer document. Frames another file holds (\\input) are not seen here."""
+    bare = '\n'.join(re.sub(r'(?<!\\)%.*', '', row) for row in text.split('\n'))
+    start = bare.find('\\begin{document}')
+    if start < 0 or not _BEAMER.search(bare[:start]):
+        return None
+    line = lambda index: bare.count('\n', 0, index) + 1
+    found, at = [], start
+    while True:
+        match = _FRAME.search(bare, at)
+        if not match:
+            return found
+        at = match.end()
+        if match.group(0) == '\\maketitle':
+            found.append((line(match.start()), line(match.start()), '(title page)'))
+            continue
+        if match.group(0) == '\\begin{frame}':
+            inner = bare.find('\\end{frame}', at)
+            stop = inner + len('\\end{frame}') if inner >= 0 else None
+        else:
+            at = _after_options(bare, at)
+            stop = _group(bare, at) if bare[at:at + 1] == '{' else None
+            at, inner = at + 1, (stop or 0) - 1
+        if stop is None:
+            continue
+        found.append((line(match.start()), line(stop - 1), _frame_title(bare, at, inner)))
+        at = stop
+
+
+def shipped(synctex):
+    """[(page, file, line)]: for each page of a compiled document, the source line LaTeX was reading when it
+    shipped the page, from the SyncTeX data; `file` is None for the main source, the name of an \\input file
+    otherwise. Beamer ships the pages of a frame at the frame's end."""
+    files, pages, page = {}, [], None
+    for row in _synctex_rows(synctex):
+        if row.startswith('Input:'):
+            tag, _, path = row[6:].partition(':')
+            files[tag] = None if path.endswith('/document.tex') else path.rsplit('/', 1)[-1]
+        elif row[:1] == '{' and row[1:].isdigit():
+            page = int(row[1:])
+        elif page is not None and row[:1] == '[':
+            box = re.match(r'\[(\d+),(\d+)[,:]', row)
+            if box:
+                pages.append((page, files.get(box.group(1), '?'), int(box.group(2))))
+            page = None
+    return pages
+
+
+def slides(text, synctex=None):
+    """A Beamer source as its reader sees it: one row a frame, {'frame': its number in the source (from 1), 'pages':
+    its pages in the compiled PDF, 'first', 'last': its lines, 'title'}. `pages` is None without SyncTeX data (the
+    file was not compiled), and a frame shown in steps (\\pause, overlays, allowframebreaks) has several. A page
+    no frame of the source makes has a row without a frame number: a page LaTeX makes at a line outside a frame
+    (a section page, \\againframe), or the pages of the frames of an \\input file ('file'). None when the file is
+    not a Beamer document."""
+    found = frames(text)
+    if found is None:
+        return None
+    rows = [{'frame': number, 'pages': [] if synctex else None, 'first': first, 'last': last, 'title': title}
+            for number, (first, last, title) in enumerate(found, 1)]
+    extra = []
+    for page, file, line in shipped(synctex) if synctex else ():
+        row = None if file else next((row for row in rows if row['first'] <= line <= row['last']), None)
+        if row is None:
+            same = extra and extra[-1]['pages'][-1] == page - 1 and (extra[-1].get('file'), extra[-1]['first']) == (file, None if file else line)
+            row = extra[-1] if same else {'frame': None, 'pages': [], 'first': None if file else line, 'last': None if file else line,
+                                          'title': f'(frames of {file})' if file else '(a page made at this line, outside a frame)',
+                                          **({'file': file} if file else {})}
+            if not same:
+                extra.append(row)
+        row['pages'].append(page)
+    for row in extra:  # before the first frame that comes after it
+        if row['first'] is not None:
+            at = next((i for i, other in enumerate(rows) if other['first'] is not None and other['first'] > row['first']), len(rows))
+        else:
+            at = next((i for i, other in enumerate(rows) if other['pages'] and other['pages'][0] > row['pages'][0]), len(rows))
+        rows.insert(at, row)
+    return rows
+
+
+def _span(numbers, none='none'):
+    """Page or line numbers as text: '3', '6-8', '6, 9'."""
+    if not numbers:
+        return '?' if numbers is None else none
+    runs = []
+    for number in numbers:
+        if runs and number == runs[-1][1] + 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return ', '.join(str(a) if a == b else f'{a}-{b}' for a, b in runs)
+
+
+def frame_table(name, rows, worker=True):
+    """The frames of a Beamer file (slides) as the table a model is given, with what the numbers mean. For the Revise
+    worker (`worker`), who resolves the slide a request names; without pages for the Assistant, who is to pass the
+    user's own words on. '' when there is nothing to list."""
+    if not rows:
+        return ''
+    paged = worker and any(row['pages'] is not None for row in rows)
+    lines = [(f"{row['frame'] or '-'} | " + (f"{_span(row['pages'])} | " if paged else '')
+              + ('-' if row['first'] is None else _span(list(range(row['first'], row['last'] + 1))))
+              + f" | {row['title']}") for row in rows[:FRAME_ROWS]]
+    if len(rows) > FRAME_ROWS:
+        lines.append(f'[{len(rows) - FRAME_ROWS} more frames are not listed]')
+    head = (f'SLIDES OF {name} (a Beamer presentation), one frame a line: frame number in the source | '
+            + ('pages of the compiled PDF | ' if paged else '') + 'source lines | title\n' + '\n'.join(lines) + '\n')
+    if not worker:
+        return head + ('The pages of the PDF are not known here, and a frame shown in steps takes several: the revise '
+                       'worker has them. When the user names a slide, a page or a frame by its number, keep their own '
+                       'words in the request of a revise ("slide 3") and do not put a frame you counted in their place.')
+    if not paged:
+        return head + ('The file could not be compiled as it is, so the pages of its PDF are unknown: take a slide the '
+                       'user names by its number as the frame of that number.')
+    return head + ('The user reads the PDF: a slide or a page they name by its number is the frame with that PDF page in '
+                   'this table, also where the objective counted the frames otherwise (the ORIGINAL USER REQUEST decides); '
+                   'a slide they name by its title or its content is that frame. The lines are those of the file before '
+                   'your changes.')
+
+
+def changed_slides(before, after, rows):
+    """Of the rows of `after` (slides), the frames that `before` does not hold as they are: changed or new."""
+    texts = lambda text: {'\n'.join(text.split('\n')[first - 1:last]) for first, last, _ in frames(text) or ()}
+    old, lines = texts(before), after.split('\n')
+    return [row for row in rows or () if row['frame'] and '\n'.join(lines[row['first'] - 1:row['last']]) not in old]
+
+
+def slide_note(rows):
+    """For the call that lists a revision's changes: which frames were changed, when a frame's number in the source
+    and its page in the PDF differ (or the pages are unknown), so that the account says which slide was taken. ''
+    when the two numberings agree for every changed frame."""
+    odd = [row for row in rows if row['pages'] != [row['frame']]]
+    if not odd:
+        return ''
+    named = '; '.join(f"frame {row['frame']} of the source, titled \"{row['title']}\", "
+                      + ('whose page in the PDF is unknown' if row['pages'] is None else 'which no page of the PDF shows'
+                         if not row['pages'] else f"which is page{'s' if len(row['pages']) > 1 else ''} {_span(row['pages'])} of the PDF")
+                      for row in odd[:6])
+    return ('\n\nTHE SLIDE CHANGED: ' + named + '. The number of a frame in the source and its page in the PDF differ '
+            'here. If the request names a slide by a number, say first which one was taken, with its frame number, '
+            'its title and its pages.')
+
+
 def _compile_errors(result):
     lines = []
     for error in result['errors'][:6]:
@@ -346,7 +660,7 @@ class Checker:
     def __init__(self, path, fmt, encoding=None, cancel=None):
         self.path, self.fmt, self.encoding, self.cancel = Path(path), fmt, encoding, cancel
         self.pdf, self.synctex_result, self.unresolved = None, None, []
-        self._assets = None
+        self._assets, self._built = None, None
 
     def applies(self, text):
         return self.fmt in ('py', 'json') or (self.fmt == 'tex' and '\\documentclass' in text)
@@ -391,6 +705,7 @@ class Checker:
         result = compile_latex(unicode_source(text, self.encoding), assets=self._assets, timeout=COMPILE_SECONDS,
                                cancel=self.cancel, synctex=True)
         self.synctex_result = result if result.get('synctex') else None
+        self._built = (text, result)
         if not result['available']:
             return None, 'LaTeX (latexmk) is not installed here: the file cannot be compiled.'
         if result['ok']:
@@ -400,14 +715,76 @@ class Checker:
         self.pdf = None
         return False, _compile_errors(result)
 
+    def slides(self, text):
+        """The frames of this version of a Beamer source (slides), with their pages when its last compile here is of
+        this very text; None for any other file."""
+        if self.fmt != 'tex':
+            return None
+        built = self._built[1] if self._built and self._built[0] == text and self._built[1].get('ok') else {}
+        return slides(text, built.get('synctex'))
+
+    def can_look(self, text):
+        """Whether a page of this LaTeX document can be rendered here (the model must still be one that reads images)."""
+        from . import pdf_figures
+        return self.fmt == 'tex' and self.applies(text) and pdf_figures.available()
+
+    def look(self, text, line):
+        """What a reader sees of a line of this version of the document, for the model to look at: (what the images
+        are, [(name, PNG bytes)]). The first image is the page of the compiled PDF that holds the line. When the line
+        is in a picture (picture_at), the second is that picture alone, enlarged: the document is compiled once more
+        with the picture hidden, and the page is cut to what that changed on it. Raises ValueError, with the reason,
+        when the page cannot be shown."""
+        from . import images, pdf_figures
+        from .writeup import compile_latex
+        rows = text.split('\n')
+        body = next((n for n, row in enumerate(rows, 1) if '\\begin{document}' in re.sub(r'(?<!\\)%.*', '', row)), None)
+        if body is None or line <= body:
+            raise ValueError('This line is in the preamble: give a line of the text, the figure or the table to see.')
+        if self._built is None or self._built[0] != text:
+            self(text)
+        if self._built is None or self._built[0] != text:
+            raise ValueError('Your working copy is no longer a whole document (it has no \\documentclass): it is not compiled.')
+        result = self._built[1]
+        if not result['available']:
+            raise ValueError('LaTeX (latexmk) is not installed here: the file cannot be compiled.')
+        if not result['ok']:
+            raise ValueError('Your working copy does not compile, so there is no page to show:\n' + _compile_errors(result))
+        page = page_of(result.get('synctex') or b'', line)
+        image = pdf_figures.page_image(result['pdf'], page) if page else None
+        if image is None or len(image) > images.MAX_IMAGE_BYTES:
+            raise ValueError(f'No page could be shown for line {line}: it prints nothing, or its page could not be rendered.')
+        stem = re.sub(r'[^A-Za-z0-9]+', '-', self.path.stem).strip('-')[:40] or 'document'
+        pictures = [(f'{stem}-page-{page}.png', image)]
+        pages = result.get('page_count')
+        said = f'Page {page}{f" of {pages}" if pages else ""} of your working copy as compiled, which holds line {line}.'
+        picture = picture_at(text, line)
+        if picture:
+            first, last, hidden = picture
+            other = compile_latex(unicode_source(hidden, self.encoding), assets=self._assets, timeout=COMPILE_SECONDS,
+                                  cancel=self.cancel)
+            box = (pdf_figures.changed_box(result['pdf'], other['pdf'], page)
+                   if other['ok'] and other.get('page_count') == pages else None)
+            close = pdf_figures.page_image(result['pdf'], page, box=(box[0] - 6, box[1] - 6, box[2] + 6, box[3] + 6)) if box else None
+            if close and len(close) <= images.MAX_IMAGE_BYTES:
+                pictures.append((f'{stem}-lines-{first}-{last}.png', close))
+                said += (f' A second image shows the picture of line{f"s {first}-{last}" if last > first else f" {first}"}'
+                         ' alone, enlarged.')
+        return said, pictures
+
 
 # -- what the worker is asked, and the list of changes ------------------------------------------------------------
 
-def instructions(name, lines, check_note=''):
-    """What the Revise worker is asked to do, appended to its goal."""
+def instructions(name, lines, check_note='', look=False, slides=''):
+    """What the Revise worker is asked to do, appended to its goal: first the table of the frames of a presentation
+    (`slides`, from frame_table), then the rules."""
     check = (' Before you finish, call check_document (' + check_note[0].lower() + check_note[1:].rstrip('.') +
              ') and fix the errors your changes caused.') if check_note else ''
-    return ('\n\nFILE TO MODIFY: ' + name + f' ({lines} lines). The user asked for a modification of this existing file. '
+    if look:
+        check += (' When the change is visual (a figure, the layout of a page or a slide, a table), call look_document on '
+                  'a line of it before you change it, and again after your change: judge the result from the image, and '
+                  'do not work a drawing out in your head when you can look at it.')
+    return (('\n\n' + slides if slides else '') +
+            '\n\nFILE TO MODIFY: ' + name + f' ({lines} lines). The user asked for a modification of this existing file. '
             'You work on a copy of it: read_document and search_document read your copy, edit_document and '
             'write_document change it; the harness saves it in place when you finish and shows the user every change. '
             'Make every change the objective asks for, and nothing else: keep the rest of the file exactly as it is '
@@ -433,10 +810,11 @@ def fix_prompt(message):
             'Reply in one sentence when it is fixed.')
 
 
-def summary_prompt(name, request, diff):
+def summary_prompt(name, request, diff, slide=''):
     """The model call that explains a revision to the user: what the document now says, not its source lines (the
-    changes view shows those)."""
-    return ('The file ' + name + " was changed at the user's request:\n" + request.strip() +
+    changes view shows those). `slide` (slide_note) names the frames changed in a presentation whose frame numbers
+    and pages differ."""
+    return ('The file ' + name + " was changed at the user's request:\n" + request.strip() + slide +
             '\n\nDescribe the substantive edits visible in the diff, in the user’s language. Name the passages and '
             'what changed in each. Be brief: no title or heading (the interface already names the file and counts '
             'the lines), and nothing about how you worked or what you did not check. The controller reports any '

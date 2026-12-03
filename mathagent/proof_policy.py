@@ -138,7 +138,7 @@ def evidence_policy(role):
               'For a critical dependency supported by a calculation, record its experiment ID and check the '
               'observed output. When ready, use submit_review if offered or return the required review JSON directly.')
     return (finish + ' Use the available tools when they help. You can answer immediately. '
-            'When request_evidence is available, you may ask for a separate source check or literature survey. '
+            'When request_evidence is available, you may ask for a separate check of a precise reference. '
             'Give a standalone mathematical question and the relevant hypotheses. Use public search terms and avoid copying private '
             'text into a query. Cite the source passage or experiment ID for evidence you used. Verify theorem '
             'hypotheses and explain what a computation establishes. A numerical observation can suggest a '

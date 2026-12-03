@@ -291,8 +291,8 @@ Version 1.1.0. The source of truth for the machine-readable version is
   and continuation instructions. Its SHA-256 is saved in every proof job.
   Resume refuses an unrecognized changed hash (`proof.py`, `_provenance`/`resume`).
   Change the file only deliberately, together with `proof.POLICY_VERSION` and a
-  migration rule. Policy 15 restores policy 13's instructions and accepts saved policies
-  7 through 14 only with their exact recognized
+  migration rule. Policy 16 (no literature review from a Proof) accepts saved policies
+  7 through 15 only with their exact recognized
   hashes (`RECOGNIZED_POLICY_HASHES`), records old/new versions and hashes
   in `policy_migrations` and the report, and updates the active policy version
   and hash. Keep all numeric allowances, sources, candidates and completed calls;
@@ -795,6 +795,38 @@ Version 1.1.0. The source of truth for the machine-readable version is
     revision or in `texsync.forward`. A file with mixed line endings keeps each
     line's own ending (`revisions.mixed_endings`), and a legacy-encoded LaTeX
     file is saved in the encoding its new text declares (`saved_codec`).
+    For a standalone LaTeX file, with poppler installed and a model whose
+    catalog entry reads images, the Draft also offers `look_document(line)`
+    (`revisions.LOOKS` per run). `Checker.look` compiles the working copy,
+    finds the line's page in the SyncTeX data (`revisions.page_of`: Beamer
+    records a frame at its `\end{frame}`) and renders it
+    (`pdf_figures.page_image`). When the line is in a `tikzpicture` or holds
+    an `\includegraphics`, a second compile hides that picture in a box of
+    the same size (`revisions.picture_at`) and the page is cut to what
+    changed (`pdf_figures.changed_box`): the picture alone, enlarged. The
+    images reach the model as a user message after the round's tool results
+    (`Agent._run` asks `workspace.take_images`, `images.shown` binds them),
+    and are unbound before the call that lists the changes. Without one of
+    the three conditions the tool is not offered and Revise is unchanged.
+    For a Beamer file the worker's instructions start with the table of its
+    frames (`revisions.frame_table`): number in the source, pages of the PDF,
+    source lines, title. `revisions.frames` reads the frames from the source
+    (environments, `\frame{...}`, a bare `\maketitle`; commented-out ones
+    are skipped) and `revisions.shipped` reads from the SyncTeX data the line
+    at which each page was shipped, which for Beamer is the end of its frame.
+    The file is compiled once before the work for this. A page no frame of
+    the source makes (a section page, `\againframe`, a frame of an `\input`
+    file) has a row without a frame number. A slide the user names by its
+    number is the frame with that PDF page. The Draft gives the table again
+    after an edit that adds, removes or renames a frame and after a check
+    that changes the pages. When a changed frame's number and page differ,
+    `revisions.slide_note` tells the call that lists the changes which frame
+    was taken. The Assistant gets the same table without pages with its first
+    `read_file` of a Beamer source (`Orchestrator._presentation_frames`) and
+    is told to pass the user's slide number on as written. The routing step
+    gets it with each of its own reads (`ModeOrchestrator._routing_inspect`):
+    it writes the revise objective before the Assistant reads anything, and
+    without the table it counted the frames itself and named the wrong one.
     `documents.requested_name` and `proof_routing.writer_needs_proof` are
     wording heuristics: check a change to them against requests that name a
     file as an input or a model, and against a proof the message supplies or
@@ -1469,7 +1501,18 @@ is saved before the model sees it. Independent children run concurrently
 (`--assistant-concurrency`, on OpenAI-compatible servers only: at most five
 for DS4 and four for the original profiles). All share one
 `AssistantBudget`. The parent owns general delegation. Proof roles can ask it
-for a specific Check or Literature Review through `request_evidence`.
+for a specific Check through `request_evidence`; they cannot start a Literature
+Review (`proof_turns.REQUEST` offers `kind: check` only, and
+`proof_support._evidence` answers a saved `literature` request as unavailable).
+A Proof's `search_papers` (`proof_tools.SEARCH`) takes up to eight `queries` in one call,
+runs them in turn through the paper library, merges the records (`found_by`), and does not
+run a query with TeX markup or a relation sign (`proof_tools.FORMULA`; `L^2` and `Tr(A)`
+are accepted). Each new solver or verifier call starts with the searches made earlier in the
+proof that its own history does not show, including those inside its reference checks
+(`ProofTurns.search_log`); the model decides what to search next.
+While the Check runs, the worker's lane carries `using` (the card reads "Using
+Literature check"), and `store.proof_detail` adds the Check's output tokens and
+working time to the Proof's own, which the Proof receives only with the result.
 `BudgetClient` charges the
 admission estimate before a call and replaces it with the provider's
 `prompt_eval_count` when the call reports it (`_settle_input`), as research and

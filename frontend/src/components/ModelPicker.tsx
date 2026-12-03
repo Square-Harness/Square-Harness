@@ -30,7 +30,12 @@ export function ModelPicker({ choices, selected }: { choices: ModelChoice[]; sel
         <p className="model-menu-label">Model for new work</p>
         {choices.map(choice => <button key={choice.id} type="button" role="menuitemradio" aria-checked={choice.id === selected.id}
           className="model-option" tabIndex={-1} onClick={() => { selectModel(choice.id); picker.close() }}>
-          <Mark model={choice} /><span className="model-name">{choice.name}</span>
+          <Mark model={choice} />
+          <span className="model-option-text">
+            <span className="model-name">{choice.name}</span>
+            {choice.origin && <span className="model-meta">{choice.origin}</span>}
+            {choice.note && <span className={'model-note' + (choice.caution ? ' model-note-caution' : '')}>{choice.note}</span>}
+          </span>
           {choice.id === selected.id && <CheckIcon size={16} />}
         </button>)}
       </div>}

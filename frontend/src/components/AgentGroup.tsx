@@ -61,9 +61,12 @@ function SingleAgent({ lane, prompt }: { lane: AgentLane; prompt?: string }) {
   return <section className="agent-single" aria-label={skillName(lane.mode) + ' activity'}>
     <SkillCover mode={lane.mode} />
     <div className="agent-single-copy">
-      <h3>{skillName(lane.mode)}</h3>
+      {/* What the agent is doing now sits beside its name, for every skill. */}
+      <div className="agent-single-head">
+        <h3>{skillName(lane.mode)}</h3>
+        <p className="agent-single-phase"><Square variant={lane.status === 'stopped' ? lane.result.variant : agentSquares[lane.status]} size={16} />{lane.step || lane.stateLabel}</p>
+      </div>
       {showObjective && <div className="agent-single-question"><Inline mathProse limit={210}>{lane.objective}</Inline></div>}
-      <p className="agent-single-phase"><Square variant={lane.status === 'stopped' ? lane.result.variant : agentSquares[lane.status]} size={12} />{lane.step || lane.stateLabel}</p>
       <div className="agent-single-actions">
         {lane.notebook && <NotebookAction lane={lane} primary />}
         <button type="button" className="agent-single-activity" onClick={() => openWorkPanel('agents', lane.id)}>
@@ -155,12 +158,14 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
       return <li key={lane.id} className={'agent-lane agent-lane-' + lane.status}>
         <SkillCover mode={lane.mode} />
         <div className="agent-lane-copy">
-          <button className="agent-row-link" type="button" onClick={() => openWorkPanel('agents', lane.id)}>
-            {skillName(lane.mode)}<span className="agent-sr-only"> · {lane.objective}</span>
-          </button>
+          <span className="agent-lane-head">
+            <button className="agent-row-link" type="button" onClick={() => openWorkPanel('agents', lane.id)}>
+              {skillName(lane.mode)}<span className="agent-sr-only"> · {lane.objective}</span>
+            </button>
+            {lane.step && lane.step !== lane.result.label && activeAgent(lane) && lane.status !== 'waiting' &&
+              <span className="agent-step"><Square variant={agentSquares[lane.status]} size={14} />{lane.step}</span>}
+          </span>
           <span className="agent-objective"><Inline mathProse limit={210}>{lane.objective}</Inline></span>
-          {lane.step && lane.step !== lane.result.label && activeAgent(lane) && lane.status !== 'waiting' &&
-            <span className="agent-step">{lane.step}</span>}
           {lane.notebook && <NotebookAction lane={lane} />}
           <LaneDocuments lane={lane} />
           {active && chatId && lane.status === 'finished' && lane.answer_id && <EarlyAnswer chat={chatId} lane={lane} />}

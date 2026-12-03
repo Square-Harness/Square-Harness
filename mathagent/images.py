@@ -418,6 +418,18 @@ def capture(agent, source_files):
     return text
 
 
+def shown(agent, messages, refs, caption):
+    """The user message that shows a model images a tool of its run made (a rendered page), to append after the
+    tool results: a transport attaches images to user messages only. The images are bound to the agent beside the
+    task's own, which stay where they were sent, on the last user message before this one."""
+    own = copy.deepcopy(getattr(agent, 'image_refs', []))
+    users = [message for message in messages if message.get('role') == 'user']
+    if own and users and not any('images' in message for message in users):
+        users[-1]['images'] = copy.deepcopy(own)
+    bind(agent, own + [ref for ref in refs if ref not in own])
+    return {'role': 'user', 'content': caption, 'images': copy.deepcopy(refs)}
+
+
 def _label(ref, index, total):
     return f'Attached image {index + 1}/{total}: {ref["name"]} (snapshot {ref["sha256"][:12]})'
 

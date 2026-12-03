@@ -53,7 +53,10 @@
   color: var(--text); font: .95rem/1.42 var(--font-text); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
-.agent-step { color: var(--text-2); font: .8rem/1.4 var(--font-ui); }
+.agent-lane-head { display: flex; align-items: flex-start; gap: .7rem; min-width: 0; }
+.agent-lane-head > .agent-row-link { flex: none; }
+.agent-step { display: flex; align-items: flex-start; gap: .36rem; flex: 1; min-width: 0; color: var(--text-2); font: .9rem/1.3 var(--font-ui); }
+.agent-step > svg { flex: none; margin-top: .09rem; }
 .agent-axis { grid-column: 2 / -1; position: relative; overflow: hidden; height: 3px; border-radius: 2px; background: var(--track); }
 .agent-axis i { position: absolute; height: 100%; min-width: 3px; border-radius: 2px; background: var(--track-strong); }
 .agent-axis i.agent-axis-live { background: var(--ink); }
@@ -109,7 +112,11 @@
 .agent-single-copy { flex: 1; min-width: 0; }
 .agent-single h3 { margin: 0; color: var(--text); font: 700 1.12rem/1.25 var(--font-text); }
 .agent-single-question { margin: .36rem 0; font: .96rem/1.45 var(--font-text); overflow-wrap: anywhere; }
-.agent-single-phase { display: flex; align-items: center; gap: .34rem; margin: .22rem 0 0; color: var(--text-2); font: .85rem/1.45 var(--font-ui); }
+/* The status stays beside the name; a long one wraps in its own column. */
+.agent-single-head { display: flex; align-items: flex-start; gap: .9rem; }
+.agent-single-head > h3 { flex: none; }
+.agent-single-phase { display: flex; align-items: flex-start; gap: .45rem; flex: 1; min-width: 0; margin: .06rem 0 0; color: var(--text-2); font: 1rem/1.3 var(--font-ui); }
+.agent-single-phase > svg { flex: none; margin-top: .15rem; }
 .agent-single-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; margin-top: .52rem; }
 .agent-single-actions .agent-native-link.btn-primary { margin: 0; }
 .agent-single-activity {
