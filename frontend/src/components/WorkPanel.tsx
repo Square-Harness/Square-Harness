@@ -242,7 +242,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
       aria-labelledby="work-panel-title" style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
       {wide && !expanded && (fileKey
         ? <PanelGrip key="file" label="File viewer width" width={fileWidth} onWidth={setFileWidth} onCommit={rememberFilePanelWidth} onDragging={setDragging} />
-        : <PanelGrip key="notebook" label="Research panel width" width={notebookWidth} onWidth={setNotebookWidth} onCommit={(value) => rememberWorkPanel({ width: value })} />)}
+        : <PanelGrip key="notebook" label="Notebook width" width={notebookWidth} onWidth={setNotebookWidth} onCommit={(value) => rememberWorkPanel({ width: value })} />)}
       <header className="work-panel-head">
         <h2 id="work-panel-title">Notebook</h2>
         <span aria-live="polite" className="sr-only">{announcement}</span>
