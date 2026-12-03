@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { MODE_CALLS, callName, coverOf, modeOptions, modeQuery, typedCall, updateCall, validCall, type ModeCall, type ModeQuery } from '../modeCalls'
 import { CloseIcon } from './Icons'
 import { Glyph } from './Glyph'
 import './ModeMessage.css'
+
+// A phone's message box is narrow: its placeholder is shorter.
+const PHONE = '(max-width: 760px)'
+const onPhone = () => typeof window !== 'undefined' && !!window.matchMedia?.(PHONE).matches
+function usePhone() {
+  return useSyncExternalStore((change) => {
+    const query = window.matchMedia?.(PHONE)
+    query?.addEventListener('change', change)
+    return () => query?.removeEventListener('change', change)
+  }, onPhone)
+}
 
 export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disabled }: {
   value: string; onChange: (value: string) => void
@@ -15,6 +26,7 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
   onKey?: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean
 }) {
   const input = useRef<HTMLTextAreaElement>(null)
+  const phone = usePhone()
   const selectedCaret = useRef<number | null>(null)
   const listId = useId()
   const [query, setQuery] = useState<ModeQuery | null>(null)
@@ -127,7 +139,7 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
       }} onSelect={(event) => refresh(value, event.currentTarget.selectionStart, event.currentTarget.selectionEnd)}
         onBlur={() => { queryRef.current = null; setQuery(null) }} onKeyDown={keys}
         rows={Math.min(8, Math.max(2, value.split('\n').length))}
-        placeholder="Describe what you want to do. Type @ for a skill, or drag and drop files here." aria-label="Message"
+        placeholder={phone ? 'Message, or @ for a skill' : 'Describe what you want to do. Type @ for a skill, or drag and drop files here.'} aria-label="Message"
         role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={open ? listId : undefined}
         aria-activedescendant={open ? `${listId}-${active}` : undefined} />
     </div>

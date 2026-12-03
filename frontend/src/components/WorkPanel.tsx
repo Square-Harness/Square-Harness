@@ -43,6 +43,7 @@ export function NotebookButton({ chat }: { chat: Chat }) {
     aria-label={'Open the notebook' + (running ? ': ' + running + ' working' : '')} title="Open the notebook: contents, findings and skill pages"
     onClick={() => openWorkPanel(defaultTab(chat, active.length > 0))}>
     <NotebookIcon size={16} /><span className="chat-action-label">Notebook</span>
+    {(chat.agents || []).length > 0 && <span className="notebook-count" aria-hidden="true">{(chat.agents || []).length}</span>}
     {running > 0 && <span className="dot" aria-hidden="true" />}
   </button>
 }

@@ -84,36 +84,21 @@
   .main:has(.share-open) .notebook-pull-label { display: none; }
   .main:has(.share-open):has(.notebook-rail) .topbar { padding-right: 176px; }
 }
-/* A wide notebook narrows the conversation column. Below 620px the column takes the phone layout's
-   tighter margins and compact composer, whatever the window size; below 420px the send button keeps
-   only its arrow, so the message box keeps the room. */
+/* A wide notebook narrows the conversation column: below 620px the column takes the phone's tighter spacing. */
 .chat-workspace > .chat { container: chat / inline-size; }
 @container chat (max-width: 620px) {
-  .chat-scroll, .composer { --margin-x: 34px; --gap-x: 14px; --content-x: calc(var(--margin-x) + var(--gap-x)); }
-  .chat-scroll .sheet-inner { padding: 20px 16px 64px var(--content-x); }
-  .chat-scroll .in-margin { padding-right: 7px; }
-  .chat-scroll .margin-glyph { font-size: 22px; }
-  .chat-scroll .speaker-model { width: 24px; height: 24px; margin-right: 8px; border-radius: 6px; font-size: 14px; }
-  .chat-scroll .page-title { font-size: 20px; overflow-wrap: anywhere; }
-  .chat-scroll .lede { font-size: 17px; }
-  .composer { padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
-  .composer .composer-top { flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-  .composer .composer-top > *, .composer-top .project-selector { flex: none; }
-  .composer-top .project-selector { display: flex; gap: 6px; align-items: center; }
-  .composer-chip-label, .composer-long-label { display: none; }
-  .composer-chip select { max-width: 132px; }
-  .composer-bar { flex-wrap: wrap; margin-top: 4px; }
-  .composer-hint { display: none; }
+  .chat-scroll .sheet-inner.chat-inner { padding: 16px 12px 24px; gap: 16px; }
+  .chat-scroll .chat-inner .turn { gap: 16px; }
+  .chat-titlebar { padding-left: 16px; padding-right: 12px; }
+  .chat-titlebar .status-pill { display: none; }
+  .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
+  .composer-top > .project-selector, .composer .composer-long-label, .composer-top .reasoning-label { display: none; }
+  .bubble { padding: 12px 14px; }
+  .skill-card-more { padding-left: 12px; }
 }
 @container chat (max-width: 420px) {
-  .chat-scroll, .composer { --margin-x: 28px; --gap-x: 10px; }
-  .chat-scroll .sheet-inner { padding-right: 10px; }
-  .chat-scroll .prose { font-size: 17px; }
-  .composer-box { column-gap: 6px; }
-  .composer-send { padding-inline: 12px; }
+  .chat-actions .chat-action-label, .chat-actions .feedback-open span { display: none; }
   .composer-send-label { display: none; }
-  .chat-scroll .agent-results li { min-width: 0; max-width: 100%; }
-  .chat-scroll .agent-chip { max-width: 100%; flex-wrap: wrap; text-align: start; }
 }
 
 /* Contents: the agents, the files given, the files produced. */
@@ -175,3 +160,42 @@
 .notebook-page .round-head h2, .notebook-page .candidate-title { font: var(--title); font-weight: 400; }
 .notebook-page .calls { font: var(--small); }
 .notebook-page .ledger-tab { max-width: none; }
+
+.notebook-count { display: none; color: var(--text-2); }
+
+/* Phone: one pane at a time (the list and the notebook cover the page), every control 44px tall. */
+@media (max-width: 760px) {
+  .chat-menu { display: grid; width: 44px; height: 44px; margin-left: -8px; }
+  .chat-titlebar { gap: 4px; min-height: 52px; padding: calc(4px + env(safe-area-inset-top)) 4px 4px 12px; }
+  .chat-title { font: var(--writing); }
+  .chat-titlebar .status-pill { display: none; }
+  .chat-actions > button, .chat-action { height: 44px; min-width: 44px; justify-content: center; padding: 0 10px; }
+  .chat-actions .chat-action-label, .chat-actions .feedback-open span { display: none; }
+  .notebook-count { display: inline; }
+  .phone-hidden { display: none; }
+  .chat-scroll .sheet-inner.chat-inner { padding: 12px 12px 24px; gap: 16px; }
+  .chat-scroll .chat-inner .turn { gap: 16px; }
+  .chat-inner .entry { gap: 10px; }
+  .chat-inner .speaker-model { width: 18px; height: 18px; }
+  .message-user { padding-left: 16px; }
+  .bubble { padding: 12px 14px; }
+  .skill-card-row { gap: 12px; padding: 10px 10px 10px 12px; }
+  .skill-card-open { height: 44px; min-height: 44px; padding: 0 14px; }
+  .skill-advanced-toggle { height: 44px; }
+  .skill-card-more { padding-left: 12px; }
+  .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
+  .composer-top > .project-selector, .composer .composer-long-label, .composer-top .reasoning-label { display: none; }
+  .composer-top .workspace-open, .composer-top .composer-chip, .composer-top .attach-menu > .btn, .composer-top .reasoning-button { height: 44px; min-height: 44px; }
+  .composer-top .attach-menu > .btn { width: 44px; padding: 0; justify-content: center; }
+  .composer-top .attach-menu > .btn .attach-chevron { display: none; }
+  .composer textarea { min-height: 92px; padding: 10px 14px; }
+  .composer-send { height: 44px; min-height: 44px; }
+  .composer-send-tall { min-height: 92px; }
+  .work-panel-head .icon-btn, .work-tab-fixed, .work-page-tab, .work-page-close { min-height: 44px; }
+  .work-page-close { width: 44px; }
+  .contents-row, .contents-file { min-height: 52px; }
+  .contents-link { padding: 12px 4px; }
+  .work-panel-tabs { padding-left: 16px; }
+  .work-panel-scroll { padding: 16px; }
+  .side-item, .side-menu-item, .side-new, .side-search, .model-trigger { min-height: 44px; }
+}
