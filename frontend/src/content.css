@@ -16,12 +16,16 @@
 }
 .in-margin { justify-self: end; padding-right: 12px; text-align: right; }
 .margin-glyph { font-family: var(--font-math); font-size: 30px; line-height: 1.15; color: var(--ink); }
+/* A start form's skill glyph beside its title: the title's size, inside the narrow margin, so the sheet's edge
+   does not cut it. */
+.in-margin.margin-glyph { padding-right: 0; font-size: 20px; line-height: 28px; }
 
 @media (max-width: 760px) {
   :root { --margin-x: 20px; --gap-x: 10px; }
   .sheet-inner { padding: 20px 16px 64px var(--content-x); }
   .in-margin { padding-right: 7px; }
   .margin-glyph { font-size: 22px; }
+  .in-margin.margin-glyph { font-size: 18px; }
 }
 
 .page-title { margin: 0 0 10px; font: 700 20px/28px var(--font-text); letter-spacing: -0.005em; }
