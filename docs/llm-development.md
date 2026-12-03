@@ -291,8 +291,8 @@ Version 1.1.0. The source of truth for the machine-readable version is
   and continuation instructions. Its SHA-256 is saved in every proof job.
   Resume refuses an unrecognized changed hash (`proof.py`, `_provenance`/`resume`).
   Change the file only deliberately, together with `proof.POLICY_VERSION` and a
-  migration rule. Policy 15 restores policy 13's instructions and accepts saved policies
-  7 through 14 only with their exact recognized
+  migration rule. Policy 16 (no literature review from a Proof) accepts saved policies
+  7 through 15 only with their exact recognized
   hashes (`RECOGNIZED_POLICY_HASHES`), records old/new versions and hashes
   in `policy_migrations` and the report, and updates the active policy version
   and hash. Keep all numeric allowances, sources, candidates and completed calls;
@@ -1469,7 +1469,18 @@ is saved before the model sees it. Independent children run concurrently
 (`--assistant-concurrency`, on OpenAI-compatible servers only: at most five
 for DS4 and four for the original profiles). All share one
 `AssistantBudget`. The parent owns general delegation. Proof roles can ask it
-for a specific Check or Literature Review through `request_evidence`.
+for a specific Check through `request_evidence`; they cannot start a Literature
+Review (`proof_turns.REQUEST` offers `kind: check` only, and
+`proof_support._evidence` answers a saved `literature` request as unavailable).
+A Proof's `search_papers` (`proof_tools.SEARCH`) takes up to eight `queries` in one call,
+runs them in turn through the paper library, merges the records (`found_by`), and does not
+run a query with TeX markup or a relation sign (`proof_tools.FORMULA`; `L^2` and `Tr(A)`
+are accepted). Each new solver or verifier call starts with the searches made earlier in the
+proof that its own history does not show, including those inside its reference checks
+(`ProofTurns.search_log`); the model decides what to search next.
+While the Check runs, the worker's lane carries `using` (the card reads "Using
+Literature check"), and `store.proof_detail` adds the Check's output tokens and
+working time to the Proof's own, which the Proof receives only with the result.
 `BudgetClient` charges the
 admission estimate before a call and replaces it with the provider's
 `prompt_eval_count` when the call reports it (`_settle_input`), as research and

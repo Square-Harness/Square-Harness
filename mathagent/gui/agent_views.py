@@ -63,12 +63,17 @@ def _lane(child, card, index, turn, batch, parent_status=None):
     native = result.get('status') or card.get('native_status')
     mode = action.get('mode') or card.get('mode') or 'explore'
     objective = action.get('request') or card.get('request') or ''
+    status = _status(card, child, parent_status, error, native)
+    using = child.get('using')
     return {'id': child.get('id') or card.get('child_id') or f'card-{index}',
             'turn_id': child.get('turn_id') or card.get('turn_id') or turn,
             'batch_id': child.get('batch_id') or card.get('batch_id') or batch,
             'card_index': index, 'mode': mode, 'objective': objective,
             'effort': action.get('effort') or card.get('effort') or '',
-            'status': _status(card, child, parent_status, error, native),
+            'status': status,
+            # The skill working for this worker right now (a Proof's reference check): never a saved outcome.
+            'using': ({'mode': using['mode'], 'role': using.get('role')} if status == 'running' and isinstance(using, dict)
+                      and isinstance(using.get('mode'), str) else None),
             'job_id': card.get('job_id') or child.get('job_id') or card.get('answer_id'),
             'answer_id': card.get('answer_id'), 'started_at': card.get('started_at') or card.get('time'),
             'ended_at': card.get('ended_at'), 'progress': _progress(child.get('progress') or card.get('agent_progress')),

@@ -2,12 +2,13 @@
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 """A proof asks its coordinator for research on a single shared inference slot."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mathagent import refcheck
+from mathagent import litreview, refcheck
 from mathagent.agent import Agent
 from mathagent.literature import LiteratureError, LiteratureTools
 from mathagent.proof import ProofRunner
@@ -60,6 +61,37 @@ class SupportTests(unittest.TestCase):
             with self.assertRaisesRegex(LiteratureError, 'private source text'):
                 lib._fetch('https://example.org/start', _robots=False)
             self.assertEqual([call.args[0] for call in wire.call_args_list], ['https://example.org/start'])
+
+    def test_a_proof_cannot_start_a_literature_review(self):
+        survey = response(calls=[tool('request_evidence', kind='literature', question=self.question)])
+        answer = response('Equality is reflexive, so x = x for every real x.')
+        with patch.object(litreview.ReviewRunner, '_start_review', side_effect=AssertionError('A review was started')):
+            # A new request is refused in the same turn: the proof neither pauses nor starts a review.
+            transport = FakeClient([survey, answer, self.approve])
+            runner = ProofRunner(Agent(transport, Workspace(self.root, literature=self.library), ctx=16384), evidence_coordinator=True)
+            result = complete_proof_evidence(runner, runner.start(self.goal, max_tokens=12000, max_predict=1024, verify_tokens=1024))
+            self.assertEqual(result['status'], 'candidate_complete', result)
+            offered = next(s for s in transport.requests[0]['tools'] if s['function']['name'] == 'request_evidence')
+            self.assertEqual(offered['function']['parameters']['properties']['kind']['enum'], ['check'])
+            refused = [runner.turns.read(e['result']) for e in runner.state['evidence'] if e['name'] == 'request_evidence']
+            self.assertEqual(len(refused), 1)
+            self.assertIn('literature review is unavailable', refused[0])
+            # A request saved while waiting by an earlier version is answered as unavailable on resume.
+            transport = FakeClient([self.ask, answer, self.approve])
+            runner = ProofRunner(Agent(transport, Workspace(self.root, literature=self.library), ctx=16384), evidence_coordinator=True)
+            waiting = runner.start(self.goal, max_tokens=12000, max_predict=1024, verify_tokens=1024)
+            self.assertEqual(waiting['status'], 'waiting_for_evidence')
+            runner.state['evidence_request']['kind'] = 'literature'
+            runner._save()
+            waiting['evidence_request'] = dict(runner.state['evidence_request'])
+            served = []
+            with patch.object(refcheck.CheckRunner, 'start', side_effect=AssertionError('A check was started')):
+                result = complete_proof_evidence(runner, waiting, on_request=lambda request: served.append(request and request['kind']))
+            self.assertEqual(served, ['literature', None])  # The display is told what is served, then that it ended.
+            self.assertEqual(result['status'], 'candidate_complete', result)
+            receipt = json.loads(runner.turns.read(runner.state['evidence'][0]['result']))
+            self.assertEqual(receipt['result']['status'], 'unavailable')
+            self.assertNotIn('job_id', receipt['result'])
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

@@ -354,6 +354,24 @@ def list_proofs(root, active=None):
     return sorted(jobs, key=lambda job: job['updated_at'], reverse=True)
 
 
+def _evidence_usage(root, state, running):
+    """What the job serving a Proof's pending evidence request has used so far.
+
+    The Proof is charged for it when it receives the result. Until then its own counters stand still,
+    so the view adds the running job's usage: output tokens and working time keep growing on the page."""
+    request = state.get('evidence_request')
+    if state['status'] != 'waiting_for_evidence' or not isinstance(request, dict) or request.get('kind') not in ('check', 'literature'):
+        return None
+    from ..proof_support import evidence_job
+    try:
+        job_id, folder = evidence_job(state['id'], request)
+        directory = _job_directory(root, job_id, folder)
+        job = _cached(directory / 'state.json', lambda: _read_research(directory, job_id, verify=False))
+        return {'job_id': job_id, 'tokens': job_output_budget(job, running), 'seconds': _working_time(job, running)['used']}
+    except (LookupError, OSError, ValueError, TypeError, NotFound):
+        return None  # Not started yet, or unreadable: the Proof's own counters are shown.
+
+
 def proof_detail(root, proof_id, active=None):
     directory = _proof_directory(root, proof_id)
     store = ProofStore.load(root, proof_id)
@@ -361,6 +379,11 @@ def proof_detail(root, proof_id, active=None):
     running = _proof_active(s, directory, active)
     call = next((c for c in reversed(s['calls']) if c.get('status') == 'running'), None) if running else None
     settings = s['settings']
+    tokens, seconds = job_output_budget(s, running), _working_time(s, running)
+    serving = _evidence_usage(root, s, running)
+    if serving:
+        tokens = {**tokens, **{key: tokens[key] + serving['tokens'][key] for key in ('used', 'reserved', 'uncertain')}}
+        seconds = {**seconds, 'used': round(seconds['used'] + serving['seconds'], 1)}
     detail = {
         'id': s['id'], 'kind': 'proof', 'version': s['version'], 'legacy': s['version'] != 2,
         'goal': proof_request_text(s), 'status': s['status'], 'stop_reason': s.get('stop_reason'),
@@ -370,8 +393,7 @@ def proof_detail(root, proof_id, active=None):
         'evidence_request': s.get('evidence_request'),
         'images': s.get('images', []),
         'budget': {'rounds': _budget(s['rounds_started'], settings['max_rounds']),
-                   'tokens': job_output_budget(s, running),
-                   'seconds': _working_time(s, running),
+                   'tokens': tokens, 'seconds': seconds,
                    **_live_context(call)},
         'progress': s.get('progress'),
         'sources': [{'path': src['path'], 'sha256': src.get('sha256'),

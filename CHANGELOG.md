@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- A proof searches a topic in one step: up to eight short queries at once,
+  with duplicates merged. A query written as a formula (TeX markup, = or ≤)
+  is not sent, since catalogues search words; `L^2` and `Tr(A)` are fine.
+  A repair attempt and the reviewer now see the searches already made, so
+  they stop repeating them.
+
+- A running agent's card shows what it is doing beside its name, in larger
+  type, and names the paper or calculation tool a proof is using. A proof,
+  review, literature review or write-up opened from its conversation no longer
+  shows the "New proof", "New review"… button beside it.
+
+- The model menu describes each model: who makes it and where, and a short
+  comment (the cheapest and fastest, the most capable and most expensive, the
+  newest, one to use with caution).
+
+- A proof can no longer start a literature review on its own. It can still ask
+  for a literature check of one precise result. While that check runs, the
+  proof's card says "Using Literature check" with what the check is doing, and
+  the proof page counts the check's output tokens and working time as they
+  grow instead of standing still until the check ends.
+
 - The GUI releases older cached copies of chats and jobs when it reads a new
   revision, reducing memory use during long sessions.
 

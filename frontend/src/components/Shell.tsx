@@ -87,6 +87,9 @@ function HistoryMark({ mode }: { mode: Mode }) {
 export function Sidebar({ route, account }: { route: Route; account: Account | null }) {
   const app = useApp()
   const info = MODES[notebook(route.mode)]
+  // A job opened from its conversation ("Back to conversation") is that conversation's work: new work starts
+  // there, so the standalone "New proof", "New review"… button is not offered beside it.
+  const ofConversation = !!route.id && !!route.from && ['proof', 'research', 'writeup'].includes(info.kind)
   return (
     <aside className="sidebar" aria-label={info.historyLabel}>
       <div className="sidebar-inner">
@@ -98,7 +101,7 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
               <PanelLeftIcon />
             </button>
           </div>
-          <a className="btn btn-primary btn-block" href={href(info.mode)}><PlusIcon size={16} /> {info.newLabel}</a>
+          {!ofConversation && <a className="btn btn-primary btn-block" href={href(info.mode)}><PlusIcon size={16} /> {info.newLabel}</a>}
         </header>
         <div className="side-list">
           <ErrorNote>{app.listError}</ErrorNote>

@@ -7,7 +7,9 @@ import unittest
 from unittest.mock import patch
 
 from mathagent.agent import Agent
+from mathagent.literature import LiteratureTools
 from mathagent.proof import ProofRunner
+from mathagent.proof_tools import ProofDesk
 from mathagent.tools import Workspace
 from test_gui import APPROVAL, PROOF
 from test_research import FakeClient, response, tool
@@ -45,3 +47,49 @@ class ProofTurnTests(unittest.TestCase):
             self.assertIn('solver-only unfinished calculation', json.dumps(client.requests[2]))
             self.assertNotIn('solver-only unfinished calculation', json.dumps(client.requests[3:]))
             self.assertIn('task_status', client.requests[5]['format']['properties'])
+
+    def test_one_search_runs_several_queries_merges_them_and_skips_formulas(self):
+        asked = []
+
+        def catalogue(library, provider, query, limit, recent=False, offset=0):
+            asked.append(query)
+            shared = {'title': 'Heat kernel bounds on manifolds', 'doi': '10.1000/shared',
+                      'authors': ['A. One', 'B. Two', 'C. Three', 'D. Four', 'E. Five'], 'abstract': 'word ' * 200}
+            return [shared, {'title': 'Only for ' + query, 'doi': '10.1000/' + str(len(asked))}]
+        with TemporaryDirectory() as root:
+            desk = ProofDesk(Agent(FakeClient([]), Workspace(root), ctx=16384))
+            with patch.object(LiteratureTools, '_search', autospec=True, side_effect=catalogue):
+                reply = json.loads(desk.execute('search_papers', {'provider': 'crossref', 'queries': [
+                    'heat kernel upper bound', 'L^2 estimates Tr(A) C', r'u \\in H^1 Sobolev embedding',
+                    'E(u) = E(v) energy', 'heat kernel  upper bound']}))
+        # A formula is not sent; L^2, Tr(A) and a one-letter name are; a repeated query in the call runs once.
+        self.assertEqual(asked, ['heat kernel upper bound', 'L^2 estimates Tr(A) C'])
+        self.assertEqual([s.get('records') for s in reply['searches']], [2, 2, None, None])
+        self.assertTrue(all(s['error'].startswith('Not run') for s in reply['searches'][2:]))
+        self.assertEqual([r['doi'] for r in reply['results']], ['10.1000/shared', '10.1000/1', '10.1000/2'])
+        self.assertEqual(reply['results'][0]['found_by'], [0, 1])
+        self.assertEqual(reply['results'][0]['authors'][-1], 'et al.')
+        self.assertLessEqual(len(reply['results'][0]['abstract']), 301)
+
+    def test_a_new_attempt_and_the_reviewer_see_the_searches_already_made(self):
+        search = tool('search_papers', queries=['heat kernel upper bound'], provider='crossref')
+        issue = {**APPROVAL, 'task_status': 'incomplete', 'issues': [
+            {'location': 'second sentence', 'kind': 'missing_justification', 'evidence': 'Reflexivity is not stated.'}]}
+        client = FakeClient([response(calls=[search]), response(PROOF), response(json.dumps(issue)),
+                             response(PROOF), response(json.dumps(APPROVAL))])
+        records = [{'title': 'Heat kernel bounds on manifolds', 'doi': '10.1000/shared'}]
+        with TemporaryDirectory() as root:
+            runner = ProofRunner(Agent(client, Workspace(root), ctx=16384))
+            with patch.object(LiteratureTools, '_search', return_value=records):
+                out = runner.start('Show x=x.', max_predict=1200, verify_tokens=1200, max_tokens=12000, max_rounds=2)
+        self.assertEqual(out['status'], 'candidate_complete', out['stop_reason'])
+        self.assertEqual(out['rounds_started'], 2)
+        log = 'Searches already made in this proof'
+        line = 'E1 (attempt 1, solver) crossref: heat kernel upper bound → 1 records'
+        # The solver's own next turn has the search in its history; the reviewer and the repair attempt get the log.
+        self.assertNotIn(log, json.dumps(client.requests[:2], ensure_ascii=False))
+        for request in (client.requests[2], client.requests[3]):
+            text = json.dumps(request['messages'], ensure_ascii=False)
+            self.assertIn(log, text)
+            self.assertIn(line, text)
+            self.assertIn('Heat kernel bounds on manifolds', text)

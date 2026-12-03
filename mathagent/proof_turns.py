@@ -50,10 +50,12 @@ def _function(name, description, parameters):
     return {'type': 'function', 'function': {'name': name, 'description': description, 'parameters': parameters}}
 
 
-REQUEST = _function('request_evidence', 'Ask the coordinator for a focused reference check or a broader literature '
-    'review. State a self-contained public mathematical question with its hypotheses, without quoting private text.',
+# A Proof may ask for a reference check. A literature review is the user's (or the Assistant's) to start.
+REQUEST = _function('request_evidence', 'Ask the coordinator for a focused reference check: where a precise result '
+    'is stated and under which hypotheses. State a self-contained public mathematical question with its hypotheses, '
+    'without quoting private text.',
     {'type': 'object', 'additionalProperties': False, 'properties': {
-        'kind': {'type': 'string', 'enum': ['check', 'literature']}, 'question': {'type': 'string'}},
+        'kind': {'type': 'string', 'enum': ['check']}, 'question': {'type': 'string'}},
      'required': ['kind', 'question']})
 SUBMIT = _function('submit_review', 'Finish your independent review of this candidate. Submit this alone.', VERIFIER_SCHEMA)
 READ = _function('read_proof_evidence', 'Page your saved evidence by ID, or use id=index for the available records.',
@@ -75,6 +77,14 @@ class _Deadline:
         else:
             time.sleep(delay)
         return self.is_set()
+
+
+SEARCH_LOG_CHARS = 20_000  # about 5,000 tokens: the most recent part of the search log given to a new call
+
+
+def _short(text, limit):
+    text = ' '.join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
 class ProofTurns:
@@ -163,6 +173,99 @@ class ProofTurns:
             elif e['role'] == 'solver' and e['attempt'] in inherited and e.get('primary'):
                 records[e['id']] = ('primary evidence', e['primary'])
         return records
+
+    def search_log(self, role):
+        """The searches made earlier in this proof that this call's own history does not show: in other attempts,
+        by the other role, and inside the reference checks it asked for. The model decides what to search next."""
+        pending = self.state['pending']
+        blocks = []
+        for entry in self.state.get('evidence', []):
+            if entry.get('status') != 'complete' or (entry['role'] == role and entry['attempt'] == pending['index']):
+                continue
+            where = f'{entry["id"]} (attempt {entry["attempt"]}, {entry["role"]})'
+            if entry['name'] == 'search_papers':
+                lines = self._searched(entry)
+                blocks.append([f'{where} {lines[0]}', *lines[1:]])
+            elif entry['name'] == 'request_evidence' and entry.get('request'):
+                blocks.append(self._checked(entry, where))
+        if not blocks:
+            return ''
+        # The most recent searches matter most; older ones are dropped whole, and the drop is said.
+        kept, size = [], 0
+        for block in reversed(blocks):
+            size += sum(len(line) + 1 for line in block)
+            if kept and size > SEARCH_LOG_CHARS:
+                break
+            kept.insert(0, block)
+        head = ('Searches already made in this proof (earlier attempts, the other role, and the reference checks '
+                'asked for); their results are not repeated here. Do not run the same search again: search '
+                'something new, open a source found, or work from the evidence you have.')
+        if len(kept) < len(blocks):
+            head += f' The {len(blocks) - len(kept)} oldest entries are omitted.'
+        return head + '\n' + '\n'.join(line for block in kept for line in block)
+
+    def _searched(self, entry):
+        try:
+            value = json.loads(self.read(entry['result']))
+        except (OSError, ValueError, KeyError, TypeError):
+            value = {}
+        value = value if isinstance(value, dict) else {}
+        arguments = entry.get('arguments') or {}
+        # A record saved before searches were logged has no arguments: its provider is unknown if it failed.
+        provider = value.get('provider') or arguments.get('provider') or ('arxiv' if arguments else 'search')
+        if isinstance(value.get('searches'), list):
+            searches = value['searches']
+        else:  # one query, as searched before queries were batched
+            query = value.get('query') or arguments.get('query') or (arguments.get('queries') or [None])[0]
+            searches = [{'query': query, **({'error': value['error']} if value.get('error') else
+                                            {'records': len(value.get('results') or [])})}]
+        lines = []
+        for search in searches:
+            outcome = (f'not run or failed ({_short(search["error"], 80)})' if search.get('error') else
+                       f'{search.get("records", 0)} records' if search.get('records') else 'no records')
+            lines.append(f'{provider}: {_short(search.get("query") or "(query not recorded)", 160)} → {outcome}')
+        titles = [r.get('title') for r in value.get('results') or [] if isinstance(r, dict) and r.get('title')]
+        if titles:
+            lines.append('  first records: ' + '; '.join(_short(t, 90) for t in titles[:3]))
+        return lines
+
+    def _checked(self, entry, where):
+        """A reference check: its question, its outcome, and the searches it made."""
+        request = entry['request']
+        try:
+            value = json.loads(self.read(entry['result']))
+            result = value.get('result') or {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            result = {}
+        lines = [f'{where} reference check: {_short(request.get("question") or "", 200)} → '
+                 f'{result.get("status") or "no result"}']
+        sources = [s.get('reference') for s in result.get('sources') or [] if isinstance(s, dict)]
+        if sources:
+            lines.append('  sources named: ' + '; '.join(_short(s, 90) for s in sources[:4]))
+        if result.get('kind') != 'check' or not result.get('job_id'):
+            return lines
+        try:
+            from .research import _job_directory, _read_state
+            job = _read_state(_job_directory(self.runner.agent.workspace.root, result['job_id'], 'checks'),
+                              result['job_id'], verify=False)
+        except (OSError, ValueError, KeyError, TypeError):
+            return lines
+        for item in job.get('evidence', []):
+            arguments = item.get('arguments') or {}
+            if item.get('tool') not in ('search_papers', 'find_quotes', 'open_paper'):
+                continue
+            try:
+                found = json.loads(item.get('result') or '{}')
+            except ValueError:
+                found = {}
+            target = (arguments.get('query') or arguments.get('title') or arguments.get('identifier_or_url')
+                      or arguments.get('author') or '')
+            outcome = ('failed' if isinstance(found, dict) and found.get('error') else
+                       f'{len(found["results"])} records' if isinstance(found, dict) and isinstance(found.get('results'), list)
+                       else 'done')
+            label = item['tool'] + (' ' + arguments['provider'] if arguments.get('provider') else '')
+            lines.append(f'  in the check, {label}: {_short(str(target), 140)} → {outcome}')
+        return lines
 
     def page(self, role, args):
         records = self.visible(role)
@@ -312,8 +415,12 @@ class ProofTurns:
 
     def _request(self, entry, arguments):
         kind, question = arguments.get('kind'), arguments.get('question')
-        if kind not in ('check', 'literature') or not isinstance(question, str) or not question.strip():
-            self._reply(entry, 'Provide kind (check or literature) and the precise mathematical question.')
+        if kind == 'literature':
+            self._reply(entry, 'A literature review is unavailable to a proof. Ask for a reference check (kind=check) '
+                               'about one precise result, or continue with the available evidence.')
+            return
+        if kind != 'check' or not isinstance(question, str) or not question.strip():
+            self._reply(entry, 'Provide kind=check and the precise mathematical question.')
             return
         question = question.strip()
         for prior in self.state['evidence']:
@@ -431,6 +538,8 @@ class ProofTurns:
                          'ordinal': ordinal, 'call': key, 'status': 'started'}
                 if name == 'execute_python':
                     entry['execution_id'] = self.desk.new_receipt_id()
+                if name == 'search_papers':
+                    entry['arguments'] = args  # the search log names the queries, including those that failed
                 records.append(entry)
                 self.runner._save()
             live = {s['function']['name'] for s in self.schemas(role)}

@@ -621,6 +621,8 @@ def run_worker(host, parent, budget, action, child, save):
                 # '↳ check: …': name the inner tool, or the check itself.
                 value = str(value or '').strip()
                 value = 'check_reference' if value.startswith('↳ check:') else value.removeprefix('↳').strip()
+                # A Proof names the role before its tool ('solver: open_paper (E3)'): show the tool.
+                value = re.sub(r'^(?:solver|verifier): ', '', value)
                 name = value.split(maxsplit=1)[0] if value else ''
                 text = 'Using ' + (name if re.fullmatch('[A-Za-z0-9_]+', name) else 'a tool')
             elif kind == 'result':
@@ -674,8 +676,18 @@ def run_worker(host, parent, budget, action, child, save):
                     verify_temperature=host.args.proof_verify_temperature)
             investigation_view = (partial(_investigation_sources, host, parent, child, save)
                                   if parent.state.get('investigation') else None)
+
+            def serving(request):
+                # The card names the skill that works for this Proof while its request is served.
+                with state_lock:
+                    if request and request.get('kind') in ('check', 'literature'):
+                        child['using'] = {'mode': request['kind'], 'role': request.get('role')}
+                    else:
+                        child.pop('using', None)
+                    save()
+                host.saved()
             result = complete_proof_evidence(runner, result, view=local_view if scoped is not None else None,
-                                             investigation_view=investigation_view)
+                                             investigation_view=investigation_view, on_request=serving)
             # The direction of a no-issue review (proved or refuted) words the card and the parent's result.
             claim = result.get('claim_outcome') or 'unclassified'
             reviewed = PROOF_OUTCOMES.get(claim) if result['status'] == 'candidate_complete' else None

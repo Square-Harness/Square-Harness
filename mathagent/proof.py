@@ -36,7 +36,7 @@ from .proof_policy import (
     VERIFIER_SCHEMA, VERIFIER_SCHEMA_V2, VERIFIER_SCHEMA_V3, initial_request, review_request,
 )
 
-POLICY_VERSION = 15
+POLICY_VERSION = 16
 PREVIOUS_POLICY_SHA256 = '750e8ec2e4de9092d8faeb0d9f1d377276259a9657d87dbf2981759377f039a6'
 RECOGNIZED_POLICY_HASHES = {
     7: '9db7973f207e9e84accb6bbcd54fa029e5d2f54c9c40c266928d28b5bcee11cb',
@@ -47,6 +47,7 @@ RECOGNIZED_POLICY_HASHES = {
     12: 'e0460c4a5e4b895622d495902d440bc3e81ec80c5cc9adac7ecd98c3a36b380f',
     13: 'dd0f0e139c22b5cdfe54866df8620d58185331b8c8368da430b9bef9dda7e949',
     14: '757dd8ae48dc8acce8d572b94348ce5f7bc4de8928a9d38888023dbe4deb232a',
+    15: 'dd0f0e139c22b5cdfe54866df8620d58185331b8c8368da430b9bef9dda7e949',
 }
 TERMINAL = {'candidate_complete', 'budget_exhausted', 'budget_violation', 'attempts_exhausted',
             'uncertain', 'review_unavailable', 'needs_context', 'needs_recovery'}
@@ -853,6 +854,11 @@ class ProofRunner:
                     if primary:
                         messages = [*messages, {'role': 'user', 'content': 'Recorded primary evidence (inspect '
                                      'independently):\n' + json.dumps(review_evidence(primary), ensure_ascii=False)}]
+                # A new attempt, or the other role, does not see the earlier searches: list them so they are not redone.
+                searched = (self.turns.search_log(role)
+                            if any(s['function']['name'] == 'search_papers' for s in schemas) else '')
+                if searched:
+                    messages = [*messages, {'role': 'user', 'content': searched}]
                 messages = [*messages, *self.turns.history(role)]
             if pending.get(role + '_turns'):
                 progress = self.turns.resource_note(role, tools=bool(schemas))
