@@ -33,14 +33,17 @@ page: it is not the paper read aloud, in its order, shortened, and it is not a l
   minutes. Its construction, geometry, estimates and technical lemmas stay off the main frames, in words and in
   pictures; a list of techniques is no explanation.
 - B9 [style] Pictures. A picture shows what the frame says: drawn as the design specifies, large and labelled, beside
-  its text. A picture that shows nothing is left out.
+  its text. Most main frames have one; a drawing follows the TikZ skill's rules (sober, exact, positions computed), and
+  a figure of the paper appears on one frame only. A picture that shows nothing is left out.
 - B10 [style] Built, readable, full. A frame is a picture with two to four short statements, or one statement in a
   block with the statements around it; at most one block, no small type except references, no wall of text, no frame
   of two lonely lines. Slide text is written, not spoken: "we ask", "let us" and "now" are the speaker's. The
   statements are short lines, not bullets: a list is rare, for three or four truly parallel items, on a few frames of
   the talk at most.
-- B11 [style] Colour. The key terms are in the accent colour (`\key`) and the one thing that must be seen on the
-  frame is alerted (`\alert`).
+- B11 [style] Colour. Colour is rare and never covers a whole formula, a displayed equation or a whole sentence. A key
+  term (one to three words) is in the accent colour (`\key`) where it is defined or first used. The one thing that
+  must be seen on the frame is alerted (`\alert`): a few words, or one term or symbol inside a formula, at most once
+  on a frame.
 - B12 [style] Title frame. The title, the speaker, the co-authors, their institutions, the event with its place and
   date, and the logos; what is not known is a visible placeholder in square brackets, never invented.
 - B13 [style] References. Cited on the frame that uses them, in small print and short: "[1] First author et al.,

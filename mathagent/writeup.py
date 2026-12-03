@@ -1296,11 +1296,14 @@ SLIDES_WRITING = (
     'not just X, it is Y"; no slogan and no empty label ("Key insight", "The big picture"); no inflated word where a '
     'plain one exists ("unlock", "landscape", "crucial", "powerful", "seamless"); no list of three made for the '
     'rhythm: the items the frame needs, however many.\n'
-    'COLOUR. \\key{...} sets a key term in the accent colour and \\alert{...} the one thing the audience must see on '
-    'the frame, in words or inside formulas; a few times a frame, always on what matters.\n'
+    'COLOUR. Colour is rare, and never covers a whole formula, a whole displayed equation or a whole sentence. '
+    '\\key{...} sets a key term (one to three words) in the accent colour where it is defined or first used, not at '
+    'each later use. \\alert{...} marks the one thing the audience must see on the frame: a few words, or one term '
+    'or symbol inside a formula (the exponent that changes, the constant that matters), at most once on a frame, and '
+    'on few frames. A frame with no colour at all is fine.\n'
     'PICTURES. Draw exactly the picture the storyboard specifies, with TikZ: the shapes, the shading, the labels and '
-    'the arrows it names, large and clear, in the column beside its text. A picture that shows nothing the frame '
-    'says is left out. Use the figures of the material (attached images, and the figures of a PDF listed in '
+    'the arrows it names, large and clear, in the column beside its text, following the DRAWING RULES at the end. A '
+    'picture that shows nothing the frame says is left out, and a figure of the material appears on one frame only. Use the figures of the material (attached images, and the figures of a PDF listed in '
     'pdf-figures.md, by file name) where the storyboard names them, included with '
     '\\includegraphics[width=\\linewidth,height=0.62\\textheight,keepaspectratio]{file}.\n'
     'CONCLUSION. The last main frame, headed Conclusion, gives the one message of the analysis and, at its foot, the '
@@ -1308,6 +1311,23 @@ SLIDES_WRITING = (
     'Write no bibliography frame and no outline frame. Overlays (\\pause, <1->) only where the request asks for them. '
     'Number no formula and refer to no frame, result or formula by a number: a frame that needs an earlier one shows '
     'it again. ')
+# How the drawings of a presentation are made: the @tikz skill's own rules (one place for them), with what differs on a
+# slide. The preamble of the slides loads TikZ with the two libraries the skill's figures use.
+SLIDES_DRAWING = ('\nDRAWING RULES. A drawing on a slide is drawn as the TikZ skill draws a figure for a paper, by its rules '
+                  'below, with these differences: it is a tikzpicture inside its frame (no standalone file, no '
+                  '\\documentclass, no \\usepackage); it is about 6 cm wide, for its column; one colour besides black and '
+                  'gray, the accent colour (`accent`), may mark the object the frame is about; its labels are at the '
+                  'text size of the slide. TikZ is loaded with arrows.meta and calc: any other library is loaded by a '
+                  '\\usetikzlibrary{...} line just before the picture that needs it.\n')
+
+
+def slides_drawing():
+    """What the writer of a presentation is told about its drawings: SLIDES_DRAWING, then the @tikz skill's rules."""
+    from . import tikz
+    rules = tikz.drawing_rules()
+    return SLIDES_DRAWING + rules + '\n' if rules else ''
+
+
 # Looking at the slides: the compiled presentation is rendered, the model reports the defects of layout it sees, and
 # the frames that have one are rewritten, once. LOOK_ROUNDS looks: the last one only records what is left. Repairs
 # are few and bounded (a frame is rewritten at most twice in a job, and none is ever added): each rewrite is made
@@ -1356,6 +1376,9 @@ BEAMER_COMMANDS = r"""% \key{...}: a key term, in the accent colour. \logoplaceh
 \providecolor{accent}{RGB}{0,98,112}
 \providecommand{\key}[1]{\textcolor{accent}{#1}}
 \providecommand{\logoplaceholder}[1][logo]{\fbox{\parbox[c][0.9cm][c]{2.3cm}{\centering\scriptsize #1}}}
+% Drawings: TikZ with the libraries the drawing rules use.
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc}
 % \fitpicture{...}: a drawing kept within the width of its column and half the height of the slide.
 \newsavebox{\fitbox}
 \providecommand{\fitpicture}[1]{\sbox{\fitbox}{#1}\ifdim\wd\fitbox>\linewidth\sbox{\fitbox}{\resizebox{\linewidth}{!}{\usebox{\fitbox}}}\fi\ifdim\dimexpr\ht\fitbox+\dp\fitbox\relax>0.5\textheight\sbox{\fitbox}{\resizebox{!}{0.5\textheight}{\usebox{\fitbox}}}\fi\usebox{\fitbox}}"""
@@ -4860,7 +4883,7 @@ class WriteupRunner(ResearchRunner):
                     'is unclear or incomplete, keep what it says and add a comment % TODO: ... describing the gap.')
         language = self.state['outline']['language'].capitalize()
         source = "the skeleton's connections" if self.state.get('skeleton') else "the outline's storyline and thread lines"
-        linking = ('' if self.state['outline']['kind'] in ('exam', 'exercise_sheet') else SLIDES_WRITING if self._slides() else
+        linking = ('' if self.state['outline']['kind'] in ('exam', 'exercise_sheet') else SLIDES_WRITING + slides_drawing() if self._slides() else
                    f'The sentences that link, motivate and comment are yours to write; they state no new mathematical fact. '
                    f'Linking sentences come from {source}. Where a result uses an earlier one, cite it at the place of use; '
                    'where it is used later, say so once. Where no connection is given, write none: no sentence exists '
