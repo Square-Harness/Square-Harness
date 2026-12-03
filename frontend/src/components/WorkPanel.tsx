@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
 import { filePanelWidth, notebookPages, pageSection, rememberFilePanelWidth, rememberNotebookPages, rememberWorkPanel, setPageSection, workPreferences } from '../panels'
@@ -48,7 +49,7 @@ export function NotebookButton({ chat }: { chat: Chat }) {
     onClick={() => openWorkPanel(defaultTab(chat, active.length > 0))}>
     <NotebookIcon size={16} /><span className="chat-action-label">Notebook</span>
     {(chat.agents || []).length > 0 && <span className="notebook-count" aria-hidden="true">{(chat.agents || []).length}</span>}
-    {running > 0 && <span className="dot" aria-hidden="true" />}
+    {running > 0 && <Square variant="running" size={14} />}
   </button>
 }
 
@@ -246,7 +247,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
         {tabs.map((key, i) => <button type="button" key={key} id={'work-tab-' + key} className="work-tab-fixed"
           role="tab" tabIndex={!frontKey && key === tab ? 0 : -1} aria-selected={!frontKey && key === tab} aria-controls="work-panel-content"
           onKeyDown={(event) => keys(event, i)} onClick={() => choose(key)}>{LABELS[key]}
-          {key === 'contents' && !!running && <span className="dot" aria-hidden="true" />}
+          {key === 'contents' && !!running && <Square variant="running" size={14} />}
           {key === 'record' && !!index.data?.entries.length && <span className="work-tab-count">{index.data.entries.length}</span>}</button>)}
         {shownPages.length > 0 && <span className="work-tab-sep" aria-hidden="true" />}
         {shownPages.length > 0 && <div className="work-page-tabs">{shownPages.map((key, i) => {

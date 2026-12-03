@@ -528,7 +528,7 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
   background: transparent; color: var(--text-2); font: var(--ui); cursor: pointer;
 }
 .chat-actions > button:hover, .chat-action:hover { background: var(--hover); color: var(--text); }
-.chat-action .dot { margin-left: 2px; }
+.chat-action .sq-running { margin-left: 2px; }
 
 .chat-scroll .sheet-inner.chat-inner {
   display: flex; flex-direction: column; gap: 24px; max-width: calc(var(--measure) + 48px); margin: 0 auto; padding: 24px 24px 32px;

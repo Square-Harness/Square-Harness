@@ -538,7 +538,7 @@ function StopButton({ disabled, investigation, compact, onClick }: { disabled: b
 function StatusPill({ started, paused, queued }: { started?: number | null; paused: boolean; queued: boolean }) {
   const now = useNow()
   if (started !== undefined) return <span className="status-pill" role="status">
-    <span className="dot" aria-hidden="true" />Running{started ? ', ' + elapsed(now / 1000 - started) : ''}</span>
+    <Square variant="running" size={14} />Running{started ? ', ' + elapsed(now / 1000 - started) : ''}</span>
   if (paused) return <span className="status-pill status-pill-quiet" role="status">Paused</span>
   if (queued) return <span className="status-pill status-pill-quiet" role="status">Queued</span>
   return null

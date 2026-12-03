@@ -274,7 +274,7 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
       {sameSkill ? <SkillCover mode={lanes[0].mode} /> : <AgentSquares agents={lanes} />}
       <span className="agent-group-text">
         <span className="agent-group-name">{sameSkill ? skillCount(lanes[0].mode, lanes.length) : plural(lanes.length, 'agent')}</span>
-        <span className="agent-group-title">{active && running > 0 && <span className="dot" aria-hidden="true" />}{title}</span>
+        <span className="agent-group-title">{active && running > 0 && <Square variant="running" size={14} />}{title}</span>
       </span>
       {measured && <time className="agent-group-time">{elapsed(span / 1000)}</time>}
       <ChevronIcon size={15} />

@@ -275,7 +275,7 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
                 <span className="side-name">{searching && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
                 {searching && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}
                 <span className="side-meta">
-                  {working ? <><span className="dot" aria-hidden="true" /><span className="side-status">{working}{started ? ', ' + elapsed(now / 1000 - started) : ''}</span></>
+                  {working ? <><Square variant="running" size={14} /><span className="side-status">{working}{started ? ', ' + elapsed(now / 1000 - started) : ''}</span></>
                     : work.queued ? <><Square variant="ready" size={12} /><span className="side-status">Queued</span></>
                     : <>
                       {chat.kind !== 'free' && <span className="side-kind" title="A conversation from an earlier version">{MODES[chat.kind].label}</span>}
