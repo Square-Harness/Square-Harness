@@ -5,7 +5,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, 
 import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
-import { assistantBudgetDisplay } from '../assistantBudget'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { CloseIcon, FileIcon, FolderIcon, MenuIcon, PauseIcon, PlayIcon, SendIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
@@ -23,7 +22,7 @@ import { loadDraft, saveDraft } from '../drafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
-import { ago, count, displayPath, duration, elapsed } from '../format'
+import { ago, displayPath, elapsed } from '../format'
 import { MODES } from '../modes'
 import { FIXED_EFFORT } from '../review'
 import { WorkspaceSwitch } from '../components/Shell'
@@ -271,7 +270,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
 
   const free = mode === 'free'
   const hasImages = attachments.some(isImagePath)
-  const budgetDisplay = data?.assistant_budget ? assistantBudgetDisplay(data.assistant_budget) : null
   const paused = free && assistantResumable(data)
   const pausedInvestigation = paused && !!data?.investigation?.current
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
@@ -380,14 +378,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setDraft(text)
     setSelectedCall(free ? typedCall(text, true) : null)
   })
-  // Esc in the message box pauses the running turn, as the Pause button does.
-  const boxKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (recall(event)) return true
-    if (event.key !== 'Escape' || !task || task.state === 'pausing' || event.nativeEvent.isComposing) return false
-    event.preventDefault()
-    api.pause(task.id).catch((reason: Error) => setSendError(reason.message))
-    return true
-  }
+  // Esc in the message box closes a menu only; pausing is a click on Pause.
+  const boxKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => recall(event)
   const lastTask = app.snapshot.task
   const taskError = lastTask?.target === id && lastTask.state === 'error' ? lastTask.error : ''
   const last = transcript.at(-1)
@@ -455,70 +447,61 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
         <div className="composer-box">
-        <div className="composer-top-row">
         <div className="composer-top">
           <WorkspaceSwitch />
           <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
           <AttachMenu label="Attach files" disabled={sending || projectSaving || (work.blocked && !canQueue)}
             attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
             startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
+          {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
+          <span className="composer-top-space" />
+          {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
+        </div>
+        {attachments.some((path) => !isImagePath(path)) && <div className="composer-attached" role="group" aria-label="Attached to your next message">
           {attachments.filter((path) => !isImagePath(path)).map((path) => (
             <AttachedChip key={path} path={path} size={14} upload={staged.current.get(path)}>
               <button type="button" className="chip-remove" disabled={sending} aria-label={`Remove ${displayPath(path)}`}
                 onClick={() => detach(path)}><CloseIcon size={13} /></button>
             </AttachedChip>
           ))}
-        </div>
-        {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
-        </div>
+        </div>}
         <PinnedImages paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
+        <div className="composer-field">
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
-            placeholder={free ? 'Describe what you want to do; drop files here to attach them…'
-              : mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
+            placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
-          <div className="composer-actions">
+          <div className={'composer-actions' + (crowded ? ' composer-actions-crowded' : '')}>
           {ours && canQueue && (draft.trim() || hasImages) && (
             <button type="submit" className="btn btn-primary composer-send" disabled={sending || !!uploading || (hasImages && !app.status?.image_support)}
               title="Send this message after the current turn finishes">
               <SendIcon size={16} /> {sending ? 'Queueing…' : 'Queue'}
             </button>
           )}
-          {ours ? <>
-            <button type="button" className={'btn composer-send' + (crowded ? ' btn-quiet' : '')} disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).catch((reason: Error) => setSendError(reason.message))}
-              aria-label={free ? 'Pause' : 'Stop'} title={free ? 'Pause at the next checkpoint: the work is saved and can be resumed (Esc in the message box)' : 'Esc in the message box'}>
+          {ours ? <div className="composer-actions-pair">
+            <button type="button" className="btn composer-send" disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).catch((reason: Error) => setSendError(reason.message))}
+              aria-label={free ? 'Pause' : 'Stop'} title={free ? 'Pause at the next checkpoint: the work is saved and can be resumed' : undefined}>
               {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span className={crowded ? 'composer-long-label' : undefined}>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : free ? 'Pause' : 'Stop'}</span>
             </button>
             {stoppable && <StopButton disabled={!!task?.killed} investigation={!!data?.investigation?.current} compact={crowded} onClick={stop} />}
-          </> : paused && (pausedInvestigation || (!draft.trim() && !hasImages)) ? <>
+          </div> : paused && (pausedInvestigation || (!draft.trim() && !hasImages)) ? <>
             <button type="button" className="btn btn-primary composer-send" disabled={work.blocked || resuming || sending || !!uploading} onClick={resume}>
               <PlayIcon size={16} /> {resuming ? 'Resuming…' : 'Resume'}
             </button>
             <StopButton disabled={work.blocked || resuming || sending} investigation={pausedInvestigation} onClick={stop} />
           </> : work.queued && !work.active && !work.queued.followup ? (
-            <button type="button" className="btn composer-send" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
+            <button type="button" className="btn composer-send composer-send-tall" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
               <CloseIcon size={16} /> Cancel queued turn
             </button>
           ) : (
-            <button type="submit" className="btn btn-primary composer-send" disabled={(blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)} aria-label={canQueue ? 'Queue' : 'Send'}>
+            <button type="submit" className="btn btn-primary composer-send composer-send-tall" disabled={(blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)} aria-label={canQueue ? 'Queue' : 'Send'}>
               <SendIcon size={16} /> <span className="composer-send-label">{uploading ? 'Uploading…' : canQueue ? 'Queue' : 'Send'}</span>
             </button>
           )}
           </div>
         </div>
-        <div className="composer-bar">
-          {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
-          {free && (budgetDisplay || data?.usage_total) && (
-            <details className="composer-usage"><summary>Usage details</summary>
-              {data?.usage_total && <p title="Summed over every turn of this conversation, as reported by the model provider where available.">
-                This conversation: {count(data.usage_total.input_tokens)} input · {count(data.usage_total.output_tokens)} output tokens · {duration(data.usage_total.seconds)} working time</p>}
-              {budgetDisplay && <p title={budgetDisplay.title}>{data?.usage_total ? 'Latest turn: ' : ''}{[budgetDisplay.output, budgetDisplay.reserved, budgetDisplay.uncertain,
-                budgetDisplay.context, budgetDisplay.time].filter(Boolean).join(' · ')}</p>}
-            </details>
-          )}
-          {free && <span className="composer-hint">@ selects a skill<span className="composer-long-label">{ours ? ' · Esc pauses' : ' · ↑ recalls your last message'}</span></span>}
         </div>
         <ModelWaitNote taskId={task?.id} />
         {work.queued && (work.active || work.routing || work.queued.followup ? (

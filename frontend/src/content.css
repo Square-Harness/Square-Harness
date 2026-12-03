@@ -356,7 +356,7 @@
 /* The skill the person picked with @, kept on their message as in the composer. */
 .message-call { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 4px; padding: 2px 8px 2px 3px; border: 1px solid var(--line); border-radius: 6px; font: 12px/16px var(--font-ui); color: var(--text-2); }
 .message-call .route-cover { width: 20px; height: 20px; }
-.composer-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; max-width: calc(var(--measure) + 40px); margin: 0 0 8px; }
+.composer-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
 .review-note { margin: 10px 0; padding: 6px 0 6px 14px; border-left: 2px solid var(--red); }
 .review-label { margin: 0 0 2px; font: 700 12px/16px var(--font-ui); color: var(--red); }
 .tool-step { margin: 4px 0; }
@@ -374,35 +374,6 @@
   border: 1px solid var(--line); border-radius: 6px; }
 .experiment-file { display: flex; align-items: center; gap: 6px; margin: 2px 0; font: 14px/20px var(--font-ui); }
 .tool-step > summary { font-weight: 400; }
-
-.composer { flex: none; padding: 12px 40px calc(12px + env(safe-area-inset-bottom)) var(--content-x); background: var(--paper); border-top: 1px solid var(--line); }
-/* Two columns: the toolbar, pinned images and message box; then the buttons, level with the box. */
-.composer-box { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; align-items: end; max-width: calc(var(--measure) + 40px); }
-.composer textarea {
-  flex: 1; min-width: 0; max-height: 40vh; padding: 10px 12px; resize: none;
-  font: 17px/28px var(--font-text); background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 10px;
-}
-.composer textarea:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
-.composer-send { min-height: 44px; }
-.composer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; max-width: calc(var(--measure) + 40px); margin-top: 8px; font-size: 12px; }
-.composer-bar .toggle { margin: 0; }
-.composer-hint { margin-left: auto; flex: none; white-space: nowrap; font-size: 12px; color: var(--text-3); }
-/* One line on a wide screen; the budget gives way first. */
-@media (min-width: 761px) {
-  .composer-bar { flex-wrap: nowrap; }
-  .composer-bar > * { flex: none; }
-  .composer-bar > .composer-budget { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-}
-@media (hover: none) { .composer-hint { display: none; } }
-@media (max-width: 760px) {
-  .composer { padding-left: 12px; padding-right: 12px; padding-top: 8px; }
-  .composer .composer-top { flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-  .composer .composer-top > *, .composer-top .project-selector { flex: none; }
-  .composer-top .project-selector { display: flex; gap: 6px; align-items: center; }
-  .composer-chip-label, .composer-long-label { display: none; }
-  .composer-chip select { max-width: 132px; }
-  .composer-bar { margin-top: 4px; }
-}
 
 /* Pairing */
 .login-card {
@@ -424,7 +395,6 @@
 .attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .message-sources { margin: 8px 0 0; color: var(--text-2); font: 12px/16px var(--font-ui); overflow-wrap: anywhere; }
 .message-sources > span { color: var(--text-3); }
-.composer-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 8px; max-width: calc(var(--measure) + 40px); }
 .chip-static { padding-right: 9px; }
 .routing { display: flex; align-items: center; gap: 8px; margin: 6px 0 18px; font-size: 14px; }
 .route { margin-bottom: 18px; }
@@ -622,3 +592,42 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .figure-bar { display: block; height: 4px; min-width: 4px; border-radius: 2px; background: var(--ink); }
 .figure-line { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font: var(--small); color: var(--text-2); }
 .figure-note { margin: 0; font: var(--small); color: var(--text-3); }
+
+/* The message box: one row of chips (folder, project, Attach files, then Reasoning on the right), the field two
+   lines tall with Send, or Pause and Stop stacked, on its right. */
+.composer { flex: none; padding: 12px 24px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--paper-2); }
+.composer > * { max-width: var(--measure); margin-left: auto; margin-right: auto; }
+.composer-box { display: flex; flex-direction: column; gap: 8px; }
+.composer-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.composer-top-space { flex: 1; }
+.composer-top > .workspace-switch { flex: 0 1 auto; min-width: 48px; }
+.composer-top > .project-selector, .composer-top > .attach-menu, .composer-top > .reasoning-menu { flex: none; }
+.composer-top .toggle { margin: 0; }
+.composer-top .workspace-open, .composer-top .composer-chip, .composer-top .attach-menu > .btn, .composer-top .reasoning-button {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; min-height: 32px; padding: 0 10px; border: 1px solid var(--line);
+  border-radius: var(--r-control); background: var(--sheet); color: var(--text); font: var(--ui); font-weight: 400;
+}
+.composer-top .workspace-open { width: 100%; }
+.composer-top .workspace-open > span { font-weight: 400; max-width: none; }
+.composer-top .composer-chip select { font-weight: 400; max-width: 180px; }
+.composer-top .reasoning-button strong { font-weight: 400; color: var(--text); }
+.composer-top .attach-chevron { transform: rotate(90deg); color: var(--text-2); }
+.composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn, .reasoning-button):hover { border-color: var(--line-strong); background: var(--sheet); }
+.composer-top :is(.workspace-open, .composer-chip, .attach-menu > .btn, .reasoning-button) > svg { color: var(--text-2); }
+.composer-attached { display: flex; flex-wrap: wrap; gap: 6px; }
+.composer-field { display: flex; align-items: stretch; gap: 8px; }
+.composer textarea {
+  display: block; flex: 1; min-width: 0; min-height: 72px; max-height: 40vh; padding: 7px 16px; resize: none;
+  font: var(--writing); background: var(--sheet); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--r-card);
+}
+.composer textarea::placeholder { color: var(--text-3); opacity: 1; }
+.composer textarea:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
+.composer-field > .mode-message { display: flex; flex-direction: column; justify-content: flex-end; }
+.composer-actions { flex: none; display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; width: 104px; }
+.composer-actions-pair { display: flex; flex-direction: column; gap: 4px; }
+.composer-actions-crowded .composer-actions-pair { flex-direction: row; }
+.composer-actions-crowded .composer-actions-pair > .btn { flex: 1; padding: 0; }
+.composer-send { height: 34px; min-height: 34px; padding: 0 10px; font-weight: 600; }
+.composer-send-tall { flex: 1; height: auto; min-height: 72px; }
+.composer-send-tall:not(.btn-primary) { white-space: normal; text-align: center; }
+.composer .queued-note, .composer .error-note, .composer .busy-note, .composer > p { margin-top: 8px; }

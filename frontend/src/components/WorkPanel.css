@@ -55,9 +55,6 @@
 .work-panel-grip { position: absolute; z-index: 2; left: -5px; top: 0; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; }
 .work-panel-grip:is(:hover,:focus-visible)::after { content: ''; display: block; height: 100%; width: 2px; margin: auto; background: var(--ink); }
 .work-panel-scrim { position: fixed; inset: 0; z-index: 42; background: rgba(15, 20, 36, .35); }
-.composer-usage { font-size: 12px; color: var(--text-2); min-width: 0; }
-.composer-usage summary { cursor: pointer; }
-.composer-usage p { margin: 4px 0; overflow-wrap: anywhere; }
 @media(min-width:761px) {
   .main:has(.notebook-rail) > .page-actions { right: 70px; }
 }
