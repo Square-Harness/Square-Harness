@@ -79,7 +79,7 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
             { id: 'sources', label: 'Sources', badge: data.sources.length || undefined },
             { id: 'files', label: 'Files', badge: data.artifacts.length || undefined },
           ]} />
-          {active === 'work' && (data.legacy ? <LegacyWork data={data} /> : <Work data={data} ours={ours} onArtifact={setArtifact} />)}
+          {active === 'work' && (data.legacy ? <LegacyWork data={data} /> : <Work data={data} ours={ours} onArtifact={setArtifact} follow={!embedded} />)}
           {active === 'overview' && <div className="ledger-tab"><Overview data={data} onAttempt={focusAttempt} /></div>}
           {active === 'report' && <ProofReport id={id} tick={tick} />}
           {active === 'sources' && <ProofSources id={id} goal={data.goal} reference={data.settings.reference_context} />}
@@ -163,9 +163,10 @@ function ProofHeader({ data, ours, pausing }: { data: ProofDetail; ours: boolean
   )
 }
 
-function Work({ data, ours, onArtifact }: { data: ProofDetail; ours: boolean; onArtifact: (name: string) => void }) {
+function Work({ data, ours, onArtifact, follow }: { data: ProofDetail; ours: boolean; onArtifact: (name: string) => void; follow: boolean }) {
   useEffect(() => {
-    if (data.running) document.getElementById('live')?.scrollIntoView({ block: 'center' })
+    // The page jumps to the running attempt; a notebook tab opens on its status, request and sections instead.
+    if (data.running && follow) document.getElementById('live')?.scrollIntoView({ block: 'center' })
     // Only when the page opens on a running job.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

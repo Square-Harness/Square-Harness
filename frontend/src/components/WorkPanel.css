@@ -28,6 +28,8 @@
   border-inline-start: 1px solid var(--line); font-family: var(--font-ui);
   animation: notebook-arrive 170ms ease-out;
 }
+/* The pane takes the focus as a whole when it opens over the conversation on load: no ring around it. */
+.work-panel:focus { outline: none; }
 @keyframes notebook-arrive { from { transform: translateX(10px); opacity: .65; } to { transform: translateX(0); opacity: 1; } }
 .work-panel-head { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 8px 12px 8px 24px; }
 .notebook-header-mark {
@@ -98,19 +100,21 @@
   .main:has(.share-open) .notebook-pull-label { display: none; }
   .main:has(.share-open):has(.notebook-rail) .topbar { padding-right: 176px; }
 }
-/* A wide notebook narrows the conversation column: below 620px the column takes the phone's tighter spacing. */
+/* A wide notebook narrows the conversation column: below 620px the column takes the phone's tighter spacing, but
+   keeps its controls. The chips wrap to a second row rather than losing the project, and the title shortens before
+   the status pill goes; only a phone (the 760px media query) drops them. */
 .chat-workspace > .chat { container: chat / inline-size; }
 @container chat (max-width: 620px) {
   .chat-scroll .sheet-inner.chat-inner { padding: 16px 12px 24px; gap: 16px; }
   .chat-scroll .chat-inner .turn { gap: 16px; }
   .chat-titlebar { padding-left: 16px; padding-right: 12px; }
-  .chat-titlebar .status-pill { display: none; }
   .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
-  .composer-top > .project-selector, .composer .composer-long-label, .composer-top .reasoning-label { display: none; }
+  .composer-top { flex-wrap: wrap; row-gap: 6px; }
   .bubble { padding: 12px 14px; }
   .skill-card-more { padding-left: 12px; }
 }
 @container chat (max-width: 420px) {
+  .chat-titlebar .status-pill { display: none; }
   .chat-actions .chat-action-label, .chat-actions .feedback-open span { display: none; }
   .composer-send-label { display: none; }
 }
@@ -151,6 +155,9 @@
   border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0;
 }
 .work-page-tab-on { flex: 0 0 content; max-width: min(260px, 55%); border-color: var(--line-strong); background: var(--paper); }
+/* A tab behind shrinks in proportion to its name: capped, a long file name no longer keeps its room while a short
+   skill name is cut to its first letter. */
+.work-page-tab:not(.work-page-tab-on) { max-width: 200px; }
 .work-page-tab:not(.work-page-tab-on):hover { background: var(--hover); }
 .work-page-name {
   flex: 0 1 auto; min-width: 0; padding: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;

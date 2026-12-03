@@ -14,10 +14,6 @@
   min-height: 45vh; background: var(--sheet); border: 1px solid var(--line);
   box-shadow: var(--shadow-sm);
 }
-.shared-sheet::before {
-  position: absolute; content: ''; inset: 0 auto 0 clamp(6px, 2vw, 27px);
-  border-left: 1px solid var(--margin); pointer-events: none;
-}
 .shared-heading p {
   margin: 0 0 8px; color: var(--text-2); font-size: 14px;
 }

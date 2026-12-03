@@ -72,7 +72,7 @@
 .side-search:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; color: var(--text-2); }
 .side-search > svg { flex: none; }
 .side-search-input { flex: 1; min-width: 0; height: 34px; padding: 0; border: 0; background: none; color: var(--text); font: 14px/20px var(--font-ui); outline: none; }
-.side-search-input::placeholder { color: var(--text-3); opacity: 0.85; }
+.side-search-input::placeholder { color: var(--text-3); opacity: 1; }
 .side-search-input::-webkit-search-cancel-button { display: none; }
 .side-search-clear { width: 28px; height: 28px; flex: none; border-radius: 6px; color: var(--text-3); }
 .side-search-key { flex: none; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; font: 12px/16px var(--font-ui); color: var(--text-3); }
@@ -340,7 +340,8 @@
 .field { display: grid; gap: 6px; min-width: 0; }
 .field-label { font-size: 14px; font-weight: 700; }
 .text-input, .field > textarea, .field > select { width: 100%; min-width: 0; padding: 9px 11px; background-color: var(--sheet); color: var(--text); border: 1px solid var(--line-strong); border-radius: 6px; font: 14px/20px var(--font-ui); }
-.text-input::placeholder, .field > textarea::placeholder { color: var(--text-3); opacity: 0.75; }
+/* Every placeholder in the third text colour, at full strength: faded, or the browser's own grey, it fell below 4.5:1. */
+::placeholder { color: var(--text-3); opacity: 1; }
 .field > textarea.mono-input { font: 14px/20px var(--font-mono); }
 .field-hint code { font-size: 0.95em; padding: 0.05em 0.3em; background: var(--code-bg); border-radius: 4px; }
 .field > textarea { resize: vertical; }
@@ -785,7 +786,7 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .theme-name input { margin: 0; accent-color: var(--ink); }
 .theme-text { font: var(--small); color: var(--text-2); }
 .ink-swatches { display: flex; flex-wrap: wrap; gap: 14px 6px; }
-.ink-swatch { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; width: 52px; font: var(--small); cursor: pointer; }
+.ink-swatch { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; width: 52px; font: var(--small); white-space: nowrap; cursor: pointer; }
 .ink-chip { width: 40px; height: 40px; border-radius: var(--r-control); }
 .ink-swatch-on { font-weight: 700; }
 .ink-swatch-on .ink-chip { outline: 2px solid var(--ink); outline-offset: 3px; }

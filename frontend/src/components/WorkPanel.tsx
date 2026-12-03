@@ -207,11 +207,17 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   }, [open, route.id, chat.id, chat.investigation, currentTurn, wide])
   usePublishedWidth(pane, open ? width : 0)
   const returnFocus = useRef<HTMLElement | null>(null)
+  // Open as the page loads (a reload, a link), the notebook over the conversation takes the focus on itself, not on its
+  // tab: focusing the tab drew a focus ring nobody asked for. Tab then goes to its first control.
+  const openOnLoad = useRef(open)
   useEffect(() => {
     if (!open) return
     returnFocus.current = document.activeElement as HTMLElement | null
+    const loaded = openOnLoad.current
+    openOnLoad.current = false
     const inspector = selection?.tab === 'agents' && selection.selected ? pane.current?.querySelector<HTMLElement>('.agent-back') : null
-    if (inspector) inspector.focus()
+    if (loaded) { if (!wide) pane.current?.focus({ preventScroll: true }) }
+    else if (inspector) inspector.focus()
     else if (!wide) tablist.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
     const release = () => {
       const old = returnFocus.current
@@ -270,11 +276,11 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     {!wide && !expanded && <div className="work-panel-scrim" onClick={closeNotebook} aria-hidden="true" />}
     {/* Expanded, the notebook covers the conversation, which stays mounted (and keeps its width) underneath. */}
     {wide && expanded && <div className="work-panel-space" style={{ width }} aria-hidden="true" />}
-    <aside className={'work-panel' + (fileKey ? ' file-panel' : '') + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
+    <aside className={'work-panel' + (fileKey ? ' file-panel' : '') + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} tabIndex={-1} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
       aria-labelledby="work-panel-title" style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
       {wide && !expanded && (fileKey
         ? <PanelGrip key="file" label="File viewer width" width={fileWidth} onWidth={setFileWidth} onCommit={rememberFilePanelWidth} onDragging={setDragging} />
-        : <PanelGrip key="notebook" label="Research panel width" width={notebookWidth} onWidth={setNotebookWidth} onCommit={(value) => rememberWorkPanel({ width: value })} />)}
+        : <PanelGrip key="notebook" label="Notebook width" width={notebookWidth} onWidth={setNotebookWidth} onCommit={(value) => rememberWorkPanel({ width: value })} />)}
       <header className="work-panel-head">
         <h2 id="work-panel-title">Notebook</h2>
         <span aria-live="polite" className="sr-only">{announcement}</span>

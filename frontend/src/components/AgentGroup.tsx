@@ -61,6 +61,16 @@ export function laneSeconds(lane: AgentLane, now: number) {
   return lane.status === 'finished' && lane.usage?.seconds ? Math.min(lane.usage.seconds, span) : span
 }
 
+type TimedJob = { id: string; running: boolean; seconds?: { used: number }; received?: number }
+
+/** How long a worker's work has run: its job's own working time when it has one (what Advanced and the skill's page
+ * show, pauses and resumes included), otherwise the worker's own span. */
+export function workSeconds(lane: AgentLane, now: number, jobs: TimedJob[]) {
+  const job = lane.job_id ? jobs.find((item) => item.id === lane.job_id) : undefined
+  if (!job?.seconds) return laneSeconds(lane, now)
+  return job.seconds.used + (job.running && job.received ? Math.max(0, now - job.received) / 1000 : 0)
+}
+
 /** A worker's line of status: what it is doing while it works, how it ended once it stopped. */
 export function laneStatus(lane: AgentLane) {
   return activeAgent(lane) && lane.step ? lane.step : lane.status === 'finished' ? lane.result.label : lane.step || lane.stateLabel
@@ -76,9 +86,10 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const route = useRoute()
   const now = useNow()
   const shown = notebookShowing(route, lane)
-  const seconds = laneSeconds(lane, now)
   const app = useApp()
-  const rate = laneRate(lane, seconds, [...(app.proofs || []), ...(app.research || [])])
+  const jobs = [...(app.proofs || []), ...(app.research || [])]
+  const seconds = workSeconds(lane, now, jobs)
+  const rate = laneRate(lane, seconds, jobs)
   const facts = [Number.isFinite(seconds) && seconds >= 1 ? span(seconds) : '', rate ? '≈ ' + (rate < 10 ? rate.toFixed(1) : count(Math.round(rate))) + ' tokens/s' : ''].filter(Boolean)
   const open = () => openLane(lane)
   return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
@@ -98,11 +109,12 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
 }
 
 /** An estimate of the work's speed: its output tokens so far over the time it has taken. */
-function laneRate(lane: AgentLane, seconds: number, jobs: { id: string; tokens?: { used: number } }[]) {
+function laneRate(lane: AgentLane, seconds: number, jobs: { id: string; tokens?: { used: number }; seconds?: { used: number } }[]) {
   const usage = lane.usage || {}
-  // A job's own record counts first, so the speed agrees with the output tokens shown under Advanced.
-  const tokens = jobs.find((job) => job.id === lane.job_id)?.tokens?.used ?? usage.output_tokens
-  const time = usage.seconds || seconds
+  // A job's own record counts first, so the speed agrees with the output tokens and the working time under Advanced.
+  const job = jobs.find((item) => item.id === lane.job_id)
+  const tokens = job?.tokens?.used ?? usage.output_tokens
+  const time = job?.seconds ? seconds : usage.seconds || seconds
   return tokens && Number.isFinite(time) && time >= 5 ? tokens / time : 0
 }
 
@@ -143,9 +155,17 @@ function SkillAdvanced({ lane }: { lane: AgentLane }) {
   </div>
 }
 
+/** A running job's working time goes on from the moment its record was read, as the card's header does. */
+function useLiveSeconds(data: { running: boolean; budget: { seconds: { used: number } } } | null | undefined) {
+  const now = useNow()
+  const read = useMemo(() => Date.now(), [data])
+  return data ? data.budget.seconds.used + (data.running ? Math.max(0, now - read) / 1000 : 0) : 0
+}
+
 function ProofFigures({ job }: { job: string }) {
   const tick = useTick(job)
   const { data, error } = useLoad(() => api.proof(job), [job], tick)
+  const seconds = useLiveSeconds(data)
   if (!data) return <p className="figure-note">{error || 'Loading…'}</p>
   const b = data.budget
   const reviewed = data.candidates.map((candidate) => candidateLook(candidate).label.toLowerCase())
@@ -154,7 +174,7 @@ function ProofFigures({ job }: { job: string }) {
     <div className="figures">
       <Figure label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} />
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
-      <Figure label="Working time" used={b.seconds.used} limit={b.seconds.limit} format={span} />
+      <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
     </div>
     <p className="figure-line">
       <ModelLine model={data.settings?.model} />
@@ -168,18 +188,24 @@ function ProofFigures({ job }: { job: string }) {
 function ResearchFigures({ job }: { job: string }) {
   const tick = useTick(job)
   const { data, error } = useLoad(() => api.research(job), [job], tick)
+  const seconds = useLiveSeconds(data)
   if (!data) return <p className="figure-note">{error || 'Loading…'}</p>
   const b = data.budget
+  // A write-up counts its rounds in review_round (its rounds_started stays 0); max_rounds bounds them, the pass
+  // after the last round included.
+  const rounds = data.kind === 'writeup' ? { used: data.review_round || 0, limit: b.rounds.limit } : b.rounds
   return <>
     <div className="figures">
       {/* A write-up is reviewed and revised in rounds; the other skills name theirs plainly. */}
-      {b.rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : 'Rounds'} used={b.rounds.used} limit={b.rounds.limit} /> : null}
+      {rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : 'Rounds'} used={rounds.used} limit={rounds.limit} /> : null}
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
-      <Figure label="Working time" used={b.seconds.used} limit={b.seconds.limit} format={span} />
+      <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
     </div>
     <p className="figure-line">
       <ModelLine model={data.settings?.model} />
-      <span>{plural(b.requests?.used ?? data.calls.length, 'model call')}</span>
+      {/* budget.requests counts web requests to literature sources, not model calls. */}
+      <span>{plural(data.calls.length, 'model call')}</span>
+      {b.requests?.used ? <span>{plural(b.requests.used, 'web request')}</span> : null}
       {b.context && <span>Input context {count(b.context.used)}{b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens</span>}
       {b.input_tokens?.used ? <span>{count(b.input_tokens.used)} input tokens in all</span> : null}
     </p>

@@ -351,6 +351,7 @@ def list_proofs(root, active=None):
                      'sources': [s['path'] for s in state['sources']],
                      'rounds': _budget(state['rounds_started'], state['settings']['max_rounds']),
                      'tokens': job_output_budget(state, running),
+                     'seconds': _working_time(state, running),
                      'reviews': _review_counts(state)})
     return sorted(jobs, key=lambda job: job['updated_at'], reverse=True)
 
@@ -490,7 +491,7 @@ def list_research(root, active=None):
                'updated_at': state['updated_at'], 'created_at': state['created_at'],
                'running': running, 'sources': [s['path'] for s in state['sources']],
                'variant': _variant(state), 'verdict': state.get('verdict') or None,
-               'tokens': job_output_budget(state, running)}
+               'tokens': job_output_budget(state, running), 'seconds': _working_time(state, running)}
         if state['kind'] == 'literature':
             outputs = state.get('outputs') or {}
             # Older reading lists saved the review in the draft without publishing separate files.

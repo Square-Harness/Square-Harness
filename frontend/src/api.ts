@@ -353,6 +353,9 @@ export type ProofListItem = {
   sources: string[]
   rounds: Budget
   tokens: Budget
+  /** The job's working time when the list was read, across pauses and resumes; `received` (set by the store) dates it. */
+  seconds?: Budget
+  received?: number
   reviews: Partial<Record<ReviewStatus, number>>
 }
 
@@ -416,6 +419,8 @@ export type ResearchListItem = {
   running: boolean
   sources: string[]
   tokens: Budget
+  seconds?: Budget
+  received?: number
   variant?: ReviewVariant | null
   verdict?: string | null
   /** Literature jobs can have a readable draft that predates downloadable files. */

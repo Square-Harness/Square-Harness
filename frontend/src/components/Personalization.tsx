@@ -57,7 +57,7 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const value = draft || data
-  // Theme and ink save themselves when chosen. Cancel puts back the ones the dialog opened with.
+  // Theme and ink save themselves when chosen. Cancel, × and Esc put back the ones the dialog opened with.
   const [opened] = useState<Look>(() => ({ theme: readTheme(), ink: readInk() }))
   const [look, setLook] = useState<Look>(opened)
   const lookChanged = look.theme !== opened.theme || look.ink !== opened.ink
@@ -78,7 +78,7 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
     }
   }
   return (
-    <Modal title="Personalization" icon={<SlidersIcon />} onClose={saving ? undefined : onClose}>
+    <Modal title="Personalization" icon={<SlidersIcon />} onClose={saving ? undefined : cancel}>
       <Appearance look={look} onChoose={chooseLook} />
       <p className="modal-lede">Preferences that every new chat message follows, in all your folders. They add to the request and to any project notes.</p>
       <ErrorNote>{error || saveError}</ErrorNote>

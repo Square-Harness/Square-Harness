@@ -7,7 +7,7 @@ import { activeAgent, deriveAgents, skillName, stamp, type AgentLane } from '../
 import { displayPath, elapsed, plural } from '../format'
 import { openFile, openResult, openWorkPanel, type WorkSelection } from '../router'
 import { useApp, useNow } from '../store'
-import { AgentsTab, laneSeconds, laneStatus, LaneMark, openLane, SkillCover, WaitingForResults } from './AgentGroup'
+import { AgentsTab, laneStatus, LaneMark, openLane, SkillCover, WaitingForResults, workSeconds } from './AgentGroup'
 import { ChevronIcon, FileIcon } from './Icons'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { isDocument, OutputsTab, useChatOutputs, type SavedIndex } from './OutputsTab'
@@ -52,7 +52,7 @@ function AgentList({ chat }: { chat: Chat }) {
   return <Section title="Agents" aside={counts || undefined}>
     {!lanes.length && !chat.waiting_for_results?.length && <p className="contents-empty">No agent has worked in this conversation yet. When the assistant delegates a proof, a search or an experiment, it is listed here.</p>}
     {sorted.length > 0 && <ul className="contents-list">{sorted.map((lane) => {
-      const seconds = laneSeconds(lane, now)
+      const seconds = workSeconds(lane, now, [...(app.proofs || []), ...(app.research || [])])
       return <li key={lane.id}>
         <button type="button" className="contents-row" data-task={lane.id} onClick={() => openLane(lane)}>
           <SkillCover mode={lane.mode} />
