@@ -26,6 +26,7 @@ import threading
 import time
 import unicodedata
 import uuid
+import zipfile
 from urllib.parse import unquote, urlsplit
 
 from ..reporting import one_line
@@ -598,6 +599,16 @@ def research_source(root, job_id):
         data = stream.read(SOURCE_BUNDLE_BYTES + 1)
     if len(data) > SOURCE_BUNDLE_BYTES:
         raise ValueError('Source bundle exceeds the download limit')
+    # The compiled PDF goes in beside document.tex, as document.pdf, when there is one: added on download, so the
+    # archive always carries the latest compile, even for a write-up whose bundle was made before this.
+    pdf = _job_directory(root, job_id) / 'artifacts' / 'compiled.pdf'
+    if (state.get('outputs') or {}).get('pdf') and pdf.is_file():
+        compiled = research_pdf(root, job_id)
+        archive = io.BytesIO(data)
+        with zipfile.ZipFile(archive, 'a', compression=zipfile.ZIP_DEFLATED) as bundle:
+            if 'document.pdf' not in bundle.namelist():
+                bundle.writestr('document.pdf', compiled)
+        data = archive.getvalue()
     return name, data
 
 

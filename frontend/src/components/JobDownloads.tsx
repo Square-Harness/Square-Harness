@@ -14,7 +14,7 @@ export const writeupFiles = (outputs?: TranscriptItem['outputs'] | null) =>
   !!outputs && !outputs.document && !outputs.revision && !!(outputs.pdf || outputs.source || outputs.download)
 
 /** A write-up's, summary's or review's actions on its card. A write-up or a summary has three, each shown when it has
- * something to open: View (its compiled PDF), .tex (its main LaTeX file) and Download all (.zip) (its sources
+ * something to open: View the PDF (its compiled PDF), .tex (its main LaTeX file) and Download all (.zip) (its sources
  * archive), the first two in notebook tabs. Its files are kept with the job, not in the folder, so the .tex is shown
  * read-only. A review keeps its own downloads after View. `lead`: the first action is the card's filled button; while
  * the work runs it is not (Open in notebook is). */
@@ -30,11 +30,11 @@ export function JobDownloads({ job, outputs, partial = false, view, lead = true 
   if (writeupFiles(outputs)) {
     // The job's results in this conversation: its PDF first (the result named after the job), then its LaTeX.
     return <>
-      {outputs.pdf && <button type="button" className={button(true)} onClick={() => openResult(job)} title="Open the compiled PDF">View</button>}
+      {outputs.pdf && <button type="button" className={button(true)} onClick={() => openResult(job)} title="Open the compiled PDF">View the PDF</button>}
       {outputs.download && <button type="button" className={button(!outputs.pdf)} onClick={() => openResult(job + ':tex')}
         title={'Open ' + outputs.download} aria-label={'Open ' + outputs.download}>.tex</button>}
       {outputs.source && <a className={button(!outputs.pdf && !outputs.download)} href={api.researchSourceUrl(job)} download={outputs.source}
-        title="The LaTeX and the code, figures and template files it needs, to compile it yourself">Download all (.zip)</a>}
+        title={(outputs.pdf ? 'The PDF, the LaTeX' : 'The LaTeX') + ' and the code, figures and template files it needs, to compile it yourself'}>Download all (.zip)</a>}
     </>
   }
   return <>
