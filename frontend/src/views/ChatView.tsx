@@ -275,6 +275,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
   const thinking = currentThinking(app)
   const canQueue = free && !!id && (!!work.active || work.routing) && !work.queued
+  const queuedText = work.queued ? data?.queued_followup?.content || work.queued.title || '' : ''
   const send = async (text?: string) => {
     const model = app.selectedModel?.id
     let raw = text ?? draft
@@ -506,8 +507,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <ModelWaitNote taskId={task?.id} />
         {work.queued && (work.active || work.routing || work.queued.followup ? (
           <div className="queued-note" role="status">
-            <span><Square variant="ready" size={12} /> Queued: {(data?.queued_followup?.content || work.queued.title)
-              ? <Inline limit={90}>{data?.queued_followup?.content || work.queued.title}</Inline> : 'your next message'}.
+            <span><Square variant="ready" size={12} /> Queued:
+              {/* The message and its full stop stay together; one that ends its own sentence gets no second one. */}
+              <span>{queuedText ? <Inline limit={90}>{queuedText}</Inline> : 'your next message'}{/[.!?…]\s*$/.test(queuedText) ? '' : '.'}</span>
               {work.active || work.routing ? ' It starts when the current turn finishes.' : paused ? ' It starts after you resume the paused turn.' : ' It starts in a moment.'}</span>
             <button type="button" className="btn btn-quiet btn-small" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
               <CloseIcon size={14} /> Cancel

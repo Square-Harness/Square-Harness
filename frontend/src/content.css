@@ -486,6 +486,8 @@
 .output-field { margin-bottom: 14px; max-width: 420px; }
 .queued-note { margin: 8px 0; padding: 8px 12px; font-size: 14px; background: var(--ink-soft); border-left: 2px solid var(--ink); border-radius: 0 6px 6px 0; }
 div.queued-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; max-width: calc(var(--measure) + 40px); }
+/* Under the message box, as wide as the box. */
+.composer > div.queued-note { max-width: var(--measure); }
 div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .effort-suggested { font-weight: 400; color: var(--text-3); font-size: 12px; }
 .effort-summary-compact { margin-top: 6px; }
