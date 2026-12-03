@@ -170,16 +170,21 @@ function ResearchFigures({ job }: { job: string }) {
   const { data, error } = useLoad(() => api.research(job), [job], tick)
   if (!data) return <p className="figure-note">{error || 'Loading…'}</p>
   const b = data.budget
+  // A write-up counts its rounds in review_round (its rounds_started stays 0); max_rounds bounds them, the pass
+  // after the last round included.
+  const rounds = data.kind === 'writeup' ? { used: data.review_round || 0, limit: b.rounds.limit } : b.rounds
   return <>
     <div className="figures">
       {/* A write-up is reviewed and revised in rounds; the other skills name theirs plainly. */}
-      {b.rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : 'Rounds'} used={b.rounds.used} limit={b.rounds.limit} /> : null}
+      {rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : 'Rounds'} used={rounds.used} limit={rounds.limit} /> : null}
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
       <Figure label="Working time" used={b.seconds.used} limit={b.seconds.limit} format={span} />
     </div>
     <p className="figure-line">
       <ModelLine model={data.settings?.model} />
-      <span>{plural(b.requests?.used ?? data.calls.length, 'model call')}</span>
+      {/* budget.requests counts web requests to literature sources, not model calls. */}
+      <span>{plural(data.calls.length, 'model call')}</span>
+      {b.requests?.used ? <span>{plural(b.requests.used, 'web request')}</span> : null}
       {b.context && <span>Input context {count(b.context.used)}{b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens</span>}
       {b.input_tokens?.used ? <span>{count(b.input_tokens.used)} input tokens in all</span> : null}
     </p>
