@@ -65,6 +65,11 @@ function ReviewTally({ reviews }: { reviews: Partial<Record<string, number>> }) 
   )
 }
 
+/** Hiding or showing the list removes the button that was pressed: the focus goes to the one that replaces it. */
+function focusSoon(selector: string) {
+  requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector<HTMLElement>(selector)?.focus()))
+}
+
 function HistoryMark({ mode }: { mode: Mode }) {
   if (mode === 'free') return <BrandMark size={30} />
   return <span className={`history-mark mode-${mode}`} aria-hidden="true"><Glyph mode={mode} /></span>
@@ -84,7 +89,7 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
           <div className="side-title-row">
             <h1 className="side-title"><HistoryMark mode={info.mode} /><span>{info.historyLabel}</span></h1>
             <button type="button" className="icon-btn side-hide" title="Hide this list" aria-label="Hide this list"
-              onClick={() => setPanelHidden('sidebar', true)}>
+              onClick={() => { setPanelHidden('sidebar', true); focusSoon('.side-spine') }}>
               <PanelLeftIcon />
             </button>
           </div>
@@ -109,7 +114,7 @@ export function SideSpine({ route }: { route: Route }) {
   const info = MODES[notebook(route.mode)]
   const running = activeTasks(app.snapshot).length > 0
   return (
-    <button type="button" className="spine side-spine" onClick={() => setPanelHidden('sidebar', false)}
+    <button type="button" className="spine side-spine" onClick={() => { setPanelHidden('sidebar', false); focusSoon('.side-hide') }}
       title={`Show the ${info.historyLabel} list`} aria-label={`Show the ${info.historyLabel} list`}>
       <ChevronIcon size={16} />
       <HistoryMark mode={info.mode} />
