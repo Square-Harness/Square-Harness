@@ -15,7 +15,7 @@ import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files } from './ProofView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobAside, ROLES, StreamBody, Thinking, useJobClass, useLiveStream } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobAside, JobFrame, ROLES, StreamBody, Thinking, useJobClass, useLiveStream, type Embedded } from './shared'
 
 const STEPS = ['style', 'outline', 'draft', 'compile', 'review', 'export']
 const CONVERSION_STEPS = ['convert_markdown', 'compile', 'export']
@@ -24,7 +24,7 @@ const STEP_NAMES: Record<string, string> = {
   convert_markdown: 'Convert Markdown',
 }
 
-export function WriteupView({ id, tab }: { id: string; tab: string | null }) {
+export function WriteupView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
   const app = useApp()
   const route = useRoute()
@@ -36,9 +36,10 @@ export function WriteupView({ id, tab }: { id: string; tab: string | null }) {
   const jobClass = useJobClass()
   const task = taskForJob(app.snapshot, 'research', id)?.task || data?.owner_task || (data?.running && route.from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === route.from)?.task : undefined)
   const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
+  const goTab = (next: string | null) => embedded ? embedded.onTab(next) : go('writeup', id, next)
   const openCite = (ref: string) => {
     setCite(ref)
-    if (isPanelHidden('aside') || window.matchMedia('(max-width: 1179px)').matches) go('writeup', id, 'checks')
+    if (embedded || isPanelHidden('aside') || window.matchMedia('(max-width: 1179px)').matches) goTab('checks')
   }
   if (!data) {
     return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
@@ -46,13 +47,12 @@ export function WriteupView({ id, tab }: { id: string; tab: string | null }) {
   const issues = [...new Set([...data.citation_issues, ...data.warnings])]
   const aside = <Aside data={data} issues={issues} cite={cite} onCite={setCite} sources={sources.data?.sources || null} />
   return (
-    <div className={jobClass}>
-      <div className="job-main sheet paper">
-        <div className="sheet-inner">
+    <JobFrame embedded={embedded} jobClass={jobClass} aside={<JobAside label="Checks">{aside}</JobAside>}
+      after={artifact && <ArtifactViewer job="research" id={id} name={artifact} onClose={() => setArtifact(null)} />}>
           <Header data={data} ours={ours} pausing={task?.state === 'pausing'} />
-          <Tabs active={active} onChange={(next) => go('writeup', id, next === 'document' ? null : next)} tabs={[
+          <Tabs active={active} onChange={(next) => goTab(next === 'document' ? null : next)} tabs={[
             { id: 'document', label: 'Document' },
-            { id: 'checks', label: 'Checks', badge: issues.length || undefined, narrowOnly: true },
+            { id: 'checks', label: 'Checks', badge: issues.length || undefined, narrowOnly: !embedded },
             { id: 'compile', label: 'Compile', badge: data.compile?.errors.length || undefined },
             { id: 'review', label: 'Model review', hidden: !data.review },
             { id: 'outline', label: 'Outline', hidden: !data.outline },
@@ -66,11 +66,7 @@ export function WriteupView({ id, tab }: { id: string; tab: string | null }) {
           {active === 'outline' && <OutlineTab data={data} />}
           {active === 'sources' && <>{sources.error ? <><ErrorNote>{sources.error}</ErrorNote><button type="button" className="btn" onClick={sources.reload}>Retry loading sources</button></> : <SourcesTab data={data} sources={sources.data?.sources || null} />}</>}
           {active === 'files' && <Files names={data.artifacts} onOpen={setArtifact} />}
-        </div>
-      </div>
-      <JobAside label="Checks">{aside}</JobAside>
-      {artifact && <ArtifactViewer job="research" id={id} name={artifact} onClose={() => setArtifact(null)} />}
-    </div>
+    </JobFrame>
   )
 }
 

@@ -40,9 +40,13 @@
 .work-panel-head h2 { flex: 1; margin: 0; font: var(--title); font-weight: 400; color: var(--text); }
 .notebook-head-status { display: flex; gap: 6px; align-items: center; margin-top: 3px; color: var(--text-2); font-size: 12px; line-height: 1.3; }
 .work-panel-head .icon-btn { flex: none; width: 32px; height: 32px; }
-.work-panel-tabs { display: flex; align-items: flex-end; gap: 12px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line-strong); }
+.work-panel-tabs {
+  display: flex; align-items: flex-end; gap: 12px; padding: 0 12px 0 24px; box-shadow: inset 0 -1px 0 var(--line-strong);
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+}
+.work-panel-tabs::-webkit-scrollbar { display: none; }
 .work-tab-fixed {
-  position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0; margin-bottom: -1px;
+  position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0;
   border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-2); font: var(--ui); cursor: pointer;
 }
 .work-tab-fixed:hover { color: var(--text); }
@@ -135,3 +139,39 @@
 .contents-file-icon { flex: none; display: flex; justify-content: center; width: 28px; color: var(--text-2); }
 .contents-link { flex: none; font: var(--small); color: var(--ink); }
 .contents .waiting-for-results { margin-top: 12px; }
+
+/* Open skill pages: closable tabs after the fixed ones. The tab in front keeps its full name; the others shorten. */
+.work-tab-sep { flex: none; align-self: center; width: 1px; height: 20px; background: var(--line-strong); }
+.work-page-tabs { flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; gap: 2px; }
+.work-page-tab {
+  flex: 0 1 auto; min-width: 84px; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 2px 0 8px;
+  border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0;
+}
+.work-page-tab-on { flex: none; border-color: var(--line-strong); background: var(--paper); }
+.work-page-tab:not(.work-page-tab-on):hover { background: var(--hover); }
+.work-page-name {
+  flex: 0 1 auto; min-width: 0; padding: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  border: 0; background: transparent; color: var(--text-2); font: var(--ui); cursor: pointer;
+}
+.work-page-tab-on .work-page-name { color: var(--text); font-weight: 600; }
+.work-page-close { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); cursor: pointer; }
+.work-page-close:hover { background: var(--hover); color: var(--text); }
+
+/* A skill page inside the notebook: one column, its sections as a small switch, attempt numbers in a narrow margin. */
+.work-panel-page { padding-top: 16px; }
+.notebook-page { --margin-x: 24px; --gap-x: 12px; --content-x: 36px; min-width: 0; }
+.notebook-page .entry { margin-left: 0; grid-template-columns: 24px minmax(0, 1fr); column-gap: 12px; }
+.notebook-page .in-margin { padding-right: 0; justify-self: center; }
+.notebook-page .job-head { margin-bottom: 12px; }
+.notebook-page .job-goal .prose { font: var(--writing); }
+.notebook-page .tabs {
+  display: inline-flex; gap: 4px; max-width: 100%; margin: 4px 0 16px; padding: 3px; border: 1px solid var(--line); border-radius: 8px;
+}
+.notebook-page .tab { height: 28px; margin: 0; padding: 0 10px; border: 0; border-radius: var(--r-control); color: var(--text-2); font: var(--ui); }
+.notebook-page .tab-active { background: var(--sheet); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
+.notebook-page .tab-badge { padding: 0; background: none; color: var(--text-3); font: var(--ui); font-weight: 400; }
+.notebook-page .round-number { font: var(--writing); color: var(--text-3); }
+.notebook-page .round-pending .round-number { color: var(--ink); }
+.notebook-page .round-head h2, .notebook-page .candidate-title { font: var(--title); font-weight: 400; }
+.notebook-page .calls { font: var(--small); }
+.notebook-page .ledger-tab { max-width: none; }

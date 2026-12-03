@@ -12,7 +12,7 @@ import { ago, bytes, count, duration, plural } from '../format'
 import { go, href, useRoute } from '../router'
 import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
-import { ActivityLog, ArtifactViewer, BusyNote, JobAside, ReviewBody, ROLES, StreamBody, useJobClass, useLiveStream } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobAside, JobFrame, ReviewBody, ROLES, StreamBody, useJobClass, useLiveStream, type Embedded } from './shared'
 
 const KINDS: Record<string, string> = {
   initial: 'initial solve', repair: 'repair', continue: 'continuation', retry: 'fresh solve',
@@ -47,7 +47,7 @@ function attempts(data: ProofDetail): Attempt[] {
   })
 }
 
-export function ProofView({ id, tab }: { id: string; tab: string | null }) {
+export function ProofView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
   const app = useApp()
   const route = useRoute()
@@ -58,8 +58,9 @@ export function ProofView({ id, tab }: { id: string; tab: string | null }) {
   const task = taskForJob(app.snapshot, 'proof', id)?.task || data?.owner_task || (data?.running && route.from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === route.from)?.task : undefined)
   const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
 
+  const goTab = (next: string | null) => embedded ? embedded.onTab(next) : go('prove', id, next)
   const focusAttempt = (index: number) => {
-    if (active !== 'work') go('prove', id, null)
+    if (active !== 'work') goTab(null)
     window.setTimeout(() => document.getElementById('attempt-' + index)?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 60)
   }
 
@@ -67,13 +68,13 @@ export function ProofView({ id, tab }: { id: string; tab: string | null }) {
     return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
   }
   return (
-    <div className={jobClass}>
-      <div className="job-main sheet paper">
-        <div className="sheet-inner">
+    <JobFrame embedded={embedded} jobClass={jobClass} aside={<JobAside label="Overview">
+        <Overview data={data} onAttempt={focusAttempt} />
+      </JobAside>} after={artifact && <ArtifactViewer job="proof" id={id} name={artifact} onClose={() => setArtifact(null)} />}>
           <ProofHeader data={data} ours={ours} pausing={task?.state === 'pausing'} />
-          <Tabs active={active} onChange={(next) => go('prove', id, next === 'work' ? null : next)} tabs={[
+          <Tabs active={active} onChange={(next) => goTab(next === 'work' ? null : next)} tabs={[
             { id: 'work', label: 'Work', badge: data.legacy ? undefined : data.budget.rounds.used || undefined },
-            { id: 'overview', label: 'Overview', narrowOnly: true },
+            { id: 'overview', label: 'Overview', narrowOnly: true, hidden: !!embedded },
             { id: 'report', label: 'Report' },
             { id: 'sources', label: 'Sources', badge: data.sources.length || undefined },
             { id: 'files', label: 'Files', badge: data.artifacts.length || undefined },
@@ -83,13 +84,7 @@ export function ProofView({ id, tab }: { id: string; tab: string | null }) {
           {active === 'report' && <ProofReport id={id} tick={tick} />}
           {active === 'sources' && <ProofSources id={id} goal={data.goal} reference={data.settings.reference_context} />}
           {active === 'files' && <Files names={data.artifacts} onOpen={setArtifact} />}
-        </div>
-      </div>
-      <JobAside label="Overview">
-        <Overview data={data} onAttempt={focusAttempt} />
-      </JobAside>
-      {artifact && <ArtifactViewer job="proof" id={id} name={artifact} onClose={() => setArtifact(null)} />}
-    </div>
+    </JobFrame>
   )
 }
 
@@ -144,7 +139,7 @@ function ProofHeader({ data, ours, pausing }: { data: ProofDetail; ours: boolean
       )}
       {data.evidence_request && <p className="muted small">The {data.evidence_request.role} requested evidence for this question. {data.evidence_request.question}</p>}
       {data.recovery_notice && <p className="warning-note">{data.recovery_notice}</p>}
-      {ceiling && <p className="muted small">The last solve stopped at its {count(ceiling)}-token ceiling before finishing its answer. Resume with more budget to continue it from where it stopped.</p>}
+      {ceiling > 0 && <p className="muted small">The last solve stopped at its {count(ceiling)}-token ceiling before finishing its answer. Resume with more budget to continue it from where it stopped.</p>}
       <div className="job-actions">
         {ours ? (
           <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(ownTask!.id))}>

@@ -66,6 +66,32 @@ export function rememberWorkPanel(change: WorkPreference) {
   catch { /* Navigation and resizing still work without browser storage. */ }
 }
 
+/** The skill pages a conversation has open as notebook tabs, in the order they were opened; remembered per
+ * browser like the notebook itself. */
+export function notebookPages(chat: string): string[] {
+  try {
+    const value = JSON.parse(localStorage.getItem('square-notebook-pages') || '{}')?.[chat]
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(0, 12) : []
+  } catch { return [] }
+}
+
+export function rememberNotebookPages(chat: string, pages: string[]) {
+  try {
+    const all = JSON.parse(localStorage.getItem('square-notebook-pages') || '{}') || {}
+    delete all[chat]
+    if (pages.length) all[chat] = pages.slice(-12)
+    // Keep the pages of the 40 conversations most recently changed.
+    const keys = Object.keys(all)
+    for (const key of keys.slice(0, Math.max(0, keys.length - 40))) delete all[key]
+    localStorage.setItem('square-notebook-pages', JSON.stringify(all))
+  } catch { /* The tabs still work for this page. */ }
+}
+
+/** The section a notebook tab's page shows (Work, Report, Sources…), kept while the tab stays open. */
+const pageSections = new Map<string, string | null>()
+export const pageSection = (key: string) => pageSections.get(key) ?? null
+export const setPageSection = (key: string, section: string | null) => { pageSections.set(key, section) }
+
 /** The file viewer's width beside a conversation, in pixels, once the reader has set it. */
 export function filePanelWidth(): number | undefined {
   try {

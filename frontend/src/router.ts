@@ -10,9 +10,18 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 
 /** The notebook's tabs. Contents lists agents and files; 'agents' and 'outputs' (the earlier Agents and Results
  * tabs) still open from links and show one worker's activity or one result inside Contents. */
-export const WORK_TABS = ['contents', 'agents', 'outputs', 'record', 'plan'] as const
+export const WORK_TABS = ['contents', 'agents', 'outputs', 'record', 'plan', 'page'] as const
 export type WorkTab = typeof WORK_TABS[number]
 export type WorkSelection = { tab: WorkTab; selected: string | null }
+/** A skill page held as a closable notebook tab ('page', selected "<mode>:<job id>"). */
+export const PAGE_MODES = ['prove', 'literature', 'referee', 'writeup'] as const
+export type PageMode = typeof PAGE_MODES[number]
+export type NotebookPage = { mode: PageMode; id: string }
+export const pageKey = (page: NotebookPage) => page.mode + ':' + page.id
+export function parsePage(value: string | null | undefined): NotebookPage | null {
+  const [mode, id] = (value || '').split(':')
+  return (PAGE_MODES as readonly string[]).includes(mode) && UUID.test(id || '') ? { mode: mode as PageMode, id } : null
+}
 export type LineRange = { start: number; end: number }
 export type DocumentPassage = { id: string; lines: LineRange }
 /** A place in a PDF: a SyncTeX box (page, then PDF points from the page's top left: the point's height and the box
@@ -149,6 +158,11 @@ export function openWorkPanel(tab: WorkTab, selected: string | null = null, auto
   } else {
     window.location.hash = url
   }
+}
+
+/** Open a skill's page as a notebook tab beside the current conversation. */
+export function openNotebookPage(page: NotebookPage) {
+  openWorkPanel('page', pageKey(page))
 }
 
 export function closeWorkPanel() {

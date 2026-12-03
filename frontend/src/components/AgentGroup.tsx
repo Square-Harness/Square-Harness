@@ -6,7 +6,7 @@ import { api, type Activity, type AgentStatus, type Chat, type RouteMode } from 
 import { activeAgent, agentLabels, agentSquares, deriveAgents, skillName, stamp, type AgentLane } from '../agents'
 import { count, duration, elapsed, plural } from '../format'
 import { coverOf, MODE_CALLS } from '../modeCalls'
-import { openFile, openResult, openWorkPanel, useRoute, type Route } from '../router'
+import { openFile, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
 import { useApp, useNow, useTick } from '../store'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
@@ -75,7 +75,7 @@ export function LaneMark({ lane }: { lane: AgentLane }) {
 function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const route = useRoute()
   const now = useNow()
-  const shown = !!lane.notebook && notebookShowing(route, lane)
+  const shown = notebookShowing(route, lane)
   const seconds = laneSeconds(lane, now)
   const open = () => openLane(lane)
   return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
@@ -181,6 +181,7 @@ function LaneFigures({ lane }: { lane: AgentLane }) {
 
 /** Open a worker's page in the notebook (a skill with its own page), or its result as the notebook lists it. */
 export function openLane(lane: AgentLane) {
+  if (lane.page) { openNotebookPage(lane.page); return }
   if (lane.notebook) { window.location.hash = lane.notebook.url; return }
   if (lane.documents?.outputs.revision) { openResult(changesId(lane.documents.outputs.revision)); return }
   openWorkPanel(lane.result.outputId && !activeAgent(lane) ? 'outputs' : 'agents', lane.result.outputId && !activeAgent(lane) ? lane.result.outputId : lane.id)
@@ -188,7 +189,8 @@ export function openLane(lane: AgentLane) {
 
 /** Whether the notebook has this worker's page in front. */
 export function notebookShowing(route: Route, lane: AgentLane) {
-  return !!route.panel && route.panel.selected === lane.id
+  if (!route.panel) return false
+  return lane.page ? route.panel.tab === 'page' && route.panel.selected === pageKey(lane.page) : route.panel.selected === lane.id
 }
 
 /** `prompt` (the person's message) is accepted for the callers; the card names the skill, not the request. */

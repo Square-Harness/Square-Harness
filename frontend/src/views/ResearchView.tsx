@@ -14,7 +14,7 @@ import { go, href, useRoute } from '../router'
 import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobAside, StreamBody, roleInfo, useJobClass, useLiveStream } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobAside, JobFrame, StreamBody, roleInfo, useJobClass, useLiveStream, type Embedded } from './shared'
 import { FIXED_VARIANTS, READINGS_PIPELINE, PIPELINE_STEPS, VARIANT_CAVEATS, VARIANT_NAMES, VARIANT_STEP_NAMES, VARIANT_STEPS, VERDICTS, resumeAdditionalSeconds } from '../review'
 
 const STEPS = ['plan', 'investigate', 'draft', 'review', 'revise', 'done']
@@ -34,7 +34,7 @@ const SOURCE_NAMES: Record<string, string> = {
 }
 type Sources = { id: string; path: string; sha256: string; content: string }[]
 
-export function ResearchView({ id, tab }: { id: string; tab: string | null }) {
+export function ResearchView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
   const app = useApp()
   const route = useRoute()
@@ -49,8 +49,9 @@ export function ResearchView({ id, tab }: { id: string; tab: string | null }) {
 
   const openCite = useCallback((ref: string) => {
     setCite(ref)
-    if (isPanelHidden('aside') || window.matchMedia('(max-width: 1179px)').matches) go(data?.kind || 'literature', id, 'checks')
-  }, [data?.kind, id])
+    if (embedded) embedded.onTab('checks')
+    else if (isPanelHidden('aside') || window.matchMedia('(max-width: 1179px)').matches) go(data?.kind || 'literature', id, 'checks')
+  }, [data?.kind, id, embedded])
 
   if (!data) {
     return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
@@ -58,13 +59,13 @@ export function ResearchView({ id, tab }: { id: string; tab: string | null }) {
   const flagged = flaggedCitations(data)
   const issues = [...new Set([...data.citation_issues, ...data.review_context_issues, ...data.warnings])]
   return (
-    <div className={jobClass}>
-      <div className="job-main sheet paper">
-        <div className="sheet-inner">
+    <JobFrame embedded={embedded} jobClass={jobClass} aside={<JobAside label="Checks">
+        <Checks data={data} sources={sources.data?.sources || null} issues={issues} cite={cite} onCite={setCite} />
+      </JobAside>} after={artifact && <ArtifactViewer job="research" id={id} name={artifact} pipeline={data.pipeline} onClose={() => setArtifact(null)} />}>
           <ResearchHeader data={data} ours={ours} pausing={task?.state === 'pausing'} />
-          <Tabs active={active} onChange={(next) => go(data.kind, id, next === 'report' ? null : next)} tabs={[
+          <Tabs active={active} onChange={(next) => { const value = next === 'report' ? null : next; if (embedded) embedded.onTab(value); else go(data.kind, id, value) }} tabs={[
             { id: 'report', label: 'Report' },
-            { id: 'checks', label: 'Checks', badge: issues.length || undefined, narrowOnly: true },
+            { id: 'checks', label: 'Checks', badge: issues.length || undefined, narrowOnly: !embedded },
             { id: 'review', label: 'Model review', hidden: !data.review },
             { id: 'notes', label: 'Plan and notes', hidden: !!data.variant },
             { id: 'evidence', label: 'Evidence', badge: (data.review_evidence_count ?? data.evidence.length) || undefined },
@@ -78,13 +79,7 @@ export function ResearchView({ id, tab }: { id: string; tab: string | null }) {
           {active === 'evidence' && (data.pipeline === REVIEW_PIPELINE ? <ReviewEvidenceList key={data.id} data={data} /> : <EvidenceList evidence={data.evidence} />)}
           {active === 'sources' && <>{sources.error ? <><ErrorNote>{sources.error}</ErrorNote><button type="button" className="btn" onClick={sources.reload}>Retry loading sources</button></> : <SourcesTab data={data} sources={sources.data?.sources || null} />}</>}
           {active === 'files' && <Files names={data.artifacts} onOpen={setArtifact} />}
-        </div>
-      </div>
-      <JobAside label="Checks">
-        <Checks data={data} sources={sources.data?.sources || null} issues={issues} cite={cite} onCite={setCite} />
-      </JobAside>
-      {artifact && <ArtifactViewer job="research" id={id} name={artifact} pipeline={data.pipeline} onClose={() => setArtifact(null)} />}
-    </div>
+    </JobFrame>
   )
 }
 

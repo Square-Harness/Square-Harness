@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
-import { rememberWorkPanel, workPreferences } from '../panels'
-import { closeWorkPanel, openWorkPanel, useRoute, WORK_TABS, type WorkTab } from '../router'
+import { notebookPages, pageSection, rememberNotebookPages, rememberWorkPanel, setPageSection, workPreferences } from '../panels'
+import { closeWorkPanel, openNotebookPage, openWorkPanel, pageKey, parsePage, useRoute, WORK_TABS, type NotebookPage, type WorkTab } from '../router'
+import { researchModeName } from '../outputs'
+import { useApp } from '../store'
+import { ProofView } from '../views/ProofView'
+import { ResearchView } from '../views/ResearchView'
+import { WriteupView } from '../views/WriteupView'
+import { SkillCover } from './AgentGroup'
 import { api } from '../api'
 import { useTick } from '../store'
 import { useLoad } from './common'
@@ -41,6 +47,39 @@ export function NotebookButton({ chat }: { chat: Chat }) {
   </button>
 }
 
+// A review job's kind of review, as the conversation's skill names it.
+const REVIEW_MODES: Record<string, string> = { quick: 'quick_review', explain: 'explain', typos: 'typo_check' }
+
+/** A notebook tab's name and icon: the skill's name ("Proof"), never the text the model wrote for the worker. */
+function usePageInfo(page: NotebookPage) {
+  const { research } = useApp()
+  const variant = page.mode === 'referee' ? research?.find((job) => job.id === page.id)?.variant : null
+  const mode = page.mode === 'referee' ? (variant && REVIEW_MODES[variant]) || 'referee' : page.mode
+  return { mode, name: page.mode === 'literature' ? 'Literature review' : researchModeName(mode) }
+}
+
+function PageTab({ page, front, onClose, onKey }: { page: NotebookPage; front: boolean; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {
+  const info = usePageInfo(page)
+  const key = pageKey(page)
+  return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}>
+    <SkillCover mode={info.mode} size="small" />
+    <button type="button" role="tab" id={'work-tab-' + key} aria-selected={front} tabIndex={front ? 0 : -1} aria-controls="work-panel-content"
+      className="work-page-name" title={info.name} onKeyDown={onKey} onClick={() => openNotebookPage(page)}>{info.name}</button>
+    <button type="button" className="work-page-close" aria-label={`Close the ${info.name} tab`} title={`Close the ${info.name} tab`} onClick={onClose}>
+      <CloseIcon size={13} /></button>
+  </div>
+}
+
+/** A skill's page in a notebook tab: its own sections switch in place and are kept while the tab stays open. */
+function SkillPage({ page }: { page: NotebookPage }) {
+  const key = pageKey(page)
+  const [section, setSection] = useState(() => pageSection(key))
+  const embedded = useMemo(() => ({ onTab: (next: string | null) => { setPageSection(key, next); setSection(next) } }), [key])
+  if (page.mode === 'prove') return <ProofView id={page.id} tab={section} embedded={embedded} />
+  if (page.mode === 'writeup') return <WriteupView id={page.id} tab={section} embedded={embedded} />
+  return <ResearchView id={page.id} tab={section} embedded={embedded} />
+}
+
 export function WorkPanel({ chat }: { chat: Chat }) {
   const route = useRoute()
   const selection = route.panel
@@ -49,6 +88,23 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const tabs: FixedTab[] = investigation ? ['contents', 'record', 'plan'] : ['contents', 'record']
   const requested = selection?.tab === 'agents' || selection?.tab === 'outputs' ? 'contents' : selection?.tab
   const tab: FixedTab = requested && (tabs as string[]).includes(requested) ? requested as FixedTab : 'contents'
+  // The skill pages open as closable tabs after the fixed ones, like a browser's.
+  const front = selection?.tab === 'page' ? parsePage(selection.selected) : null
+  const frontKey = front ? pageKey(front) : null
+  const [pages, setPages] = useState(() => notebookPages(chat.id))
+  useEffect(() => {
+    if (!frontKey || pages.includes(frontKey)) return
+    const next = [...pages, frontKey]
+    setPages(next)
+    rememberNotebookPages(chat.id, next)
+  }, [frontKey, pages, chat.id])
+  const shownPages = frontKey && !pages.includes(frontKey) ? [...pages, frontKey] : pages
+  const closePage = (key: string) => {
+    const next = pages.filter((item) => item !== key)
+    setPages(next)
+    rememberNotebookPages(chat.id, next)
+    if (key === frontKey) openWorkPanel('contents')
+  }
   const tick = useTick(chat.id)
   // Contents and Findings read the same saved index: it is loaded once, while the notebook is open.
   const index = useLoad(() => selection ? api.index({ chat: chat.id }) : Promise.resolve(null), [chat.id, chat.project_id, !!selection], tick)
@@ -122,12 +178,14 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   // Closed, the notebook leaves only its announcements; the title bar's Notebook button opens it.
   if (!selection) return <span aria-live="polite" className="sr-only">{announcement}</span>
   const choose = (key: FixedTab) => openWorkPanel(key)
+  // Arrow keys move across every tab, fixed and open pages alike.
+  const all = [...tabs.map((key) => () => choose(key)), ...shownPages.map((key) => () => { const page = parsePage(key); if (page) openNotebookPage(page) })]
   const keys = (event: KeyboardEvent, index: number) => {
-    const target = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft'
-      ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1
+    const target = event.key === 'ArrowRight' ? (index + 1) % all.length : event.key === 'ArrowLeft'
+      ? (index + all.length - 1) % all.length : event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : -1
     if (target < 0) return
     event.preventDefault()
-    choose(tabs[target])
+    all[target]()
     tablist.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[target]?.focus()
   }
   return <>
@@ -142,15 +200,23 @@ export function WorkPanel({ chat }: { chat: Chat }) {
       </header>
       <div ref={tablist} role="tablist" aria-label="Notebook sections and open pages" className="work-panel-tabs">
         {tabs.map((key, i) => <button type="button" key={key} id={'work-tab-' + key} className="work-tab-fixed"
-          role="tab" tabIndex={key === tab ? 0 : -1} aria-selected={key === tab} aria-controls="work-panel-content"
+          role="tab" tabIndex={!front && key === tab ? 0 : -1} aria-selected={!front && key === tab} aria-controls="work-panel-content"
           onKeyDown={(event) => keys(event, i)} onClick={() => choose(key)}>{LABELS[key]}
           {key === 'contents' && !!running && <span className="dot" aria-hidden="true" />}
           {key === 'record' && !!index.data?.entries.length && <span className="work-tab-count">{index.data.entries.length}</span>}</button>)}
+        {shownPages.length > 0 && <span className="work-tab-sep" aria-hidden="true" />}
+        {shownPages.length > 0 && <div className="work-page-tabs">{shownPages.map((key, i) => {
+          const page = parsePage(key)
+          return page && <PageTab key={key} page={page} front={key === frontKey} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
+        })}</div>}
       </div>
-      <div role="tabpanel" id="work-panel-content" aria-labelledby={'work-tab-' + tab} tabIndex={0} className="work-panel-scroll" key={tab}>
+      <div role="tabpanel" id="work-panel-content" aria-labelledby={'work-tab-' + (frontKey || tab)} tabIndex={0}
+        className={'work-panel-scroll' + (front ? ' work-panel-page' : '')} key={frontKey || tab}>
+        {front ? <SkillPage key={frontKey} page={front} /> : <>
         {tab === 'contents' && <ContentsTab chat={chat} selection={selection} index={index} />}
         {tab === 'record' && <RecordTab chat={chat} index={index} onOutput={(id) => openWorkPanel('outputs', id)} />}
         {tab === 'plan' && <PlanTab chat={chat} />}
+        </>}
       </div>
     </aside>
   </>

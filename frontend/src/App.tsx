@@ -11,7 +11,8 @@ import { JobNavigation } from './components/JobNavigation'
 import { BrandMark, SideSpine, Sidebar, TopBar, useHostedAccount } from './components/Shell'
 import { MODES } from './modes'
 import { usePanelHidden } from './panels'
-import { useRoute, type Route } from './router'
+import { href, PAGE_MODES, useRoute, type Route } from './router'
+import { setPageSection } from './panels'
 import { dismissFolderNotice, useApp } from './store'
 import { CloseIcon } from './components/Icons'
 import { AboutView } from './views/AboutView'
@@ -52,6 +53,18 @@ export function App() {
   const feedbackChatId = ['free', 'critic', 'explore'].includes(route.mode) ? route.id
     : app.chats?.some((chat) => chat.id === route.from) ? route.from : null
   useEffect(() => setDrawer(false), [route.mode, route.id])
+  // A skill page opened from a conversation (#/prove/<id>?from=<chat>, as older links read) is a tab of that
+  // conversation's notebook: open the conversation with the page in front. Without a conversation the page stands alone.
+  const pageChat = route.id && route.from && (PAGE_MODES as readonly string[]).includes(route.mode) && !route.viewer
+    ? app.chats?.find((chat) => chat.id === route.from) : undefined
+  const awaitingChats = !!route.id && !!route.from && (PAGE_MODES as readonly string[]).includes(route.mode) && !route.viewer && app.chats === null
+  useEffect(() => {
+    if (!pageChat || !route.id) return
+    const key = route.mode + ':' + route.id
+    if (route.tab) setPageSection(key, route.tab)
+    window.history.replaceState(null, '', href(pageChat.kind, pageChat.id, null, null, { tab: 'page', selected: key }))
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  }, [pageChat, route.mode, route.id, route.tab])
   useEffect(() => {
     if (!drawer) return
     const previous = document.activeElement as HTMLElement | null
@@ -104,8 +117,8 @@ export function App() {
             <button type="button" className="icon-btn" aria-label="Dismiss" onClick={dismissFolderNotice}><CloseIcon size={14} /></button>
           </div>
         )}
-        <JobNavigation route={route} />
-        {route.id && ['prove', 'referee', 'literature', 'style', 'writeup'].includes(route.mode) ? (
+        {!pageChat && !awaitingChats && <JobNavigation route={route} />}
+        {pageChat || awaitingChats ? <div className="sheet paper" /> : route.id && ['prove', 'referee', 'literature', 'style', 'writeup'].includes(route.mode) ? (
           <div className="job-source-workspace">
             <View route={route} onMenu={openMenu} />
             {route.viewer && <FilePanel key={route.viewer.kind + route.viewer.path} target={route.viewer} />}

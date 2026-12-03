@@ -66,6 +66,22 @@ export function JobAside({ label, children }: { label: string; children: ReactNo
   )
 }
 
+/** A skill page shown as a notebook tab beside its conversation: its own tabs switch in place, it has no overview
+ * column (the skill card's Advanced section shows those figures) and no Back bar. */
+export type Embedded = { onTab: (tab: string | null) => void }
+
+/** The frame of a skill page: the full page with its overview column, or the notebook tab's single column. */
+export function JobFrame({ embedded, jobClass, aside, children, after }: {
+  embedded?: Embedded; jobClass: string; aside: ReactNode; children: ReactNode; after?: ReactNode
+}) {
+  if (embedded) return <div className="notebook-page">{children}{after}</div>
+  return <div className={jobClass}>
+    <div className="job-main sheet paper"><div className="sheet-inner">{children}</div></div>
+    {aside}
+    {after}
+  </div>
+}
+
 /** Class for a job page, so its grid gives the overview column its full width or a spine. */
 export function useJobClass() {
   return 'job' + (usePanelHidden('aside') ? ' job-aside-hidden' : '')
