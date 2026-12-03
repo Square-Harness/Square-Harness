@@ -172,7 +172,8 @@ function ResearchFigures({ job }: { job: string }) {
   const b = data.budget
   return <>
     <div className="figures">
-      {b.rounds.limit ? <Figure label="Rounds" used={b.rounds.used} limit={b.rounds.limit} /> : null}
+      {/* A write-up is reviewed and revised in rounds; the other skills name theirs plainly. */}
+      {b.rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : 'Rounds'} used={b.rounds.used} limit={b.rounds.limit} /> : null}
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
       <Figure label="Working time" used={b.seconds.used} limit={b.seconds.limit} format={span} />
     </div>

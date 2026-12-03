@@ -93,7 +93,7 @@ let clockTimer: number | undefined
 export function useNow(): number {
   return useSyncExternalStore((listener) => {
     clockListeners.add(listener)
-    if (clockTimer === undefined) clockTimer = window.setInterval(() => { clockNow = Date.now(); clockListeners.forEach((l) => l()) }, 5000)
+    if (clockTimer === undefined) clockTimer = window.setInterval(() => { clockNow = Date.now(); clockListeners.forEach((l) => l()) }, 1000)
     return () => {
       clockListeners.delete(listener)
       if (!clockListeners.size) { window.clearInterval(clockTimer); clockTimer = undefined }
