@@ -100,7 +100,8 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
 /** An estimate of the work's speed: its output tokens so far over the time it has taken. */
 function laneRate(lane: AgentLane, seconds: number, jobs: { id: string; tokens?: { used: number } }[]) {
   const usage = lane.usage || {}
-  const tokens = usage.output_tokens ?? jobs.find((job) => job.id === lane.job_id)?.tokens?.used
+  // A job's own record counts first, so the speed agrees with the output tokens shown under Advanced.
+  const tokens = jobs.find((job) => job.id === lane.job_id)?.tokens?.used ?? usage.output_tokens
   const time = usage.seconds || seconds
   return tokens && Number.isFinite(time) && time >= 5 ? tokens / time : 0
 }
