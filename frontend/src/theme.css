@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
-/* Square Harness: a mathematician's notebook. Cool paper with a 5 mm grid
-   (petits carreaux), fountain-pen ink, a red margin rule and red-pen objections. */
+/* Square Harness: a mathematician's notebook. Plain paper, fountain-pen ink, red-pen objections. */
 
 /* Square Concrete draws ASCII ~ at accent height. Use the centered glyph in prose such as "~10". */
 @font-face {
@@ -18,120 +17,125 @@
 @font-face { font-family: 'Square Typewriter'; src: url('./fonts/square-typewriter-regular.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
 @font-face { font-family: 'Square Typewriter'; src: url('./fonts/square-typewriter-bold.woff2') format('woff2'); font-weight: 700; font-style: normal; font-display: swap; }
 
+/* Three themes (Blue, White, Paper) and eight inks. The theme sets the surfaces; the ink colours filled
+   buttons, links, the reader's messages, the running dot, meters, the focus ring and the logo. Status colours
+   (red, ochre, green) and skill icons never follow the ink. store.ts sets data-theme and data-ink; without
+   them (a shared page, or before the script runs) the system decides: Blue when dark, Paper when light. */
 :root {
   color-scheme: light;
   --investigation-cover: #145569;
-  --paper: #f6f7fb;
-  --paper-2: #eceef6;
-  --paper-3: #e1e4ef;
+  /* Ink: its value on the light themes, then its lighter tint on Blue. Blue-black by default. */
+  --ink-l: #22306e; --ink-d: #a3b1ee;
+  /* Paper */
+  --paper-2: #efefec;
+  --paper: #f8f8f6;
+  --paper-3: #e6e6e2;
   --sheet: #ffffff;
-  --grid: rgba(47, 62, 181, 0.07);
-  --line: #d6dae9;
-  --line-strong: #bfc5da;
-  --text: #1e2233;
-  --text-2: #484f69;
-  --text-3: #6f7690;
-  --ink: #2f3eb5;
-  --ink-strong: #232f93;
-  --ink-soft: rgba(47, 62, 181, 0.08);
-  --ink-soft-strong: rgba(47, 62, 181, 0.22);
+  --line: #dcdcd7;
+  --line-strong: #c4c4be;
+  --text: #1c1d22;
+  --text-2: #4a4c55;
+  --text-3: #686a73;
+  --ink: var(--ink-l);
   --on-ink: #ffffff;
   --red: #c62c3a;
   --red-soft: rgba(198, 44, 58, 0.07);
-  --margin: rgba(214, 64, 78, 0.5);
   --green: #1b7f5a;
   --green-text: #13603f;
   --green-soft: rgba(27, 127, 90, 0.09);
-  --ochre: #96600f;
+  --ochre: #8a570c;
   --ochre-soft: rgba(168, 107, 18, 0.1);
-  --focus: #2f3eb5;
-  --hover: rgba(47, 62, 181, 0.06);
+  --ochre-tile: #8a570c;
   --track: rgba(30, 34, 51, 0.09);
-  --track-strong: #b9bfd3;
-  --code-bg: rgba(47, 62, 181, 0.07);
+  --code-bg: color-mix(in srgb, var(--ink) 7%, transparent);
   --shadow-sm: 0 1px 2px rgba(30, 34, 51, 0.06);
   --shadow-lg: 0 2px 6px rgba(30, 34, 51, 0.08), 0 18px 48px rgba(30, 34, 51, 0.16);
+  /* What the ink derives: a tint for the reader's messages (10% of the ink in the page), its border (28%). */
+  --you-mix: 10%; --you-line-mix: 28%; --soft-mix: 9%; --halo-mix: 20%;
+  --dark-mix: 0;
 
   --font-ui: 'Atkinson Hyperlegible Next Variable', 'Atkinson Hyperlegible Next', 'Atkinson Hyperlegible', system-ui, sans-serif;
   --font-text: 'Prose Tilde', 'Square Concrete', 'CMU Concrete', 'Latin Modern Roman', Georgia, serif;
   --font-mono: 'Square Typewriter', 'Latin Modern Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
   --font-math: KaTeX_Main, 'Square Concrete', serif;
 
-  --grid-size: 20px;
-  --margin-x: 64px;
-  --gap-x: 26px;
-  --content-x: calc(var(--margin-x) + var(--gap-x));
-  --measure: 780px;
-}
+  /* Four sizes: small (status lines, times, labels), the interface, serif writing, serif titles. */
+  --small: 12px/16px var(--font-ui);
+  --ui: 14px/20px var(--font-ui);
+  --writing: 17px/28px var(--font-text);
+  --title: 20px/28px var(--font-text);
+  /* Two corner radii: controls and small tiles; bubbles, cards and the message field. */
+  --r-control: 6px;
+  --r-card: 10px;
 
+  --margin-x: 24px;
+  --gap-x: 12px;
+  --content-x: calc(var(--margin-x) + var(--gap-x));
+  --measure: 760px;
+}
+:root[data-theme='white'] {
+  --paper-2: #eceef6;
+  --paper: #f6f7fb;
+  --paper-3: #e1e4ef;
+  --sheet: #ffffff;
+  --line: #d6dae9;
+  --line-strong: #bfc5da;
+  --text: #1e2233;
+  --text-2: #484f69;
+  --text-3: #646b85;
+}
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
+  :root:not([data-theme]) {
     color-scheme: dark;
-    --paper: #1a2033;
-    --paper-2: #151a2a;
-    --paper-3: #111624;
-    --sheet: #20273d;
-    --grid: rgba(143, 160, 255, 0.055);
-    --line: #2d3552;
-    --line-strong: #3d4768;
-    --text: #e6e8f2;
-    --text-2: #b3b9d0;
-    --text-3: #8a91ab;
-    --ink: #97a4ff;
-    --ink-strong: #b7c0ff;
-    --ink-soft: rgba(151, 164, 255, 0.1);
-    --ink-soft-strong: rgba(151, 164, 255, 0.28);
-    --on-ink: #121729;
-    --red: #ff7b84;
-    --red-soft: rgba(255, 123, 132, 0.09);
-    --margin: rgba(255, 123, 132, 0.4);
-    --green: #5ad3a3;
-    --green-text: #7ee0b8;
-    --green-soft: rgba(90, 211, 163, 0.1);
-    --ochre: #e3aa55;
-    --ochre-soft: rgba(227, 170, 85, 0.11);
-    --focus: #97a4ff;
-    --hover: rgba(151, 164, 255, 0.08);
+    --paper-2: #151a2a; --paper: #1a2033; --paper-3: #111624; --sheet: #20273d;
+    --line: #2d3552; --line-strong: #3d4768; --text: #e6e8f2; --text-2: #b3b9d0; --text-3: #8a91ab;
+    --ink: var(--ink-d); --on-ink: #121729;
+    --red: #ff7b84; --red-soft: rgba(255, 123, 132, 0.09);
+    --green: #5ad3a3; --green-text: #7ee0b8; --green-soft: rgba(90, 211, 163, 0.1);
+    --ochre: #e3aa55; --ochre-soft: rgba(227, 170, 85, 0.11); --ochre-tile: #694813;
     --track: rgba(230, 232, 242, 0.1);
-    --track-strong: #4a5476;
-    --code-bg: rgba(151, 164, 255, 0.12);
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
     --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.3), 0 18px 48px rgba(0, 0, 0, 0.45);
+    --you-mix: 16%; --you-line-mix: 34%; --soft-mix: 14%; --halo-mix: 24%; --dark-mix: 1;
   }
 }
-
-:root[data-theme='dark'] {
+:root[data-theme='blue'] {
   color-scheme: dark;
-  --paper: #1a2033;
-  --paper-2: #151a2a;
-  --paper-3: #111624;
-  --sheet: #20273d;
-  --grid: rgba(143, 160, 255, 0.055);
-  --line: #2d3552;
-  --line-strong: #3d4768;
-  --text: #e6e8f2;
-  --text-2: #b3b9d0;
-  --text-3: #8a91ab;
-  --ink: #97a4ff;
-  --ink-strong: #b7c0ff;
-  --ink-soft: rgba(151, 164, 255, 0.1);
-  --ink-soft-strong: rgba(151, 164, 255, 0.28);
-  --on-ink: #121729;
-  --red: #ff7b84;
-  --red-soft: rgba(255, 123, 132, 0.09);
-  --margin: rgba(255, 123, 132, 0.4);
-  --green: #5ad3a3;
-  --green-text: #7ee0b8;
-  --green-soft: rgba(90, 211, 163, 0.1);
-  --ochre: #e3aa55;
-  --ochre-soft: rgba(227, 170, 85, 0.11);
-  --focus: #97a4ff;
-  --hover: rgba(151, 164, 255, 0.08);
+  --paper-2: #151a2a; --paper: #1a2033; --paper-3: #111624; --sheet: #20273d;
+  --line: #2d3552; --line-strong: #3d4768; --text: #e6e8f2; --text-2: #b3b9d0; --text-3: #8a91ab;
+  --ink: var(--ink-d); --on-ink: #121729;
+  --red: #ff7b84; --red-soft: rgba(255, 123, 132, 0.09);
+  --green: #5ad3a3; --green-text: #7ee0b8; --green-soft: rgba(90, 211, 163, 0.1);
+  --ochre: #e3aa55; --ochre-soft: rgba(227, 170, 85, 0.11); --ochre-tile: #694813;
   --track: rgba(230, 232, 242, 0.1);
-  --track-strong: #4a5476;
-  --code-bg: rgba(151, 164, 255, 0.12);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.3), 0 18px 48px rgba(0, 0, 0, 0.45);
+  --you-mix: 16%; --you-line-mix: 34%; --soft-mix: 14%; --halo-mix: 24%; --dark-mix: 1;
+}
+
+/* The eight inks (Personalization). */
+:root[data-ink='indigo'] { --ink-l: #2f3eb5; --ink-d: #97a4ff; }
+:root[data-ink='petrol'] { --ink-l: #0e6170; --ink-d: #6cc7d8; }
+:root[data-ink='forest'] { --ink-l: #1f6b45; --ink-d: #6fcf9d; }
+:root[data-ink='violet'] { --ink-l: #5a3db0; --ink-d: #b7a6ff; }
+:root[data-ink='burgundy'] { --ink-l: #8a2433; --ink-d: #f191a0; }
+:root[data-ink='rust'] { --ink-l: #a8481c; --ink-d: #f0a271; }
+:root[data-ink='graphite'] { --ink-l: #26272c; --ink-d: #e6e8f2; }
+
+/* Everything the ink derives, recomputed on every element that sets the ink or the theme. */
+:root {
+  --ink-strong: color-mix(in srgb, var(--ink) 82%, var(--text));
+  --ink-soft: color-mix(in srgb, var(--ink) var(--soft-mix), transparent);
+  --ink-soft-strong: color-mix(in srgb, var(--ink) 26%, transparent);
+  --halo: color-mix(in srgb, var(--ink) var(--halo-mix), transparent);
+  --you: color-mix(in srgb, var(--ink) var(--you-mix), var(--paper));
+  --you-line: color-mix(in srgb, var(--ink) var(--you-line-mix), var(--paper));
+  --brand: var(--ink);
+  --on-brand: var(--on-ink);
+  --focus: var(--ink);
+  --hover: color-mix(in srgb, var(--ink) 6%, transparent);
+  --track-strong: var(--line-strong);
+  --margin: var(--line-strong);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -139,7 +143,7 @@ html { -webkit-text-size-adjust: 100%; }
 html, body, #root { height: 100%; }
 body {
   margin: 0;
-  font: 15px/1.45 var(--font-ui);
+  font: var(--ui);
   color: var(--text);
   background: var(--paper-2);
   -webkit-font-smoothing: antialiased;
@@ -148,23 +152,21 @@ body {
 }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
-a { color: var(--ink); }
+a { color: var(--ink); text-underline-offset: 2px; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+/* Scrollbars: thin, the strong border colour on a transparent track, only where the content overflows. */
+* { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+::-webkit-scrollbar-button { display: none; }
 ::selection { background: var(--ink-soft-strong); }
 code { font-family: var(--font-mono); }
 .muted { color: var(--text-3); }
-.small { font-size: 13px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; padding: 0; border: 0; }
+.small { font: var(--small); }
 
-/* Petits carreaux: the grid scrolls with the page, like paper. */
-.paper {
-  background-color: var(--paper);
-  background-image:
-    linear-gradient(var(--grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-  background-size: var(--grid-size) var(--grid-size);
-  background-position: -1px -1px;
-  background-attachment: local;
-}
+/* A page of the notebook: plain paper. */
+.paper { background-color: var(--paper); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

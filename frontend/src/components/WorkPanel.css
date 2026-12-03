@@ -2,7 +2,6 @@
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 .chat-workspace { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .chat-workspace > .chat { min-width: 0; }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; padding: 0; border: 0; }
 .notebook-rail {
   flex: 0 0 56px; align-self: stretch; background: var(--paper-2); border-inline-start: 1px solid var(--line);
   display: flex; flex-direction: column; align-items: stretch; padding: 10px 4px;
@@ -10,7 +9,7 @@
 .notebook-pull {
   appearance: none; border: 0; background: none; cursor: pointer; color: var(--text-2);
   display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0 8px; border-radius: 6px;
-  font: 600 11px/1.25 var(--font-ui);
+  font: 600 12px/16px var(--font-ui);
 }
 .notebook-pull:hover { background: var(--hover); color: var(--text); }
 .notebook-pull-cover, .notebook-header-mark { display: grid; place-items: center; flex: none; }
@@ -19,8 +18,8 @@
   border-inline-start: 3px solid color-mix(in srgb, var(--ink) 62%, black);
   transition: transform 150ms ease;
 }
-:root[data-theme='dark'] .notebook-pull-cover { color: var(--on-ink); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .notebook-pull-cover { color: var(--on-ink); } }
+:root[data-theme='blue'] .notebook-pull-cover { color: var(--on-ink); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) .notebook-pull-cover { color: var(--on-ink); } }
 .notebook-pull:hover .notebook-pull-cover { transform: translateY(-2px); }
 .notebook-pull-agents .agent-squares { flex-direction: column; gap: 4px; padding-top: 4px; border-top: 1px solid var(--line); margin-top: 2px; }
 .work-panel {
@@ -38,16 +37,16 @@
   width: 28px; height: 32px; border-radius: 2px 4px 4px 2px; color: white; background: var(--ink); font-size: 17px;
   border-inline-start: 3px solid color-mix(in srgb, var(--ink) 62%, black);
 }
-:root[data-theme='dark'] .notebook-header-mark { color: var(--on-ink); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .notebook-header-mark { color: var(--on-ink); } }
+:root[data-theme='blue'] .notebook-header-mark { color: var(--on-ink); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) .notebook-header-mark { color: var(--on-ink); } }
 .notebook-heading { flex: 1; min-width: 0; }
-.work-panel-head h2 { margin: 0; font: 700 19px/1.15 var(--font-text); color: var(--text); }
+.work-panel-head h2 { margin: 0; font: 700 20px/28px var(--font-text); color: var(--text); }
 .notebook-head-status { display: flex; gap: 6px; align-items: center; margin-top: 3px; color: var(--text-2); font-size: 12px; line-height: 1.3; }
 .work-panel-head .icon-btn { flex: none; width: 34px; height: 34px; }
 .work-panel-tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--sheet); }
 .work-panel-tabs button {
   position: relative; flex: 0 1 auto; min-width: 0; border: 0; border-bottom: 2px solid transparent; background: none;
-  color: var(--text-2); padding: 9px 10px 8px; font: 600 13.5px/1.2 var(--font-ui); cursor: pointer;
+  color: var(--text-2); padding: 9px 10px 8px; font: 600 14px/20px var(--font-ui); cursor: pointer;
 }
 .work-panel-tabs button:hover { color: var(--text); }
 .work-panel-tabs [aria-selected="true"] { color: var(--ink-strong); border-bottom-color: var(--ink); }
@@ -96,8 +95,8 @@
   .chat-scroll .in-margin { padding-right: 7px; }
   .chat-scroll .margin-glyph { font-size: 22px; }
   .chat-scroll .speaker-model { width: 24px; height: 24px; margin-right: 8px; border-radius: 6px; font-size: 14px; }
-  .chat-scroll .page-title { font-size: 25px; overflow-wrap: anywhere; }
-  .chat-scroll .lede { font-size: 16px; }
+  .chat-scroll .page-title { font-size: 20px; overflow-wrap: anywhere; }
+  .chat-scroll .lede { font-size: 17px; }
   .composer { padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
   .composer .composer-top { flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
   .composer .composer-top > *, .composer-top .project-selector { flex: none; }
@@ -110,7 +109,7 @@
 @container chat (max-width: 420px) {
   .chat-scroll, .composer { --margin-x: 28px; --gap-x: 10px; }
   .chat-scroll .sheet-inner { padding-right: 10px; }
-  .chat-scroll .prose { font-size: 16px; }
+  .chat-scroll .prose { font-size: 17px; }
   .composer-box { column-gap: 6px; }
   .composer-send { padding-inline: 12px; }
   .composer-send-label { display: none; }

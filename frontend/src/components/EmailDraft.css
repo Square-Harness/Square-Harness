@@ -2,8 +2,8 @@
 
 /* A letter on its own sheet: fields in the interface's hand, the message in the text face. */
 .email-draft {
-  max-width: min(100%, 720px); margin: 14px 0 18px; border: 1px solid var(--line); border-radius: 8px;
-  background: var(--sheet); box-shadow: var(--shadow-sm); font: 14px/1.45 var(--font-ui); color: var(--text); overflow: hidden;
+  max-width: min(100%, 720px); margin: 14px 0 18px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--sheet); box-shadow: var(--shadow-sm); font: 14px/20px var(--font-ui); color: var(--text); overflow: hidden;
 }
 .email-draft-head {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px 8px 12px;
@@ -12,7 +12,7 @@
 .email-draft-head strong { font-weight: 700; }
 .email-draft-mark { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 6px; background: var(--ink-soft); color: var(--ink); }
 .email-draft-actions { margin-inline-start: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
-.email-draft-actions .btn { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 8px; font-size: 12.5px; color: var(--text-3); text-decoration: none; }
+.email-draft-actions .btn { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 8px; font-size: 12px; color: var(--text-3); text-decoration: none; }
 .email-draft-actions .btn:hover { color: var(--ink); }
 .prose .email-draft-note { margin: 0; padding: 8px 16px; color: var(--text-2); background: var(--paper-2); }
 
@@ -21,13 +21,13 @@
   display: grid; grid-template-columns: 4.6em minmax(0, 1fr) auto; align-items: baseline; gap: 10px;
   padding: 7px 8px 7px 16px; border-bottom: 1px solid var(--line);
 }
-.email-draft-fields dt { color: var(--text-3); font-size: 13px; }
+.email-draft-fields dt { color: var(--text-3); font-size: 12px; }
 .email-draft-fields dd { margin: 0; overflow-wrap: anywhere; }
 .email-draft-fields .email-draft-subject { font-weight: 700; }
 
 .email-draft-message { position: relative; padding: 16px 16px 18px; }
 /* The message as it will be pasted: its own line breaks, no markup. */
-.prose .email-draft-body, .email-draft-body { margin: 0; padding-inline-end: 34px; font: 16.5px/1.6 var(--font-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.prose .email-draft-body, .email-draft-body { margin: 0; padding-inline-end: 34px; font: 17px/28px var(--font-text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .email-draft-message > .email-draft-copy { position: absolute; top: 10px; inset-inline-end: 8px; }
 
 /* The small copy control of a field or of the message: its icon alone, shown when the part is pointed at. */

@@ -467,22 +467,62 @@ export async function login(token: string) {
 
 // -- theme ---------------------------------------------------------------------------
 
-export type Theme = 'system' | 'light' | 'dark'
+/** Blue (dark navy), White (cool white) and Paper (neutral white); "system" follows the system's light or dark
+ * setting: Blue when it is dark, Paper when it is light. Remembered per browser, as the ink is. */
+export type Theme = 'system' | 'blue' | 'white' | 'paper'
+export const INKS = [
+  { id: 'blue-black', name: 'Blue-black', light: '#22306e', dark: '#a3b1ee' },
+  { id: 'indigo', name: 'Indigo', light: '#2f3eb5', dark: '#97a4ff' },
+  { id: 'petrol', name: 'Petrol', light: '#0e6170', dark: '#6cc7d8' },
+  { id: 'forest', name: 'Forest', light: '#1f6b45', dark: '#6fcf9d' },
+  { id: 'violet', name: 'Violet', light: '#5a3db0', dark: '#b7a6ff' },
+  { id: 'burgundy', name: 'Burgundy', light: '#8a2433', dark: '#f191a0' },
+  { id: 'rust', name: 'Rust', light: '#a8481c', dark: '#f0a271' },
+  { id: 'graphite', name: 'Graphite', light: '#26272c', dark: '#e6e8f2' },
+] as const
+export type Ink = typeof INKS[number]['id']
+const DARK = '(prefers-color-scheme: dark)'
 
 export function readTheme(): Theme {
   try {
     const value = localStorage.getItem('square-theme')
-    return value === 'light' || value === 'dark' ? value : 'system'
+    // Earlier versions saved 'light' (today's White) and 'dark' (Blue).
+    return value === 'light' ? 'white' : value === 'dark' ? 'blue'
+      : value === 'blue' || value === 'white' || value === 'paper' ? value : 'system'
   } catch {
     return 'system'
   }
 }
 
-export function applyTheme(theme: Theme) {
-  if (theme === 'system') delete document.documentElement.dataset.theme
-  else document.documentElement.dataset.theme = theme
+export function readInk(): Ink {
+  try {
+    const value = localStorage.getItem('square-ink')
+    return INKS.find((ink) => ink.id === value)?.id || 'blue-black'
+  } catch {
+    return 'blue-black'
+  }
+}
+
+/** The theme shown: a choice, or the system's setting. */
+export const resolvedTheme = (theme: Theme): Exclude<Theme, 'system'> =>
+  theme !== 'system' ? theme : window.matchMedia?.(DARK).matches ? 'blue' : 'paper'
+
+let followSystem: (() => void) | null = null
+export function applyTheme(theme: Theme, ink: Ink = readInk()) {
+  const root = document.documentElement
+  root.dataset.theme = resolvedTheme(theme)
+  if (ink === 'blue-black') delete root.dataset.ink
+  else root.dataset.ink = ink
+  const query = window.matchMedia?.(DARK)
+  if (followSystem) query?.removeEventListener('change', followSystem)
+  followSystem = null
+  if (theme === 'system' && query) {
+    followSystem = () => { root.dataset.theme = resolvedTheme('system') }
+    query.addEventListener('change', followSystem)
+  }
   try {
     localStorage.setItem('square-theme', theme)
+    localStorage.setItem('square-ink', ink)
   } catch {
     /* private mode: the choice lasts for this page */
   }

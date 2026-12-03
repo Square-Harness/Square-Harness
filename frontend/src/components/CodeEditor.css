@@ -9,14 +9,14 @@
   --tok-variable: #001080; --tok-reference: #0070c1; --tok-heading: #800000;
   --tok-math: #267f99; --tok-math-command: #0000ff;
 }
-:root[data-theme='dark'] .code-editor {
+:root[data-theme='blue'] .code-editor {
   --tok-comment: #6a9955; --tok-keyword: #c586c0; --tok-storage: #569cd6; --tok-constant: #569cd6;
   --tok-string: #ce9178; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #4ec9b0;
   --tok-variable: #9cdcfe; --tok-reference: #4fc1ff; --tok-heading: #569cd6;
   --tok-math: #4ec9b0; --tok-math-command: #569cd6;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .code-editor {
+  :root:not([data-theme]) .code-editor {
     --tok-comment: #6a9955; --tok-keyword: #c586c0; --tok-storage: #569cd6; --tok-constant: #569cd6;
     --tok-string: #ce9178; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #4ec9b0;
     --tok-variable: #9cdcfe; --tok-reference: #4fc1ff; --tok-heading: #569cd6;
@@ -27,13 +27,13 @@
 /* The box scrolls; inside it the textarea is exactly as tall as the coloured copy beneath it. */
 .code-editor {
   flex: 1 1 0; min-height: 240px; display: grid; grid-template-columns: minmax(0, 1fr); overflow: auto;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--sheet);
+  border: 1px solid var(--line); border-radius: 6px; background: var(--sheet);
 }
 .code-editor:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; }
 .code-editor-layer { position: relative; min-width: 0; }
 .code-editor-highlight, .code-editor-input {
   margin: 0; padding: 14px 16px; border: 0; border-radius: 0; box-sizing: border-box;
-  font: 13.5px/1.6 var(--font-mono); font-variant-ligatures: none; letter-spacing: normal; word-spacing: normal;
+  font: 14px/20px var(--font-mono); font-variant-ligatures: none; letter-spacing: normal; word-spacing: normal;
   text-indent: 0; text-transform: none; tab-size: 4;
   white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
 }

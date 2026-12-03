@@ -4,9 +4,51 @@
 import { useState, type FormEvent } from 'react'
 import { api, type Personalization } from '../api'
 import { href } from '../router'
-import { ErrorNote, Loading, Modal, useLoad } from './common'
+import { applyTheme, INKS, readInk, readTheme, resolvedTheme, type Ink, type Theme } from '../store'
+import { ErrorNote, Loading, Modal, Toggle, useLoad } from './common'
 import { Glyph } from './Glyph'
 import { SlidersIcon } from './Icons'
+
+// Each card shows the side pane, the page and a message in that theme's colours.
+const THEMES: { id: Exclude<Theme, 'system'>; name: string; text: string }[] = [
+  { id: 'blue', name: 'Blue', text: 'Dark navy.' },
+  { id: 'white', name: 'White', text: 'Cool white, today\u2019s light theme.' },
+  { id: 'paper', name: 'Paper', text: 'Neutral white.' },
+]
+
+/** Theme and ink: applied at once and remembered in this browser, apart from the preferences saved below. */
+function Appearance() {
+  const [theme, setTheme] = useState<Theme>(readTheme)
+  const [ink, setInk] = useState<Ink>(readInk)
+  const shown = resolvedTheme(theme)
+  const choose = (nextTheme: Theme, nextInk: Ink) => { setTheme(nextTheme); setInk(nextInk); applyTheme(nextTheme, nextInk) }
+  return <div className="appearance">
+    <fieldset className="appearance-group">
+      <legend className="field-label">Theme</legend>
+      <div className="theme-cards">
+        {THEMES.map((item) => <label key={item.id} className={'theme-card' + (shown === item.id ? ' theme-card-on' : '')}>
+          <span className={'theme-swatch theme-swatch-' + item.id} aria-hidden="true"><span /><span><span /></span></span>
+          <span className="theme-name"><input type="radio" name="theme" value={item.id} checked={shown === item.id}
+            onChange={() => choose(item.id, ink)} />{item.name}</span>
+          <span className="theme-text">{item.text}</span>
+        </label>)}
+      </div>
+      <Toggle label="Follow the system" hint="Blue when the system is dark, Paper when it is light." checked={theme === 'system'}
+        onChange={(on) => choose(on ? 'system' : shown, ink)} />
+    </fieldset>
+    <fieldset className="appearance-group">
+      <legend className="field-label">Ink</legend>
+      <div className="ink-swatches">
+        {INKS.map((item) => <label key={item.id} className={'ink-swatch' + (ink === item.id ? ' ink-swatch-on' : '')}>
+          <span className="ink-chip" aria-hidden="true" style={{ background: shown === 'blue' ? item.dark : item.light }} />
+          <input type="radio" name="ink" className="sr-only" value={item.id} checked={ink === item.id} onChange={() => choose(theme, item.id)} />
+          <span>{item.name}</span>
+        </label>)}
+      </div>
+      <p className="field-hint">Blue-black is the default. The ink colours buttons, links, your messages and the Square Harness logo. Skill icons keep their own colours.</p>
+    </fieldset>
+  </div>
+}
 
 export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   const { data, error } = useLoad(api.personalization, [])
@@ -29,6 +71,7 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   }
   return (
     <Modal title="Personalization" icon={<SlidersIcon />} onClose={saving ? undefined : onClose}>
+      <Appearance />
       <p className="modal-lede">Preferences that every new chat message follows, in all your folders. They add to the request and to any project notes.</p>
       <ErrorNote>{error || saveError}</ErrorNote>
       {!value && !error && <Loading />}

@@ -4,7 +4,7 @@
 /* A LaTeX source's PDF drawn by pdf.js: a zoom bar, then the pages one under the other (white, as printed, in both
    themes), with pdf.js's text layer over each page so that its text can be selected. */
 .pdf-view { flex: 1 1 0; min-height: 320px; display: flex; flex-direction: column; border: 1px solid var(--line);
-  border-radius: 8px; overflow: hidden; background: var(--paper); }
+  border-radius: 6px; overflow: hidden; background: var(--paper); }
 .pdf-view-tools { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--sheet); }
 .pdf-view-tools .btn { min-width: 32px; justify-content: center; font-variant-numeric: tabular-nums; }
 .pdf-view-hint { margin-left: auto; }

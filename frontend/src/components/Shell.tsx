@@ -9,7 +9,7 @@ import { ago, count, findFolded } from '../format'
 import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
 import { href, notebook, type Mode, type Route } from '../router'
-import { applyTheme, deleteConversation, readTheme, refreshLists, refreshStatus, useApp, type AppState, type Theme } from '../store'
+import { deleteConversation, refreshLists, refreshStatus, useApp, type AppState } from '../store'
 import { ModelPicker } from './ModelPicker'
 import { ProjectNav } from './Projects'
 import { ErrorNote, Meter, Modal } from './common'
@@ -17,20 +17,19 @@ import { PersonalizationSettings } from './Personalization'
 import { FolderBrowser } from './FolderBrowser'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { Glyph } from './Glyph'
-import { AutoIcon, ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoonIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, ProjectIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, SunIcon, TrashIcon } from './Icons'
+import { ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, ProjectIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, TrashIcon } from './Icons'
 import { clearDrafts } from '../drafts'
 import { proofLook, researchLook, reviewStatusLook, Square } from './Square'
 import { VARIANT_NAMES, VERDICTS } from '../review'
 import { AgentSquares } from './AgentGroup'
 import { activeAgent } from '../agents'
 
-export function BrandMark({ size = 32 }: { size?: number }) {
+/** The Square Harness logo: an ink square with a small square in its corner. */
+export function BrandMark({ size = 28 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" className="brand-mark">
-      <rect width="64" height="64" rx="12" className="brand-cover" />
-      <path d="M0 16h64M0 32h64M0 48h64M16 0v64M32 0v64M48 0v64" className="brand-grid" />
-      <path d="M13 0v64" className="brand-margin" />
-      <rect x="33" y="33" width="19" height="19" rx="1.5" className="brand-square" />
+    <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden="true" className="brand-mark">
+      <rect width="28" height="28" rx="6" className="brand-cover" />
+      <rect x="13" y="13" width="9" height="9" rx="1" className="brand-square" />
     </svg>
   )
 }
@@ -50,18 +49,6 @@ export function taskMode(task: TaskSummary | null, app: AppState): Mode | null {
 export function taskHref(task: TaskSummary, app: AppState) {
   const mode = taskMode(task, app) || (task.kind === 'proof' ? 'prove' : 'free')
   return href(mode, task.target)
-}
-
-function ThemeButton() {
-  const [theme, setTheme] = useState<Theme>(readTheme)
-  const next: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' }
-  const label = { system: 'Theme follows the system', light: 'Light theme', dark: 'Dark theme' }[theme]
-  return (
-    <button type="button" className="icon-btn" title={label + ' (click to change)'} aria-label={label}
-      onClick={() => { const value = next[theme]; setTheme(value); applyTheme(value) }}>
-      {theme === 'light' ? <SunIcon /> : theme === 'dark' ? <MoonIcon /> : <AutoIcon />}
-    </button>
-  )
 }
 
 function ReviewTally({ reviews }: { reviews: Partial<Record<string, number>> }) {
@@ -548,7 +535,6 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
             <span className={'model-state' + (ready ? '' : ' model-state-bad')}>{modelNote}</span>
           </span>
         </>}
-        <ThemeButton />
         {status.lan && (
           <button type="button" className="icon-btn" title="Connect a phone" aria-label="Connect a phone" onClick={() => setPairing(true)}>
             <PhoneIcon size={16} />

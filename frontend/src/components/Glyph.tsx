@@ -25,5 +25,7 @@ export function Glyph({ mode }: { mode: Cover }) {
   if (mode === 'revise') return <PencilIcon size="1em" />
   if (mode === 'tikz') return <BrushIcon size="1em" />
   if (mode === 'sanity_check') return <>{SANITY_GLYPH}</>
+  // The assistant's own mark is the logo's small square, not a symbol.
+  if (mode === 'free') return <span className="glyph-square" aria-hidden="true" />
   return <>{mode === 'check' ? CHECK_GLYPH : MODES[mode].glyph}</>
 }
