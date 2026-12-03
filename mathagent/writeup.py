@@ -33,6 +33,7 @@ import subprocess
 import tempfile
 import time
 import unicodedata
+import zlib
 from urllib.parse import unquote
 import zipfile
 
@@ -1249,29 +1250,40 @@ SLIDES_WRITING = (
     'Follow the storyboard of the analysis made for this talk (in the material) and the outline: each section is a step '
     'of the talk (one \\section{...} line) and each line under it is one frame, in that order. Every piece of text is '
     'inside \\begin{frame}{headline} ... \\end{frame}; between frames there are only \\section lines and comments.\n'
-    'OPENING. The first frames after the title say, in plain words and with a picture, what the problem is (a concrete '
-    'situation), why it is interesting and why the authors did this work, as the analysis gives them: no notation, no '
-    'formula, no reference number.\n'
+    'OPENING. The first frame after the title is the opening, a frame of its own before the setting (never merged '
+    'into it): it starts from what the audience already knows and leads to the one '
+    'question the talk answers, asked as a question, as the analysis gives them: what the problem is (a concrete '
+    'situation, with a picture), why it is interesting and why the setting of the paper matters, by the paper\'s own '
+    'reasons, what was known and what was missing. No notation, no formula, no reference number. The message of the '
+    'talk is the answer to that question.\n'
     'CONCEPTS. The main concepts that the analysis lists keep the paper\'s own names, used from their first frame on: '
-    'a metaphor may explain a concept, never replace it. Each is defined on the frame that introduces it, precisely, in '
-    'words, with its defining formula or property where the analysis gives one, and with its picture. Every other '
-    'technical word, and every notation used only once, stays out.\n'
+    'a metaphor may explain a concept, never replace it. The frame that introduces a concept first says the need it '
+    'answers (what could not be said or computed without it), then defines it, precisely, in words, with its defining '
+    'formula or property where the analysis gives one, and with its picture: a frame that only defines is a glossary '
+    'entry. Every other technical word stays out, a symbol that would appear on one frame only is said in words, and '
+    'no word is used before the frame that defines it.\n'
     'STORY. The title of a frame says what the frame is about, in at most eight words: the name of its subject for a '
     'frame that defines, sets up or shows something ("Quasi-stationary distributions"), the finding itself for a frame '
-    'that establishes one, or the question the frame answers. Never an order to the audience ("Consider...", "Look '
-    'at..."), never "From X to Y", never a word about the talk itself (only the last frame is headed Conclusion), no '
-    'final full stop; a title that the request or the storyboard gives is used as it is. The '
-    'links between frames are the speaker\'s, not the slide\'s: a frame ends when its content is said, with no closing '
-    'line that announces or leads to the next one.\n'
+    'that establishes one (a finding the audience did not know before the frame, never something evident), or the '
+    'question the frame answers. Never an order to the audience ("Consider...", "Look at..."), never "From X to Y", '
+    'never a title that could head a section of the paper\'s preliminaries, never a word about the talk itself (only '
+    'the last frame is headed Conclusion), no final full stop; a title that the request or the storyboard gives is '
+    'used as it is. Read alone in their order, the titles tell the story. Most links between frames are the '
+    'speaker\'s, not the slide\'s. On the two to four frames where the story turns, as the storyboard marks them, the '
+    'frame ends on the question the next one answers or on the consequence the next one uses, in one short line (a '
+    'consequence may start with $\\Rightarrow$); no other frame ends on a line that announces or leads to the next '
+    'one.\n'
     'MATHEMATICS. The main theorem has a frame of its own early, right after the main concepts: a theorem block named '
     'for what it says (\\begin{theorem}[...]), its statement as the material gives it, with long technical hypotheses '
     'said in a few words (and said to be shortened); the frames after it explain it, with its simplest special case and '
-    'its consequences. Any other result on a main frame is said in words or in its simplest true form (a special case, '
+    'its consequences. '
+    'Any other result on a main frame is said in words or in its simplest true form (a special case, '
     'said to be one), with at most one displayed formula, readable in five seconds; never more than the material '
     'proves. A formula shown is one the paper displays, as the paper writes it (or its special case, said to be one), '
     'never a chain of equalities composed for the slide. The full statements with all their hypotheses and constants '
     'go to the backup frames, after the conclusion, one statement to a frame. The proof is its idea, as the storyboard '
-    'gives it: how the key object is '
+    'gives it: the observation that makes the key object the natural thing to try, where the paper gives one, and how '
+    'that object is '
     'related to what the theorem is about, in one or two frames for a talk of up to thirty minutes. Its construction, '
     'geometry, estimates and technical lemmas stay off the main frames, in words and in pictures, and a list of the '
     'tools is no explanation.\n'
@@ -1281,33 +1293,57 @@ SLIDES_WRITING = (
     'the speaker in bold, the co-authors, the institutions in small type, then the event, the place and the date. What '
     'the request and the material do not give is a visible placeholder in square brackets ([Speaker], [Event, place, '
     'date]): never invent a name, a place or a date.\n'
-    'FORM. A frame is built and full, and readable from the back of the room: a picture on one side and two to four '
-    'short statements on the other (\\begin{columns}[c] with \\column{0.46\\textwidth} and \\column{0.50\\textwidth}), '
-    'or one statement in a block with the statements around it. Slide text is written, not spoken: short statements '
-    'in the style of a slide, never the speaker\'s narration ("we ask", "let us", "now"), even where the analysis is '
-    'worded that way. The statements are short lines, each its own paragraph with \\medskip between them, with bold '
-    'lead-ins where they help (\\textbf{Setting:}, \\textbf{Idea:}); not bullets: a list is rare, for three or four '
-    'truly parallel items, on a few frames of the whole talk at most. At most one block on a main frame; nothing in '
-    'small type except the references. A frame with little on it is '
-    'given its picture or its statement set larger (it is never merged with its neighbour), with more it is shortened.\n'
-    'WORDING. Say things plainly, in the words of the field. Between words and phrases there is no arrow or '
-    'implication sign (\\to, \\Rightarrow, \\implies), no em dash (---), no semicolon, no \\textbullet{} or | : write a '
-    'sentence, a colon or a new line (arrows inside a formula are mathematics and stay). No "not X but Y" or "it is '
-    'not just X, it is Y"; no slogan and no empty label ("Key insight", "The big picture"); no inflated word where a '
-    'plain one exists ("unlock", "landscape", "crucial", "powerful", "seamless"); no list of three made for the '
-    'rhythm: the items the frame needs, however many.\n'
-    'COLOUR. Colour is rare, and never covers a whole formula, a whole displayed equation or a whole sentence. '
-    '\\key{...} sets a key term (one to three words) in the accent colour where it is defined or first used, not at '
-    'each later use. \\alert{...} marks the one thing the audience must see on the frame: a few words, or one term '
-    'or symbol inside a formula (the exponent that changes, the constant that matters), at most once on a frame, and '
-    'on few frames. A frame with no colour at all is fine.\n'
-    'PICTURES. Draw exactly the picture the storyboard specifies, with TikZ: the shapes, the shading, the labels and '
-    'the arrows it names, large and clear, in the column beside its text, following the DRAWING RULES at the end. A '
-    'picture that shows nothing the frame says is left out, and a figure of the material appears on one frame only. Use the figures of the material (attached images, and the figures of a PDF listed in '
+    'FORM. The slides are what the audience looks at while the speaker talks: they are not the speaker\'s text. Each '
+    'frame has one point, the one the storyboard gives it, set apart so that it is seen first (a pointbox, \\textbf, or '
+    '\\alert on its words), and at most three short lines that support it: fragments and short statements, never '
+    'a paragraph and never the speaker\'s narration ("we ask", "let us", "now"), even where the analysis is worded '
+    'that way. The form of the text follows what it says and changes from frame to frame: a bold lead-in for a '
+    'setting or a goal (\\textbf{Setting:}, \\textbf{Goal:}), a consequence after "so", a question asked as a '
+    'question, an itemize for three or four truly parallel items (a list is rare: on a few frames of the whole talk '
+    'at most). The layout is chosen for what the frame holds, and no single layout is repeated on every frame: a '
+    'large picture over the width of the frame with a line or two; a picture beside the text (\\begin{columns}[c], '
+    'the widths of the columns summing to at most 0.96\\textwidth, the wider one for what matters more); a formula '
+    'alone, set large, with what it means under it; the theorem block and one line that reads it; two pictures side '
+    'by side; a small table of numbers. Lines are separate paragraphs (a blank line, then \\medskip). At most one '
+    'block on a main frame. The title of a block is a name in words, never a symbol alone and never empty: a '
+    'statement or a formula set apart without a title goes in \\begin{pointbox} ... \\end{pointbox} (a tinted box '
+    'with no title bar). Nothing in small type except the references. Every line says something the audience '
+    'would miss if it were erased: none repeats what the picture, the formula or another line of the frame shows, '
+    'and none only says that something depends on, governs or measures something without saying how. No main frame '
+    'is left half empty, and none is padded with lines to look full: when what a frame holds would take less than '
+    'half of its slide, its picture is drawn larger, its formula is set in \\Large or \\LARGE inside a pointbox, '
+    'and its lines are set in \\large with \\bigskip between them (it is never merged with its neighbour); a frame '
+    'with more than fits is shortened.\n'
+    'WORDING. Say things plainly, in the words of the field. There is no arrow or implication sign (\\to, '
+    '\\Rightarrow, \\implies) between words in the middle of a line or at its end (only a line that draws a '
+    'consequence may start with one; arrows inside a formula are mathematics and stay), no em dash (---), no '
+    'semicolon, no \\textbullet{} or | between phrases: write a sentence, a colon or a new line. No "not X but Y" or '
+    '"it is not just X, it is Y"; no slogan and no empty label ("Key insight", "The big picture"); no inflated word '
+    'where a plain one exists ("unlock", "landscape", "crucial", "powerful", "seamless"); no list of three made for '
+    'the rhythm: the items the frame needs, however many.\n'
+    'COLOUR. Colour carries meaning, the same through the whole talk, and never covers a whole formula, a whole '
+    'displayed equation or more than one short line. \\key{...} sets a key term (one to three words) in the accent colour '
+    'where it is defined or first used, not at each later use. \\alert{...} marks the point of the frame, what the '
+    'audience must remember from it (the result or what surprises, not the setup): a few '
+    'words, one short line, or one term or symbol inside a formula (the exponent that changes, the constant that matters), once on a '
+    'frame, on every frame that has such a point to see. An object drawn in a colour in a picture may keep that '
+    'colour where the text or a formula names it.\n'
+    'PICTURES. A picture shows what words cannot (the geometry of the setting, the shape of a function, a comparison '
+    'that surprises); none is drawn to fill a frame, and a frame for which the storyboard plans no picture gets none. '
+    'Draw exactly the picture the storyboard specifies, with TikZ: the shapes, the shading, the labels and the arrows '
+    'it names, following the DRAWING RULES at the end, large: it fills its column or the width of the frame. Its '
+    'labels touch neither each other nor the lines, each thing is labelled once, and the labels are the words and '
+    'symbols of the frame\'s text. A plot is the graph of the function it is labelled with, drawn from its formula, '
+    'or it is not drawn. The picture of the setting may come back on a later frame, the same drawing with what that '
+    'frame adds marked on it; any other figure of the material appears on one frame only. Use the figures of the '
+    'material (attached images, and the figures of a PDF listed in '
     'pdf-figures.md, by file name) where the storyboard names them, included with '
     '\\includegraphics[width=\\linewidth,height=0.62\\textheight,keepaspectratio]{file}.\n'
     'CONCLUSION. The last main frame, headed Conclusion, gives the one message of the analysis and, at its foot, the '
-    'reference of the presented paper (authors, title, identifier, year), which the opening frames do not cite.\n'
+    'reference of the presented paper (authors, title, identifier, year), which the opening frames do not cite; an '
+    'identifier or a year that the paper itself does not print is a placeholder in square brackets, never a guess. '
+    'With them, as the storyboard gives them: two or three short lines that recall what the talk showed, the main '
+    'picture of the talk shown again beside them, and in one line the question the paper itself leaves open.\n'
     'Write no bibliography frame and no outline frame. Overlays (\\pause, <1->) only where the request asks for them. '
     'Number no formula and refer to no frame, result or formula by a number: a frame that needs an earlier one shows '
     'it again. ')
@@ -1315,9 +1351,10 @@ SLIDES_WRITING = (
 # slide. The preamble of the slides loads TikZ with the two libraries the skill's figures use.
 SLIDES_DRAWING = ('\nDRAWING RULES. A drawing on a slide is drawn as the TikZ skill draws a figure for a paper, by its rules '
                   'below, with these differences: it is a tikzpicture inside its frame (no standalone file, no '
-                  '\\documentclass, no \\usepackage); it is about 6 cm wide, for its column; one colour besides black and '
+                  '\\documentclass, no \\usepackage); it fills its place on the slide (beside the text, about 6.5 cm wide '
+                  'and 4 to 5 cm high; alone on the frame, up to 12 cm wide); one colour besides black and '
                   'gray, the accent colour (`accent`), may mark the object the frame is about; its labels are at the '
-                  'text size of the slide. TikZ is loaded with arrows.meta and calc: any other library is loaded by a '
+                  'text size of the slide and placed where they touch nothing else. TikZ is loaded with arrows.meta and calc: any other library is loaded by a '
                   '\\usetikzlibrary{...} line just before the picture that needs it.\n')
 
 
@@ -1343,10 +1380,12 @@ LOOK_ADVICE = {
                                  'the text, or move the wide formula or block out of the columns to the full width',
     'cut off at the bottom': 'say the same in fewer words, drop the least important line, or limit the height of the picture',
     'elements overlap': 'give each column only what fits its width (the column widths sum to at most 0.96\\textwidth), '
-                        'and put a wide formula below the columns at full width',
+                        'and put a wide formula below the columns at full width; in a drawing, move each label to free '
+                        'space beside what it names and remove a label that repeats another',
     'nearly empty': 'use the room of the slide for what the frame already holds: set its main statement or formula '
-                    'larger (\\Large), put its statement in a block, give its figure more height, or space its '
-                    'lines out (\\bigskip); add no claim, and keep the frame (it is one step of the talk)',
+                    'larger (\\Large or \\LARGE) inside a pointbox, give its figure more height, set its lines in '
+                    '\\large and space them out (\\bigskip), or add the simple drawing that shows its point; add no '
+                    'claim, and keep the frame (it is one step of the talk)',
     'too crowded': 'keep the one thing the frame is for and cut the rest',
     'figure or caption misplaced': 'put each picture directly above its one-line caption, one picture to a column',
     'too small to read': 'enlarge the picture or the text concerned, removing what the frame can do without'}
@@ -1357,25 +1396,56 @@ SLIDES_CITATIONS = ('Do not use \\cite. Cite a work on the frame that uses it, b
                     'cites them, whatever their numbers in the paper: the first is [1], a work cited again keeps its '
                     'number. At most two references on a frame, none on the opening frames. Never cite a work the '
                     'material does not give, and never invent a bibliographic detail.')
-# The look of a presentation written without a theme of the user's: one accent colour (the line to change), frame
-# titles in that colour over a thin rule, plain blocks, a discreet foot.
-BEAMER_LOOK = r"""% The look of the slides. One accent colour: change it on the next line.
-\definecolor{accent}{RGB}{0,98,112}
+# The look of a presentation written without a theme of the user's: an accent colour for titles, key terms and blocks,
+# an alert colour for the point of a frame, a frame title, plain blocks, a discreet foot. Decks do not all look alike:
+# each takes one pair of colours and one style of frame title, drawn from its job (beamer_look). The pairs are chosen
+# to match and to read when projected: on white, a contrast of at least 7 for the accent and 4.9 for the alert colour
+# (the WCAG ratio), the two of clearly different hues.
+BEAMER_PALETTES = (  # (name, accent, alert), as RGB
+    ('teal', (0, 98, 112), (196, 70, 16)), ('navy', (22, 72, 140), (190, 60, 24)),
+    ('burgundy', (130, 28, 52), (16, 100, 164)), ('forest', (22, 100, 62), (178, 36, 84)),
+    ('indigo', (72, 56, 150), (186, 82, 0)), ('slate', (48, 72, 96), (198, 60, 26)),
+    ('plum', (112, 44, 116), (0, 116, 122)), ('umber', (112, 66, 20), (20, 92, 168)))
+BEAMER_TITLES = (  # the frame title: (its colour, what is set under or beside it)
+    # in the accent colour over a thin rule across the slide
+    ('accent', r'\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par\vspace{0.5ex}{\color{accent}\hrule height 0.7pt}'),
+    # in black over a short thick stroke of the accent colour
+    ('black', r'\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par\vspace{0.3ex}{\color{accent}\rule{2.4cm}{1.6pt}}'),
+    # in black after a vertical stroke of the accent colour
+    ('black', r'{\color{accent}\rule[-0.55ex]{3pt}{2.7ex}}\hspace{0.6em}\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par'))
+BEAMER_LOOK = r"""%% The look of the slides (%(name)s). Two colours: change them on the next two lines.
+\definecolor{accent}{RGB}{%(accent)s}
+\definecolor{alertcolour}{RGB}{%(alert)s}
 \usecolortheme[named=accent]{structure}
 \setbeamerfont{frametitle}{size=\large,series=\bfseries}
-\setbeamercolor{frametitle}{fg=accent}
-\setbeamertemplate{frametitle}{\vspace{0.9ex}\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par\vspace{0.5ex}{\color{accent}\hrule height 0.7pt}}
+\setbeamercolor{frametitle}{fg=%(title_colour)s}
+\setbeamertemplate{frametitle}{\vspace{0.9ex}%(title)s}
 \setbeamerfont{title}{size=\LARGE,series=\bfseries}
 \setbeamercolor{title}{fg=accent}
 \setbeamercolor{block title}{bg=accent,fg=white}
-\setbeamercolor{block body}{bg=black!5,fg=black}
-\setbeamercolor{alerted text}{fg=orange!85!red}
+\setbeamercolor{block body}{bg=%(tint)s,fg=black}
+\setbeamercolor{alerted text}{fg=alertcolour}
 \setbeamertemplate{itemize items}[square]
 \setbeamertemplate{footline}{\hbox to\paperwidth{\hspace{1.2em}\scriptsize\color{black!55}\insertshorttitle\hfill\insertframenumber\,/\,\inserttotalframenumber\hspace{1.2em}}\vspace{1ex}}"""
+
+
+def beamer_look(key=''):
+    """The look of one presentation: a pair of colours, a style of frame title and a tint for the blocks, drawn from
+    `key` (the job's id), so that a job keeps its look each time it is assembled and two jobs seldom share one."""
+    draw = zlib.crc32(str(key).encode())
+    name, accent, alert = BEAMER_PALETTES[draw % len(BEAMER_PALETTES)]
+    colour, title = BEAMER_TITLES[draw // len(BEAMER_PALETTES) % len(BEAMER_TITLES)]
+    tint = ('black!5', 'accent!8')[draw // (len(BEAMER_PALETTES) * len(BEAMER_TITLES)) % 2]
+    return BEAMER_LOOK % {'name': name, 'accent': '%d,%d,%d' % accent, 'alert': '%d,%d,%d' % alert,
+                          'title_colour': colour, 'title': title, 'tint': tint}
+
+
 BEAMER_COMMANDS = r"""% \key{...}: a key term, in the accent colour. \logoplaceholder[whose]: where a logo goes (replace by \includegraphics).
 \providecolor{accent}{RGB}{0,98,112}
 \providecommand{\key}[1]{\textcolor{accent}{#1}}
 \providecommand{\logoplaceholder}[1][logo]{\fbox{\parbox[c][0.9cm][c]{2.3cm}{\centering\scriptsize #1}}}
+% pointbox: a statement or a formula set apart in a tinted box, without a title bar.
+\ifdefined\pointbox\else\newenvironment{pointbox}{\begin{beamercolorbox}[wd=\dimexpr\linewidth-2.4ex\relax,sep=1.2ex]{block body}}{\end{beamercolorbox}}\fi
 % Drawings: TikZ with the libraries the drawing rules use.
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,calc}
@@ -1438,13 +1508,18 @@ _WORD_ARROW = r'(?:\$\s*\\(?:Rightarrow|implies|rightarrow|to|longrightarrow|Lon
 _TRAILING_ARROW = re.compile(r'[ \t]*(?:~|\\,|\;|\\quad)*[ \t]*' + _WORD_ARROW + r'[ \t]*(?=(?:\\\\|\\par\b)?[ \t]*(?:%[^\n]*)?$)', re.M)
 _EM_DASH = re.compile(r'(?<=[^\s-])[ \t]*(?:---|—)[ \t]*(?=[^\s-])')
 _LONE_SKIP = re.compile(r'(?m)(?<=[^\n]\n)([ \t]*)(\\(?:small|med|big)skip)(?=[ \t]*$)')
+# The title of a block or of a theorem block: white on the accent colour, where a term set in a colour cannot be read.
+_BLOCK_TITLE = re.compile(r'(\\begin\{(?:block|alertblock|exampleblock)\}(?:<[^>]*>)?\{)((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)(\})'
+                          r'|(\\begin\{(?:theorem|lemma|proposition|corollary|definition|remark)\}\[)([^\]\n]*)(\])')
+_COLOURED = re.compile(r'\\(?:key|alert)\{((?:[^{}]|\{[^{}]*\})*)\}')
 _FRAME_TITLE = re.compile(r'(\\begin\{frame\}(?:<[^>]*>)?(?:\[[^\]]*\])?[ \t]*\{|\\frametitle\{)([^{}\n]*)\}')
 
 
 def plain_slide_text(body):
     """The text of a presentation with what code can mend of rule B23 mended: an arrow or implication sign that
-    ends a statement (the speaker's link to the next frame) removed, an em dash between words made a comma, and the
-    final full stop of a short frame title removed. Formulas, drawings and comments are left alone; an arrow between
+    ends a statement (the speaker's link to the next frame) removed, an em dash between words made a comma, the final
+    full stop of a short frame title removed, and \\key or \\alert taken off the title of a block (white on the accent
+    colour, where a coloured term cannot be read). Formulas, drawings and comments are left alone; an arrow between
     words in the middle of a line is not (its meaning decides the words). Idempotent."""
     kept = [m.span() for m in _UNMARKED.finditer(body)]
     inside = lambda at: any(a < at < b for a, b in kept)
@@ -1470,7 +1545,18 @@ def plain_slide_text(body):
                 and len(text.split()) <= 12:
             text = re.sub(r'\.\s*$', '', text)
         return m.group(1) + text + '}'
+    new = _BLOCK_TITLE.sub(lambda m: (m.group(1) or m.group(4)) + _COLOURED.sub(r'\1', m.group(2) if m.group(1) else m.group(5))
+                           + (m.group(3) or m.group(6)), new)  # a coloured term in a block title is invisible
     return _FRAME_TITLE.sub(title, new)
+
+
+_UNTITLED_BLOCK = re.compile(r'\\begin\{block\}\{\s*\}((?:(?!\\begin\{block\}).)*?)\\end\{block\}', re.S)
+
+
+def untitled_blocks(body):
+    """The blocks of a presentation that have no title set as pointbox (a tinted box): a block with an empty title
+    shows an empty title bar. Idempotent."""
+    return _UNTITLED_BLOCK.sub(lambda m: '\\begin{pointbox}' + m.group(1) + '\\end{pointbox}', body)
 
 
 # The section of a talk's plan that holds its backup frames, and how many a talk keeps.
@@ -1605,9 +1691,10 @@ which step of the argument). Slides tell a story that leads to one message; they
 the material holds an analysis made for this talk (its main result, message, concepts, story and storyboard), the plan is that
 storyboard: one thread entry per frame, in its order, the backup frames it lists in a last section, and nothing added
 from the paper that the analysis leaves out. Each thread entry carries the frame's headline, its picture as specified,
-its formula if any, and what is written on it. Otherwise understand the main result first and build one story around
-it: the motivation, the main concepts (by the paper's names), the main theorem early in a theorem block, its
-explanation, the idea of the proof, and the conclusion. A thread entry gives the frame's headline (the name of its subject for a frame that defines or sets up
+its point, its formula if any, and what is written on it. Otherwise understand the main result first and build one story around
+it: an opening that goes from what the audience knows to the one question the talk answers, the setting in one frame,
+the main concepts (by the paper's names, each brought in by the need it answers), the main theorem early in a theorem
+block, its explanation, the idea of the proof, and the conclusion. A thread entry gives the frame's headline (the name of its subject for a frame that defines or sets up
 something, the finding for a frame that establishes one, or the question it answers), then what is on the frame (which figure of the material, which statement or formula, what is said beside
 it). One thread entry is one whole frame, whatever it holds: a frame that the request or the storyboard
 describes is one entry, never several, and never a section of its own; the sections are the few parts of the talk,
@@ -5625,7 +5712,8 @@ class WriteupRunner(ResearchRunner):
         title_line = '\\maketitle\n' if maketitle else ''
         beamer = document_class and document_class.group(1) == 'beamer'
         if beamer and '\\fitpicture' in preamble:
-            body = self.state['body'] = plain_slide_text(fit_slide_pictures(body))
+            body = plain_slide_text(fit_slide_pictures(body))
+            body = self.state['body'] = untitled_blocks(body) if '{pointbox}' in preamble else body
         if beamer:  # the title is a frame; a presentation has no abstract
             front = ''
             # The writer makes the title frame (speaker, institutions, event, logos); without one, a frame of placeholders.
@@ -5778,7 +5866,7 @@ class WriteupRunner(ResearchRunner):
         if any(Path(s['path']).stem.startswith('beamertheme') for s in styles):
             lines.append('\\setbeamertemplate{footline}[frame number]')  # the user's theme sets the look
         else:
-            lines.append(BEAMER_LOOK)
+            lines.append(beamer_look(self.state.get('id') or title))
         lines.append(BEAMER_COMMANDS)
         if babel:
             lines += ['\\usepackage[T1]{fontenc}', f'\\usepackage[{babel}]{{babel}}']
@@ -8268,10 +8356,11 @@ class WriteupRunner(ResearchRunner):
                     'see it and report the slides that have a defect of layout, among: '
                     + '; '.join(LOOK_DEFECTS) + '. For each, `where` says what is affected and where on the slide, precisely '
                     'enough to repair it ("the block Proposition 3.2, on the right, runs past the right edge"). Look '
-                    'closely where a formula or a block meets the neighbouring column or the edge of the slide. A picture '
+                    'closely where a formula or a block meets the neighbouring column or the edge of the slide, and '
+                    'inside each drawing: a label printed over a line, a curve or another label is "elements overlap". A picture '
                     'is too small only when the whole picture is tiny on the slide (a thumbnail): small tick labels or '
-                    'legends inside a plot of normal size are not a defect. A slide is nearly empty only when less than '
-                    'about a third of it is used; a title slide is not. A slide without such a defect is not reported: '
+                    'legends inside a plot of normal size are not a defect. A slide is nearly empty when its content '
+                    'covers less than about half of it (a few lines or one formula alone, with the rest blank); a title slide is not. A slide without such a defect is not reported: '
                     'no matters of taste, nothing on the mathematics or the wording.')
                 result = self._seen(refs, 'look', instruction, cap=4096, format_schema=LOOK_SCHEMA, think=False,
                                     minimum_output=512, trailer='Answer with the JSON object only.')
