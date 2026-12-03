@@ -13,6 +13,16 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 export const WORK_TABS = ['contents', 'agents', 'outputs', 'record', 'plan', 'page'] as const
 export type WorkTab = typeof WORK_TABS[number]
 export type WorkSelection = { tab: WorkTab; selected: string | null }
+/** A file open as a notebook tab: a workspace file or cited document (the viewer), or a document an agent
+ * produced (a result). The tab in front is the one the address names (file=, document=, result=). */
+export const fileTabKey = (route: Pick<Route, 'viewer' | 'result'>) =>
+  route.viewer ? route.viewer.kind + ':' + route.viewer.path : route.result ? 'result:' + route.result : null
+export function openFileTab(key: string) {
+  const at = key.indexOf(':'), kind = key.slice(0, at), path = key.slice(at + 1)
+  if (kind === 'result') openResult(path)
+  else if (kind === 'file' || kind === 'document') openViewer({ kind, path })
+}
+
 /** A skill page held as a closable notebook tab ('page', selected "<mode>:<job id>"). */
 export const PAGE_MODES = ['prove', 'literature', 'referee', 'writeup'] as const
 export type PageMode = typeof PAGE_MODES[number]

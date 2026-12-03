@@ -199,3 +199,12 @@
   .work-panel-scroll { padding: 16px; }
   .side-item, .side-menu-item, .side-new, .side-search, .model-trigger { min-height: 44px; }
 }
+
+/* A file in a notebook tab: the viewer as it is, filling the tab (it scrolls itself). */
+.work-panel-file { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.file-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.file-tab > .file-panel-head { min-height: 48px; padding: 6px 12px 6px 24px; border-bottom: 1px solid var(--line); }
+.file-tab .notebook-header-mark { display: none; }
+.file-tab .file-panel-head h2 { font: 600 14px/20px var(--font-ui); }
+.file-tab .notebook-head-status { margin-top: 0; font: var(--small); }
+.work-file-mark { flex: none; display: grid; place-items: center; width: 18px; height: 18px; color: var(--text-2); }

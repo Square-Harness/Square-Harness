@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useCallback, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { api, fileDownloadUrl, fileRawUrl, PDF_FIT, REFRESH_CITATIONS, type CitedDocument, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
@@ -45,7 +45,15 @@ export function FilePanel({ target }: { target: ViewerTarget }) {
  * file, or a document an agent produced (ResultPanel). It is resized like the notebook, up to 75% of the window,
  * so that the reader can write a message while reading.
  */
+/** Inside a notebook tab, the viewer is the tab's content: the notebook gives it its frame, width and Escape. */
+export const InNotebookTab = createContext(false)
+
 export function ViewerPanel({ label, children }: { label: string; children: ReactNode }) {
+  if (useContext(InNotebookTab)) return <div className="file-tab" aria-label={label}>{children}</div>
+  return <SidePanel label={label}>{children}</SidePanel>
+}
+
+function SidePanel({ label, children }: { label: string; children: ReactNode }) {
   const wide = useWide()
   const [width, setWidth] = usePanelWidth(() => filePanelWidth() ?? Math.round(window.innerWidth * 0.45))
   const [dragging, setDragging] = useState(false)

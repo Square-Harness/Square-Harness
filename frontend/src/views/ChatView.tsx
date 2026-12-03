@@ -28,7 +28,6 @@ import { FIXED_EFFORT } from '../review'
 import { WorkspaceSwitch } from '../components/Shell'
 import { NotebookButton, WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
-import { ResultPanel } from '../components/ResultPanel'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
 import { go, href, openFile, parse, useRoute, viewHref } from '../router'
@@ -106,7 +105,8 @@ const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isL
 
 export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: string | null; actions?: ReactNode; onMenu?: () => void }) {
   const app = useApp()
-  const { viewer: viewing, result, panel } = useRoute()
+  const route = useRoute()
+  const { viewer: viewing, panel } = route
   const tick = useTick(id)
   const personalizationTick = useTick('personalization')
   // Reloaded when a turn ends too: its last save may have arrived before the turn was marked done.
@@ -404,7 +404,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <span className="chat-titlebar-space" />
         <div className="chat-actions">
           {actions}
-          {data && !panel && <NotebookButton chat={data} />}
+          {data && !panel && !viewing && !route.result && <NotebookButton chat={data} />}
         </div>
       </header>
       <div className="chat-scroll sheet paper" ref={scroller}
@@ -518,9 +518,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
     </div>
-    {/* An open file takes the notebook's place; the notebook comes back when it closes. */}
-    {viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} /> : data && result ? <ResultPanel key={result} chat={data} id={result} />
-      : data && <WorkPanel key={data.id} chat={data} />}
+    {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
+    {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} /> : null}
     </div>
     </MathMacrosProvider>
   )
