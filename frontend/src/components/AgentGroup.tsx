@@ -430,7 +430,7 @@ export function AgentsTab({ chat, selected, onSelect }: { chat: Chat; selected: 
   </div>
   const events = lane ? timeline(lane, task?.activity || []) : []
   return <div className="agent-inspector">
-    <button className="agent-back" ref={backButton} onClick={() => onSelect(null)} type="button"><BackIcon size={15} /> All activity</button>
+    <button className="agent-back" ref={backButton} onClick={() => onSelect(null)} type="button"><BackIcon size={15} /> Contents</button>
     {lane ? <section className="agent-details" key={lane.id} aria-label={skillName(lane.mode) + ' activity'}>
       <header><SkillCover mode={lane.mode} /><h3>{skillName(lane.mode)}</h3></header>
       {lane.notebook && <NotebookAction lane={lane} primary />}

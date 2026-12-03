@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, PDF_FIT, type Chat, type ProofDetail, type ResearchDetail } from '../api'
+import { api, PDF_FIT, type Chat, type ProofDetail, type RecordEntry, type ResearchDetail } from '../api'
 import { displayOf } from '../artifacts'
 import { ago, plural } from '../format'
 import type { PaperLinks } from '../mathtext'
@@ -51,10 +51,14 @@ export const isDocument = (output: WorkOutput) =>
   ['pdf', 'tex', 'body', 'bib', 'file', 'changes', 'office'].includes(output.kind) || (output.kind === 'report' && output.mode !== 'prove')
 
 /** Everything the agents of a conversation produced; `loaded` once the saved index has answered (or failed). */
-export function useChatOutputs(chat: Chat, selected: string | null) {
+export type SavedIndex = { data: { entries: RecordEntry[] } | null; error: string }
+
+export function useChatOutputs(chat: Chat, selected: string | null, shared?: SavedIndex) {
   const { proofs, research } = useApp()
   const tick = useTick(chat.id)
-  const index = useLoad(() => api.index({ chat: chat.id }), [chat.id, chat.project_id], tick)
+  // The notebook loads the index once for Contents and Findings; other callers load it here.
+  const own = useLoad(() => shared ? Promise.resolve(null) : api.index({ chat: chat.id }), [chat.id, chat.project_id, !!shared], shared ? 0 : tick)
+  const index = shared || own
   const [formats, setFormats] = useState<JobFormats>({})
   const legacy = [...new Set(chat.transcript.filter(item => item.role === 'route' && !item.outputs && item.job_id &&
     ['writeup', 'summarize'].includes(item.mode || '')).map(item => item.job_id!))].join(',')
@@ -115,7 +119,7 @@ export function OutputsTab({ chat, selected, onSelect }: Props) {
     onSelect(id)
   }
   if (!chosen && pendingReview) return <div className="work-tab-content work-results" ref={panel}>
-    <button type="button" className="work-back" onClick={() => choose(null)}><BackIcon size={15} /> All results</button>
+    <button type="button" className="work-back" onClick={() => choose(null)}><BackIcon size={15} /> Contents</button>
     <PendingReview url={pendingReview} />
   </div>
   if (!outputs.length && !loaded) return <p role="status">Loading results…</p>
@@ -123,7 +127,7 @@ export function OutputsTab({ chat, selected, onSelect }: Props) {
   return <div className="work-tab-content work-results" ref={panel}>
     <MathMacrosProvider definitions={chat.math_macros}>
       {chosen ? <>
-        <button type="button" className="work-back" onClick={() => choose(null)}><BackIcon size={15} /> All results</button>
+        <button type="button" className="work-back" onClick={() => choose(null)}><BackIcon size={15} /> Contents</button>
         <OutputPreview key={chat.id + ':' + chosen.id} output={chosen} chat={chat.id} />
       </> : <>
         <div className="work-section-head"><h3>Results</h3><small>{plural(outputs.length, 'item')}</small></div>

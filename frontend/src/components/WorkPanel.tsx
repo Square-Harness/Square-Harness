@@ -6,25 +6,27 @@ import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
 import { rememberWorkPanel, workPreferences } from '../panels'
 import { closeWorkPanel, openWorkPanel, useRoute, WORK_TABS, type WorkTab } from '../router'
-import { AgentSquares, AgentsTab } from './AgentGroup'
-import { OutputsTab } from './OutputsTab'
+import { api } from '../api'
+import { useTick } from '../store'
+import { useLoad } from './common'
+import { ContentsTab } from './ContentsTab'
 import { PlanTab } from './PlanTab'
 import { RecordTab } from './RecordTab'
 import { CloseIcon, NotebookIcon } from './Icons'
-import { Glyph } from './Glyph'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from './PanelResize'
 import './WorkPanel.css'
 
 const DEFAULT_WIDTH = 500
-const LABELS = { agents: 'Agents', outputs: 'Results', record: 'Findings', plan: 'Plan' }
+type FixedTab = 'contents' | 'record' | 'plan'
+const LABELS: Record<FixedTab, string> = { contents: 'Contents', record: 'Findings', plan: 'Plan' }
 
 /** The tab the notebook opens on: the one last read, else what is happening in the conversation. */
 function defaultTab(chat: Chat, active: boolean): WorkTab {
   const investigation = chat.investigation?.phase === 'clarification' ? null : chat.investigation
   const tabs = WORK_TABS.filter((tab) => tab !== 'plan' || !!investigation)
   const last = workPreferences().tab
-  return active ? 'agents' : last && tabs.includes(last) ? last
-    : investigation ? 'plan' : (chat.agents || []).length ? 'outputs' : 'record'
+  return active ? 'contents' : last && tabs.includes(last) ? last
+    : investigation ? 'plan' : (chat.agents || []).length ? 'contents' : 'record'
 }
 
 /** The title bar's way into a closed notebook. */
@@ -43,8 +45,13 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const route = useRoute()
   const selection = route.panel
   const investigation = chat.investigation?.phase === 'clarification' ? null : chat.investigation
-  const tabs = WORK_TABS.filter((tab) => tab !== 'plan' || !!investigation)
-  const tab = selection && tabs.includes(selection.tab) ? selection.tab : 'agents'
+  // The fixed tabs: Contents (which also shows one worker or one result), Findings, and an investigation's Plan.
+  const tabs: FixedTab[] = investigation ? ['contents', 'record', 'plan'] : ['contents', 'record']
+  const requested = selection?.tab === 'agents' || selection?.tab === 'outputs' ? 'contents' : selection?.tab
+  const tab: FixedTab = requested && (tabs as string[]).includes(requested) ? requested as FixedTab : 'contents'
+  const tick = useTick(chat.id)
+  // Contents and Findings read the same saved index: it is loaded once, while the notebook is open.
+  const index = useLoad(() => selection ? api.index({ chat: chat.id }) : Promise.resolve(null), [chat.id, chat.project_id, !!selection], tick)
   const wide = useWide()
   const [width, setWidth] = usePanelWidth(() => workPreferences().width ?? DEFAULT_WIDTH)
   const pane = useRef<HTMLElement>(null)
@@ -54,8 +61,6 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const activeLanes = (chat.agents || []).filter((agent) => agent.status === 'running' || agent.status === 'waiting')
   const currentTurn = activeLanes.length >= 2 ? activeLanes[0].turn_id : ''
   const running = activeLanes.filter(lane => lane.status === 'running').length
-  const waiting = activeLanes.length - running
-  const activity = [running ? running + ' working' : '', waiting ? waiting + ' waiting' : ''].filter(Boolean).join(' · ')
   const [announcement, announce] = useState('')
   const previous = useRef<Map<string, string> | null>(null)
   useEffect(() => {
@@ -74,8 +79,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     const firstParallel = wide && currentTurn && autoTurn.current !== currentTurn && pref.open === undefined
     if (firstParallel) autoTurn.current = currentTurn
     if (wide && first && pref.open || firstParallel) {
-      const tab = firstParallel ? 'agents' : pref.tab || 'agents'
-      openWorkPanel(tab === 'plan' && !chat.investigation ? 'agents' : tab, null, true)
+      const tab = firstParallel ? 'contents' : pref.tab || 'contents'
+      openWorkPanel(tab === 'plan' && !chat.investigation ? 'contents' : tab, null, true)
     }
   }, [selection, route.id, chat.id, chat.investigation, currentTurn, wide])
   usePublishedWidth(pane, selection ? width : 0)
@@ -116,7 +121,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   }, [!!selection, wide])
   // Closed, the notebook leaves only its announcements; the title bar's Notebook button opens it.
   if (!selection) return <span aria-live="polite" className="sr-only">{announcement}</span>
-  const choose = (key: WorkTab) => openWorkPanel(key)
+  const choose = (key: FixedTab) => openWorkPanel(key)
   const keys = (event: KeyboardEvent, index: number) => {
     const target = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft'
       ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1
@@ -131,25 +136,20 @@ export function WorkPanel({ chat }: { chat: Chat }) {
       aria-labelledby="work-panel-title" style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
       {wide && <PanelGrip label="Research panel width" width={width} onWidth={setWidth} onCommit={(value) => rememberWorkPanel({ width: value })} />}
       <header className="work-panel-head">
-        <span className="notebook-header-mark" aria-hidden="true">{investigation ? <Glyph mode="investigate" /> : <NotebookIcon size={18} />}</span>
-        <div className="notebook-heading"><h2 id="work-panel-title">Notebook</h2>
-          <span className="notebook-head-status">{activeLanes.length > 0
-            ? <><AgentSquares agents={activeLanes} /> {activity}</>
-            : investigation ? 'Investigation' : 'Agents, results and findings of this conversation'}</span>
-        </div>
+        <h2 id="work-panel-title">Notebook</h2>
         <span aria-live="polite" className="sr-only">{announcement}</span>
         <button type="button" className="icon-btn" aria-label="Close the notebook" title="Close the notebook" onClick={closeWorkPanel}><CloseIcon size={18} /></button>
       </header>
-      <div ref={tablist} role="tablist" aria-label="Research notebook" className="work-panel-tabs">
-        {tabs.map((key, i) => <button type="button" key={key} id={'work-tab-' + key}
+      <div ref={tablist} role="tablist" aria-label="Notebook sections and open pages" className="work-panel-tabs">
+        {tabs.map((key, i) => <button type="button" key={key} id={'work-tab-' + key} className="work-tab-fixed"
           role="tab" tabIndex={key === tab ? 0 : -1} aria-selected={key === tab} aria-controls="work-panel-content"
           onKeyDown={(event) => keys(event, i)} onClick={() => choose(key)}>{LABELS[key]}
-          {key === 'agents' && !!running && <i className="work-tab-live" aria-hidden="true" />}</button>)}
+          {key === 'contents' && !!running && <span className="dot" aria-hidden="true" />}
+          {key === 'record' && !!index.data?.entries.length && <span className="work-tab-count">{index.data.entries.length}</span>}</button>)}
       </div>
       <div role="tabpanel" id="work-panel-content" aria-labelledby={'work-tab-' + tab} tabIndex={0} className="work-panel-scroll" key={tab}>
-        {tab === 'agents' && <AgentsTab chat={chat} selected={selection.selected} onSelect={(id) => openWorkPanel('agents', id)} />}
-        {tab === 'outputs' && <OutputsTab chat={chat} selected={selection.selected} onSelect={(id) => openWorkPanel('outputs', id)} />}
-        {tab === 'record' && <RecordTab chat={chat} onOutput={(id) => openWorkPanel('outputs', id)} />}
+        {tab === 'contents' && <ContentsTab chat={chat} selection={selection} index={index} />}
+        {tab === 'record' && <RecordTab chat={chat} index={index} onOutput={(id) => openWorkPanel('outputs', id)} />}
         {tab === 'plan' && <PlanTab chat={chat} />}
       </div>
     </aside>

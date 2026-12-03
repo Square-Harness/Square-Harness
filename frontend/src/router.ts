@@ -8,7 +8,9 @@ export type Mode = 'free' | 'prove' | 'critic' | 'explore' | 'literature' | 'ref
 export const MODE_ORDER: Mode[] = ['free', 'prove', 'critic', 'explore', 'literature', 'referee', 'writeup', 'style']
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 
-export const WORK_TABS = ['agents', 'outputs', 'record', 'plan'] as const
+/** The notebook's tabs. Contents lists agents and files; 'agents' and 'outputs' (the earlier Agents and Results
+ * tabs) still open from links and show one worker's activity or one result inside Contents. */
+export const WORK_TABS = ['contents', 'agents', 'outputs', 'record', 'plan'] as const
 export type WorkTab = typeof WORK_TABS[number]
 export type WorkSelection = { tab: WorkTab; selected: string | null }
 export type LineRange = { start: number; end: number }

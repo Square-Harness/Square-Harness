@@ -55,7 +55,8 @@ export function workPreferences(): WorkPreference {
     return {
       open: typeof value?.open === 'boolean' ? value.open : undefined,
       width: typeof value?.width === 'number' && Number.isFinite(value.width) ? value.width : undefined,
-      tab: ['agents', 'outputs', 'record', 'plan'].includes(value?.tab) ? value.tab : undefined,
+      // The earlier Agents and Results tabs are now Contents.
+      tab: ['agents', 'outputs', 'contents'].includes(value?.tab) ? 'contents' : ['record', 'plan'].includes(value?.tab) ? value.tab : undefined,
     }
   } catch { return {} }
 }
