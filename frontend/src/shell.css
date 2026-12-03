@@ -785,7 +785,7 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .theme-name input { margin: 0; accent-color: var(--ink); }
 .theme-text { font: var(--small); color: var(--text-2); }
 .ink-swatches { display: flex; flex-wrap: wrap; gap: 14px 6px; }
-.ink-swatch { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; width: 52px; font: var(--small); cursor: pointer; }
+.ink-swatch { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; width: 52px; font: var(--small); white-space: nowrap; cursor: pointer; }
 .ink-chip { width: 40px; height: 40px; border-radius: var(--r-control); }
 .ink-swatch-on { font-weight: 700; }
 .ink-swatch-on .ink-chip { outline: 2px solid var(--ink); outline-offset: 3px; }
