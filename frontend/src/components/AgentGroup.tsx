@@ -135,12 +135,13 @@ export function AverageSpeed({ tokens, seconds }: { tokens: number | undefined; 
 
 /** A figure as "value of limit", with a thin meter when there is a limit. `squares`: a count of attempts or rounds,
  * drawn in squares when it is small enough, in place of the bar. */
-function Figure({ label, used, limit, format = count, squares = false, running = false }: { label: string; used: number; limit?: number | null; format?: (value: number) => string; squares?: boolean; running?: boolean }) {
+/** `allowed`: the limit is an allowance, said in words ("1 h 28 min of 44 h 59 min allowed"), not a count to reach. */
+function Figure({ label, used, limit, format = count, squares = false, running = false, allowed = false }: { label: string; used: number; limit?: number | null; format?: (value: number) => string; squares?: boolean; running?: boolean; allowed?: boolean }) {
   const ratio = limit ? Math.max(0, Math.min(1, used / limit)) : null
   const counted = squares && countsInSquares(limit)
   return <div className="figure">
     <span className="figure-label">{label}</span>
-    <span><strong>{format(used)}</strong>{limit ? <span className="figure-of"> of {format(limit)}</span> : null}</span>
+    <span><strong>{format(used)}</strong>{limit ? <span className="figure-of"> of {format(limit)}{allowed ? ' allowed' : ''}</span> : null}</span>
     {counted && <CountSquares used={used} limit={limit} running={running} />}
     {!counted && ratio !== null && <span className="figure-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={limit!} aria-valuenow={used}>
       <span className="figure-bar" style={{ width: Math.max(ratio * 100, 2) + '%' }} /></span>}
@@ -196,8 +197,8 @@ function ProofFigures({ job, lane, bare }: { job: string; lane?: AgentLane; bare
   return <StatsFrame lane={lane} look={proofLook(data.status, data.running, data.version)} seconds={seconds} line={line.filter(Boolean)} bare={bare}>
     <div className="figures">
       <Figure label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} squares running={data.running} />
-      <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
-      <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
+      <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} allowed />
+      <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} allowed />
       <AverageSpeed tokens={b.tokens.used} seconds={seconds} />
     </div>
   </StatsFrame>
@@ -222,8 +223,8 @@ function ResearchFigures({ job, lane, bare }: { job: string; lane?: AgentLane; b
     <div className="figures">
       {/* A write-up is reviewed and revised in rounds; the other skills name theirs plainly. */}
       {rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : data.pipeline ? 'Model calls' : 'Rounds'} used={rounds.used} limit={rounds.limit} squares running={data.running} /> : null}
-      <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
-      <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
+      <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} allowed />
+      <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} allowed />
       <AverageSpeed tokens={b.tokens.used} seconds={seconds} />
     </div>
   </StatsFrame>

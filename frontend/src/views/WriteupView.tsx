@@ -3,8 +3,8 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 import { api, type ResearchDetail, type WriteupPlan } from '../api'
-import { SkillStats, useLiveSeconds, useModelName } from '../components/AgentGroup'
-import { Collapse, ErrorNote, Loading, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
+import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
+import { Collapse, ErrorNote, Loading, WorkProgressNote, useLoad } from '../components/common'
 import { StopTurn } from '../components/JobActions'
 import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
 import { Inline, Markdown } from '../components/Markdown'
@@ -14,6 +14,7 @@ import { go, href, useRouteValue } from '../router'
 import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
+import { PdfView } from '../components/PdfView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
 import { ActivityLog, ArtifactViewer, BusyNote, JobFrame, Prompt, ROLES, StreamBody, Thinking, useJobClass, useLiveStream, type Embedded } from './shared'
 
@@ -31,6 +32,8 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const tick = useTick(id)
   const app = useApp()
   const from = useRouteValue((route) => route.from)
+  // The conversation the page is shown in, as a notebook tab: it need not name itself.
+  const shownIn = useRouteValue((route) => embedded ? route.id : null)
   const { data, error } = useLoad(() => api.research(id), [id, tick])
   const sources = useLoad(() => api.researchSources(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
@@ -62,25 +65,22 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const action = ours ? null
     : waiting ? <><button type="button" className="btn btn-primary" disabled={deciding} onClick={() => decide('waive')}>Write anyway</button>
         <button type="button" className="btn" disabled={deciding} onClick={() => decide('stop')}>Stop</button></>
-    : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true))}>
-        {queued ? 'Waiting in the queue' : busy ? 'Queue resume' : 'Resume'}</button>
-    : data.compile?.pdf ? <a className="btn" href={api.researchPdfDownloadUrl(data.id)} download>Download</a>
-    : data.outputs?.source ? <a className="btn" href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Download</a> : null
+    : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true))}
+        title={shownIn ? 'Continue this write-up by itself. A paused Assistant turn stays paused: the Resume under the message box continues it, with this write-up.' : undefined}>
+        {queued ? 'Waiting in the queue' : (busy ? 'Queue resume' : 'Resume') + (shownIn ? ' this write-up' : '')}</button>
+    : data.compile?.pdf ? <a className="btn" href={api.researchPdfDownloadUrl(data.id)} download>Download PDF</a>
+    : data.outputs?.source ? <a className="btn" href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Download all (.zip)</a> : null
+  // Every file action once in the tab, by the names the conversation's card uses: Download PDF in the head, the PDF
+  // and its .tex in Result, the other downloads beside them. Details keeps Pause and Stop only.
+  const headFile = !action || ours || waiting || resumable ? null : data.compile?.pdf ? 'pdf' : 'zip'
   const more = <>
     {ours && <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>}
     {ours && <StopTurn task={task} onError={setActionError} />}
-    {data.compile?.pdf && <a className="btn" href={api.researchPdfUrl(data.id)} target="_blank" rel="noopener">Open the PDF</a>}
-    {data.outputs?.source && <a className="btn" href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Sources (.zip)</a>}
-    {data.outputs?.download && <a className="btn" href={api.researchTexUrl(data.id)} download={data.outputs.download}>Main .tex only</a>}
-    {data.outputs?.download && data.outputs.body && <a className="btn" href={api.researchBodyUrl(data.id)} download={data.outputs.body}>Body .tex</a>}
   </>
   const rounds = data.review_round || 0
   const checks = issues.length + (data.compile?.errors.length || 0)
   const views: SkillViews = {
-    result: { content: <>
-      {(data.outputs?.tex || data.outputs?.download || data.outputs?.source || data.compile?.pdf) && <Outputs data={data} />}
-      <DocumentTab data={data} ours={ours} onCite={openCite} />
-    </> },
+    result: { content: <WriteupResult data={data} ours={ours} onCite={openCite} headFile={headFile} /> },
     steps: { content: <><Workflow data={data} />{data.outline && <OutlineTab data={data} />}</> },
     checks: { count: checks || undefined, content: <>
       <div className="ledger-tab"><Aside data={data} issues={issues} cite={cite} onCite={setCite} sources={sources.data?.sources || null} /></div>
@@ -104,7 +104,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
             <p className="muted small">Provide it in the conversation and ask again, or write it anyway: what is missing becomes points to check.</p>
           </>}
           {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={task?.id} />}
-          {data.running && owner && <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>}
+          {data.running && owner && owner !== shownIn && <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
           <ErrorNote>{actionError}</ErrorNote>
           {/* A failed refresh keeps the page as it was: say that it may be out of date. */}
@@ -114,16 +114,28 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   )
 }
 
-/** Where the write-up was saved, and its files to download. */
-function Outputs({ data }: { data: ResearchDetail }) {
-  return <div className="outputs">
-    {data.outputs?.tex && <span className="output-file">Saved as <code>{data.outputs.tex}</code>{typeof data.outputs.pdf === 'string' && <>, <code>{data.outputs.pdf}</code></>}{data.outputs.body && <> and the body alone, <code>{data.outputs.body}</code>,</>} in your folder</span>}
-    {data.compile?.pdf && <a className="btn btn-small btn-primary" href={api.researchPdfDownloadUrl(data.id)} download>Download PDF</a>}
-    {data.outputs?.source && <a className={'btn btn-small' + (data.compile?.pdf ? '' : ' btn-primary')} href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Sources (.zip)</a>}
-    {data.outputs?.download && <a className={'btn btn-small' + (data.compile?.pdf || data.outputs.source ? '' : ' btn-primary')} href={api.researchTexUrl(data.id)} download={data.outputs.download} title="Only the main LaTeX file. Images and template files must be beside it to compile; use Sources (.zip) for the complete bundle.">Main .tex only</a>}
-    {data.outputs?.download && data.outputs.body && <a className="btn btn-small" href={api.researchBodyUrl(data.id)} download={data.outputs.body} title="The text alone, without preamble, title or bibliography: paste it into your paper or \input it. Definitions it needs are listed at its top.">Body .tex</a>}
-    {data.compile?.pdf && <a className="btn btn-small btn-quiet" href={api.researchPdfUrl(data.id)} target="_blank" rel="noopener">Open the PDF</a>}
-  </div>
+/** Result: the PDF when there is one, its LaTeX source one click away; while it is written, the source as it comes.
+ * Where it was saved and the downloads the head does not offer follow the switch. */
+function WriteupResult({ data, ours, onCite, headFile }: { data: ResearchDetail; ours: boolean; onCite: (ref: string) => void; headFile: 'pdf' | 'zip' | null }) {
+  const pdf = !!data.compile?.pdf && !data.running
+  const [view, setView] = useState<'pdf' | 'tex'>('pdf')
+  const showing = pdf && view === 'pdf' ? 'pdf' : 'tex'
+  const saved = data.outputs?.tex
+  return <>
+    {(pdf || saved || data.outputs?.source) && <div className="outputs">
+      {pdf && data.document && <span className="segmented writeup-switch" role="group" aria-label="Show">
+        <button type="button" aria-pressed={showing === 'pdf'} onClick={() => setView('pdf')}>View the PDF</button>
+        <button type="button" aria-pressed={showing === 'tex'} onClick={() => setView('tex')}>.tex</button>
+      </span>}
+      {headFile !== 'pdf' && pdf && <a className="btn btn-small" href={api.researchPdfDownloadUrl(data.id)} download>Download PDF</a>}
+      {headFile !== 'zip' && data.outputs?.source && <a className="btn btn-small" href={api.researchSourceUrl(data.id)} download={data.outputs.source}
+        title="The PDF, the LaTeX and the code, figures and template files it needs, to compile it yourself">Download all (.zip)</a>}
+      {data.outputs?.download && data.outputs.body && <a className="btn btn-small btn-quiet" href={api.researchBodyUrl(data.id)} download={data.outputs.body} title="The text alone, without preamble, title or bibliography: paste it into your paper or \input it. Definitions it needs are listed at its top.">Body .tex</a>}
+    </div>}
+    {showing === 'pdf' ? <div className="writeup-pdf"><PdfView url={api.researchPdfUrl(data.id)} name={typeof data.outputs?.pdf === 'string' ? data.outputs.pdf : 'The PDF'} version={data.updated_at} /></div>
+      : <DocumentTab data={data} ours={ours} onCite={onCite} />}
+    {saved && <p className="muted small">Saved as <code>{saved}</code>{typeof data.outputs?.pdf === 'string' && <>, <code>{data.outputs.pdf}</code></>}{data.outputs?.body && <> and the body alone, <code>{data.outputs.body}</code>,</>} in your folder.</p>}
+  </>
 }
 
 /** The workflow's phases, each with its square. */
@@ -143,12 +155,10 @@ function Workflow({ data }: { data: ResearchDetail }) {
 /** Details: what it cost, the style and template, what was asked, and every file of the run. */
 function WriteupDetails({ data, onArtifact }: { data: ResearchDetail; onArtifact: (name: string) => void }) {
   const [files, setFiles] = useState(false)
-  const model = useModelName(data.settings.model ? String(data.settings.model) : undefined)
   return <>
     <div className="sk-figures"><SkillStats job={data.id} mode="writeup" bare /></div>
     <dl className="sk-kv">
       <dt>Kind</dt><dd>{String(data.variant) === 'summary' ? 'Summary' : 'Write-Up'}</dd>
-      <dt>Model</dt><dd>{model || String(data.settings.model)}</dd>
       {data.style && <><dt>Style</dt><dd>{data.style.label}</dd></>}
       {data.sources.length > 0 && <><dt>Files given</dt><dd>{data.sources.map((source) => source.path).join(', ')}</dd></>}
       <dt>Started</dt><dd>{ago(data.created_at)}</dd>
@@ -261,7 +271,6 @@ function CompileTab({ data, onArtifact }: { data: ResearchDetail; onArtifact: (n
         {result.ok ? 'The document compiled without errors.' : `The document did not compile: ${result.errors.length} error${result.errors.length === 1 ? '' : 's'}.`}
         {data.phase === 'done' && !result.ok && data.outputs?.source && ' The source ZIP contains the files used for this build.'}
       </p>
-      {result.pdf && <p><a className="btn" href={api.researchPdfUrl(data.id)} target="_blank" rel="noopener">Open the PDF</a></p>}
       {result.errors.length > 0 && (
         <ul className="issue-list">
           {result.errors.map((item, index) => (
@@ -376,7 +385,6 @@ function Readiness({ data }: { data: ResearchDetail }) {
 }
 
 function Aside({ data, issues, cite, onCite, sources }: { data: ResearchDetail; issues: string[]; cite: string | null; onCite: (ref: string | null) => void; sources: Sources | null }) {
-  const b = data.budget
   const todo = (data.document?.match(/%\s*TODO/g) || []).length
   const templates = data.sources.filter((s) => s.id.startsWith('T'))
   return (
@@ -403,10 +411,6 @@ function Aside({ data, issues, cite, onCite, sources }: { data: ResearchDetail; 
             {data.theorems && data.theorems.length > 0 && <p className="muted small">Environments: {data.theorems.join(', ')}</p>}
           </>
         ) : <p className="muted small">No template: standard amsart with amsmath and amsthm.</p>}
-      </section>
-      <section className="aside-section">
-        <h3 className="aside-title">Usage</h3>
-        <UsageMeters budget={b} />
       </section>
     </div>
   )

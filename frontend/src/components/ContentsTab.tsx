@@ -4,7 +4,7 @@
 import { useMemo } from 'react'
 import type { Chat } from '../api'
 import { activeAgent, deriveAgents, skillName, stamp, type AgentLane } from '../agents'
-import { displayPath, elapsed, plural } from '../format'
+import { ago, displayPath, elapsed, plural } from '../format'
 import { openFile, openResult, openWorkPanel, type WorkSelection } from '../router'
 import { useApp, useNow } from '../store'
 import { AgentsTab, laneStatus, LaneAttempts, LaneMark, openLane, SkillCover, SkillStats, WaitingForResults, workSeconds } from './AgentGroup'
@@ -111,14 +111,20 @@ function ProducedFiles({ chat, index }: { chat: Chat; index?: SavedIndex }) {
   }
   return <Section title="Files produced" aside={outputs.length ? plural(outputs.length, 'document') : loaded ? 'none' : undefined}>
     {!outputs.length && <p className="contents-empty">{error || (loaded ? 'Answers, proofs, reviews, documents and figures the agents produce are listed here.' : 'Loading…')}</p>}
-    {outputs.length > 0 && <ul className="contents-list">{outputs.map((output) => <li key={output.id} className="contents-file">
+    {outputs.length > 0 && <ul className="contents-list">{outputs.map((output) => {
+      // Two files of the same name (two proofs' review.md) are told apart by the request that made each and its time.
+      const name = output.fileName || output.name
+      const twin = outputs.some((other) => other !== output && (other.fileName || other.name) === name)
+      return <li key={output.id} className="contents-file">
       <span className="contents-file-icon" aria-hidden="true"><FileIcon size={16} /></span>
       <span className="contents-text">
-        <span className="contents-name">{output.fileName || output.name}</span>
-        <span className="contents-status">{[output.producer, output.fileName && output.name !== output.fileName ? output.name : ''].filter(Boolean).join(', ')}</span>
+        <span className="contents-name">{name}</span>
+        <span className="contents-status">{[output.producer, output.fileName && output.name !== output.fileName ? output.name : ''].filter(Boolean).join(', ')}
+          {twin && output.objective && <>: <Inline mathProse limit={60}>{output.objective}</Inline></>}
+          {twin && output.time && <>{', saved ' + ago(output.time)}</>}</span>
       </span>
       <button type="button" className="link-btn contents-link" onClick={() => open(output)}>Open</button>
       {output.download && <a className="contents-link" href={output.download} download>Download</a>}
-    </li>)}</ul>}
+    </li>})}</ul>}
   </Section>
 }

@@ -671,3 +671,12 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .evidence-item > summary { display: flex; align-items: baseline; }
 .evidence-item > summary > strong { flex: 1 1 auto; min-width: 0; }
 .evidence-kind { flex: none; white-space: nowrap; color: var(--text-3); font: 400 var(--small); }
+
+/* A write-up's Result: the PDF in the tab, the switch to its .tex above it. */
+.writeup-switch { margin: 0; }
+.writeup-switch button { padding: 4px 12px; font-size: 13px; }
+.writeup-pdf { display: flex; height: min(78vh, 1000px); min-height: 360px; }
+.writeup-pdf > .pdf-view { flex: 1 1 auto; }
+/* A partial result says so in one line, with its way to the gaps in Checks. */
+.result-state { margin: 0; font: var(--ui); color: var(--text-2); }
+.result-state .link-btn { font: inherit; }

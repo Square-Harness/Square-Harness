@@ -62,10 +62,10 @@ export function DocumentActions({ outputs, lead }: { outputs: NonNullable<Transc
   return <>
     {lead}
     <button type="button" className={'btn btn-small' + (lead ? '' : ' btn-primary')} onClick={() => openFile(file)} title={'Open ' + name}>{lead ? 'View file' : 'View'}</button>
-    {pdf && <button type="button" className="btn btn-small" onClick={() => openFile(pdf)}>View PDF</button>}
+    {pdf && <button type="button" className="btn btn-small" onClick={() => openFile(pdf)}>View the PDF</button>}
     <a className="btn btn-small btn-quiet document-download" href={fileDownloadUrl(file)} download={name} title={'Download ' + name}
       aria-label={'Download ' + name}><DownloadIcon size={14} /> {suffix}</a>
     {pdf && <a className="btn btn-small btn-quiet document-download" href={fileDownloadUrl(pdf)} download title="Download the PDF"
-      aria-label="Download the PDF"><DownloadIcon size={14} /> .pdf</a>}
+      ><DownloadIcon size={14} /> Download PDF</a>}
   </>
 }

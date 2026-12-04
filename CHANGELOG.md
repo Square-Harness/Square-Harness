@@ -16,6 +16,33 @@
 - Between 761 and 1199 px wide the notebook is a column beside the conversation, no longer a drawer over its
   message box and Pause/Stop. The conversation list folds to its spine while the notebook is open (the spine opens
   it over the page) and the notebook narrows so that the conversation keeps 480 px where it can.
+- Model text: an underscore that reads as a subscript (`T_{A,A}`, `(X12)_{1,2}`) is shown as written and no longer
+  turns the text between two of them italic. The gaps, needs and gates a skill reports are typeset as messages are.
+- A skill's `@` handle is its name: `@proof_check` (Proof Check), `@review`, `@typo`, `@literature_check`; the
+  others were already their names. The earlier handles (`@quick_review`, `@referee`, `@typo_check`, `@check`) still
+  call the same skills. The `@` list, About, the start page and the guide show the new ones.
+- A generated conversation title no longer starts with "Conversation title:"; titles saved that way are shown
+  without it.
+- The start page's skills read as a legend, not as disabled buttons: all twelve in the secondary colour with their
+  marks at full strength, the lit one in the ink and in bold, four columns of three where no name wraps. Pointing at
+  one also shows its `@` handle.
+- A skill's tab says each state once. A running proof's Result says only what there is to read (one line, with the
+  way to its steps); the solver's question of a proof waiting for evidence is shown once, in Result, two lines of it
+  until asked for the whole; "Running for the Assistant in …" is not said inside that conversation; reviews and
+  attempts are named by attempt ("Review of the answer of attempt 1", "repair of the answer of attempt 3"), not by
+  internal ids; same-named files in Contents show the request that made each and when.
+- In a conversation's notebook, a paused skill's button reads **Resume this proof** (this review, this write-up): it
+  continues that work alone, while Resume under the message box continues the Assistant's turn with it. A paused
+  conversation says when it paused and what can be done in one line.
+- A literature review's Result opens on one line ("6 gaps in this partial result: see Checks"), its downloads, then
+  the review; the gaps are listed in Checks, the coverage counts are in Details, the note on how it was made follows
+  the review. A write-up's Result shows its PDF, with its `.tex` one click away. File actions have one name each
+  everywhere (View the PDF, Download PDF, .tex, Download all (.zip)) and appear once in a skill's tab; what a skill
+  used is shown only in Details, once ("of 44 h 59 min allowed").
+- Parallel work names a conversation's turn by the conversation's title and a skill with the conversation it works
+  for, and counts conversations and skills apart, as the notebook does.
+- A stop or a pause the person asked for is drawn in the secondary colour with a pause mark: "Not added to the
+  conversation: you stopped this turn" and stopped workers are no longer red. Red is for failures.
 - The notebook has one bar: its tabs are on the title row. Contents and Findings stay in place while the open
   pages and files scroll; an edge that hides tabs fades and shows an arrow. A file's tab has one close cross.
 - The step in progress shows its **Prompt** beside its thinking: what the model was sent, message by message.

@@ -36,9 +36,12 @@ function pdfjs() {
  * point: the place the switch landed on, or the last point clicked, until the reader scrolls; then the point a third
  * of the way down the panel. If pdf.js cannot open the file, the browser's own viewer shows it instead.
  */
-export function PdfView({ path, name, version, place, onSource, handle }: {
-  path: string; name: string; version: string; place?: PdfPlace; onSource: (point: PdfPoint) => void; handle: RefObject<PdfHandle | null>
+export function PdfView({ path, url, name, version, place, onSource, handle }: {
+  /** A workspace file, or `url`: a PDF the harness serves (a write-up's), without the switch to its source. */
+  path?: string; url?: string; name: string; version: string; place?: PdfPlace
+  onSource?: (point: PdfPoint) => void; handle?: RefObject<PdfHandle | null>
 }) {
+  const source = url ?? fileRawUrl(path || '')
   const scroller = useRef<HTMLDivElement>(null)
   const [doc, setDoc] = useState<{ pdf: PDFDocumentProxy; lib: Pdfjs; sizes: Size[] } | null>(null)
   const [failed, setFailed] = useState('')
@@ -61,7 +64,7 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
     setDoc(null); setFailed(''); setFlash(null)
     ;(async () => {
       const lib = await pdfjs()
-      const response = await fetch(fileRawUrl(path), { credentials: 'same-origin', signal: controller.signal })
+      const response = await fetch(source, { credentials: 'same-origin', signal: controller.signal })
       if (!response.ok) throw new Error(`The PDF could not be read (${response.status})`)
       const bytes = new Uint8Array(await response.arrayBuffer())
       if (controller.signal.aborted) return
@@ -75,7 +78,7 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
       if (!controller.signal.aborted) setDoc({ pdf, lib, sizes })
     })().catch((reason: Error) => { if (!controller.signal.aborted) setFailed(reason.message || 'pdf.js could not open this PDF') })
     return () => { controller.abort(); void task?.destroy() }
-  }, [path, version])
+  }, [source, version])
 
   // The panel's width, for the fit-to-width scale.
   useLayoutEffect(() => {
@@ -134,6 +137,7 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
 
   // The point a third of the way down the panel, for the switch back to the source.
   useEffect(() => {
+    if (!handle) return
     handle.current = {
       current: () => {
         const box = scroller.current
@@ -176,14 +180,14 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
     const box = scroller.current!
     const y = (event.clientY - rect.top) / scale
     focus.current = { page, y }  // a click marks the reader's point, as a caret does in the source
-    if (!(event.metaKey || event.ctrlKey)) return
+    if (!(event.metaKey || event.ctrlKey) || !onSource) return
     event.preventDefault()
     onSource({ page, x: (event.clientX - rect.left) / scale, y, fraction: (tops[page - 1] + y * scale) / Math.max(1, box.scrollHeight) })
   }
 
   if (failed) return <>
     <ErrorNote>{`pdf.js could not show this PDF (${failed}): the browser's viewer shows it instead, without the switch to the source at the same place.`}</ErrorNote>
-    <iframe className="file-view-frame" title={name} src={fileRawUrl(path)} />
+    <iframe className="file-view-frame" title={name} src={source} />
   </>
   return <div className="pdf-view">
     <div className="pdf-view-tools" role="toolbar" aria-label="Zoom">
@@ -193,7 +197,7 @@ export function PdfView({ path, name, version, place, onSource, handle }: {
         onClick={() => setZoom('fit')} title="Fit the page width to the panel">{Math.round(scale * 100)}%</button>
       <button type="button" className="btn btn-quiet btn-small" aria-label="Zoom in" title="Zoom in" disabled={!doc}
         onClick={() => setZoom(Math.min(5, scale * ZOOM))}>+</button>
-      <span className="muted small pdf-view-hint">{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+click: the source there</span>
+      {onSource && <span className="muted small pdf-view-hint">{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+click: the source there</span>}
     </div>
     <div ref={scroller} className="pdf-view-pages" tabIndex={0} aria-label={name}>
       {!doc && <Loading />}

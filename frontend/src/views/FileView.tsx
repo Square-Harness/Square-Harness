@@ -349,7 +349,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const switchButton = file?.pair && (file.kind === 'text'
     ? <button type="button" className="btn btn-quiet btn-small" disabled={!!switching} onClick={() => void toPdf(currentLine())}
         title={`Show the PDF at this place (or ${MOD_KEY}+click a line)${dirty ? '. Unsaved changes are not compiled' : '; the source is compiled first if needed'}`}>
-        {switching || 'View PDF'}</button>
+        {switching || 'View the PDF'}</button>
     : file.kind === 'pdf'
       ? <button type="button" className="btn btn-quiet btn-small" disabled={!!switching} onClick={() => void toSource(pdfHandle.current?.current())}
           title={`Show the LaTeX source at this place (or ${MOD_KEY}+click the page)`}>{switching || 'View source'}</button>
