@@ -118,7 +118,20 @@ export function useModelName(model?: string) {
 
 /** Output tokens over working time, once the work has run long enough for the figure to mean something. */
 const speed = (tokens: number | undefined, seconds: number) =>
-  tokens && Number.isFinite(seconds) && seconds >= 5 ? '≈ ' + (tokens / seconds < 10 ? (tokens / seconds).toFixed(1) : count(Math.round(tokens / seconds))) + ' tokens/s' : ''
+  tokens && Number.isFinite(seconds) && seconds >= 5 ? (tokens / seconds < 10 ? (tokens / seconds).toFixed(1) : count(Math.round(tokens / seconds))) : ''
+
+/** A skill's average speed in its Details, the same for every skill that has a measured count: the output tokens the
+ * provider reported for the job's calls (budget.tokens.used, from reporting.job_output_budget) over its working time.
+ * Never what is charged or held for a call in progress (a worker's usage.output_tokens is that: see LaneFigures).
+ * Nothing under five seconds of work or without a count. */
+export function AverageSpeed({ tokens, seconds }: { tokens: number | undefined; seconds: number }) {
+  const value = speed(tokens, seconds)
+  if (!value) return null
+  return <div className="figure">
+    <span className="figure-label">Average speed</span>
+    <span><strong>≈ {value}</strong><span className="figure-of"> tokens/s</span></span>
+  </div>
+}
 
 /** A figure as "value of limit", with a thin meter when there is a limit. `squares`: a count of attempts or rounds,
  * drawn in squares when it is small enough, in place of the bar. */
@@ -177,7 +190,7 @@ function ProofFigures({ job, lane, bare }: { job: string; lane?: AgentLane; bare
   const b = data.budget
   const reviewed = data.candidates.map((candidate) => candidateLook(candidate).label.toLowerCase())
   const same = reviewed.length > 1 && reviewed.every((label) => label === reviewed[0])
-  const line = [model, speed(b.tokens.used, seconds), plural(data.calls.length, 'model call'),
+  const line = [model, plural(data.calls.length, 'model call'),
     b.context ? `input context ${count(b.context.used)}${b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens` : '',
     reviewed.length ? `${plural(reviewed.length, 'answer')} so far, ${same ? (reviewed.length === 2 ? 'both ' : 'all ') + reviewed[0] : reviewed.join(', ')}` : '']
   return <StatsFrame lane={lane} look={proofLook(data.status, data.running, data.version)} seconds={seconds} line={line.filter(Boolean)} bare={bare}>
@@ -185,6 +198,7 @@ function ProofFigures({ job, lane, bare }: { job: string; lane?: AgentLane; bare
       <Figure label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} squares running={data.running} />
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
       <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
+      <AverageSpeed tokens={b.tokens.used} seconds={seconds} />
     </div>
   </StatsFrame>
 }
@@ -201,7 +215,7 @@ function ResearchFigures({ job, lane, bare }: { job: string; lane?: AgentLane; b
   // A review counts no rounds (its count is of model calls); a pipeline's are model calls.
   const rounds = data.kind === 'writeup' ? { used: data.review_round || 0, limit: b.rounds.limit } : data.variant ? { used: 0, limit: 0 } : b.rounds
   // budget.requests counts web requests to literature sources, not model calls.
-  const line = [model, speed(b.tokens.used, seconds), plural(data.calls.length, 'model call'),
+  const line = [model, plural(data.calls.length, 'model call'),
     b.requests?.used ? plural(b.requests.used, 'web request') : '',
     b.input_tokens?.used ? `${count(b.input_tokens.used)} input tokens in all` : '']
   return <StatsFrame lane={lane} look={researchLook(data.status, data.running, data.kind)} seconds={seconds} line={line.filter(Boolean)} bare={bare}>
@@ -210,6 +224,7 @@ function ResearchFigures({ job, lane, bare }: { job: string; lane?: AgentLane; b
       {rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : data.pipeline ? 'Model calls' : 'Rounds'} used={rounds.used} limit={rounds.limit} squares running={data.running} /> : null}
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
       <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
+      <AverageSpeed tokens={b.tokens.used} seconds={seconds} />
     </div>
   </StatsFrame>
 }
@@ -221,7 +236,10 @@ function LaneFigures({ lane, bare }: { lane: AgentLane; bare: boolean }) {
   const seconds = laneSeconds(lane, now)
   const time = usage.seconds ?? seconds
   // usage.output_tokens is what the work has been charged against its allowance, which includes the tokens held
-  // for a call in progress: it is not what the model wrote, so no speed is drawn from it.
+  // for a call in progress: it is not what the model wrote, so no speed is drawn from it. Even once the worker has
+  // finished it is not: a call that ended without a provider count stays charged its whole cap, and an interrupted one
+  // an estimate (assistant_budget.py, _stream). An average needs the measured count of the worker's own calls, which
+  // the server does not pass (the pool keeps measured_tokens, the worker's usage does not).
   const line = [usage.requests ? plural(usage.requests, 'model call') : '',
     usage.input_tokens ? count(usage.input_tokens) + ' input tokens' : ''].filter(Boolean)
   return <StatsFrame lane={lane} look={lane.result} seconds={time} line={line} bare={bare}>

@@ -15,6 +15,11 @@
   light themes, 5.5% on the dark ones, so the faintest text keeps 4.5:1 over a
   line) and a red margin rule left of the text column, starting under the title
   bar. It is drawn only when chosen, never by chance.
+- Details: Proof, Literature, Review, Write-Up and Writing Style show **Average
+  speed** (≈ N tokens/s) beside their figures, from the provider-reported output
+  tokens over the working time (no longer folded into the line under them). Skills
+  without a record of their own show none, since their count includes tokens
+  charged without a report.
 - The start page shows the version (1.1) and what is new in it under the skills:
   projects, one notebook layout for every skill, Black and the backgrounds
   (`frontend/src/whatsNew.ts`, updated at each release). A project's page has its

@@ -4,7 +4,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type DomainStyle, type ResearchDetail, type StyleChoice, type StyleDescription, type StyleEdit, type StyleProfile } from '../api'
 import { Collapse, ErrorNote, FilePicker, Loading, Modal, NumberField, OptionalNumberField, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
-import { useLiveSeconds } from '../components/AgentGroup'
+import { AverageSpeed, useLiveSeconds } from '../components/AgentGroup'
 import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
 import { effortLimits } from '../effort'
 import { CloseIcon, FileIcon, PencilIcon, PlusIcon, TrashIcon } from '../components/Icons'
@@ -682,6 +682,7 @@ export function StyleView({ id, tab }: { id: string; tab: string | null }) {
     </> } : null,
     details: { content: <>
       <UsageMeters budget={data.budget} />
+      <div className="figures"><AverageSpeed tokens={data.budget.tokens.used} seconds={seconds} /></div>
       <dl className="sk-kv">
         {data.sources.length > 0 && <><dt>Articles given</dt><dd>{data.sources.map((source) => source.path).join(', ')}</dd></>}
         <dt>Started</dt><dd>{ago(data.created_at)}</dd>

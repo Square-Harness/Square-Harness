@@ -751,11 +751,14 @@ when it has something, with its count beside its name:
   checks, the compile log, the model review.
 - **Sources**: what it read: the files given, the sources and the evidence.
 - **Details**: what it cost and what was asked: the figures (attempts or rounds,
-  output tokens, working time), the model, the effort, the whole request, run
-  details and all the files of the run.
+  output tokens, working time, and the **Average speed**: the output tokens the
+  provider reported over the working time, shown after five seconds of work
+  once a count exists), the model, the effort, the whole request, run details
+  and all the files of the run.
 
 A skill without a page of its own shows its result, its record and its figures
-in the same way. Workers that start together share one card that unfolds into
+in the same way, without an average speed: what such a worker reports is the
+allowance it was charged, not what the model wrote. Workers that start together share one card that unfolds into
 their list.
 
 Open **Notebook** with the button in the conversation's title bar. It has two
