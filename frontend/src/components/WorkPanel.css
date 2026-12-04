@@ -80,7 +80,8 @@
    on a 10,000-node write-up tab (2026-12-04): Chromium shows it again in about 90 ms with content-visibility: hidden
    and about 140 ms with visibility: hidden (which restyles every node); Firefox the reverse, about 80 ms with
    visibility: hidden and 300 ms with content-visibility: hidden (which lays the tab out again). */
-.work-panel-body { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+/* The notebook's width is what its contents ask about (the skill figures' one column on a phone, below). */
+.work-panel-body { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); container-type: inline-size; }
 .work-panel-body > .work-panel-scroll { grid-area: 1 / 1; position: relative; z-index: 1; }
 .work-panel-body > .work-panel-kept { z-index: 0; opacity: 0; content-visibility: hidden; }
 @supports (-moz-appearance: none) {
