@@ -10,7 +10,7 @@ import { CloseIcon, FileIcon, FolderIcon, MenuIcon, PauseIcon, PlayIcon, SendIco
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
-import { ModelMark } from '../components/ModelMark'
+import { ModelMark, ThinkingLine } from '../components/ModelMark'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
@@ -510,11 +510,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             waiting={data?.waiting_for_results} paused={paused && !ours} running={ours} office={data?.office_outputs} />}
           {routing && !live && (
             <div className="entry message message-model">
-              <ModelMark />
-              <p className="muted routing"><Square variant="running" size={12} /> Reading your request…</p>
+              <ModelMark thinking />
+              <ThinkingLine word="Reading your request" since={task?.started} />
             </div>
           )}
-          {live && <LiveTurnView live={live} mode={mode} investigating={!!data?.investigation?.current} agentsWorking={agentLanes.some(activeAgent)} waitingForOutput={!!task?.waiting_model_calls} />}
+          {live && <LiveTurnView live={live} mode={mode} investigating={!!data?.investigation?.current} agentsWorking={agentLanes.some(activeAgent)} waitingForOutput={!!task?.waiting_model_calls}
+            running={current === live} started={task?.started} />}
           {free && data?.assistant_progress && !agentLanes.some(activeAgent) && <div className="entry">
             <span className="in-margin" />
             <WorkProgressNote progress={data.assistant_progress} status={data.assistant_status || ''} running={ours} />
@@ -1067,24 +1068,30 @@ export function ArtifactView({ artifact, purpose }: { artifact: Artifact; purpos
   )
 }
 
-function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutput }: { live: LiveTurn; mode: ChatMode; investigating: boolean; agentsWorking: boolean; waitingForOutput: boolean }) {
+/** The turn being written. While the assistant itself thinks (before its answer starts, and between its steps), its
+ * logo is alive and a line says so with the time since the turn began; skills at work keep their own square. */
+function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutput, running, started }: {
+  live: LiveTurn; mode: ChatMode; investigating: boolean; agentsWorking: boolean; waitingForOutput: boolean; running: boolean; started?: number | null
+}) {
   const glyph = investigating ? 'investigate' : live.mode ?? mode
   const steps = agentsWorking ? live.steps.filter(step => !('progress' in step && step.progress)) : live.steps
   if (agentsWorking && !steps.length && !live.user && live.kind !== 'review') return null
+  const last = steps.at(-1)
+  const writing = last?.type === 'call' && !!last.text
+  const thinking = running && !agentsWorking && !writing
+  // The thinking line stands alone when nothing else says what is happening (no visible thoughts streaming).
+  const quiet = thinking && !(last?.type === 'call' && last.thinking)
   return (
     <div className="turn turn-live">
       {live.kind === 'message' && live.user && <UserMessage item={{ role: 'user', content: live.user, time: '' }} />}
       <div className="entry message message-model">
-        <ModelMark title={glyph === 'investigate' ? 'Investigation' : glyph === 'check' ? 'Literature Check' : undefined} />
+        <ModelMark thinking={thinking} title={glyph === 'investigate' ? 'Investigation' : glyph === 'check' ? 'Literature Check' : undefined} />
         <div className="message-body">
           {live.kind === 'review' && <p className="review-label">Fresh-context review in progress</p>}
-          {steps.map((step, index) => step.type === 'call' ? (
+          {steps.map((step, index) => step.type === 'call' ? (!step.thinking && !step.text ? null :
             <div key={index} className="step">
               <Thinking text={step.thinking} live={!step.text} />
               {step.text && <StreamingMarkdown text={step.text} className="answer" />}
-              {!step.text && !step.thinking && !waitingForOutput && !agentsWorking && index === steps.length - 1 && (
-                <p className="muted small">Preparing a response…</p>
-              )}
             </div>
           ) : step.type === 'tool' ? (
             // The agents block above already shows each delegated task with its own state.
@@ -1097,7 +1104,7 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
           ) : (
             <p key={index} className="notice">{step.text}</p>
           ))}
-          {!steps.length && !agentsWorking && !waitingForOutput && <p className="muted small">Waiting for the model…</p>}
+          {quiet && <ThinkingLine word={waitingForOutput && !steps.length ? 'Waiting for the model' : 'Thinking'} since={started} />}
         </div>
       </div>
     </div>

@@ -629,3 +629,7 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .composer-send-tall { flex: 1; height: auto; min-height: 72px; }
 .composer-send-tall:not(.btn-primary) { white-space: normal; text-align: center; }
 .composer .queued-note, .composer .error-note, .composer .busy-note, .composer > p { margin-top: 8px; }
+/* The assistant thinking: beside its moving logo, the word for what it does and the time since the turn began. */
+.thinking-line { display: flex; align-items: center; gap: 12px; min-height: 28px; margin: 0; font: 13px/20px var(--font-ui); color: var(--text-2); }
+.thinking-line > time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.model-mark .brand-square { transform-box: view-box; }
