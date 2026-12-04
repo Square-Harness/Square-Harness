@@ -280,16 +280,34 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     }
     return release
   }, [open, wide])
-  // The tab in front is always in view: when the open tabs overflow the strip (it scrolls, without a scrollbar),
-  // opening or choosing a tab scrolls the strip to it.
+  // Contents and Findings stay put; the open pages and files after them scroll (without a scrollbar). The tab in front
+  // is always in view: opening or choosing a tab scrolls the strip to it. Tabs out of view leave a sign at that edge.
+  const strip = useRef<HTMLDivElement>(null)
+  const [hidden, setHidden] = useState({ before: false, after: false })
+  const measureStrip = () => {
+    const box = strip.current
+    if (!box) return
+    const before = box.scrollLeft > 2, after = box.scrollLeft + box.clientWidth < box.scrollWidth - 2
+    setHidden((now) => now.before === before && now.after === after ? now : { before, after })
+  }
   useEffect(() => {
-    const strip = tablist.current
-    const tab = strip?.querySelector<HTMLElement>('.work-page-tab-on')
-    if (!strip || !tab) return
-    const bounds = strip.getBoundingClientRect(), box = tab.getBoundingClientRect()
-    if (box.left < bounds.left) strip.scrollLeft -= bounds.left - box.left + 12
-    else if (box.right > bounds.right) strip.scrollLeft += box.right - bounds.right + 12
+    const box = strip.current
+    const tab = box?.querySelector<HTMLElement>('.work-page-tab-on')
+    if (box && tab) {
+      const bounds = box.getBoundingClientRect(), place = tab.getBoundingClientRect()
+      if (place.left < bounds.left) box.scrollLeft -= bounds.left - place.left + 12
+      else if (place.right > bounds.right) box.scrollLeft += place.right - bounds.right + 12
+    }
+    measureStrip()
   }, [open, frontKey, shownPages.length, width, expanded])
+  useEffect(() => {
+    const box = strip.current
+    if (!box || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measureStrip)
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [open, shownPages.length > 0])
+  const slide = (direction: number) => strip.current?.scrollBy({ left: direction * strip.current.clientWidth * 0.7, behavior: 'smooth' })
   useEffect(() => {
     if (!open) return
     const keys = (event: globalThis.KeyboardEvent) => {
@@ -334,30 +352,37 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     {wide && expanded && <div className="work-panel-space" style={{ width }} aria-hidden="true" />}
     <aside className={'work-panel' + (steady.current ? ' work-panel-steady' : '') + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} tabIndex={-1} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
       aria-labelledby="work-panel-title" style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
-      {wide && !expanded && <PanelGrip label="Notebook width" width={notebookWidth} onWidth={setNotebookWidth}
+      {wide && !expanded && !folds && <PanelGrip label="Notebook width" width={notebookWidth} onWidth={setNotebookWidth}
         onCommit={(value) => rememberWorkPanel({ width: value })} onDragging={setDragging} />}
-      <header className="work-panel-head">
-        <h2 id="work-panel-title">Notebook</h2>
+      {/* One bar: the notebook's tabs on its title row, then its two buttons. The name stays for assistive technology. */}
+      <header className="work-panel-head work-panel-bar">
+        <h2 id="work-panel-title" className="sr-only">Notebook</h2>
         <span aria-live="polite" className="sr-only">{announcement}</span>
+        <div ref={tablist} role="tablist" aria-label="Notebook sections and open pages" className="work-panel-tabs">
+          {tabs.map((key, i) => <button type="button" key={key} id={'work-tab-' + key} className="work-tab-fixed"
+            role="tab" tabIndex={!frontKey && key === tab ? 0 : -1} aria-selected={!frontKey && key === tab} aria-controls="work-panel-content"
+            onKeyDown={(event) => keys(event, i)} onClick={() => choose(key)}>{LABELS[key]}
+            {key === 'contents' && !!running && <Square variant="running" size={14} />}
+            {key === 'record' && !!index.data?.entries.length && <span className="work-tab-count">{index.data.entries.length}</span>}</button>)}
+          {shownPages.length > 0 && <span className="work-tab-sep" aria-hidden="true" />}
+          {shownPages.length > 0 && <div className={'work-page-strip' + (hidden.before ? ' work-page-more-before' : '') + (hidden.after ? ' work-page-more-after' : '')}>
+            <div ref={strip} className="work-page-tabs" onScroll={measureStrip}
+              onWheel={(event) => { if (!event.deltaX && event.deltaY) event.currentTarget.scrollLeft += event.deltaY }}>
+              {shownPages.map((key, i) => {
+                const page = parsePage(key)
+                return page ? <PageTab key={key} page={page} front={key === frontKey} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
+                  : <FileTab key={key} chat={chat} tabKey={key} front={key === frontKey} onOpen={() => openFile(key)} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
+              })}
+            </div>
+            {hidden.before && <button type="button" className="work-page-more work-page-more-left" tabIndex={-1} aria-hidden="true" title="Tabs to the left" onClick={() => slide(-1)}>‹</button>}
+            {hidden.after && <button type="button" className="work-page-more work-page-more-right" tabIndex={-1} aria-hidden="true" title="More tabs to the right" onClick={() => slide(1)}>›</button>}
+          </div>}
+        </div>
         <button type="button" className="icon-btn work-panel-expand" aria-pressed={expanded}
           aria-label={expanded ? "Restore the notebook's size" : 'Expand the notebook'} title={expanded ? "Restore the notebook's size" : 'Expand the notebook'}
           onClick={() => setNotebookExpanded(!expanded)}>{expanded ? <RestoreIcon size={18} /> : <ExpandIcon size={18} />}</button>
         <button type="button" className="icon-btn" aria-label="Close the notebook" title="Close the notebook" onClick={closeNotebook}><CloseIcon size={18} /></button>
       </header>
-      <div ref={tablist} role="tablist" aria-label="Notebook sections and open pages" className="work-panel-tabs"
-        onWheel={(event) => { if (!event.deltaX && event.deltaY) event.currentTarget.scrollLeft += event.deltaY }}>
-        {tabs.map((key, i) => <button type="button" key={key} id={'work-tab-' + key} className="work-tab-fixed"
-          role="tab" tabIndex={!frontKey && key === tab ? 0 : -1} aria-selected={!frontKey && key === tab} aria-controls="work-panel-content"
-          onKeyDown={(event) => keys(event, i)} onClick={() => choose(key)}>{LABELS[key]}
-          {key === 'contents' && !!running && <Square variant="running" size={14} />}
-          {key === 'record' && !!index.data?.entries.length && <span className="work-tab-count">{index.data.entries.length}</span>}</button>)}
-        {shownPages.length > 0 && <span className="work-tab-sep" aria-hidden="true" />}
-        {shownPages.length > 0 && <div className="work-page-tabs">{shownPages.map((key, i) => {
-          const page = parsePage(key)
-          return page ? <PageTab key={key} page={page} front={key === frontKey} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
-            : <FileTab key={key} chat={chat} tabKey={key} front={key === frontKey} onOpen={() => openFile(key)} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
-        })}</div>}
-      </div>
       <div className="work-panel-body">
         {live.map((key) => {
           const page = parsePage(key), active = key === shown, target = page ? undefined : targets.current.get(key)

@@ -86,6 +86,7 @@ export function ViewerHead({ name, title, meta, tools, download, downloadName, d
   name: string; title?: string; meta: ReactNode; tools?: ReactNode
   download?: string; downloadName?: string; downloadTitle?: string; onClose: () => void
 }) {
+  const inTab = useContext(InNotebookTab)
   return <header className="work-panel-head file-panel-head">
     <span className="notebook-header-mark" aria-hidden="true"><FileIcon size={17} /></span>
     <div className="notebook-heading">
@@ -95,7 +96,8 @@ export function ViewerHead({ name, title, meta, tools, download, downloadName, d
     {tools}
     {download && <a className="icon-btn" href={download} download={downloadName || true} aria-label={'Download ' + name}
       title={downloadTitle || 'Download'}><DownloadIcon size={18} /></a>}
-    <button type="button" className="icon-btn" aria-label="Close the viewer" title="Close the viewer" onClick={onClose}><CloseIcon size={18} /></button>
+    {/* In a notebook tab, the tab's own cross closes the file: one cross, not two. */}
+    {!inTab && <button type="button" className="icon-btn" aria-label="Close the viewer" title="Close the viewer" onClick={onClose}><CloseIcon size={18} /></button>}
   </header>
 }
 

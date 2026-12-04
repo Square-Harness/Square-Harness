@@ -7,7 +7,17 @@
   A notebook kept open comes with the conversation: it used to be reopened only after the conversation had loaded,
   so the conversation was drawn across the whole window first, then squeezed beside it.
 - A skill's page has no "more" button: Pause, Stop and the extra downloads close its Details view. While work
-  runs, the message box keeps the Enter symbol and has no Queue button; a message sent then still waits its turn.
+  runs, the message box draws no Enter symbol (it used to lie over the Stop button) and has no Queue button; Enter
+  still sends a message, which waits its turn.
+- The @ skill list stays inside the window: on the start page it opens below the field when there is no room above,
+  and the highlighted skill is always in view.
+- Sources: a paper's kind ("Abstract", "Paper passages") no longer breaks inside the word.
+- Sidebar: the open conversation's title and the line under it end with an ellipsis before the "…" button.
+- Between 761 and 1199 px wide the notebook is a column beside the conversation, no longer a drawer over its
+  message box and Pause/Stop. The conversation list folds to its spine while the notebook is open (the spine opens
+  it over the page) and the notebook narrows so that the conversation keeps 480 px where it can.
+- The notebook has one bar: its tabs are on the title row. Contents and Findings stay in place while the open
+  pages and files scroll; an edge that hides tabs fades and shows an arrow. A file's tab has one close cross.
 - The step in progress shows its **Prompt** beside its thinking: what the model was sent, message by message.
   A written answer of a proof shows it too.
 
