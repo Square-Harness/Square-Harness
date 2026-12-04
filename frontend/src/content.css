@@ -122,6 +122,7 @@
 .aside-name { font-size: 12px; font-weight: 700; color: var(--text-3); }
 .aside-bar .icon-btn { width: 32px; height: 32px; color: var(--text-3); }
 .job-aside-hidden { grid-template-columns: minmax(0, 1fr) 30px; }
+.job.job-single { grid-template-columns: minmax(0, 1fr); }
 .aside-spine { flex: 1; width: 30px; }
 /* With the overview away, its content is a tab of the page, as on narrow screens. */
 .job-aside-hidden .tab-narrow { display: inline-flex; }

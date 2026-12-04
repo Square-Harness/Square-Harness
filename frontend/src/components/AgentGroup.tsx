@@ -139,34 +139,35 @@ const span = (seconds: number) => elapsed(seconds) || '0 s'
  * squares, output tokens and working time against their limits, then the model, the speed and the model calls. The
  * worker's own status (the card's) leads when the tab belongs to a worker of the conversation; a skill without a
  * record of its own shows what its worker reported. */
-export function SkillStats({ lane, job, mode }: { lane?: AgentLane; job?: string | null; mode?: string }) {
+/** `bare`: the figures alone, without the status line (a skill page's Details, under its own head). */
+export function SkillStats({ lane, job, mode, bare = false }: { lane?: AgentLane; job?: string | null; mode?: string; bare?: boolean }) {
   const id = job ?? lane?.job_id
   const skill = mode ?? lane?.mode
-  if (skill === 'prove' && id) return <ProofFigures job={id} lane={lane} />
-  if (id && (job || lane?.notebook)) return <ResearchFigures job={id} lane={lane} />
-  return lane ? <LaneFigures lane={lane} /> : null
+  if (skill === 'prove' && id) return <ProofFigures job={id} lane={lane} bare={bare} />
+  if (id && (job || lane?.notebook)) return <ResearchFigures job={id} lane={lane} bare={bare} />
+  return lane ? <LaneFigures lane={lane} bare={bare} /> : null
 }
 
-function StatsFrame({ lane, look, seconds, children, line }: { lane?: AgentLane; look: { variant: Variant; label: string }; seconds: number; children: ReactNode; line: string[] }) {
+function StatsFrame({ lane, look, seconds, children, line, bare }: { lane?: AgentLane; look: { variant: Variant; label: string }; seconds: number; children: ReactNode; line: string[]; bare: boolean }) {
   return <section className="skill-stats" aria-label="Figures">
-    <p className="skill-stats-status">
+    {!bare && <p className="skill-stats-status">
       {lane ? <LaneMark lane={lane} /> : <Square variant={look.variant} size={12} />}
       <span>{lane ? laneStatus(lane) : look.label}</span>
       {Number.isFinite(seconds) && seconds >= 1 && <time>{span(seconds)}</time>}
-    </p>
+    </p>}
     {children}
     {line.length > 0 && <p className="figure-line">{line.join(', ')}</p>}
   </section>
 }
 
 /** A running job's working time goes on from the moment its record was read, as the card's header does. */
-function useLiveSeconds(data: { running: boolean; budget: { seconds: { used: number } } } | null | undefined) {
+export function useLiveSeconds(data: { running: boolean; budget: { seconds: { used: number } } } | null | undefined) {
   const now = useNow()
   const read = useMemo(() => Date.now(), [data])
   return data ? data.budget.seconds.used + (data.running ? Math.max(0, now - read) / 1000 : 0) : 0
 }
 
-function ProofFigures({ job, lane }: { job: string; lane?: AgentLane }) {
+function ProofFigures({ job, lane, bare }: { job: string; lane?: AgentLane; bare: boolean }) {
   const tick = useTick(job)
   const { data, error } = useLoad(() => api.proof(job), [job], tick)
   const seconds = useLiveSeconds(data)
@@ -178,7 +179,7 @@ function ProofFigures({ job, lane }: { job: string; lane?: AgentLane }) {
   const line = [model, speed(b.tokens.used, seconds), plural(data.calls.length, 'model call'),
     b.context ? `input context ${count(b.context.used)}${b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens` : '',
     reviewed.length ? `${plural(reviewed.length, 'answer')} so far, ${same ? (reviewed.length === 2 ? 'both ' : 'all ') + reviewed[0] : reviewed.join(', ')}` : '']
-  return <StatsFrame lane={lane} look={proofLook(data.status, data.running, data.version)} seconds={seconds} line={line.filter(Boolean)}>
+  return <StatsFrame lane={lane} look={proofLook(data.status, data.running, data.version)} seconds={seconds} line={line.filter(Boolean)} bare={bare}>
     <div className="figures">
       <Figure label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} squares running={data.running} />
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
@@ -187,7 +188,7 @@ function ProofFigures({ job, lane }: { job: string; lane?: AgentLane }) {
   </StatsFrame>
 }
 
-function ResearchFigures({ job, lane }: { job: string; lane?: AgentLane }) {
+function ResearchFigures({ job, lane, bare }: { job: string; lane?: AgentLane; bare: boolean }) {
   const tick = useTick(job)
   const { data, error } = useLoad(() => api.research(job), [job], tick)
   const seconds = useLiveSeconds(data)
@@ -201,7 +202,7 @@ function ResearchFigures({ job, lane }: { job: string; lane?: AgentLane }) {
   const line = [model, speed(b.tokens.used, seconds), plural(data.calls.length, 'model call'),
     b.requests?.used ? plural(b.requests.used, 'web request') : '',
     b.input_tokens?.used ? `${count(b.input_tokens.used)} input tokens in all` : '']
-  return <StatsFrame lane={lane} look={researchLook(data.status, data.running, data.kind)} seconds={seconds} line={line.filter(Boolean)}>
+  return <StatsFrame lane={lane} look={researchLook(data.status, data.running, data.kind)} seconds={seconds} line={line.filter(Boolean)} bare={bare}>
     <div className="figures">
       {/* A write-up is reviewed and revised in rounds; the other skills name theirs plainly. */}
       {rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : 'Rounds'} used={rounds.used} limit={rounds.limit} squares running={data.running} /> : null}
@@ -212,14 +213,14 @@ function ResearchFigures({ job, lane }: { job: string; lane?: AgentLane }) {
 }
 
 /** A skill without its own record: what the worker reported. */
-function LaneFigures({ lane }: { lane: AgentLane }) {
+function LaneFigures({ lane, bare }: { lane: AgentLane; bare: boolean }) {
   const now = useNow()
   const usage = lane.usage || {}
   const seconds = laneSeconds(lane, now)
   const time = usage.seconds ?? seconds
   const line = [speed(usage.output_tokens, time), usage.requests ? plural(usage.requests, 'model call') : '',
     usage.input_tokens ? count(usage.input_tokens) + ' input tokens' : ''].filter(Boolean)
-  return <StatsFrame lane={lane} look={lane.result} seconds={time} line={line}>
+  return <StatsFrame lane={lane} look={lane.result} seconds={time} line={line} bare={bare}>
     {usage.output_tokens !== undefined || usage.seconds !== undefined ? <div className="figures">
       {usage.output_tokens !== undefined && <Figure label="Output tokens" used={usage.output_tokens} limit={lane.allowance} />}
       {usage.seconds !== undefined && <Figure label="Working time" used={usage.seconds} format={span} />}
