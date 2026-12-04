@@ -3,6 +3,7 @@
 
 // Typed client for the harness's local /api. Shapes mirror mathagent/gui/store.py.
 import type { EffortLevel } from './effort'
+import { chatTitle } from './format'
 
 export type Budget = { used: number; limit: number | null; reserved?: number; uncertain?: number }
 
@@ -987,14 +988,15 @@ export const api = {
     post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/start`, body),
   cancelRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/cancel`),
   dismissRoute: (id: string, index: number) => post<{ item: TranscriptItem }>(`/api/chats/${id}/routes/${index}/dismiss`),
-  chats: (query = '') => get<{ chats: ChatListItem[]; truncated?: boolean }>('/api/chats' + (query ? '?q=' + encodeURIComponent(query) : '')),
+  chats: (query = '') => get<{ chats: ChatListItem[]; truncated?: boolean }>('/api/chats' + (query ? '?q=' + encodeURIComponent(query) : ''))
+    .then((value) => ({ ...value, chats: value.chats.map((chat) => ({ ...chat, title: chatTitle(chat.title) })) })),
   projects: () => get<{ projects: Project[] }>('/api/projects'),
   project: (id: string) => get<{ project: Project }>(`/api/projects/${id}`),
   createProject: (name: string, notes = '') => post<{ project: Project }>('/api/projects', { name, notes }),
   saveProject: (id: string, value: { name?: string; notes?: string; revision: string }) => post<{ project: Project }>(`/api/projects/${id}`, value),
   projectFiles: (id: string) => get<{ files: ProjectFile[]; truncated?: boolean }>(`/api/projects/${id}/files`),
   deleteProject: (id: string) => request<{ ok: boolean; moved: number }>('DELETE', `/api/projects/${id}`),
-  chat: (id: string) => get<Chat>(`/api/chats/${id}`),
+  chat: (id: string) => get<Chat>(`/api/chats/${id}`).then((chat) => ({ ...chat, title: chatTitle(chat.title) })),
   chatTitle: (id: string, title: string) => post<Chat>(`/api/chats/${id}/title`, { title }),
   chatProject: (id: string, project_id: string | null) => post<Chat>(`/api/chats/${id}/project`, { project_id }),
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),

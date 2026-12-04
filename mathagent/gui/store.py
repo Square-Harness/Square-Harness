@@ -934,6 +934,18 @@ def set_chat_project(root, chat_id, project_id):
     return chat
 
 
+# A generated title sometimes starts with the label the model was asked for ("Conversation title: Energy inequality").
+_TITLE_LABEL = re.compile(r'^\W*?(?:(?:conversation|chat)\s+)?(?:title|titre(?:\s+de\s+la\s+conversation)?)\s*[*_]*\s*[:：]\s*',
+                          re.IGNORECASE)
+
+
+def clean_generated_title(text):
+    """A model's title on one line, without quotes, Markdown marks or a leading "Conversation title:" label."""
+    title = ' '.join(str(text).split()).strip('"\'`*#_ ')
+    title = _TITLE_LABEL.sub('', title, count=1).strip('"\'`*_ ')
+    return ' '.join(title.split())
+
+
 @_locked_chat
 def set_chat_title(root, chat_id, title, *, manual=True):
     if not isinstance(title, str) or not one_line(title, 120) or len(title) > 120:

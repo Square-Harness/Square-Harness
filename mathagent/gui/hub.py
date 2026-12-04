@@ -979,7 +979,7 @@ class Hub:
                 for event in client.stream(payload):
                     parts.append(event.get('message', {}).get('content', ''))
                     done = bool(event.get('done'))
-                title = ' '.join(''.join(parts).strip().strip('"\'').split())
+                title = store.clean_generated_title(''.join(parts))
                 if done and title and len(title) <= 120 and not task.cancel.is_set():
                     store.set_chat_title(root, chat_id, title, manual=False)
                     self.bus.publish('chat_saved', chat=chat_id)

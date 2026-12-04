@@ -73,3 +73,11 @@ export function findFolded(text: string, query: string): [number, number] | null
 
 /** A file as the person knows it: a project's own files without their internal projects/<id>/ folder. */
 export const displayPath = (path: string) => path.replace(/^projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\//, '')
+
+/** A conversation's title as shown: a leading label a model may have written ("Conversation title: …") is dropped.
+ * New titles are cleaned where they are made (store.clean_generated_title); this covers those saved before. */
+const TITLE_LABEL = /^\W*?(?:(?:conversation|chat)\s+)?(?:title|titre(?:\s+de\s+la\s+conversation)?)\s*[*_]*\s*[:：]\s*/i
+export const chatTitle = (title: string) => {
+  const clean = title.replace(TITLE_LABEL, '').replace(/^[\s"'`*_]+|[\s"'`*_]+$/g, '')
+  return clean && clean !== title.trim() ? clean : title
+}
