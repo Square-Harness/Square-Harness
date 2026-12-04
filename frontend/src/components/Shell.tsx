@@ -17,7 +17,7 @@ import { PersonalizationSettings } from './Personalization'
 import { FolderBrowser } from './FolderBrowser'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { Glyph } from './Glyph'
-import { ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, ProjectIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, TrashIcon } from './Icons'
+import { ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, TrashIcon } from './Icons'
 import { clearDrafts } from '../drafts'
 import { CountSquares, proofLook, researchLook, reviewStatusLook, Square } from './Square'
 import { VARIANT_NAMES, VERDICTS } from '../review'
@@ -80,8 +80,6 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
   const info = MODES[notebook(route.mode)]
   const [query, setQuery] = useState('')
   const chats = info.kind === 'chat' || info.kind === 'free'
-  // Inside a project its card leads the list; otherwise projects are one quiet section after the conversations.
-  const inProject = info.kind === 'free' && !!app.projects?.some((project) => project.id === app.projectFilter)
   return (
     <aside className="sidebar" aria-label={info.historyLabel}>
       <div className="sidebar-inner">
@@ -98,9 +96,10 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
         </header>
         <div className="side-list">
           <ErrorNote>{app.listError}</ErrorNote>
-          {inProject && <ProjectNav />}
+          {/* Projects come first; the open one holds its conversations, the list below keeps the others. */}
+          {info.kind === 'free' && <ProjectNav nest={(project) =>
+            <ChatRows route={route} app={app} chats={(app.chats || []).filter((chat) => chat.project_id === project.id)} nested />} />}
           {chats ? <ChatSideList route={route} app={app} query={query} /> : <SideList route={route} app={app} />}
-          {info.kind === 'free' && !inProject && <ProjectNav />}
         </div>
         <WorkspacePanel about={route.mode === 'about'} account={account} />
       </div>
@@ -235,57 +234,71 @@ function ChatSearch({ value, onChange }: { value: string; onChange: (value: stri
 }
 
 function ChatSideList({ route, app, query }: { route: Route; app: AppState; query: string }) {
-  const [selected, setSelected] = useState<ChatListItem | null>(null)
-  const [actions, setActions] = useState<ChatListItem | null>(null)
-  const now = useNow()
-  const opener = useRef<HTMLButtonElement | null>(null)
   const search = useChatSearch(query, app.chats?.map((chat) => chat.id + chat.updated_at).join(' '))
-  useEffect(() => {
-    if (selected && app.chats && !app.chats.some((chat) => chat.id === selected.id)) setSelected(null)
-  }, [app.chats, selected])
   // Every conversation lives here, including critiques and explorations from earlier versions.
   if (!app.chats) return <p className="side-empty muted">Loading…</p>
   const project = app.projects?.find((item) => item.id === app.projectFilter)
   const searching = !!query.trim()
-  // Search results keep the live list's rows (status, deletions) and add the server's excerpt.
+  // Search results keep the live list's rows (status, deletions) and add the server's excerpt. A search looks in every
+  // conversation; otherwise, while a project is open, its conversations are under its row and this list keeps the rest.
   const live = new Map(app.chats.map((chat) => [chat.id, chat]))
-  const source = searching ? (search.result?.chats || []).flatMap((hit) => live.has(hit.id) ? [{ ...live.get(hit.id)!, match: hit.match }] : []) : app.chats
-  const chats = source.filter((chat) => !project || chat.project_id === project.id)
-  const projectName = (id?: string | null) => (!project && id && app.projects?.find((item) => item.id === id)?.name) || ''
-  const plainTitle = (title: string) => !/[$\\]/.test(title)
+  const chats = searching ? (search.result?.chats || []).flatMap((hit) => live.has(hit.id) ? [{ ...live.get(hit.id)!, match: hit.match }] : [])
+    : project ? app.chats.filter((chat) => !chat.project_id) : app.chats
   return (
-    <>
-      <div className="side-label"><span>{searching ? (project ? 'Matches in this project' : 'Matching conversations') : project ? 'In this project' : 'Conversations'}</span></div>
+    <section className="side-section side-conversations" aria-label={searching ? 'Matching conversations' : 'Conversations'}>
+      <div className="side-label"><span>{searching ? 'Matching conversations' : 'Conversations'}</span></div>
       {searching && <ErrorNote>{search.error}</ErrorNote>}
       {searching && search.searching && !search.result && <p className="side-empty muted" role="status">Searching…</p>}
       {searching && search.result && !chats.length && <p className="side-empty muted" role="status">
-        No conversation{project ? ' in this project' : ''} mentions “{query.trim()}”.{project ? ' Go back to All conversations to search everywhere.' : ' Search looks in titles and messages.'}
+        No conversation mentions “{query.trim()}”. Search looks in titles and messages.
       </p>}
       {searching && search.result?.truncated && <p className="side-empty muted small">Only the most recent conversations were searched. Use more specific words to search further.</p>}
-      {!searching && !chats.length && <p className="side-empty muted">{project ? 'No conversations in this project yet. Start one with New conversation.' : MODES.free.empty}</p>}
+      {!searching && !chats.length && <p className="side-empty muted">{project ? 'Every conversation here belongs to a project.' : MODES.free.empty}</p>}
+      <ChatRows route={route} app={app} chats={chats} query={searching ? query : ''} />
+    </section>
+  )
+}
+
+/** The state a conversation row reports with a square: its work running or queued. A conversation at rest shows the
+ * start of its last answer, without a square. */
+function rowState(chat: ChatListItem, app: AppState, now: number) {
+  const work = chatWork(app.snapshot, chat.id)
+  const running = (chat.agent_statuses || []).filter((agent) => agent.status === 'running')
+  const started = work.active?.task.started
+  const working = running.length > 1 ? `${running.length} agents running` : running.length ? `${skillName(running[0].mode)} running`
+    : work.active ? 'Answering' : ''
+  if (working) return { variant: 'running' as const, text: working + (started ? ', ' + elapsed(now / 1000 - started) : '') }
+  if (work.queued) return { variant: 'ready' as const, text: 'Queued' }
+  return null
+}
+
+/** Conversation rows: the title, then one status line, with a square only when there is a state to report. */
+function ChatRows({ route, app, chats, query = '', nested = false }: { route: Route; app: AppState; chats: (ChatListItem & { match?: string })[]; query?: string; nested?: boolean }) {
+  const [selected, setSelected] = useState<ChatListItem | null>(null)
+  const [actions, setActions] = useState<ChatListItem | null>(null)
+  const now = useNow()
+  const opener = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => {
+    if (selected && app.chats && !app.chats.some((chat) => chat.id === selected.id)) setSelected(null)
+  }, [app.chats, selected])
+  const plainTitle = (title: string) => !/[$\\]/.test(title)
+  if (nested && !chats.length) return <p className="side-empty side-quiet side-nest">No conversations yet. Start one from the project's page.</p>
+  return (
+    <div className={nested ? 'side-nest' : undefined}>
       {chats.map((chat) => {
-        const work = chatWork(app.snapshot, chat.id)
-        const agents = chat.agent_statuses || []
-        const running = agents.filter((agent) => agent.status === 'running')
-        const started = work.active?.task.started
-        // One status line: what runs and for how long, that it waits, or the start of its last answer.
-        const working = running.length > 1 ? `${running.length} agents running` : running.length ? `${skillName(running[0].mode)} running`
-          : work.active ? 'Answering' : ''
-        const project = projectName(chat.project_id)
+        const state = rowState(chat, app, now)
         return (
           <MathMacrosProvider key={chat.id} definitions={chat.math_macros}>
           <div className={'side-chat-row' + (route.id === chat.id ? ' side-item-active' : '')}>
             <a href={href(chat.kind, chat.id)} className="side-item" aria-current={route.id === chat.id ? 'page' : undefined}>
               <span className="side-body">
-                <span className="side-name">{searching && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
-                {searching && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}
+                <span className="side-name">{query && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
+                {query && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}
                 <span className="side-meta">
-                  {working ? <><Square variant="running" size={14} /><span className="side-status">{working}{started ? ', ' + elapsed(now / 1000 - started) : ''}</span></>
-                    : work.queued ? <><Square variant="ready" size={12} /><span className="side-status">Queued</span></>
+                  {state ? <><Square variant={state.variant} size={12} label={state.variant === 'running' ? 'Working' : 'Queued'} /><span className="side-status">{state.text}</span></>
                     : <>
                       {chat.kind !== 'free' && <span className="side-kind" title="A conversation from an earlier version">{MODES[chat.kind].label}</span>}
-                      {project && <span className="side-project" title={`Project: ${project}`}><ProjectIcon size={12} /><span>{project}</span></span>}
-                      {!(searching && chat.match) && <span className="side-preview">{/^\s*(?:##\s*)?Investigation report\b/i.test(chat.preview || '') ? 'Investigation report' : chat.preview ? <Inline mathProse limit={80}>{chat.preview}</Inline> : 'No answer yet'}</span>}
+                      {!(query && chat.match) && <span className="side-preview">{/^\s*(?:##\s*)?Investigation report\b/i.test(chat.preview || '') ? 'Investigation report' : chat.preview ? <Inline mathProse limit={80}>{chat.preview}</Inline> : 'No answer yet'}</span>}
                     </>}
                 </span>
               </span>
@@ -300,7 +313,7 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
       })}
       {actions && <ChatActionsDialog key={actions.id} chat={actions} app={app} onClose={() => setActions(null)} onDelete={() => { setSelected(actions); setActions(null) }} />}
       {selected && <DeleteChatDialog key={selected.id} chat={selected} app={app} opener={opener.current} onClose={() => setSelected(null)} />}
-    </>
+    </div>
   )
 }
 

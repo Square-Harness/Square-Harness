@@ -1,62 +1,60 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { api, ApiError, type Project, type ProjectFile } from '../api'
 import { chatDeleteBlocked } from '../chatDeletion'
 import { refreshLists, setProjectFilter, useApp, useTick } from '../store'
-import { go } from '../router'
+import { go, useRoute } from '../router'
 import { ErrorNote, Modal } from './common'
 import { Markdown } from './Markdown'
-import { BackIcon, FileIcon, MoreIcon, NotesIcon, PlusIcon, ProjectIcon, TrashIcon } from './Icons'
+import { FileIcon, MoreIcon, NotesIcon, PlusIcon, ProjectIcon, TrashIcon } from './Icons'
 import { bytes, plural } from '../format'
 
 const SHOWN = 6
 
-/** Projects are folders of conversations. At the top level they are listed above every
-    conversation; opening one shows only its conversations, under a card with its notes. */
-export function ProjectNav() {
+/** Open a project: its page is the start page of a new conversation in it. The open composer can ask first before
+ * leaving an unsent message behind. */
+export function openProject(id: string) {
+  if (!window.dispatchEvent(new Event('square-new-project-chat', { cancelable: true }))) return
+  setProjectFilter(id); go('free')
+}
+
+/** Projects are folders of conversations, listed above them. The open project holds its conversations under its
+ * row (`nest`); the others are one line each: icon, name, count. Choosing the open project on its own page closes it. */
+export function ProjectNav({ nest }: { nest: (project: Project) => ReactNode }) {
   const app = useApp()
+  const route = useRoute()
   const [editing, setEditing] = useState<Project | 'new' | null>(null)
   const [all, setAll] = useState(false)
-  const selectProject = (id: string) => {
-    // The open composer can ask before leaving an unsent message behind.
-    if (!window.dispatchEvent(new Event('square-new-project-chat', { cancelable: true }))) return
-    setProjectFilter(id); go('free')
-  }
   const editor = editing && <ProjectEditor project={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={(project) => {
-    refreshLists(); if (editing === 'new') selectProject(project.id); setEditing(null)
+    refreshLists(); if (editing === 'new') openProject(project.id); setEditing(null)
   }} />
   const count = (id: string) => app.chats?.filter((chat) => chat.project_id === id).length ?? 0
-  const current = app.projects?.find((project) => project.id === app.projectFilter)
-  if (current) {
-    return <section className="project-current" aria-label={`Project: ${current.name}`}>
-      <button type="button" className="side-back" onClick={() => setProjectFilter('all')}><BackIcon size={15} /> All conversations</button>
-      <div className="project-card">
-        <span className="project-card-mark" aria-hidden="true"><ProjectIcon size={17} /></span>
-        <div className="project-card-text">
-          <strong>{current.name}</strong>
-          <span>{plural(count(current.id), 'conversation')}{current.notes.trim() ? '' : ' · no notes yet'}</span>
-        </div>
-        <button type="button" className="btn btn-small btn-block" onClick={() => setEditing(current)}><NotesIcon size={15} /> Project notes</button>
-        <ProjectFiles project={current} />
-      </div>
-      {editor}
-    </section>
-  }
   const projects = app.projects || []
-  const shown = all ? projects : projects.slice(0, SHOWN)
-  return <section className="side-section" aria-label="Projects">
+  const openIndex = projects.findIndex((project) => project.id === app.projectFilter)
+  // The open project stays in view even when it is not among the first ones.
+  const shown = all || openIndex < SHOWN ? (all ? projects : projects.slice(0, SHOWN)) : [...projects.slice(0, SHOWN - 1), projects[openIndex]]
+  const onPage = route.mode === 'free' && !route.id
+  return <section className="side-section side-projects" aria-label="Projects">
     <div className="side-label"><span>Projects</span>
       <button type="button" className="icon-btn side-label-action" title="New project" aria-label="New project" onClick={() => setEditing('new')}><PlusIcon size={15} /></button>
     </div>
     {app.projects && !projects.length && <p className="side-empty side-quiet">None yet. A project groups conversations around one problem.</p>}
-    {shown.map((project) => <div key={project.id} className="project-row">
-      <button type="button" className="project-open" title={`Open ${project.name}`} onClick={() => selectProject(project.id)}>
-        <ProjectIcon size={16} /><span className="project-name">{project.name}</span><span className="project-count">{count(project.id)}</span>
-      </button>
-      <button type="button" className="icon-btn row-more" title="Project notes" aria-label={`Edit project notes: ${project.name}`} onClick={() => setEditing(project)}><MoreIcon size={17} /></button>
-    </div>)}
+    {shown.map((project) => {
+      const open = project.id === app.projectFilter
+      return <div key={project.id} className="project-block">
+        <div className={'project-row' + (open ? ' project-row-open' : '')}>
+          <button type="button" className="project-open" aria-expanded={open} aria-current={open && onPage ? 'page' : undefined}
+            title={open && onPage ? `Close ${project.name}` : `Open ${project.name}`}
+            onClick={() => open && onPage ? setProjectFilter('all') : openProject(project.id)}>
+            <ProjectIcon size={16} /><span className="project-name">{project.name}</span><span className="project-count">{count(project.id)}</span>
+          </button>
+          <button type="button" className="icon-btn row-more" title="Project notes" aria-label={`Edit project notes: ${project.name}`} onClick={() => setEditing(project)}><MoreIcon size={17} /></button>
+        </div>
+        {open && nest(project)}
+      </div>
+    })}
     {projects.length > SHOWN && <button type="button" className="side-more" aria-expanded={all} onClick={() => setAll(!all)}>
       {all ? 'Show fewer' : `Show ${projects.length - SHOWN} more`}
     </button>}
@@ -82,7 +80,7 @@ export function ProjectSelector({ value, onChange, disabled = false }: { value: 
 }
 
 /** The files saved in the project's folder, each one click from the next message. */
-function ProjectFiles({ project }: { project: Project }) {
+export function ProjectFiles({ project }: { project: Project }) {
   const [open, setOpen] = useState(false)
   const [files, setFiles] = useState<ProjectFile[] | null>(null)
   const [truncated, setTruncated] = useState(false)

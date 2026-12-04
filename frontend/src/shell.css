@@ -836,3 +836,31 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .side-menu-value { font: 600 14px/20px var(--font-ui); }
 .side-menu { grid-template-columns: minmax(0, 1fr) auto; }
 .side-menu-item:nth-child(3) { padding-right: 14px; }
+
+/* Left pane (2026-12-04): Projects above Conversations. A project is one line (icon, name, count); the open one is
+   raised and holds its conversations in a nest under it. A conversation row is its title on one line and one status
+   line, with a square only when it has a state to report. */
+.side-projects { margin-top: 12px; }
+.side-projects + .side-conversations { margin-top: 18px; }
+.project-block { display: flex; flex-direction: column; }
+.project-row { margin-bottom: 2px; border-radius: var(--r-control); }
+.project-open { min-height: 34px; padding: 0 4px 0 8px; font: var(--ui); }
+.project-open > svg { color: var(--text-2); }
+.project-count { min-width: 0; padding: 0 4px; border-radius: 0; background: none; color: var(--text-3); font: var(--small); font-weight: 400; }
+.project-row-open { background: var(--sheet); box-shadow: inset 0 0 0 1px var(--line); }
+.project-row-open:hover { background: var(--sheet); }
+.project-row-open .project-open { font-weight: 600; }
+.project-row-open .row-more { opacity: 1; }
+.side-nest { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 8px 15px; padding-left: 8px; border-left: 1px solid var(--line-strong); }
+.side-nest .side-chat-row { margin-bottom: 0; }
+.side-nest .side-item { padding: 6px 8px; }
+p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
+.side-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-name .prose-inline { white-space: nowrap; }
+.side-meta > .sq { flex: none; }
+/* A row's options button lies over its right end, so names and titles use the whole width until it is wanted. */
+.project-row, .side-chat-row { position: relative; }
+.project-row .row-more, .side-chat-row .row-more { position: absolute; right: 3px; top: 50%; margin: 0; transform: translateY(-50%); background: color-mix(in srgb, var(--ink) 6%, var(--paper-2)); }
+.side-item-active .row-more, .project-row-open .row-more { background: var(--sheet); }
+.project-row-open:not(:hover):not(:focus-within) .row-more { opacity: 0; }
+.project-row:focus-within .project-count { visibility: hidden; }
