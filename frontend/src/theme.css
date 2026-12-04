@@ -135,8 +135,9 @@
 :root[data-ink='sepia'] { --ink-l: #6a4a34; --ink-d: #d0b39a; }
 :root[data-ink='graphite'] { --ink-l: #26272c; --ink-d: #e6e8f2; }
 
-/* Everything the ink derives, recomputed on every element that sets the ink or the theme. */
-:root {
+/* Everything the ink derives, recomputed on every element that sets the ink or the theme: the page, and the notebook,
+   which has surfaces of its own on Blue and Black (WorkPanel.css). */
+:root, .work-panel, .notebook-rail {
   --ink-strong: color-mix(in srgb, var(--ink) 82%, var(--text));
   --ink-soft: color-mix(in srgb, var(--ink) var(--soft-mix), transparent);
   --ink-soft-strong: color-mix(in srgb, var(--ink) 26%, transparent);
