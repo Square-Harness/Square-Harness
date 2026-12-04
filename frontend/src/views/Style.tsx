@@ -3,9 +3,11 @@
 
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type DomainStyle, type ResearchDetail, type StyleChoice, type StyleDescription, type StyleEdit, type StyleProfile } from '../api'
-import { Collapse, ErrorNote, FilePicker, Loading, Modal, NumberField, OptionalNumberField, Tabs, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
+import { Collapse, ErrorNote, FilePicker, Loading, Modal, NumberField, OptionalNumberField, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
+import { useLiveSeconds } from '../components/AgentGroup'
+import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
 import { effortLimits } from '../effort'
-import { CloseIcon, FileIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, TrashIcon } from '../components/Icons'
+import { CloseIcon, FileIcon, PencilIcon, PlusIcon, TrashIcon } from '../components/Icons'
 import { Markdown, MathMacrosProvider } from '../components/Markdown'
 import { IMAGE_SUFFIXES, isImagePath } from '../components/ImageAttachments'
 import { researchLook, researchResumable, Square, type Variant } from '../components/Square'
@@ -15,7 +17,7 @@ import { ago } from '../format'
 import { go, href } from '../router'
 import { useApp, useTick } from '../store'
 import { Files } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobAside, StreamBody, queuedMessage, useJobClass, useLiveStream } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, StreamBody, queuedMessage, useLiveStream } from './shared'
 
 const NAME = /^[\w][\w .-]{0,59}$/u
 const DEFAULT_NAME = 'My papers'
@@ -631,13 +633,17 @@ function stepText(data: ResearchDetail) {
   }
 }
 
+// The sections of the earlier page, as the views that now hold them (old links keep working).
+const LEGACY: Record<string, ViewId> = { style: 'result', articles: 'steps', checks: 'checks', files: 'details' }
+
 export function StyleView({ id, tab }: { id: string; tab: string | null }) {
   const tick = useTick(id)
   const app = useApp()
   const { data, error } = useLoad(() => api.research(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
-  const active = tab || 'style'
-  const jobClass = useJobClass()
+  const [files, setFiles] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const seconds = useLiveSeconds(data)
   const task = taskForJob(app.snapshot, 'research', id)?.task
   const ours = !!task && task.kind === 'research' && task.target === id && ['starting', 'running', 'pausing'].includes(task.state)
   if (!data) {
@@ -645,97 +651,64 @@ export function StyleView({ id, tab }: { id: string; tab: string | null }) {
   }
   const dropped = data.warnings.reduce((sum, warning) => sum + Number(DROPPED.exec(warning)?.[1] || 0), 0)
   const warnings = data.warnings.filter((warning) => !DROPPED.test(warning))
-  const aside = (
-    <div className="ledger">
-      <section className="aside-section">
-        <h3 className="aside-title">Notes</h3>
-        {warnings.length > 0 && <ul className="issue-list">{warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
-        {dropped > 0 && <p className="muted small style-note">{dropped} quotation{dropped === 1 ? ' was' : 's were'} left out of the style:
-          the model gave {dropped === 1 ? 'it' : 'them'}, but {dropped === 1 ? 'it does' : 'they do'} not occur word for word in your articles.</p>}
-        {!warnings.length && !dropped && <p className="muted small">Nothing to report.</p>}
-      </section>
-      <section className="aside-section">
-        <Collapse summary="Usage">
-          <UsageMeters budget={data.budget} />
-        </Collapse>
-      </section>
-    </div>
-  )
-  return (
-    <div className={jobClass}>
-      <div className="job-main sheet paper">
-        <div className="sheet-inner">
-          <Header data={data} ours={ours} pausing={task?.state === 'pausing'} />
-          <Tabs active={active} onChange={(next) => go('style', id, next === 'style' ? null : next)} tabs={[
-            { id: 'style', label: 'Style' },
-            { id: 'articles', label: 'Articles', badge: data.articles?.length || undefined },
-            { id: 'checks', label: 'Notes', badge: warnings.length || undefined, narrowOnly: true },
-            { id: 'files', label: 'Files', badge: data.artifacts.length || undefined },
-          ]} />
-          {active === 'style' && (
-            <div className="document">
-              {data.running && <LiveStyle data={data} ours={ours} />}
-              {data.profile ? (
-                <>
-                  <Saved data={data} />
-                  <Profile profile={data.profile} />
-                </>
-              ) : !data.running && <Markdown>{data.report}</Markdown>}
-            </div>
-          )}
-          {active === 'articles' && <Articles data={data} />}
-          {active === 'checks' && <div className="ledger-tab">{aside}</div>}
-          {active === 'files' && <Files names={data.artifacts} onOpen={setArtifact} />}
-        </div>
-      </div>
-      <JobAside label="Notes">{aside}</JobAside>
-      {artifact && <ArtifactViewer job="research" id={id} name={artifact} onClose={() => setArtifact(null)} />}
-    </div>
-  )
-}
-
-function Header({ data, ours, pausing }: { data: ResearchDetail; ours: boolean; pausing: boolean }) {
-  const app = useApp()
   const look = researchLook(data.status, data.running)
-  const [error, setError] = useState('')
   const busy = capacityFull(app.snapshot, app.status)
-  const ownTask = taskForJob(app.snapshot, 'research', data.id)?.task
   const queued = app.snapshot.queue.some((item) => item.target === data.id)
   const resumable = data.progress?.resumable ?? researchResumable(data.status)
-  const act = (action: Promise<unknown>) => { setError(''); action.catch((reason: Error) => setError(reason.message)) }
-  const current = STEPS.indexOf(data.phase as typeof STEPS[number])
+  const pausing = task?.state === 'pausing'
+  const act = (action: Promise<unknown>) => { setActionError(''); action.catch((reason: Error) => setActionError(reason.message)) }
   const name = data.style_name || ''
-  return (
-    <header className="job-head">
-      <div className="job-status">
-        <Square variant={look.variant} size={18} label={look.label} />
-        <span className="job-status-label">{look.label}</span>
-      </div>
+  const current = STEPS.indexOf(data.phase as typeof STEPS[number])
+  const views: SkillViews = {
+    result: { content: <div className="document">
       <h1 className="style-job-title">{data.profile ? 'Your style' : data.running ? 'Learning the style' : 'Style'} “{name}”</h1>
       {data.goal !== defaultGoal(name) && <div className="style-job-about muted"><Markdown>{data.goal}</Markdown></div>}
+      {data.running && <LiveStyle data={data} ours={ours} />}
+      {data.profile ? <><Saved data={data} /><Profile profile={data.profile} /></> : !data.running && <Markdown>{data.report}</Markdown>}
+    </div> },
+    steps: { count: data.articles?.length || undefined, content: <>
       <ol className="phases phases-wide" aria-label="Workflow">
         {STEPS.map((step, index) => {
           const variant: Variant = index < current || data.phase === 'done' ? 'complete' : index === current ? (data.running ? 'running' : 'paused') : 'ready'
           return <li key={step} className={'phase phase-' + variant}><Square variant={variant} size={10} />{STEP_NAMES[step]}</li>
         })}
       </ol>
-      <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={ownTask?.id} />
-      <div className="job-facts">
-        {data.sources.map((source) => <span key={source.id} className="fact-file">{source.path}</span>)}
-        <span>Started {ago(data.created_at)}</span>
+      <Articles data={data} />
+    </> },
+    checks: warnings.length || dropped ? { count: warnings.length || undefined, content: <>
+      {warnings.length > 0 && <ul className="issue-list">{warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
+      {dropped > 0 && <p className="muted small style-note">{dropped} quotation{dropped === 1 ? ' was' : 's were'} left out of the style:
+        the model gave {dropped === 1 ? 'it' : 'them'}, but {dropped === 1 ? 'it does' : 'they do'} not occur word for word in your articles.</p>}
+    </> } : null,
+    details: { content: <>
+      <UsageMeters budget={data.budget} />
+      <dl className="sk-kv">
+        {data.sources.length > 0 && <><dt>Articles given</dt><dd>{data.sources.map((source) => source.path).join(', ')}</dd></>}
+        <dt>Started</dt><dd>{ago(data.created_at)}</dd>
+      </dl>
+      {data.artifacts.length > 0 && <div className="sk-acts">
+        <button type="button" className="btn" aria-expanded={files} onClick={() => setFiles(!files)}>All files of this run ({data.artifacts.length})</button></div>}
+      {files && <Files names={data.artifacts} onOpen={setArtifact} />}
+    </> },
+  }
+  return (
+    <div className="job job-single">
+      <div className="job-main sheet paper">
+        <div className="sheet-inner">
+          <SkillTab variant={ours ? 'running' : look.variant} sentence={ours ? (pausing ? 'Pausing at the next checkpoint' : 'Working') : resumable && look.variant === 'paused' ? 'Paused. The work is saved.' : look.label}
+            action={ours ? null : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true))}>
+              {queued ? 'Waiting in the queue' : busy ? 'Queue resume' : 'Resume'}</button> : null}
+            more={ours ? <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button> : undefined}
+            seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={(next) => go('style', id, next === 'result' ? null : next)}
+            notes={<>
+              {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={task?.id} />}
+              {!ours && busy && resumable && !queued && <BusyNote queue />}
+              <ErrorNote>{actionError}</ErrorNote>
+            </>} />
+        </div>
       </div>
-      <div className="job-actions">
-        {ours ? (
-          <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(ownTask!.id))}><PauseIcon size={16} /> {pausing ? 'Pausing…' : 'Pause'}</button>
-        ) : resumable ? (
-          <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true))}>
-            <PlayIcon size={16} /> {queued ? 'Waiting in the queue' : busy ? 'Queue resume' : 'Resume saved work'}
-          </button>
-        ) : null}
-      </div>
-      {!ours && busy && resumable && !queued && <BusyNote queue />}
-      <ErrorNote>{error}</ErrorNote>
-    </header>
+      {artifact && <ArtifactViewer job="research" id={id} name={artifact} onClose={() => setArtifact(null)} />}
+    </div>
   )
 }
 
