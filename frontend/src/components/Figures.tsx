@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// Eight small theorems that fit in a square, each drawn in a 100 x 100 box in the current colour (the ink), so that
+// Five small theorems that fit in a square, each drawn in a 100 x 100 box in the current colour (the ink), so that
 // every theme and ink draws them. One lies large and faint behind the middle pane (PaneFigure); the Personalization
 // dialog shows them small, to choose from. Every figure is tilted by 18 degrees, its square with it, so that no line
 // behind the text runs along it (a horizontal or vertical line reads as the grid paper that was removed). The busy
@@ -10,32 +10,22 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { reducedMotion } from '../pageMotion'
 
-export const FIGURES = ['pyth', 'circle', 'root2', 'binom', 'odd', 'series', 'commute', 'torus'] as const
+export const FIGURES = ['pyth', 'circle', 'binom', 'odd', 'series'] as const
 export type FigureName = typeof FIGURES[number]
-/** The calm ones (no grid of lines that would compete with the interface's own edges) that conversations draw by chance.
- * The torus is left out: at the size of the pane only its arrow heads show, and they read as stray marks. */
-const CALM: FigureName[] = ['pyth', 'circle', 'commute', 'root2']
+/** The ones conversations draw by chance: all of them. The torus, the commutative square and the diagonal were removed
+ * (2026-12-04): Louis found them awful behind a conversation. */
+const CALM: FigureName[] = [...FIGURES]
 
 export const FIGURE_INFO: Record<FigureName, { name: string; caption: string; field: string }> = {
   pyth: { name: 'Pythagoras', caption: 'a² + b² = c²', field: 'Geometry' },
   odd: { name: 'Odd numbers', caption: '1 + 3 + 5 + 7 + 9 = 5²', field: 'Arithmetic' },
   binom: { name: '(a + b)²', caption: '(a + b)² = a² + 2ab + b²', field: 'Algebra' },
   series: { name: 'Quarters', caption: '¼ + 1⁄16 + 1⁄64 + … = ⅓', field: 'Analysis' },
-  torus: { name: 'Torus', caption: 'Glue the sides: a torus', field: 'Topology' },
-  commute: { name: 'Commutative square', caption: 'The square commutes', field: 'Categories' },
   circle: { name: 'Disc in the square', caption: 'The disc takes π/4 of the square', field: 'Measure' },
-  root2: { name: 'Diagonal √2', caption: 'The diagonal is √2, not a fraction', field: 'Number theory' },
 }
 
 const fill = (x: number, y: number, w: number, h: number, opacity: number, key?: string | number) =>
   <rect key={key} x={x} y={y} width={w} height={h} fill="currentColor" fillOpacity={opacity} stroke="none" />
-/** A small arrow head at (x, y), pointing right, up or down. */
-function chevron(x: number, y: number, to: 'r' | 'u' | 'd', key?: string | number) {
-  const s = 4.5
-  const d = to === 'r' ? `M${x - s} ${y - s} L${x} ${y} L${x - s} ${y + s}` : to === 'u' ? `M${x - s} ${y + s} L${x} ${y} L${x + s} ${y + s}`
-    : `M${x - s} ${y - s} L${x} ${y} L${x + s} ${y - s}`
-  return <path key={key} d={d} />
-}
 
 function series() {
   const parts: ReactNode[] = []
@@ -48,7 +38,7 @@ function series() {
   return parts
 }
 
-/** The body of each figure; all but the commutative square are drawn inside their square's frame. */
+/** The body of each figure, drawn inside its square's frame. */
 function body(name: FigureName): ReactNode {
   switch (name) {
     case 'pyth': return <path d="M30 0 L100 30 L70 100 L0 70 Z" fill="currentColor" fillOpacity={0.12} />
@@ -56,11 +46,7 @@ function body(name: FigureName): ReactNode {
       {[1, 2, 3, 4].map((k) => <path key={'p' + k} d={`M${100 - 20 * k} 100 V${100 - 20 * k} H100`} />)}</>
     case 'binom': return <>{fill(0, 0, 62, 62, 0.12)}{fill(62, 62, 38, 38, 0.3)}<path d="M62 0 V100 M0 62 H100" /></>
     case 'series': return <>{series()}</>
-    case 'torus': return <>{chevron(52, 0, 'r', 1)}{chevron(52, 100, 'r', 2)}{chevron(0, 46, 'u', 3)}{chevron(0, 54, 'u', 4)}{chevron(100, 46, 'u', 5)}{chevron(100, 54, 'u', 6)}</>
-    case 'commute': return <>{[[16, 16], [84, 16], [16, 84], [84, 84]].map(([x, y]) => fill(x - 4, y - 4, 8, 8, 0.9, x + '-' + y))}
-      <path d="M26 16 H74 M26 84 H74 M16 26 V74 M84 26 V74" />{chevron(74, 16, 'r', 1)}{chevron(74, 84, 'r', 2)}{chevron(16, 74, 'd', 3)}{chevron(84, 74, 'd', 4)}</>
     case 'circle': return <circle cx={50} cy={50} r={50} fill="currentColor" fillOpacity={0.1} />
-    case 'root2': return <><path strokeWidth={2.5} d="M0 100 L100 0" /><path d="M88 100 V88 H100" /></>
   }
 }
 
@@ -70,7 +56,7 @@ export function SquareFigure({ name, className, frame = 1, pane = false }: { nam
   // behind the pane it just fits the pane's height; small, it keeps a margin for its lines.
   return <svg className={'square-figure' + (className ? ' ' + className : '')} viewBox={pane ? '-13 -13 126 126' : '-15 -15 130 130'} aria-hidden="true" focusable="false">
     <g transform="rotate(18 50 50)" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" fill="none">
-      {name !== 'commute' && <rect x={0} y={0} width={100} height={100} strokeOpacity={frame} />}
+      <rect x={0} y={0} width={100} height={100} strokeOpacity={frame} />
       {body(name)}
     </g>
   </svg>

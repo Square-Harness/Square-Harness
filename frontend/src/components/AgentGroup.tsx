@@ -219,11 +219,13 @@ function LaneFigures({ lane, bare }: { lane: AgentLane; bare: boolean }) {
   const usage = lane.usage || {}
   const seconds = laneSeconds(lane, now)
   const time = usage.seconds ?? seconds
-  const line = [speed(usage.output_tokens, time), usage.requests ? plural(usage.requests, 'model call') : '',
+  // usage.output_tokens is what the work has been charged against its allowance, which includes the tokens held
+  // for a call in progress: it is not what the model wrote, so no speed is drawn from it.
+  const line = [usage.requests ? plural(usage.requests, 'model call') : '',
     usage.input_tokens ? count(usage.input_tokens) + ' input tokens' : ''].filter(Boolean)
   return <StatsFrame lane={lane} look={lane.result} seconds={time} line={line} bare={bare}>
     {usage.output_tokens !== undefined || usage.seconds !== undefined ? <div className="figures">
-      {usage.output_tokens !== undefined && <Figure label="Output tokens" used={usage.output_tokens} limit={lane.allowance} />}
+      {usage.output_tokens !== undefined && <Figure label="Output allowance used" used={usage.output_tokens} limit={lane.allowance} />}
       {usage.seconds !== undefined && <Figure label="Working time" used={usage.seconds} format={span} />}
     </div> : <p className="figure-note">No usage has been recorded for this worker yet.</p>}
   </StatsFrame>

@@ -130,9 +130,9 @@
 :root[data-ink='indigo'] { --ink-l: #2f3eb5; --ink-d: #97a4ff; }
 :root[data-ink='petrol'] { --ink-l: #0e6170; --ink-d: #6cc7d8; }
 :root[data-ink='forest'] { --ink-l: #1f6b45; --ink-d: #6fcf9d; }
-:root[data-ink='violet'] { --ink-l: #5a3db0; --ink-d: #b7a6ff; }
+:root[data-ink='plum'] { --ink-l: #5c4a82; --ink-d: #b6a9d9; }
 :root[data-ink='burgundy'] { --ink-l: #8a2433; --ink-d: #f191a0; }
-:root[data-ink='rust'] { --ink-l: #a8481c; --ink-d: #f0a271; }
+:root[data-ink='sepia'] { --ink-l: #6a4a34; --ink-d: #d0b39a; }
 :root[data-ink='graphite'] { --ink-l: #26272c; --ink-d: #e6e8f2; }
 
 /* Everything the ink derives, recomputed on every element that sets the ink or the theme. */

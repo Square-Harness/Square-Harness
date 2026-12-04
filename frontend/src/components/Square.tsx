@@ -32,9 +32,10 @@ export function Square({ variant, size = 14, label }: { variant: Variant; size?:
   )
 }
 
-/** A small count against a known limit, drawn in squares: filled for what is done, the working square for the one
- * in progress, hollow for what is left. Above twelve it draws nothing and the caller keeps its bar. A `label`
- * names the count for a screen reader; without one the squares only repeat the text beside them. */
+/** A small count against a known limit, drawn in squares: one square for each attempt or round that has started,
+ * filled when it is done, the working square for the one in progress. Nothing is drawn for those still to come: a
+ * second square appears when a second attempt starts. Above twelve it draws nothing and the caller keeps its bar.
+ * A `label` names the count for a screen reader; without one the squares only repeat the text beside them. */
 export const COUNT_SQUARES_MAX = 12
 export const countsInSquares = (limit: number | null | undefined): limit is number =>
   !!limit && Number.isInteger(limit) && limit >= 1 && limit <= COUNT_SQUARES_MAX
@@ -43,10 +44,11 @@ export function CountSquares({ used, limit, running = false, label, size = 11 }:
   if (!countsInSquares(limit)) return null
   const started = Math.max(0, Math.min(limit, Math.floor(used)))
   const live = running && started >= 1
+  if (!started) return null
   return (
     <span className="count-squares" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} title={label}>
-      {Array.from({ length: limit }, (_, i) =>
-        <Square key={i} size={size} variant={live && i === started - 1 ? 'running' : i < started ? 'complete' : 'waiting'} />)}
+      {Array.from({ length: started }, (_, i) =>
+        <Square key={i} size={size} variant={live && i === started - 1 ? 'running' : 'complete'} />)}
     </span>
   )
 }

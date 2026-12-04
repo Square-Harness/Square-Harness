@@ -11,10 +11,16 @@
   sections open the view that now holds them.
 
 - Backgrounds: every figure is drawn tilted, its square with it, so that no
-  line behind the text runs along it; the chooser keeps the eight calm ones
-  (the Brownian path, Hilbert's curve, the carpet and the paths under the
-  diagonal are gone, and a saved choice of one of them becomes "A different
-  one for each conversation"); on Blue and Black the lines are stronger.
+  line behind the text runs along it; the chooser keeps five (Pythagoras, the
+  disc in the square, (a + b)², the odd numbers, the quarters; a saved choice
+  of a removed one becomes "A different one for each conversation"); on Blue
+  and Black the lines are stronger.
+- Inks: Plum and Sepia replace Violet and Rust (a saved Violet becomes Plum, a
+  saved Rust Sepia). Attempts and review rounds show one square for each that
+  has started, none for those to come. A worker's own count of output tokens
+  is named for what it is, the allowance used, and no speed is drawn from it.
+  Text in a notebook tab no longer runs wider than the tab, and the table of
+  model calls keeps its words whole.
 
 - The Black theme takes VS Code's dark greys: a lighter side pane (#181818),
   the page #1f1f1f and cards #262626, with the notebook a step lighter; every

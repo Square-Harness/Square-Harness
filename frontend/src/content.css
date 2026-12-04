@@ -161,8 +161,12 @@
 
 .live { margin: 12px 0; padding: 12px 16px 14px; background: var(--sheet); border: 1px solid var(--ink-soft-strong); border-radius: 10px; box-shadow: var(--shadow-sm); }
 .live-head { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 14px; font-weight: 700; color: var(--ink); }
-.activity { display: grid; gap: 2px; margin: 0 0 10px; padding: 0; list-style: none; font-size: 12px; color: var(--text-3); }
-.stream-body { display: grid; gap: 4px; }
+.activity { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 0 0 10px; padding: 0; list-style: none; font-size: 12px; color: var(--text-3); }
+.stream-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.stream-body > *, .live > * { min-width: 0; }
+/* A long word or path breaks rather than widening the tab. (Not overflow-x: auto on the blocks: it would turn a whole
+   answer into a scroll box and add stray vertical bars; display math scrolls in its own wrapper already.) */
+.stream-body > * { overflow-wrap: anywhere; }
 .json-live { max-height: 300px; margin: 4px 0; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/16px var(--font-mono); color: var(--text-2); }
 .thinking > summary { color: var(--text-3); }
 .thinking-text.prose { font-size: 14px; color: var(--text-2); }
@@ -643,3 +647,10 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .thinking-line { display: flex; align-items: center; gap: 12px; min-height: 28px; margin: 0; font: 13px/20px var(--font-ui); color: var(--text-2); }
 .thinking-line > time { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .model-mark .brand-square { transform-box: view-box; }
+
+/* A grid with no column given sizes its column to its widest unbreakable line, and every paragraph then wraps at
+   that width: text ran wider than a notebook tab. These hold prose, so their one column never exceeds the box. */
+.critique, .claim-detail, .structured, .experiment { grid-template-columns: minmax(0, 1fr); }
+.critique > *, .claim-detail > *, .structured > *, .experiment > * { min-width: 0; }
+/* The table of model calls keeps its words whole and scrolls sideways in a narrow notebook. */
+.calls th, .calls td { overflow-wrap: normal; word-break: normal; white-space: nowrap; }

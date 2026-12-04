@@ -63,7 +63,7 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
           </label>
         })}
       </div>
-      <p className="field-hint">A small theorem that fits in a square, drawn faintly behind the conversation. Each conversation can keep its own among four calm ones; the start page shows Pythagoras.</p>
+      <p className="field-hint">A small theorem that fits in a square, drawn faintly behind the conversation. Each conversation can keep its own among the five; the start page shows Pythagoras.</p>
     </fieldset>
   </div>
 }

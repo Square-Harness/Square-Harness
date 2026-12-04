@@ -675,11 +675,11 @@ one with a message.
   - **Personalization** chooses the theme (Blue, Black, White or Paper, or following the
     system: Blue when it is dark, Paper when it is light) and one of eight inks
     for buttons, links, your messages and the logo, and the **Background**: one
-    of eight small theorems that fit in a square (Pythagoras, the disc in the
-    square, a torus…), drawn faintly in the ink behind the conversation and
+    of five small theorems that fit in a square (Pythagoras, the disc in the
+    square, (a + b)², the odd numbers, the quarters), drawn faintly in the ink behind the conversation and
     tilted, so that no line runs along the text. Black uses VS Code's dark
     greys. By default each
-    conversation keeps its own among four calm ones and the start page shows
+    conversation keeps its own among the five and the start page shows
     Pythagoras; **None** removes it, and it is never drawn when the system asks
     for more contrast. All three are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
     instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply

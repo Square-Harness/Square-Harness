@@ -494,9 +494,9 @@ export const INKS = [
   { id: 'indigo', name: 'Indigo', light: '#2f3eb5', dark: '#97a4ff' },
   { id: 'petrol', name: 'Petrol', light: '#0e6170', dark: '#6cc7d8' },
   { id: 'forest', name: 'Forest', light: '#1f6b45', dark: '#6fcf9d' },
-  { id: 'violet', name: 'Violet', light: '#5a3db0', dark: '#b7a6ff' },
+  { id: 'plum', name: 'Plum', light: '#5c4a82', dark: '#b6a9d9' },
   { id: 'burgundy', name: 'Burgundy', light: '#8a2433', dark: '#f191a0' },
-  { id: 'rust', name: 'Rust', light: '#a8481c', dark: '#f0a271' },
+  { id: 'sepia', name: 'Sepia', light: '#6a4a34', dark: '#d0b39a' },
   { id: 'graphite', name: 'Graphite', light: '#26272c', dark: '#e6e8f2' },
 ] as const
 export type Ink = typeof INKS[number]['id']
@@ -516,7 +516,9 @@ export function readTheme(): Theme {
 export function readInk(): Ink {
   try {
     const value = localStorage.getItem('square-ink')
-    return INKS.find((ink) => ink.id === value)?.id || 'blue-black'
+    // Violet and Rust were replaced (2026-12-04): too vivid, and too close to another product's orange.
+    const kept = value === 'violet' ? 'plum' : value === 'rust' ? 'sepia' : value
+    return INKS.find((ink) => ink.id === kept)?.id || 'blue-black'
   } catch {
     return 'blue-black'
   }

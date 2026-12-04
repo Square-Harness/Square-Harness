@@ -70,7 +70,7 @@
   border-radius: 1px 3px 3px 1px; color: white; font: 700 17px/28px var(--font-text); }
 .work-result-mark:not([class*="mode-"]) { background: var(--ink); }
 .work-result-mark::before { content: ''; position: absolute; inset: 0 auto 0 3px; border-inline-start: 1px solid rgb(255 255 255 / .35); }
-.work-output-title { display: grid; gap: 3px; }
+.work-output-title { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .work-output-title strong { font: 700 17px/28px var(--font-text); }
 .work-output-title > .prose-inline { color: var(--text-2); font: 17px/28px var(--font-text); }
 .work-output-title small { font: 12px/16px var(--font-ui); color: var(--text-2); }
