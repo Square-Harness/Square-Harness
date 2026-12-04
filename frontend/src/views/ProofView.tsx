@@ -131,6 +131,8 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
           {data.running && !ours && !owner && <p className="muted small">Running in another process, such as a terminal.</p>}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
           <ErrorNote>{actionError}</ErrorNote>
+          {/* A failed refresh keeps the page as it was: say that it may be out of date. */}
+          {error && <ErrorNote>{'Not brought up to date: ' + error}</ErrorNote>}
         </>} />
     </JobFrame>
   )

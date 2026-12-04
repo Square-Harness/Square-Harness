@@ -704,6 +704,8 @@ export function StyleView({ id, tab }: { id: string; tab: string | null }) {
               {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={task?.id} />}
               {!ours && busy && resumable && !queued && <BusyNote queue />}
               <ErrorNote>{actionError}</ErrorNote>
+              {/* A failed refresh keeps the page as it was: say that it may be out of date. */}
+              {error && <ErrorNote>{'Not brought up to date: ' + error}</ErrorNote>}
             </>} />
         </div>
       </div>
