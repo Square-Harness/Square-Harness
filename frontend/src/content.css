@@ -316,8 +316,6 @@
 .intro .examples { display: grid; gap: 8px; margin-top: 6px; max-width: 66ch; }
 .intro-about { margin: 20px 0 0; max-width: 66ch; font-size: 14px; line-height: 1.5; }
 .intro-feedback { margin-top: 22px; }
-.intro-project { display: flex; align-items: flex-start; gap: 8px; width: fit-content; max-width: 66ch; margin: 0 0 4px; padding: 7px 12px; border-left: 2px solid var(--ink); border-radius: 0 6px 6px 0; background: var(--ink-soft); font-size: 14px; line-height: 1.45; }
-.intro-project svg { flex: none; margin-top: 2px; color: var(--ink); }
 .image-attachments { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
 .image-attachment { position: relative; width: 144px; max-width: 100%; margin: 0; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); }
 .image-attachment a { display: block; border-radius: 4px; overflow: hidden; }
@@ -399,7 +397,6 @@
 .message-sources { margin: 8px 0 0; color: var(--text-2); font: 12px/16px var(--font-ui); overflow-wrap: anywhere; }
 .message-sources > span { color: var(--text-3); }
 .chip-static { padding-right: 9px; }
-.routing { display: flex; align-items: center; gap: 8px; margin: 6px 0 18px; font-size: 14px; }
 .route { margin-bottom: 18px; }
 .route-card { min-width: 0; max-width: var(--measure); padding: 12px 16px 14px; background: var(--sheet); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-sm); }
 .route-proposed .route-card, .route-failed .route-card { border-color: var(--ink-soft-strong); }

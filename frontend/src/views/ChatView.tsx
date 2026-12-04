@@ -6,7 +6,7 @@ import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteM
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
-import { CloseIcon, FileIcon, FolderIcon, MenuIcon, PauseIcon, PlayIcon, SendIcon, StopIcon } from '../components/Icons'
+import { CloseIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, SendIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
@@ -634,7 +634,7 @@ function StatusPill({ started, paused, queued }: { started?: number | null; paus
   return null
 }
 
-function Intro({ mode, project, onPick }: { mode: ChatMode; project?: string; onPick: (text: string) => void }) {
+function Intro({ mode, onPick }: { mode: ChatMode; onPick: (text: string) => void }) {
   const intro = INTRO[mode]
   return (
     <div className="entry intro">
@@ -642,7 +642,6 @@ function Intro({ mode, project, onPick }: { mode: ChatMode; project?: string; on
       <div>
         <h1 className="page-title">{intro.title}</h1>
         <p className="lede">{intro.text}</p>
-        {project && <p className="intro-project"><FolderIcon size={15} /><span>This conversation will belong to <strong>{project}</strong> and read its notes.</span></p>}
         {mode === 'free' && <>
           <p className="muted intro-about">See the <a href={href('about')}>About</a> page for the available skills.</p>
           <p className="muted small intro-feedback">Found an issue or have an idea? <button type="button" className="link-btn" onClick={() => window.dispatchEvent(new Event('square-feedback'))}>Send feedback</button>.</p>
