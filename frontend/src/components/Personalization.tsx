@@ -24,20 +24,27 @@ type Look = { theme: Theme; ink: Ink; background: BackgroundChoice }
 function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => void }) {
   const { theme, ink, background } = look
   const shown = resolvedTheme(theme)
+  const following = theme === 'system'
   const choose = (theme: Theme, ink: Ink) => onChoose({ ...look, theme, ink })
+  // Following the system, no theme is chosen: the one the system gives is marked as such (dashed), not as a choice.
+  // Choosing one stops following the system; that is how Black or White are had.
+  const shownName = THEMES.find((item) => item.id === shown)?.name
   return <div className="appearance">
+    <h3 className="appearance-title">Appearance</h3>
     <fieldset className="appearance-group">
       <legend className="field-label">Theme</legend>
+      <Toggle label="Follow the system" checked={following}
+        hint={following ? `On: ${shownName} now, because the system is ${shown === 'blue' ? 'dark' : 'light'} (Blue when it is dark, Paper when it is light). Choosing a theme below turns this off.`
+          : 'Off: the theme chosen below stays. On, the theme is Blue when the system is dark and Paper when it is light.'}
+        onChange={(on) => choose(on ? 'system' : shown, ink)} />
       <div className="theme-cards">
-        {THEMES.map((item) => <label key={item.id} className={'theme-card' + (shown === item.id ? ' theme-card-on' : '')}>
+        {THEMES.map((item) => <label key={item.id} className={'theme-card' + (theme === item.id ? ' theme-card-on' : following && shown === item.id ? ' theme-card-system' : '')}>
           <span className={'theme-swatch theme-swatch-' + item.id} aria-hidden="true"><span /><span><span /></span></span>
-          <span className="theme-name"><input type="radio" name="theme" value={item.id} checked={shown === item.id}
+          <span className="theme-name"><input type="radio" name="theme" value={item.id} checked={theme === item.id}
             onChange={() => choose(item.id, ink)} />{item.name}</span>
-          <span className="theme-text">{item.text}</span>
+          <span className="theme-text">{following && shown === item.id ? <span className="theme-from-system">From the system, now</span> : item.text}</span>
         </label>)}
       </div>
-      <Toggle label="Follow the system" hint="Blue when the system is dark, Paper when it is light." checked={theme === 'system'}
-        onChange={(on) => choose(on ? 'system' : shown, ink)} />
     </fieldset>
     <fieldset className="appearance-group">
       <legend className="field-label">Ink</legend>
@@ -97,21 +104,13 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   }
   return (
     <Modal title="Personalization" icon={<SlidersIcon />} onClose={saving ? undefined : cancel}>
-      <Appearance look={look} onChoose={chooseLook} />
+      {/* What changes the answers first (instructions, macros, writing style), then how the interface looks. */}
       <p className="modal-lede">Preferences that every new chat message follows, in all your folders. They add to the request and to any project notes.</p>
       <ErrorNote>{error || saveError}</ErrorNote>
       {!value && !error && <Loading />}
+      {!value && <Appearance look={look} onChoose={chooseLook} />}
       {value && (
         <form onSubmit={save}>
-          <div className="field personal-style">
-            <a className="btn" href={href('style')} onClick={(event) => {
-              if (saving || (draft && !window.confirm('Leave without saving your preferences?'))) { event.preventDefault(); return }
-              onClose()
-            }}>
-              <span className="history-mark mode-style" aria-hidden="true"><Glyph mode="style" /></span> Learn my writing style
-            </a>
-            <span className="field-hint">Your own articles teach write-ups how you write.</span>
-          </div>
           <label className="field">
             <span className="field-label">Standing instructions</span>
             <span className="field-hint">How you like answers: language, level of detail, conventions, what to avoid.</span>
@@ -126,6 +125,16 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
               placeholder={String.raw`\newcommand{\RR}{\mathbb{R}}` + '\n' + String.raw`\DeclareMathOperator{\supp}{supp}`}
               onChange={(event) => setDraft({ ...value, macros: event.target.value })} />
           </label>
+          <div className="field personal-style">
+            <a className="btn" href={href('style')} onClick={(event) => {
+              if (saving || (draft && !window.confirm('Leave without saving your preferences?'))) { event.preventDefault(); return }
+              onClose()
+            }}>
+              <span className="history-mark mode-style" aria-hidden="true"><Glyph mode="style" /></span> Learn my writing style
+            </a>
+            <span className="field-hint">Your own articles teach write-ups how you write.</span>
+          </div>
+          <Appearance look={look} onChoose={chooseLook} />
           <div className="modal-actions">
             <button type="button" className="btn" disabled={saving} onClick={cancel}>Cancel</button>
             <button type="submit" className="btn btn-primary" disabled={saving || (!draft && !lookChanged)}>{saving ? 'Saving…' : 'Save preferences'}</button>
