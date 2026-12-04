@@ -178,6 +178,8 @@
 .contents-name { font-weight: 600; overflow-wrap: anywhere; }
 .contents-name .prose-inline { font-family: var(--font-ui); }
 .contents-status { display: flex; align-items: center; gap: 8px; font: var(--small); color: var(--text-2); }
+.contents-status-text { min-width: 0; }
+.contents-status-text .prose-inline { font: inherit; }
 .contents-time { flex: none; font: var(--label); color: var(--text-3); white-space: nowrap; }
 .contents-empty { margin: 0; padding: 10px 0; font: var(--small); color: var(--text-2); }
 .contents-file { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--line); }

@@ -119,9 +119,9 @@ function ProducedFiles({ chat, index }: { chat: Chat; index?: SavedIndex }) {
       <span className="contents-file-icon" aria-hidden="true"><FileIcon size={16} /></span>
       <span className="contents-text">
         <span className="contents-name">{name}</span>
-        <span className="contents-status">{[output.producer, output.fileName && output.name !== output.fileName ? output.name : ''].filter(Boolean).join(', ')}
-          {twin && output.objective && <>: <Inline mathProse limit={60}>{output.objective}</Inline></>}
-          {twin && output.time && <>{', saved ' + ago(output.time)}</>}</span>
+        <span className="contents-status"><span className="contents-status-text">{[output.producer, output.fileName && output.name !== output.fileName ? output.name : ''].filter(Boolean).join(', ')}
+          {twin && output.objective && <>, for “<Inline mathProse limit={60}>{output.objective}</Inline>”</>}
+          {twin && output.time && <>{', saved ' + ago(output.time)}</>}</span></span>
       </span>
       <button type="button" className="link-btn contents-link" onClick={() => open(output)}>Open</button>
       {output.download && <a className="contents-link" href={output.download} download>Download</a>}
