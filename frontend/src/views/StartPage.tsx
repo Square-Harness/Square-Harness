@@ -35,7 +35,7 @@ export function StartHero() {
 /** What the harness can do, shown rather than offered: an example request, and the skill the assistant would call
  * for it, lit among all of them. Nothing here is a control: the assistant chooses the skills. The examples follow
  * one another slowly; they stop while a message is being written, and while the pointer is on the skills, where
- * the skill pointed at (or focused from the keyboard) shows its own example and what it does. */
+ * the skill pointed at (or focused from the keyboard) shows its own example and, under it, what it does. */
 const EXAMPLES: Partial<Record<RouteMode, string>> = {
   prove: 'Prove that a bounded sequence in a Hilbert space has a weakly convergent subsequence.',
   quick_review: 'Check the proof of Lemma 2 in my notes.',
@@ -68,7 +68,8 @@ export function SkillShowcase({ paused }: { paused: boolean }) {
     <div className="start-label"><h2 id="start-skills-title">For example</h2></div>
     {shown && <div key={shown.mode} className="showcase-example">
       <p className="showcase-ask">“{EXAMPLES[shown.mode]}”</p>
-      <p className="showcase-calls">{pointed ? <><strong>{shown.label}.</strong> {shown.summary}</> : `The assistant would call ${shown.label}.`}</p>
+      {/* The lit skill says which one it is; only a skill pointed at says, under its example, what it does. */}
+      {pointed && <p className="showcase-calls"><strong>{shown.label}.</strong> {shown.summary}</p>}
     </div>}
     {/* A finger lifted leaves the skills at once: a tapped skill keeps its example until another tap elsewhere. */}
     <ul className="showcase-skills" aria-label="The assistant's skills" onPointerEnter={() => setOver(true)}

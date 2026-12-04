@@ -536,7 +536,7 @@ one with a message.
   `@writeup` on a whole 80-page paper). The start page shows example
   requests, one after another, and lights the skill the assistant would call
   for each; pointing at a skill (or reaching it with the keyboard) shows its
-  own example and what it does, and the examples wait while the pointer is
+  own example and, under it, what it does, and the examples wait while the pointer is
   there. It offers no button to call a skill. **About** describes them in full.
   Under the skills, the version's number and what is new in it (at most three
   short items, some with a link that opens **Personalization** or a new project);
