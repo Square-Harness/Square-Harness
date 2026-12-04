@@ -484,6 +484,9 @@
 .sq-paused { color: var(--text-2); }
 .sq-spent { color: var(--text-3); }
 /* Working: the square fills and empties, as before the 2026 layout. */
+.count-squares { display: inline-flex; align-items: center; gap: 2px; flex: none; vertical-align: -1px; }
+.count-squares .sq-waiting { color: var(--text-3); }
+.figure > .count-squares { align-self: flex-start; margin-top: 1px; }
 .sq-pulse { transform-box: view-box; transform-origin: 8px 11px; animation: sq-pulse 1.8s ease-in-out infinite; }
 @keyframes sq-pulse { 0%, 100% { transform: scaleY(0.2); } 50% { transform: scaleY(1); } }
 .modal { min-width: 0; max-width: 100%; }

@@ -19,7 +19,7 @@ import { Inline, MathMacrosProvider } from './Markdown'
 import { Glyph } from './Glyph'
 import { ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, ProjectIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, TrashIcon } from './Icons'
 import { clearDrafts } from '../drafts'
-import { proofLook, researchLook, reviewStatusLook, Square } from './Square'
+import { CountSquares, proofLook, researchLook, reviewStatusLook, Square } from './Square'
 import { VARIANT_NAMES, VERDICTS } from '../review'
 import { skillName } from '../agents'
 
@@ -140,7 +140,7 @@ function SideList({ route, app }: { route: Route; app: AppState }) {
                 <span className="side-name"><Inline mathProse limit={110}>{job.title}</Inline></span>
                 <span className="side-meta">
                   {job.version === 2
-                    ? <span>Attempt {job.rounds.used} of {job.rounds.limit}</span>
+                    ? <><span>Attempt {job.rounds.used} of {job.rounds.limit}</span><CountSquares used={job.rounds.used} limit={job.rounds.limit} running={job.running} /></>
                     : <span title="Made by the v0.4 engine; readable, not resumable">v0.4 job</span>}
                   <ReviewTally reviews={job.reviews} />
                   <span className="side-time">{ago(job.updated_at)}</span>

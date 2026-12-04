@@ -7,7 +7,7 @@ import { activeAgent, deriveAgents, skillName, stamp, type AgentLane } from '../
 import { displayPath, elapsed, plural } from '../format'
 import { openFile, openResult, openWorkPanel, type WorkSelection } from '../router'
 import { useApp, useNow } from '../store'
-import { AgentsTab, laneStatus, LaneMark, openLane, SkillCover, WaitingForResults, workSeconds } from './AgentGroup'
+import { AgentsTab, laneStatus, LaneAttempts, LaneMark, openLane, SkillCover, WaitingForResults, workSeconds } from './AgentGroup'
 import { ChevronIcon, FileIcon } from './Icons'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { isDocument, OutputsTab, useChatOutputs, type SavedIndex } from './OutputsTab'
@@ -59,7 +59,7 @@ function AgentList({ chat }: { chat: Chat }) {
           <span className="contents-text">
             <span className="contents-name">{skillName(lane.mode)}{repeated.has(lane.mode) && lane.objective
               ? <>: <Inline mathProse limit={90}>{lane.objective}</Inline></> : null}</span>
-            <span className="contents-status">{activeAgent(lane) || lane.status !== 'finished' ? <LaneMark lane={lane} /> : null}<span>{laneStatus(lane)}</span></span>
+            <span className="contents-status">{activeAgent(lane) || lane.status !== 'finished' ? <LaneMark lane={lane} /> : null}<span>{laneStatus(lane)}</span><LaneAttempts lane={lane} /></span>
           </span>
           {Number.isFinite(seconds) && <time className="contents-time">{elapsed(seconds)}</time>}
           <ChevronIcon size={15} />

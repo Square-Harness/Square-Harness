@@ -371,7 +371,7 @@ function Overview({ data, onAttempt }: { data: ProofDetail; onAttempt: (index: n
     <div className="ledger">
       <section className="aside-section">
         <h3 className="aside-title">Usage</h3>
-        <Meter label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} calm={data.status !== 'attempts_exhausted'} />
+        <Meter label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} calm={data.status !== 'attempts_exhausted'} squares running={data.running} />
         <UsageMeters budget={b} />
         {!data.legacy && settings.max_predict !== undefined && (
           <p className="muted small">

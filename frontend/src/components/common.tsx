@@ -11,6 +11,7 @@ import { bytes, count, duration } from '../format'
 import { useApp, useTick } from '../store'
 import { useRouteValue } from '../router'
 import { CheckIcon, CloseIcon, CopyIcon, FileIcon, PinIcon } from './Icons'
+import { CountSquares, countsInSquares } from './Square'
 import { isImagePath, PinnedImages } from './ImageAttachments'
 
 /** A changing revision queues a single trailing refresh. Changing the resource discards its old requests. */
@@ -45,7 +46,7 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[], revision?: s
 }
 
 /** `calm`: reaching the limit is normal (one attempt of one used), so the bar never turns red. */
-export function Meter({ label, used, limit, unit = '', decimals = 0, title, format, calm = false }: { label: string; used: number; limit: number | null; unit?: string; decimals?: number; title?: string; format?: (value: number) => string; calm?: boolean }) {
+export function Meter({ label, used, limit, unit = '', decimals = 0, title, format, calm = false, squares = false, running = false }: { label: string; used: number; limit: number | null; unit?: string; decimals?: number; title?: string; format?: (value: number) => string; calm?: boolean; squares?: boolean; running?: boolean }) {
   const display = meterDisplay({ used, limit }, unit, decimals, format)
   const tone = display.ratio === null || calm ? '' : display.ratio >= 1 ? ' meter-full' : display.ratio > 0.85 ? ' meter-high' : ''
   return (
@@ -54,7 +55,8 @@ export function Meter({ label, used, limit, unit = '', decimals = 0, title, form
         <span>{label}</span>
         <span className="meter-value">{display.used}{display.limit && <> <span className="meter-of">of {display.limit}</span></>}</span>
       </div>
-      {limit !== null && <div className="meter-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={limit} aria-valuenow={used}>
+      {squares && countsInSquares(limit) && <CountSquares used={used} limit={limit} running={running} size={13} />}
+      {limit !== null && !(squares && countsInSquares(limit)) && <div className="meter-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={limit} aria-valuenow={used}>
         <div className="meter-bar" style={{ transform: `scaleX(${display.ratio})` }} />
       </div>}
     </div>

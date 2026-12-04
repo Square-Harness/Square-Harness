@@ -16,7 +16,7 @@ import { Glyph } from './Glyph'
 import { changesId, RevisionActions } from './Changes'
 import { DocumentActions, hasDocument, JobDownloads, writeupFiles } from './JobDownloads'
 import { Inline, Markdown } from './Markdown'
-import { Square, type Variant } from './Square'
+import { CountSquares, countsInSquares, Square, type Variant } from './Square'
 import '../agentGroups.css'
 
 export function AgentSquares({ agents }: { agents: { id: string; mode: string; status: AgentStatus; result?: { variant: Variant; label: string } }[] }) {
@@ -76,6 +76,14 @@ export function laneStatus(lane: AgentLane) {
   return activeAgent(lane) && lane.step ? lane.step : lane.status === 'finished' ? lane.result.label : lane.step || lane.stateLabel
 }
 
+/** A proof's attempts, counted in squares beside its status. The proof list carries the count. */
+export function LaneAttempts({ lane }: { lane: AgentLane }) {
+  const app = useApp()
+  const job = lane.mode === 'prove' && lane.job_id ? app.proofs?.find((item) => item.id === lane.job_id) : undefined
+  if (!job || job.version !== 2 || !job.rounds.used) return null
+  return <CountSquares used={job.rounds.used} limit={job.rounds.limit} running={job.running} label={`Attempt ${job.rounds.used} of ${job.rounds.limit}`} />
+}
+
 export function LaneMark({ lane }: { lane: AgentLane }) {
   return <Square variant={lane.status === 'stopped' ? lane.result.variant : lane.status === 'finished' ? lane.result.variant : agentSquares[lane.status]} size={12} />
 }
@@ -98,7 +106,7 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
       <span className="skill-card-text">
         <span className="skill-card-name">{skillName(lane.mode)}{facts.length > 0 &&
           <span className="skill-card-facts" title="Time since this work started, and its output tokens divided by that time">{facts.join(', ')}</span>}</span>
-        <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span></span>
+        <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span><LaneAttempts lane={lane} /></span>
       </span>
       {shown ? <span className="btn skill-card-open skill-card-shown" role="status">Shown in the notebook</span>
         : <button type="button" className={'btn skill-card-open' + (activeAgent(lane) ? ' btn-primary' : '')} onClick={open}><span className="phone-hidden">Open in notebook</span><span className="phone-only">Open</span></button>}
@@ -129,12 +137,15 @@ const ADVANCED = 'square-advanced-open'
 const advancedOpen = () => { try { return localStorage.getItem(ADVANCED) === '1' } catch { return false } }
 
 /** A figure as "value of limit", with a thin meter when there is a limit. */
-function Figure({ label, used, limit, format = count }: { label: string; used: number; limit?: number | null; format?: (value: number) => string }) {
+/** `squares`: a count of attempts or rounds, drawn in squares when it is small enough, in place of the bar. */
+function Figure({ label, used, limit, format = count, squares = false, running = false }: { label: string; used: number; limit?: number | null; format?: (value: number) => string; squares?: boolean; running?: boolean }) {
   const ratio = limit ? Math.max(0, Math.min(1, used / limit)) : null
+  const counted = squares && countsInSquares(limit)
   return <div className="figure">
     <span className="figure-label">{label}</span>
     <span><strong>{format(used)}</strong>{limit ? <span className="figure-of"> of {format(limit)}</span> : null}</span>
-    {ratio !== null && <span className="figure-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={limit!} aria-valuenow={used}>
+    {counted && <CountSquares used={used} limit={limit} running={running} />}
+    {!counted && ratio !== null && <span className="figure-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={limit!} aria-valuenow={used}>
       <span className="figure-bar" style={{ width: Math.max(ratio * 100, 2) + '%' }} /></span>}
   </div>
 }
@@ -172,7 +183,7 @@ function ProofFigures({ job }: { job: string }) {
   const same = reviewed.length > 1 && reviewed.every((label) => label === reviewed[0])
   return <>
     <div className="figures">
-      <Figure label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} />
+      <Figure label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} squares running={data.running} />
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
       <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
     </div>
@@ -197,7 +208,7 @@ function ResearchFigures({ job }: { job: string }) {
   return <>
     <div className="figures">
       {/* A write-up is reviewed and revised in rounds; the other skills name theirs plainly. */}
-      {rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : 'Rounds'} used={rounds.used} limit={rounds.limit} /> : null}
+      {rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : 'Rounds'} used={rounds.used} limit={rounds.limit} squares running={data.running} /> : null}
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
       <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
     </div>
