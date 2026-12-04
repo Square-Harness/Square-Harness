@@ -110,7 +110,7 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
 }
 
 /** The model a job ran on, by its name in the model menu when it is one of them. */
-function useModelName(model?: string) {
+export function useModelName(model?: string) {
   const choices = useApp().status?.model_choices
   return model ? choices?.find((choice) => choice.id === model)?.name || model : ''
 }

@@ -122,7 +122,7 @@ function SkillPage({ page, chat }: { page: NotebookPage; chat: Chat }) {
   const embedded = useMemo(() => ({ onTab: (next: string | null) => { setPageSection(key, next); setSection(next) } }), [key])
   const lane = useMemo(() => deriveAgents(chat, proofs || [], research || []).find((item) => item.job_id === page.id), [chat, proofs, research, page.id])
   return <>
-    <div className="skill-stats-wrap"><SkillStats lane={lane} job={page.id} mode={page.mode} /></div>
+    {page.mode !== 'prove' && <div className="skill-stats-wrap"><SkillStats lane={lane} job={page.id} mode={page.mode} /></div>}
     {page.mode === 'prove' ? <ProofView id={page.id} tab={section} embedded={embedded} />
       : page.mode === 'writeup' ? <WriteupView id={page.id} tab={section} embedded={embedded} />
       : <ResearchView id={page.id} tab={section} embedded={embedded} />}
