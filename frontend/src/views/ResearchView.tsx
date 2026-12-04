@@ -386,7 +386,7 @@ function ReviewEvidenceList({ data }: { data: ResearchDetail }) {
           item.s2 && !item.doi && !item.arxiv && !item.zbl && ['Semantic Scholar', 'https://www.semanticscholar.org/paper/' + encodeURIComponent(item.s2)],
         ].filter((link): link is string[] => Array.isArray(link))
         return (
-          <Collapse key={item.n} summary={<><strong>{item.k ? `[${item.k}] ` : ''}{item.title}</strong> <span className="muted small">{kind}</span></>}>
+          <Collapse key={item.n} className="evidence-item" summary={<><strong>{item.k ? `[${item.k}] ` : ''}{item.title}</strong> <span className="evidence-kind">{kind}</span></>}>
             {item.passages.map((passage) => <div className="passage-quote" key={passage.lines + passage.locator}>
               <span className="muted small">{passage.locator && passage.locator.replace(/\.$/, '') + ' · '}{passage.lines.replace(/^L(\d+)-L(\d+)$/, 'Lines $1–$2')}</span>
               <pre className="source">{passage.text}</pre>

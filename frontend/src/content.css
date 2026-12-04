@@ -665,3 +665,8 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 /* The note of a conversation being read appears only when the wait is long: a short gap stays empty and quiet. */
 .chat-inner > .loading { animation: loading-late 0.2s ease 0.7s backwards; }
 @keyframes loading-late { from { opacity: 0; } }
+
+/* Sources: a paper's kind ("Abstract", "Paper passages") stays whole beside its title, which wraps instead. */
+.evidence-item > summary { display: flex; align-items: baseline; }
+.evidence-item > summary > strong { flex: 1 1 auto; min-width: 0; }
+.evidence-kind { flex: none; white-space: nowrap; color: var(--text-3); font: 400 var(--small); }
