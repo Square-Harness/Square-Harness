@@ -211,6 +211,9 @@ function ProofDetails({ data, queued, extendable, step, onArtifact }: { data: Pr
   const [files, setFiles] = useState(false)
   const settings = data.settings
   const model = useModelName(settings.model ? String(settings.model) : undefined)
+  // What was asked, as written; and, when the harness prepared it into another statement, the task it worked on.
+  const reference = settings.reference_context
+  const original = reference && typeof reference === 'object' && 'query' in reference && typeof reference.query === 'string' ? reference.query : data.goal
   return <>
     <div className="sk-figures"><SkillStats job={data.id} mode="prove" bare /></div>
     <dl className="sk-kv">
@@ -224,7 +227,8 @@ function ProofDetails({ data, queued, extendable, step, onArtifact }: { data: Pr
     </dl>
     {data.evidence_request && <p className="muted small">The {data.evidence_request.role} requested evidence for this question. {data.evidence_request.question}</p>}
     {data.legacy && <p className="warning-note">This proof was made by the earlier v0.4 engine. Its report, sources and files stay readable here, but v0.5 cannot resume it: start a new proof to continue the work.</p>}
-    <Request goal={data.goal} label="The request" more="Show all of it" />
+    <Request goal={original} label="The request" more="Show all of it" />
+    {original !== data.goal && <Request goal={data.goal} label="The prepared task" more="Show all of it" />}
     <div className="sk-acts">
       {extendable && <ResumeMore kind="proof" id={data.id} disabled={queued} tokenStep={step}
         usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds, rounds: data.budget.rounds }} />}
