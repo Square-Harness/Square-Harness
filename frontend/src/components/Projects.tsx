@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, ApiError, type Project, type ProjectFile } from '../api'
 import { chatDeleteBlocked } from '../chatDeletion'
 import { refreshLists, setProjectFilter, useApp, useTick } from '../store'
-import { go, useRoute } from '../router'
+import { goStart, parse, useRoute } from '../router'
 import { ErrorNote, Modal } from './common'
 import { Markdown } from './Markdown'
 import { MoreIcon, NotesIcon, PlusIcon, ProjectIcon, TrashIcon } from './Icons'
@@ -17,7 +17,7 @@ const SHOWN = 6
  * leaving an unsent message behind. */
 export function openProject(id: string) {
   if (!window.dispatchEvent(new Event('square-new-project-chat', { cancelable: true }))) return
-  setProjectFilter(id); go('free')
+  setProjectFilter(id); goStart(id)
 }
 
 /** Projects are folders of conversations, listed above them. The open project holds its conversations under its
@@ -47,7 +47,7 @@ export function ProjectNav({ nest }: { nest: (project: Project) => ReactNode }) 
         <div className={'project-row' + (open ? ' project-row-open' : '')}>
           <button type="button" className="project-open" aria-expanded={open} aria-current={open && onPage ? 'page' : undefined}
             title={open && onPage ? `Close ${project.name}` : `Open ${project.name}`}
-            onClick={() => open && onPage ? setProjectFilter('all') : openProject(project.id)}>
+            onClick={() => open && onPage ? goStart(null) : openProject(project.id)}>
             <ProjectIcon size={16} /><span className="project-name">{project.name}</span><span className="project-count">{count(project.id)}</span>
           </button>
           <button type="button" className="icon-btn row-more" title="Project notes" aria-label={`Edit project notes: ${project.name}`} onClick={() => setEditing(project)}><MoreIcon size={17} /></button>
@@ -132,8 +132,12 @@ function DeleteProject({ project, onCancel, onDeleted }: { project: Project; onC
   const busy = chats.some((chat) => chatDeleteBlocked(app.snapshot, chat.id))
   async function remove() {
     setDeleting(true); setError('')
-    try { await api.deleteProject(project.id); setProjectFilter('all'); refreshLists(); onDeleted() }
-    catch (reason) { setError((reason as Error).message); setDeleting(false) }
+    try {
+      await api.deleteProject(project.id); setProjectFilter('all')
+      // On the deleted project's page, the plain start page takes its place (and its address).
+      if (parse(window.location.hash).project === project.id) goStart(null, true)
+      refreshLists(); onDeleted()
+    } catch (reason) { setError((reason as Error).message); setDeleting(false) }
   }
   return <Modal title="Delete this project?" icon={<TrashIcon />} tone="danger" onClose={deleting ? undefined : onCancel}>
     <p><strong>{project.name}</strong> leaves the list of projects, with its notes.</p>

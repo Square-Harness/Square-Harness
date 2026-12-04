@@ -295,7 +295,10 @@ Version 1.1.0. The source of truth for the machine-readable version is
     its first message creates are one `ChatView`: `pageMotion.ts` keeps its key
     across that message so the message box is never remounted (draft, focus and
     attachments survive) and plays the glide; keep the column's children keyed.
-    A project's page is the start page with a project chosen. The figure behind
+    A project's page is the start page with a project chosen; its address is
+    `#/free?project=<id>` (`router.ts`: `projectHref`, `goStart`), and on a start
+    page App opens the address's project in the list (`projectFilter`), so the
+    address, not the list, decides which page it is. The figure behind
     the middle pane and the Background choice live in `components/Figures.tsx`;
     the thinking logo is `ModelMark` (`components/ModelMark.tsx`). The
     conversation, its list and the notebook's tabs draw their own thin

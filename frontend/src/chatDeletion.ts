@@ -33,7 +33,8 @@ export function withoutDeletedChat(snapshot: TaskSnapshot, id: string): TaskSnap
   }
 }
 
-export function deletedChatDestination(hash: string, id: string): string | null {
+/** Where the page goes when the open conversation is deleted: a new one, in its project if it had one. */
+export function deletedChatDestination(hash: string, id: string, project?: string | null): string | null {
   const [, mode, selected] = hash.split('?')[0].split('/')
-  return ['free', 'critic', 'explore'].includes(mode) && selected === id ? '#/free' : null
+  return ['free', 'critic', 'explore'].includes(mode) && selected === id ? '#/free' + (project ? '?project=' + project : '') : null
 }

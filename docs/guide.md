@@ -287,7 +287,11 @@ idle conversation to a project using the **Project** selector above its message
 box, including conversations that have no project yet. The conversation menu
 also offers this action. The top-level list includes unassigned chats.
 Opening a project in the sidebar also opens a new conversation in that project;
-an unsent draft is not discarded without confirmation. When you send or queue
+an unsent draft is not discarded without confirmation. The project's page has its
+own address (`#/free?project=…`): reloading keeps it, Back and Forward move between
+it, the conversations opened from it and the plain start page, and **New
+conversation** while a project is open starts in that project. An address naming a
+project that is not in the open folder shows the plain start page and says so. When you send or queue
 the message, its dropped or pasted files are saved in their selected project
 folder. **Files** on the project's page
 lists what the project's folder holds; **Attach** adds a file to your next

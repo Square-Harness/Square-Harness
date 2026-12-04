@@ -14,7 +14,7 @@ import { chatViewKey } from './pageMotion'
 import { usePanelHidden } from './panels'
 import { href, PAGE_MODES, useRoute, type Route } from './router'
 import { setPageSection } from './panels'
-import { dismissFolderNotice, useApp } from './store'
+import { dismissFolderNotice, getState, setProjectFilter, useApp } from './store'
 import { CloseIcon } from './components/Icons'
 import { AboutView } from './views/AboutView'
 import { FileView, FilePanel } from './views/FileView'
@@ -54,8 +54,15 @@ export function App() {
   const listHidden = usePanelHidden('sidebar')
   const feedbackChatId = ['free', 'critic', 'explore'].includes(route.mode) ? route.id
     : app.chats?.some((chat) => chat.id === route.from) ? route.from : null
-  // Opening a project keeps the address (its page is the new conversation's) but closes the drawer too.
+  // Opening a project (its page is the new conversation's) closes the drawer too.
   useEffect(() => setDrawer(false), [route.mode, route.id, app.projectFilter])
+  // On a start page the address says which project's page it is (#/free?project=<id>), so that reloading, Back and
+  // Forward keep it; the conversation list opens that project.
+  useEffect(() => {
+    if (route.mode !== 'free' || route.id) return
+    const project = route.project || 'all'
+    if (getState().projectFilter !== project) setProjectFilter(project)
+  }, [route.mode, route.id, route.project])
   // A skill page opened from a conversation (#/prove/<id>?from=<chat>, as older links read) is a tab of that
   // conversation's notebook: open the conversation with the page in front. Without a conversation the page stands alone.
   const pageChat = route.id && route.from && (PAGE_MODES as readonly string[]).includes(route.mode) && !route.viewer

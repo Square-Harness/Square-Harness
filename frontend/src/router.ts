@@ -40,7 +40,8 @@ export type DocumentPassage = { id: string; lines: LineRange }
  * [left, top, width, height]), or an estimate as a fraction of the whole document. */
 export type PdfPlace = { page: number; y: number; box?: [number, number, number, number] } | { fraction: number }
 export type ViewerTarget = { kind: 'file' | 'document'; path: string; lines?: LineRange; citation?: DocumentPassage; place?: PdfPlace }
-export type Route = { mode: Mode | 'about' | 'file'; id: string | null; tab: string | null; from: string | null; panel?: WorkSelection; viewer?: ViewerTarget; result?: string }
+/** `project`: a project's page, the start page of a new conversation in that project (#/free?project=<id>). */
+export type Route = { mode: Mode | 'about' | 'file'; id: string | null; tab: string | null; from: string | null; panel?: WorkSelection; viewer?: ViewerTarget; result?: string; project?: string }
 
 const CHAT_MODES = ['free', 'critic', 'explore']
 const DOCUMENT_ID = /^doc-[a-f0-9]{24}$/
@@ -128,7 +129,9 @@ export function parse(hash: string): Route {
     ? { tab: panelTab, selected: selected && selected.length <= 400 ? selected : null } : undefined
   const viewer = readViewer(params, 'file')
   const result = id && CHAT_MODES.includes(mode) && (!viewer || viewer.lines) ? params.get('result') || undefined : undefined
-  return { mode, id, tab: id && third ? third : null, from, ...(panel && { panel }), ...(viewer && { viewer }), ...(result && { result }) }
+  const asked = params.get('project')
+  const project = mode === 'free' && !id && asked && UUID.test(asked) ? asked : undefined
+  return { mode, id, tab: id && third ? third : null, from, ...(panel && { panel }), ...(viewer && { viewer }), ...(result && { result }), ...(project && { project }) }
 }
 
 function subscribe(callback: () => void) {
@@ -148,9 +151,10 @@ export function useRouteValue<T extends string | null | undefined>(read: (route:
 }
 
 export function href(mode: Route['mode'], id?: string | null, tab?: string | null, from?: string | null, panel?: WorkSelection,
-  viewer?: ViewerTarget, result?: string) {
+  viewer?: ViewerTarget, result?: string, project?: string) {
   const path = '#/' + [mode, id, id ? tab : null].filter(Boolean).join('/')
   const params = new URLSearchParams()
+  if (mode === 'free' && !id && project) params.set('project', project)
   if (id && from && UUID.test(from)) params.set('from', from)
   if (id && panel && CHAT_MODES.includes(mode)) {
     params.set('panel', panel.tab)
@@ -190,6 +194,20 @@ export function closeWorkPanel() {
 }
 
 /** `file` keeps the viewer panel open on the new page (a new conversation created from the start page). */
+/** A project's page (the start page of a new conversation in it), or the plain start page. */
+export const projectHref = (project: string | null | undefined) => href('free', null, null, null, undefined, undefined, undefined, project || undefined)
+
+/** Go to a project's page or to the plain start page; `replace` (a project chosen on the page itself) adds no step to
+ * the history. */
+export function goStart(project: string | null, replace = false) {
+  const url = projectHref(project)
+  if (url === window.location.hash) return
+  if (replace) {
+    window.history.replaceState(null, '', url)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  } else window.location.hash = url
+}
+
 export function go(mode: Mode, id?: string | null, tab?: string | null, from?: string | null, viewer?: ViewerTarget) {
   const current = parse(window.location.hash)
   const origin = from === undefined && current.mode === mode && current.id === id ? current.from : from
@@ -211,7 +229,7 @@ export function fileHref(path: string, from?: string | null) {
  * already open beside a job (the switch between a LaTeX source and its PDF). */
 export function viewerHref(route: Route, target: ViewerTarget) {
   if (CHAT_MODES.includes(route.mode) || (route.id && (target.lines || target.kind === 'document' || route.viewer))) {
-    return href(route.mode, route.id, route.tab, route.from, route.panel, target, target.lines ? route.result : undefined)
+    return href(route.mode, route.id, route.tab, route.from, route.panel, target, target.lines ? route.result : undefined, route.project)
   }
   const params = new URLSearchParams()
   if (route.mode === 'file' && route.from) params.set('from', route.from)
@@ -263,7 +281,7 @@ export function closeFile() {
   const route = parse(window.location.hash)
   if (!route.viewer && !route.result) return
   if (route.viewer && !leaveViewer()) return
-  window.location.hash = href(route.mode, route.id, route.tab, route.from, route.panel, undefined, route.viewer ? route.result : undefined)
+  window.location.hash = href(route.mode, route.id, route.tab, route.from, route.panel, undefined, route.viewer ? route.result : undefined, route.project)
 }
 
 // Unsaved changes in the viewer, by file: whatever would lose them asks first. In the notebook each file keeps its own

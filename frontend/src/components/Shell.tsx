@@ -8,7 +8,7 @@ import { chatDeleteBlocked } from '../chatDeletion'
 import { ago, count, elapsed, findFolded } from '../format'
 import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
-import { href, notebook, type Mode, type Route } from '../router'
+import { href, notebook, projectHref, type Mode, type Route } from '../router'
 import { deleteConversation, refreshLists, refreshStatus, useApp, useNow, type AppState } from '../store'
 import { BrandMark } from './ModelMark'
 import { ModelPicker } from './ModelPicker'
@@ -85,7 +85,9 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
               <PanelLeftIcon />
             </button>
           </div>
-          <a className="btn btn-block side-new" href={href(info.mode)}><PlusIcon size={16} /> {info.newLabel}</a>
+          {/* With a project open, a new conversation starts in it (its page). */}
+          <a className="btn btn-block side-new" href={info.kind === 'free' && app.projects?.some((project) => project.id === app.projectFilter)
+            ? projectHref(app.projectFilter) : href(info.mode)}><PlusIcon size={16} /> {info.newLabel}</a>
           {chats && <ChatSearch value={query} onChange={setQuery} />}
         </header>
         <div className="side-list">

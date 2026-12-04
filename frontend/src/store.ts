@@ -172,6 +172,7 @@ export function refreshLists(delay = 0, scope: 'all' | 'chats' = 'all') {
 
 function forgetChat(id: string, seq?: number) {
   deletedChats.add(id)
+  const project = state.chats?.find((chat) => chat.id === id)?.project_id
   // The open composer keeps its unsent message before the view leaves the deleted conversation.
   window.dispatchEvent(new CustomEvent('square-chat-deleted', { detail: id }))
   set((s) => {
@@ -183,7 +184,7 @@ function forgetChat(id: string, seq?: number) {
       snapshot: { ...withoutDeletedChat(s.snapshot, id), seq: Math.max(s.snapshot.seq, seq || 0) },
     }
   })
-  const destination = deletedChatDestination(window.location.hash, id)
+  const destination = deletedChatDestination(window.location.hash, id, project)
   if (destination) window.location.hash = destination
   refreshLists()
 }

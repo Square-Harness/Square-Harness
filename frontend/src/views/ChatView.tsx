@@ -35,7 +35,7 @@ import { NotebookButton, WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
-import { go, href, openFile, parse, useRoute, viewHref } from '../router'
+import { go, goStart, href, openFile, parse, useRoute, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
@@ -386,6 +386,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // A new conversation is the start page until its first message is sent; in a project, the project's page.
   const start = !id
   const startProject = start ? app.projects?.find((item) => item.id === currentProject) : undefined
+  // A project's page named by the address waits for the list of projects; a project not in it (another folder, a
+  // deleted project) leaves the plain start page and a sentence.
+  const missingProject = start && !!route.project && !!app.projects && !app.projects.some((item) => item.id === route.project)
+  const awaitingProject = start && !!route.project && !missingProject && currentProject !== route.project
   const hasImages = attachments.some(isImagePath)
   const paused = free && assistantResumable(data)
   const pausedInvestigation = paused && !!data?.investigation?.current
@@ -475,8 +479,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       } catch (reason) { setSendError((reason as Error).message); return }
       finally { setProjectSaving(false) }
     }
-    if (!id) setNewProject(project)
-    setProjectFilter(project || 'all')
+    // On a start page the project chosen is the page's own: the address says so (App opens it in the list).
+    if (!id) { setNewProject(project); goStart(project, true) }
+    else setProjectFilter(project || 'all')
   }
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (boxKeys(event)) return
@@ -568,7 +573,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <div key="scroll" className="chat-scroll sheet paper" ref={scroller}
         onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
         <ScrollThumb key="thumb" />
-        {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : <StartHero /> : <div className="sheet-inner chat-inner">
+        {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <div className="sheet-inner chat-inner">
           {error && <ErrorNote>{error}</ErrorNote>}
           {!data && !error && !firstMessage && <Loading />}
           {firstMessage && !transcript.some((item) => item.role === 'user') && !live?.user &&
@@ -603,6 +608,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>}
       </div>
       <form key="composer" className="composer" ref={composer} onSubmit={submit}>
+        {missingProject && <p className="warning-note composer-notice" role="status">The project this address names is not in this workspace.</p>}
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
@@ -671,7 +677,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {!blocked && capacityFull(app.snapshot, app.status) && <BusyNote queue />}
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
-      {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : <SkillShowcase key="below" paused={!!draft.trim()} />)}
+      {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : awaitingProject ? null : <SkillShowcase key="below" paused={!!draft.trim()} />)}
     </div>
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
     {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} /> : null}
