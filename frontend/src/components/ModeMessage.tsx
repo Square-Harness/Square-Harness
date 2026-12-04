@@ -54,9 +54,28 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
     input.current?.focus()
     input.current?.setSelectionRange(caret, caret)
   }, [value, call])
-  useEffect(() => {
-    if (open) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' })
-  }, [active, open, listId])
+  // The list opens above the field when it fits there, else below it (the start page's field is near the top of the
+  // window); either way it stays inside the window, shortened if it must be.
+  const wrap = useRef<HTMLDivElement>(null)
+  const [place, setPlace] = useState<{ below: boolean; height: number } | null>(null)
+  useLayoutEffect(() => {
+    if (!open) { setPlace(null); return }
+    const field = wrap.current?.querySelector('textarea')?.getBoundingClientRect()
+    if (!field) return
+    const MARGIN = 12, GAP = 10, TITLE = 64, WANTED = Math.min(340, window.innerHeight * 0.45)
+    const above = field.top - GAP - MARGIN - TITLE, below = window.innerHeight - field.bottom - GAP - MARGIN - TITLE
+    const down = above < WANTED && below > above
+    setPlace({ below: down, height: Math.max(96, Math.min(WANTED, down ? below : above)) })
+  }, [open, options.length])
+  // The highlighted option is kept in view by scrolling the list alone, never the page around it.
+  useLayoutEffect(() => {
+    if (!open) return
+    const list = document.getElementById(listId), option = document.getElementById(`${listId}-${active}`)
+    if (!list || !option) return
+    const box = list.getBoundingClientRect(), item = option.getBoundingClientRect()
+    if (item.top < box.top + 5) list.scrollTop -= box.top + 5 - item.top
+    else if (item.bottom > box.bottom - 5) list.scrollTop += item.bottom - box.bottom + 5
+  }, [active, open, listId, place])
   const refresh = (text: string, start: number, end: number) => {
     const next = modeQuery(text, start, end)
     const shown = next && !(validCall(text, call) && next.start === call.start)
@@ -101,7 +120,7 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSend() }
   }
   return (
-    <div className="mode-message">
+    <div className="mode-message" ref={wrap}>
       {validCall(value, call) && (() => {
         const info = MODE_CALLS.find((item) => item.mode === call.mode)
         return <div className={'selected-mode-wrap' + (pinned ? ' selected-mode-open' : '')} ref={chip}>
@@ -119,9 +138,9 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
           </div>
         </div>
       })()}
-      {open && <div className="mode-picker">
+      {open && <div className={'mode-picker' + (place?.below ? ' mode-picker-below' : '')} style={place ? { visibility: 'visible' } : { visibility: 'hidden' }}>
         <div className="mode-picker-title">Skills <span>↑ ↓ to browse · Enter or Tab to select · Esc to dismiss</span></div>
-        <div id={listId} role="listbox" aria-label="Choose a skill">
+        <div id={listId} role="listbox" aria-label="Choose a skill" style={place ? { maxHeight: place.height } : undefined}>
           {options.map((item, index) => <div key={item.mode} id={`${listId}-${index}`} role="option"
             aria-selected={index === active} className={'mode-option' + (index === active ? ' mode-option-active' : '')}
             onMouseEnter={() => setActive(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => select(index)}>
