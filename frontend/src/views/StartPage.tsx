@@ -64,14 +64,17 @@ export function SkillShowcase({ paused }: { paused: boolean }) {
   const shown = skills.find((call) => call.mode === pointed) ?? skills[index % Math.max(skills.length, 1)]
   return <section className="start-skills start-below" aria-labelledby="start-skills-title">
     <div className="start-label"><h2 id="start-skills-title">For example</h2></div>
-    {shown && <div key={shown.mode} className="showcase-example" aria-live={pointed ? 'polite' : 'off'}>
+    {shown && <div key={shown.mode} className="showcase-example">
       <p className="showcase-ask">“{EXAMPLES[shown.mode]}”</p>
       <p className="showcase-calls">{pointed ? <><strong>{shown.label}.</strong> {shown.summary}</> : `The assistant would call ${shown.label}.`}</p>
     </div>}
+    {/* A finger lifted leaves the skills at once: a tapped skill keeps its example until another tap elsewhere. */}
     <ul className="showcase-skills" aria-label="The assistant's skills" onPointerEnter={() => setOver(true)}
-      onPointerLeave={() => { setOver(false); setPointed(null) }}
+      onPointerLeave={(event) => { setOver(false); if (event.pointerType !== 'touch') setPointed(null) }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPointed(null) }}>
+      {/* Focused from the keyboard, a skill's name, what it does and its example are read out. */}
       {skills.map((call) => <li key={call.mode} tabIndex={0} className={'showcase-skill' + (call === shown ? ' showcase-skill-on' : '')}
+        aria-label={`${call.label}. ${call.summary} For example: “${EXAMPLES[call.mode]}”`}
         onPointerEnter={() => setPointed(call.mode)} onFocus={() => setPointed(call.mode)}>
         <SkillCover mode={call.mode} /><span>{call.label}</span>
       </li>)}
