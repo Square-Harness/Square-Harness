@@ -542,7 +542,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // Only an Assistant turn is closed by Stop; a job started from a card pauses and resumes from its own page.
   const stoppable = free && task?.kind === 'chat'
   // Pause and Stop keep their words: nothing stands beside them any more (a message sent while work runs waits its
-  // turn, by the Enter key or its symbol in the field, as any message).
+  // turn, by the Enter key, with no symbol drawn for it).
   const crowded = false
   // Nothing running, paused or queued: no Send button, only the Enter key at the end of the field.
   const keyed = !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
@@ -637,15 +637,16 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>}
         <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
-        <div key="field" className={'composer-field' + (!start && (keyed || (ours && canQueue)) ? ' composer-field-keyed' : '')}>
+        {/* While work runs, Enter still queues a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
+        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
-          {!start && (keyed || (ours && canQueue)) && <button type="submit" className={'composer-enter' + (ready ? ' composer-enter-ready' : '')} disabled={!ready}
-            aria-label={uploading ? 'Uploading…' : canQueue ? 'Queue (Enter)' : 'Send (Enter)'} title={uploading ? 'Uploading…' : canQueue ? 'Queue (Enter)' : 'Send (Enter)'}>
+          {!start && keyed && <button type="submit" className={'composer-enter' + (ready ? ' composer-enter-ready' : '')} disabled={!ready}
+            aria-label={uploading ? 'Uploading…' : 'Send (Enter)'} title={uploading ? 'Uploading…' : 'Send (Enter)'}>
             <EnterIcon size={18} /></button>}
           {!start && !keyed && <div className={'composer-actions' + (crowded ? ' composer-actions-crowded' : '')}>
           {ours ? <div className="composer-actions-pair">
