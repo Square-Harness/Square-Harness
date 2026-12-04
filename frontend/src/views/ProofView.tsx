@@ -78,7 +78,10 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
   const act = (action: Promise<unknown>) => { setActionError(''); action.catch((reason: Error) => setActionError(reason.message)) }
   const pausing = task?.state === 'pausing'
   const owner = task?.kind === 'chat' ? task.target : from
+  // Waiting for evidence, the proof says so and asks its question in the head: Resume looks for the evidence.
+  const asking = !data.running && data.status === 'waiting_for_evidence' ? data.evidence_request : null
   const sentence = ours ? (pausing ? 'Pausing at the next checkpoint' : 'Working on attempt ' + Math.max(1, data.budget.rounds.used))
+    : asking ? 'Waiting for evidence: Resume looks for it'
     : resumable && look.variant === 'paused' ? 'Paused. The work is saved.'
     : selected && data.answer !== null && !data.running ? (selected.review_status === 'no_issue_found' ? 'Finished: the review found no blocking issue'
       : selected.review_status === 'issues_found' ? 'Finished, with open objections' : look.label)
@@ -119,6 +122,7 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
           {data.recovery_notice && <p className="warning-note">{data.recovery_notice}</p>}
+          {asking && <p className="muted small">The {asking.role} asks: <Inline mathProse limit={280}>{asking.question}</Inline></p>}
           {data.running && owner && <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>}
           {data.running && !ours && !owner && <p className="muted small">Running in another process, such as a terminal.</p>}
           {!ours && busy && resumable && !queued && <BusyNote queue />}

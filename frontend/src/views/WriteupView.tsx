@@ -36,6 +36,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const [artifact, setArtifact] = useState<string | null>(null)
   const [cite, setCite] = useState<string | null>(null)
   const [actionError, setActionError] = useState('')
+  const [deciding, setDeciding] = useState(false)
   const seconds = useLiveSeconds(data)
   const jobClass = useJobClass()
   const task = taskForJob(app.snapshot, 'research', id)?.task || data?.owner_task || (data?.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
@@ -54,7 +55,12 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const pausing = task?.state === 'pausing'
   const owner = task?.kind === 'chat' ? task.target : from
   const sentence = ours ? (pausing ? 'Pausing at the next checkpoint' : 'Working') : resumable && look.variant === 'paused' ? 'Paused. The work is saved.' : look.label
+  // Waiting for material, the decision is in the head: write anyway, or stop; what is missing is said below it.
+  const waiting = !ours && !data.running && data.status === 'needs_input'
+  const needs = (data.needs || []).filter((need) => need.blocking)
+  const decide = (choice: 'waive' | 'stop') => { setDeciding(true); act(api.writeupNeeds(data.id, choice).finally(() => setDeciding(false))) }
   const action = ours ? null
+    : waiting ? <button type="button" className="btn btn-primary" disabled={deciding} onClick={() => decide('waive')}>Write anyway</button>
     : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true))}>
         {queued ? 'Waiting in the queue' : busy ? 'Queue resume' : 'Resume'}</button>
     : data.compile?.pdf ? <a className="btn" href={api.researchPdfDownloadUrl(data.id)} download>Download</a>
@@ -62,6 +68,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const more = <>
     {ours && <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>}
     {ours && <StopTurn task={task} onError={setActionError} />}
+    {waiting && <button type="button" className="btn" disabled={deciding} onClick={() => decide('stop')}>Stop</button>}
     {data.compile?.pdf && <a className="btn" href={api.researchPdfUrl(data.id)} target="_blank" rel="noopener">Open the PDF</a>}
     {data.outputs?.source && <a className="btn" href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Sources (.zip)</a>}
     {data.outputs?.download && <a className="btn" href={api.researchTexUrl(data.id)} download={data.outputs.download}>Main .tex only</a>}
@@ -92,6 +99,10 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
         progress={data.budget.rounds.limit ? { label: 'Review round', used: rounds, limit: data.budget.rounds.limit, running: data.running } : undefined}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
+          {waiting && <>
+            <ul className="issue-list">{needs.map((need, index) => <li key={index}>{need.type}{need.concerns.length > 0 && ` (${need.concerns.join(', ')})`}: {need.what}</li>)}</ul>
+            <p className="muted small">Provide it in the conversation and ask again, or write it anyway: what is missing becomes points to check.</p>
+          </>}
           {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={task?.id} />}
           {data.running && owner && <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
@@ -322,11 +333,6 @@ type Sources = { id: string; path: string; sha256: string; content: string }[]
 function Readiness({ data }: { data: ResearchDetail }) {
   const [error, setError] = useState('')
   const [acting, setActing] = useState(false)
-  const decide = (action: 'waive' | 'stop') => {
-    setActing(true)
-    setError('')
-    api.writeupNeeds(data.id, action).catch((reason: Error) => setError(reason.message)).finally(() => setActing(false))
-  }
   const review = (action: 'run' | 'skip') => {
     setActing(true)
     setError('')
@@ -340,12 +346,7 @@ function Readiness({ data }: { data: ResearchDetail }) {
         <h3 className="aside-title">Waiting for material</h3>
         <p className="small">Nothing was written: the material lacks what the document needs.</p>
         <ul className="issue-list">{needs.map((need, index) => <li key={index}>{need.type}{need.concerns.length > 0 && ` (${need.concerns.join(', ')})`}: {need.what}</li>)}</ul>
-        <p className="muted small">Provide it in the conversation and ask again, or write it anyway: what is missing becomes points to check.</p>
-        <div className="job-actions">
-          <button type="button" className="btn btn-small btn-primary" disabled={acting} onClick={() => decide('waive')}>Write anyway</button>
-          <button type="button" className="btn btn-small" disabled={acting} onClick={() => decide('stop')}>Stop</button>
-        </div>
-        {error && <ErrorNote>{error}</ErrorNote>}
+        <p className="muted small">Write it anyway or stop, at the top of the page.</p>
       </section>
     )
   }
