@@ -208,7 +208,7 @@ export function Report({ data, flagged, issues, onCite }: { data: ResearchDetail
       ) : (
         <p className="empty-note">No draft yet. {readings ? (data.running ? 'The readers are examining the manuscript.' : '') : data.running
           ? (data.pipeline === REVIEW_PIPELINE ? 'The review is written once the key papers are read and the sections planned.' : data.pipeline ? 'The list is written once the candidates are screened and organised.' : 'The draft follows the investigation.')
-          : 'The plan and working notes are under Plan and notes.'}</p>
+          : data.variant ? '' : 'The plan and working notes are under Steps.'}</p>
       )}
     </div>
   )

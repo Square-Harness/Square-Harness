@@ -104,7 +104,11 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
   reviewed.sort((a, b) => Number(b.candidate === data.selected_candidate) - Number(a.candidate === data.selected_candidate))
   const objections = reviewed[0]?.response?.issues.length || 0
   const views: SkillViews = {
-    result: { content: data.legacy ? <LegacyWork data={data} /> : <ProofResult data={data} ours={ours} onArtifact={setArtifact} onSteps={() => onView('steps')} /> },
+    // The harness's report is under Result, opened when an old link asked for the Report tab (tab=report).
+    result: { content: <>
+      {data.legacy ? <LegacyWork data={data} /> : <ProofResult data={data} ours={ours} onArtifact={setArtifact} onSteps={() => onView('steps')} />}
+      {(data.legacy || data.calls.length > 0) && <ReportCollapse id={data.id} tick={tick} open={tab === 'report'} />}
+    </> },
     steps: data.legacy || !list.length ? null : { count: list.length, content: <div className="sk-steps">
       {list.map((attempt, i) => <AttemptStep key={attempt.index} attempt={attempt} data={data} ours={ours} open={i === 0} onArtifact={setArtifact} />)}
       {data.selection_history.length > 1 && <p className="muted small">
@@ -144,7 +148,6 @@ function ProofResult({ data, ours, onArtifact, onSteps }: { data: ProofDetail; o
   const selected = data.candidates.find((candidate) => candidate.id === data.selected_candidate)
   if (selected && data.answer !== null) return <>
     <SelectedAnswer data={data} candidate={selected} />
-    <Collapse summary="The harness's report: what each attempt found"><ProofReport id={data.id} tick={0} /></Collapse>
   </>
   if (selected) return <p className="warning-note">The saved file of the selected answer {selected.id} no longer matches its recorded digest, so it is not shown.</p>
   const last = [...data.candidates].sort((a, b) => b.attempt - a.attempt)[0]
@@ -357,9 +360,18 @@ function LegacyWork({ data }: { data: ProofDetail }) {
       ) : (
         <p className="empty-note">This v0.4 job has no audited candidate.</p>
       )}
-      <p className="muted small">Its rounds, claims and objections are in the Report tab, and every saved request and answer is under Files.</p>
+      <p className="muted small">Its rounds, claims and objections are in the harness's report below, and every saved request and answer is under Details.</p>
     </div>
   )
+}
+
+/** The harness's report, read when opened and again as the proof changes while it stays open. */
+function ReportCollapse({ id, tick, open: initial }: { id: string; tick: number; open: boolean }) {
+  const [open, setOpen] = useState(initial)
+  return <details className="collapse" open={initial} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>The harness's report: what each attempt found</summary>
+    <div className="collapse-body">{open && <ProofReport id={id} tick={tick} />}</div>
+  </details>
 }
 
 function ProofReport({ id, tick }: { id: string; tick: number }) {
