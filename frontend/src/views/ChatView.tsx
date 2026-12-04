@@ -332,7 +332,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   shownId.current = id
   useLayoutEffect(() => () => {
     const start = !shownId.current
-    if (start && !reducedMotion()) {
+    // Not when the session has expired: the sign-in page replaces the app at once.
+    if (start && !reducedMotion() && getState().auth === 'ok') {
       ghostOut([[column.current?.querySelector('.start-hero'), HERO_OUT], [column.current?.querySelector('.start-below'), BELOW_OUT]])
     }
     rememberField(composer.current?.querySelector('.composer-field > :first-child'), start)
