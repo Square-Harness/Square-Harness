@@ -18,8 +18,10 @@ function usePhone() {
   }, onPhone)
 }
 
-export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disabled }: {
+export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disabled, placeholder }: {
   value: string; onChange: (value: string) => void
+  /** The field's hint on a wide screen (the start page and a project page have their own). */
+  placeholder?: string
   call: ModeCall | null; onCall: (call: ModeCall | null) => void
   onSend: () => void; disabled: boolean
   /** Keys the skill menu did not take (message recall); returns true when it handled the key. */
@@ -139,7 +141,7 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
       }} onSelect={(event) => refresh(value, event.currentTarget.selectionStart, event.currentTarget.selectionEnd)}
         onBlur={() => { queryRef.current = null; setQuery(null) }} onKeyDown={keys}
         rows={Math.min(8, Math.max(2, value.split('\n').length))}
-        placeholder={phone ? 'Message, or @ for a skill' : 'Describe what you want to do. Type @ for a skill, or drag and drop files here.'} aria-label="Message"
+        placeholder={phone ? 'Message, or @ for a skill' : placeholder || 'Describe what you want to do. Type @ for a skill, or drag and drop files here.'} aria-label="Message"
         role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={open ? listId : undefined}
         aria-activedescendant={open ? `${listId}-${active}` : undefined} />
     </div>

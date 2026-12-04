@@ -14,6 +14,7 @@ import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
+import { SkillTiles, StartHero } from './StartPage'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
@@ -269,6 +270,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   }, [data, liveSize, routing])
 
   const free = mode === 'free'
+  // A new conversation is the start page until its first message is sent.
+  const start = !id
   const hasImages = attachments.some(isImagePath)
   const paused = free && assistantResumable(data)
   const pausedInvestigation = paused && !!data?.investigation?.current
@@ -393,27 +396,55 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // With Queue beside them, Pause and Stop keep only their icons on a narrow screen, so the text box keeps its room.
   const crowded = ours && canQueue && !!(draft.trim() || hasImages)
 
-  const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || (id ? '' : 'New conversation')
+  const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
+  // A skill's tile starts the message with its call (replacing one already there) and puts the caret after the text.
+  const pickSkill = (picked: RouteMode) => {
+    const token = '@' + callName(picked)
+    const rest = (validCall(draft, selectedCall) && selectedCall.start === 0 ? draft.slice(selectedCall.end) : draft).replace(/^\s+/, '')
+    const next = token + ' ' + rest
+    setDraft(next)
+    setSelectedCall({ mode: picked, start: 0, end: token.length })
+    requestAnimationFrame(() => {
+      const box = composer.current?.querySelector<HTMLTextAreaElement>('textarea')
+      box?.focus()
+      box?.setSelectionRange(next.length, next.length)
+    })
+  }
+  // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
+  const chips = <div key="chips" className="composer-top">
+    <WorkspaceSwitch />
+    <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
+    <AttachMenu label="Attach files" disabled={sending || projectSaving || (work.blocked && !canQueue)}
+      attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
+      startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
+    {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
+    <span className="composer-top-space" />
+    {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
+    {start && <button type="submit" className="btn btn-primary composer-send composer-send-start"
+      disabled={blocked || sending || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)}>
+      {uploading ? 'Uploading…' : 'Send'}</button>}
+  </div>
+  // The children of the column keep their keys on both pages: the message box is one element before and after the
+  // first message.
   return (
     <MathMacrosProvider definitions={data?.math_macros}>
     <div className="chat-workspace">
-    <div className="chat">
-      <header className="chat-titlebar">
+    <div className={'chat' + (start ? ' chat-start' : '')}>
+      <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
-        <h1 className="chat-title" title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>
-        <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours} queued={!!work.queued && !ours && !routing} />
+        {!start && <h1 className="chat-title" title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
+        {!start && <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours} queued={!!work.queued && !ours && !routing} />}
         <span className="chat-titlebar-space" />
         <div className="chat-actions">
           {actions}
           {data && !panel && !viewing && !route.result && <NotebookButton chat={data} />}
         </div>
       </header>
-      <div className="chat-scroll sheet paper" ref={scroller}
+      <div key="scroll" className="chat-scroll sheet paper" ref={scroller}
         onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
-        <div className="sheet-inner chat-inner">
-          {!id && <Intro mode={mode} project={app.projects?.find((item) => item.id === currentProject)?.name} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
-          {id && error && <ErrorNote>{error}</ErrorNote>}
-          {id && !data && !error && <Loading />}
+        {start ? <StartHero /> : <div className="sheet-inner chat-inner">
+          {error && <ErrorNote>{error}</ErrorNote>}
+          {!data && !error && <Loading />}
           {data && !transcript.length && !live && !routing && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
             waiting={data?.waiting_for_results} paused={paused && !ours} running={ours} office={data?.office_outputs} />}
@@ -440,25 +471,16 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
               </div>
             </div>
           )}
-        </div>
+        </div>}
       </div>
-      <form className="composer" ref={composer} onSubmit={submit}>
+      <form key="composer" className="composer" ref={composer} onSubmit={submit}>
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
         <div className="composer-box">
-        <div className="composer-top">
-          <WorkspaceSwitch />
-          <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
-          <AttachMenu label="Attach files" disabled={sending || projectSaving || (work.blocked && !canQueue)}
-            attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
-            startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
-          {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
-          <span className="composer-top-space" />
-          {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
-        </div>
-        {attachments.some((path) => !isImagePath(path)) && <div className="composer-attached" role="group" aria-label="Attached to your next message">
+        {!start && chips}
+        {attachments.some((path) => !isImagePath(path)) && <div key="attached" className="composer-attached" role="group" aria-label="Attached to your next message">
           {attachments.filter((path) => !isImagePath(path)).map((path) => (
             <AttachedChip key={path} path={path} size={14} upload={staged.current.get(path)}>
               <button type="button" className="chip-remove" disabled={sending} aria-label={`Remove ${displayPath(path)}`}
@@ -466,15 +488,16 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             </AttachedChip>
           ))}
         </div>}
-        <PinnedImages paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
-        {hasImages && app.status?.image_support === false && <p className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
-        <div className="composer-field">
+        <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
+        {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
+        <div key="field" className="composer-field">
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
+            placeholder={start ? 'Describe what you want to do, or drag and drop files here.' : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
-          <div className={'composer-actions' + (crowded ? ' composer-actions-crowded' : '')}>
+          {!start && <div className={'composer-actions' + (crowded ? ' composer-actions-crowded' : '')}>
           {ours && canQueue && (draft.trim() || hasImages) && (
             <button type="submit" className="btn btn-primary composer-send" disabled={sending || !!uploading || (hasImages && !app.status?.image_support)}
               title="Send this message after the current turn finishes (Enter or Ctrl+Enter)">
@@ -501,8 +524,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
               <SendIcon size={16} /> <span className="composer-send-label">{uploading ? 'Uploading…' : canQueue ? 'Queue' : 'Send'}</span>
             </button>
           )}
-          </div>
+          </div>}
         </div>
+        {start && chips}
         </div>
         <ModelWaitNote taskId={task?.id} />
         {work.queued && (work.active || work.routing || work.queued.followup ? (
@@ -519,6 +543,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {!blocked && capacityFull(app.snapshot, app.status) && <BusyNote queue />}
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
+      {start && <SkillTiles key="skills" onPick={pickSkill} />}
     </div>
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
     {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} /> : null}

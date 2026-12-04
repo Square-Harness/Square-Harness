@@ -31,6 +31,8 @@
   --paper: #f8f8f6;
   --paper-3: #e6e6e2;
   --sheet: #ffffff;
+  /* The message box: close to the page, a step below the cards on Blue. */
+  --field: #ffffff;
   --line: #dcdcd7;
   --line-strong: #c4c4be;
   --text: #1c1d22;
@@ -87,7 +89,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
     color-scheme: dark;
-    --paper-2: #151a2a; --paper: #1a2033; --paper-3: #111624; --sheet: #20273d;
+    --paper-2: #151a2a; --paper: #1a2033; --paper-3: #111624; --sheet: #20273d; --field: #1e2539;
     --line: #2d3552; --line-strong: #3d4768; --text: #e6e8f2; --text-2: #b3b9d0; --text-3: #8a91ab;
     --ink: var(--ink-d); --on-ink: #121729;
     --red: #ff7b84; --red-soft: rgba(255, 123, 132, 0.09);
@@ -101,7 +103,7 @@
 }
 :root[data-theme='blue'] {
   color-scheme: dark;
-  --paper-2: #151a2a; --paper: #1a2033; --paper-3: #111624; --sheet: #20273d;
+  --paper-2: #151a2a; --paper: #1a2033; --paper-3: #111624; --sheet: #20273d; --field: #1e2539;
   --line: #2d3552; --line-strong: #3d4768; --text: #e6e8f2; --text-2: #b3b9d0; --text-3: #8a91ab;
   --ink: var(--ink-d); --on-ink: #121729;
   --red: #ff7b84; --red-soft: rgba(255, 123, 132, 0.09);
