@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// Five small theorems that fit in a square, each drawn in a 100 x 100 box in the current colour (the ink), so that
+// Six small theorems that fit in a square, each drawn in a 100 x 100 box in the current colour (the ink), so that
 // every theme and ink draws them. One lies large and faint behind the middle pane (PaneFigure); the Personalization
 // dialog shows them small, to choose from. Every figure is tilted by 18 degrees, its square with it, so that no line
 // behind the text runs along it (a horizontal or vertical line reads as the grid paper that was removed). The busy
@@ -10,10 +10,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { reducedMotion } from '../pageMotion'
 
-export const FIGURES = ['pyth', 'circle', 'binom', 'odd', 'series'] as const
+export const FIGURES = ['pyth', 'circle', 'binom', 'odd', 'series', 'quarters4'] as const
 export type FigureName = typeof FIGURES[number]
 /** The ones conversations draw by chance: all of them. The torus, the commutative square and the diagonal were removed
- * (2026-12-04): Louis found them awful behind a conversation. */
+ * (2026-12-04): Louis found them awful behind a conversation. Of ten more tried that evening, he kept the four
+ * quarter circles. */
 const CALM: FigureName[] = [...FIGURES]
 
 export const FIGURE_INFO: Record<FigureName, { name: string; caption: string; field: string }> = {
@@ -22,6 +23,7 @@ export const FIGURE_INFO: Record<FigureName, { name: string; caption: string; fi
   binom: { name: '(a + b)²', caption: '(a + b)² = a² + 2ab + b²', field: 'Algebra' },
   series: { name: 'Quarters', caption: '¼ + 1⁄16 + 1⁄64 + … = ⅓', field: 'Analysis' },
   circle: { name: 'Disc in the square', caption: 'The disc takes π/4 of the square', field: 'Measure' },
+  quarters4: { name: 'Four quarter circles', caption: 'The middle has area 1 − √3 + π/3', field: 'Areas' },
 }
 
 const fill = (x: number, y: number, w: number, h: number, opacity: number, key?: string | number) =>
@@ -47,6 +49,12 @@ function body(name: FigureName): ReactNode {
     case 'binom': return <>{fill(0, 0, 62, 62, 0.12)}{fill(62, 62, 38, 38, 0.3)}<path d="M62 0 V100 M0 62 H100" /></>
     case 'series': return <>{series()}</>
     case 'circle': return <circle cx={50} cy={50} r={50} fill="currentColor" fillOpacity={0.1} />
+    // A quarter circle of radius 1 about each corner; the four overlap in a curved square in the middle.
+    case 'quarters4': return <>
+      <path d="M13.40 50 A100 100 0 0 1 50 13.40 A100 100 0 0 1 86.60 50 A100 100 0 0 1 50 86.60 A100 100 0 0 1 13.40 50 Z"
+        fill="currentColor" fillOpacity={0.14} stroke="none" />
+      <path d="M100 0 A100 100 0 0 1 0 100 M100 100 A100 100 0 0 1 0 0 M0 100 A100 100 0 0 1 100 0 M0 0 A100 100 0 0 1 100 100" />
+    </>
   }
 }
 

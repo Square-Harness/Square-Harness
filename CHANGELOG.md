@@ -7,6 +7,9 @@
 - The start page's headline stands alone, the message box close beneath it (the
   two lines under "What are you working on?" are gone); a project's page keeps
   its notes under its name.
+- Backgrounds: a sixth figure, the four quarter circles, in the chooser and among
+  those a conversation draws by chance (so a conversation may now show another
+  figure than before).
 - The start page shows the version (1.1) and what is new in it under the skills:
   projects, one notebook layout for every skill, Black and the backgrounds
   (`frontend/src/whatsNew.ts`, updated at each release). A project's page has its
