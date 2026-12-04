@@ -88,42 +88,25 @@ export function LaneMark({ lane }: { lane: AgentLane }) {
   return <Square variant={lane.status === 'stopped' ? lane.result.variant : lane.status === 'finished' ? lane.result.variant : agentSquares[lane.status]} size={12} />
 }
 
-/** One skill the assistant delegated: its icon, its name, one status sentence and one way into the notebook. The
- * Advanced fold shows what the work has used, from the skill's own record. */
+/** One skill the assistant delegated: its icon, its name, one status line with its state square, and one way into
+ * the notebook (plus the document buttons a write-up has). The figures (time, tokens, attempts) are in the skill's
+ * notebook tab. */
 function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const route = useRoute()
-  const now = useNow()
   const shown = notebookShowing(route, lane)
-  const app = useApp()
-  const jobs = [...(app.proofs || []), ...(app.research || [])]
-  const seconds = workSeconds(lane, now, jobs)
-  const rate = laneRate(lane, seconds, jobs)
-  const facts = [Number.isFinite(seconds) && seconds >= 1 ? span(seconds) : '', rate ? '≈ ' + (rate < 10 ? rate.toFixed(1) : count(Math.round(rate))) + ' tokens/s' : ''].filter(Boolean)
   const open = () => openLane(lane)
   return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
       <span className="skill-card-text">
-        <span className="skill-card-name">{skillName(lane.mode)}{facts.length > 0 &&
-          <span className="skill-card-facts" title="Time since this work started, and its output tokens divided by that time">{facts.join(', ')}</span>}</span>
-        <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span><LaneAttempts lane={lane} /></span>
+        <span className="skill-card-name">{skillName(lane.mode)}</span>
+        <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span></span>
       </span>
-      {shown ? <span className="btn skill-card-open skill-card-shown" role="status">Shown in the notebook</span>
+      {shown ? <span className="skill-card-shown" role="status">Shown in the notebook</span>
         : <button type="button" className={'btn skill-card-open' + (activeAgent(lane) ? ' btn-primary' : '')} onClick={open}><span className="phone-hidden">Open in notebook</span><span className="phone-only">Open</span></button>}
     </div>
     {(lane.documents || (chatId && lane.answer_id && activeAgent(lane))) && <div className="skill-card-more"><LaneDocuments lane={lane} /></div>}
-    <SkillAdvanced lane={lane} />
   </section>
-}
-
-/** An estimate of the work's speed: its output tokens so far over the time it has taken. */
-function laneRate(lane: AgentLane, seconds: number, jobs: { id: string; tokens?: { used: number }; seconds?: { used: number } }[]) {
-  const usage = lane.usage || {}
-  // A job's own record counts first, so the speed agrees with the output tokens and the working time under Advanced.
-  const job = jobs.find((item) => item.id === lane.job_id)
-  const tokens = job?.tokens?.used ?? usage.output_tokens
-  const time = job?.seconds ? seconds : usage.seconds || seconds
-  return tokens && Number.isFinite(time) && time >= 5 ? tokens / time : 0
 }
 
 /** The model a job ran on, by its name in the model menu when it is one of them. */
@@ -132,9 +115,6 @@ function ModelLine({ model }: { model?: string }) {
   if (!model) return null
   return <span>Model {choices?.find((choice) => choice.id === model)?.name || model}</span>
 }
-
-const ADVANCED = 'square-advanced-open'
-const advancedOpen = () => { try { return localStorage.getItem(ADVANCED) === '1' } catch { return false } }
 
 /** A figure as "value of limit", with a thin meter when there is a limit. */
 /** `squares`: a count of attempts or rounds, drawn in squares when it is small enough, in place of the bar. */
@@ -152,18 +132,11 @@ function Figure({ label, used, limit, format = count, squares = false, running =
 
 const span = (seconds: number) => elapsed(seconds) || '0 s'
 
-/** The figures the skill's page shows in its Overview: attempts, output tokens and working time against their
- * limits, then model calls, input context and answers so far. A skill shows only what its record provides. */
-function SkillAdvanced({ lane }: { lane: AgentLane }) {
-  const [open, setOpen] = useState(advancedOpen)
-  const toggle = () => { setOpen(!open); try { localStorage.setItem(ADVANCED, open ? '0' : '1') } catch { /* this page only */ } }
-  const id = useId()
-  return <div className="skill-advanced">
-    <button type="button" className="skill-advanced-toggle" aria-expanded={open} aria-controls={id} onClick={toggle}>
-      <ChevronIcon size={13} />Advanced</button>
-    {open && <div id={id} className="skill-advanced-body">{lane.mode === 'prove' && lane.job_id ? <ProofFigures job={lane.job_id} />
-      : lane.job_id && lane.notebook ? <ResearchFigures job={lane.job_id} /> : <LaneFigures lane={lane} />}</div>}
-  </div>
+/** A skill's figures, at the top of its notebook tab: attempts (or rounds) in squares, output tokens and working time
+ * against their limits, then the model, the speed and the model calls. A skill shows only what its record provides. */
+export function SkillFigures({ lane }: { lane: AgentLane }) {
+  return lane.mode === 'prove' && lane.job_id ? <ProofFigures job={lane.job_id} />
+    : lane.job_id && lane.notebook ? <ResearchFigures job={lane.job_id} /> : <LaneFigures lane={lane} />
 }
 
 /** A running job's working time goes on from the moment its record was read, as the card's header does. */

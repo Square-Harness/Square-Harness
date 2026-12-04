@@ -567,28 +567,18 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .chat-inner .intro { margin-top: 8px; }
 
 /* A delegated skill: icon, name, one status sentence and one way into the notebook; Advanced folds the figures. */
-.skill-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--sheet); }
-.skill-card-row { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 8px 12px; }
+.skill-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--sheet); box-shadow: var(--shadow-sm); }
+.skill-card-row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 14px; }
 .skill-card-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.skill-card-name { font-weight: 600; }
-.skill-card-facts { margin-left: 8px; font: var(--small); font-weight: 400; color: var(--text-3); white-space: nowrap; }
+.skill-card-name { font-weight: 700; }
 .skill-card-status { display: flex; align-items: center; gap: 8px; font: var(--small); color: var(--text-2); }
 .skill-card-status > .sq { flex: none; }
-.skill-card-time { flex: none; font: var(--small); color: var(--text-3); white-space: nowrap; }
 .skill-card-open { flex: none; height: 36px; min-height: 36px; font-weight: 600; }
-.skill-card-shown { color: var(--text-2); background: transparent; font-weight: 400; cursor: default; }
-.skill-card-shown:hover { background: transparent; }
-.skill-card-more { padding: 0 12px 10px 52px; }
-.skill-advanced { display: flex; flex-direction: column; gap: 12px; padding: 8px 12px 10px; border-top: 1px solid var(--line); }
-.skill-advanced:has(.skill-advanced-body) { padding-bottom: 14px; }
-.skill-advanced-toggle {
-  align-self: flex-start; display: flex; align-items: center; gap: 4px; height: 24px; padding: 0; border: 0; background: transparent;
-  color: var(--text-2); font: 600 12px/16px var(--font-ui); cursor: pointer;
-}
-.skill-advanced-toggle:hover { color: var(--text); }
-.skill-advanced-toggle > svg { transition: transform 0.15s ease; }
-.skill-advanced-toggle[aria-expanded='true'] > svg { transform: rotate(90deg); }
-.skill-advanced-body { display: flex; flex-direction: column; gap: 12px; }
+.skill-card-shown { flex: none; font: 13px/20px var(--font-ui); color: var(--text-3); white-space: nowrap; }
+.skill-card-more { padding: 0 14px 12px 54px; }
+/* The model's messages: the logo beside them, at the height of the first line. */
+.chat-inner .model-mark { width: 22px; margin-top: 3px; }
+.model-mark .brand-mark { display: block; }
 .figures { display: flex; flex-wrap: wrap; gap: 14px 24px; }
 .figure { flex: 1 1 150px; min-width: 0; display: flex; flex-direction: column; gap: 4px; font: var(--small); white-space: nowrap; }
 .figure-label { color: var(--text-2); }

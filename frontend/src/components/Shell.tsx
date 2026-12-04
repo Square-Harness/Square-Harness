@@ -10,6 +10,7 @@ import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
 import { href, notebook, type Mode, type Route } from '../router'
 import { deleteConversation, refreshLists, refreshStatus, useApp, useNow, type AppState } from '../store'
+import { BrandMark } from './ModelMark'
 import { ModelPicker } from './ModelPicker'
 import { ProjectNav } from './Projects'
 import { ErrorNote, Meter, Modal } from './common'
@@ -23,15 +24,7 @@ import { CountSquares, proofLook, researchLook, reviewStatusLook, Square } from 
 import { VARIANT_NAMES, VERDICTS } from '../review'
 import { skillName } from '../agents'
 
-/** The Square Harness logo: an ink square with a small square in its corner. */
-export function BrandMark({ size = 28 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden="true" className="brand-mark">
-      <rect width="28" height="28" rx="6" className="brand-cover" />
-      <rect x="13" y="13" width="9" height="9" rx="1" className="brand-square" />
-    </svg>
-  )
-}
+export { BrandMark }
 
 /** Resolve a task destination for active and queued work. */
 export function taskMode(task: TaskSummary | null, app: AppState): Mode | null {

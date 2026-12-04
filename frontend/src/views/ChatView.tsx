@@ -10,6 +10,7 @@ import { CloseIcon, FileIcon, FolderIcon, MenuIcon, PauseIcon, PlayIcon, SendIco
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
+import { ModelMark } from '../components/ModelMark'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
@@ -509,7 +510,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             waiting={data?.waiting_for_results} paused={paused && !ours} running={ours} office={data?.office_outputs} />}
           {routing && !live && (
             <div className="entry message message-model">
-              <span className="in-margin speaker speaker-model mode-free"><Glyph mode="free" /></span>
+              <ModelMark />
               <p className="muted routing"><Square variant="running" size={12} /> Reading your request…</p>
             </div>
           )}
@@ -520,7 +521,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           </div>}
           {paused && !ours && (
             <div className="entry message message-model">
-              <span className={'in-margin speaker speaker-model mode-' + (pausedInvestigation ? 'investigate' : 'free')}><Glyph mode={pausedInvestigation ? 'investigate' : 'free'} /></span>
+              <ModelMark title={pausedInvestigation ? 'Investigation' : undefined} />
               <div>
                 <p className="notice">{pausedInvestigation
                   ? 'The investigation is paused. Resume the plan or finish with a report on the evidence collected so far.'
@@ -634,7 +635,7 @@ function Intro({ mode, project, onPick }: { mode: ChatMode; project?: string; on
   const intro = INTRO[mode]
   return (
     <div className="entry intro">
-      <span className={`in-margin speaker speaker-model mode-${mode}`}><Glyph mode={mode} /></span>
+      <ModelMark />
       <div>
         <h1 className="page-title">{intro.title}</h1>
         <p className="lede">{intro.text}</p>
@@ -795,7 +796,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused, running, offi
     if (!blocks.length) return
     out.push(
       <div key={'answer' + key} className="entry message message-model">
-        <span className={`in-margin speaker speaker-model mode-${mark}`} title={mark === 'investigate' ? 'Investigation' : mark === 'check' ? 'Literature Check' : MODES[mark].label}><Glyph mode={mark} /></span>
+        <ModelMark title={mark === 'investigate' ? 'Investigation' : mark === 'check' ? 'Literature Check' : mark === 'free' ? undefined : MODES[mark].label} />
         <div className="message-body">{blocks}</div>
       </div>,
     )
@@ -884,7 +885,7 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
   if (item.mode === 'clarify' || !item.mode) {
     return (
       <div className="entry route route-clarify">
-        <span className="in-margin speaker speaker-model mode-free"><Glyph mode="free" /></span>
+        <ModelMark />
         <div className="route-card">
           <p className="route-title">One detail first</p>
           <Markdown className="route-question">{item.question || ''}</Markdown>
@@ -1074,7 +1075,7 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
     <div className="turn turn-live">
       {live.kind === 'message' && live.user && <UserMessage item={{ role: 'user', content: live.user, time: '' }} />}
       <div className="entry message message-model">
-        <span className={`in-margin speaker speaker-model mode-${glyph}`}><Glyph mode={glyph} /></span>
+        <ModelMark title={glyph === 'investigate' ? 'Investigation' : glyph === 'check' ? 'Literature Check' : undefined} />
         <div className="message-body">
           {live.kind === 'review' && <p className="review-label">Fresh-context review in progress</p>}
           {steps.map((step, index) => step.type === 'call' ? (
