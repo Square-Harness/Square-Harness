@@ -109,7 +109,8 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
     <JobFrame embedded={embedded} jobClass={jobClass} aside={null}
       after={artifact && <ArtifactViewer job="research" id={id} name={artifact} pipeline={data.pipeline} onClose={() => setArtifact(null)} />}>
       <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={more}
-        progress={data.budget.rounds.limit ? { label: 'Round', used: data.budget.rounds.used, limit: data.budget.rounds.limit, running: data.running } : undefined}
+        // A review counts no rounds (its count is of model calls); a pipeline's are model calls, as Details names them.
+        progress={!data.variant && data.budget.rounds.limit ? { label: data.pipeline ? 'Model call' : 'Round', used: data.budget.rounds.used, limit: data.budget.rounds.limit, running: data.running } : undefined}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
           {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} pipeline={data.pipeline} taskId={task?.id} />}

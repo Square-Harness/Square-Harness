@@ -198,7 +198,8 @@ function ResearchFigures({ job, lane, bare }: { job: string; lane?: AgentLane; b
   const b = data.budget
   // A write-up counts its rounds in review_round (its rounds_started stays 0); max_rounds bounds them, the pass
   // after the last round included.
-  const rounds = data.kind === 'writeup' ? { used: data.review_round || 0, limit: b.rounds.limit } : b.rounds
+  // A review counts no rounds (its count is of model calls); a pipeline's are model calls.
+  const rounds = data.kind === 'writeup' ? { used: data.review_round || 0, limit: b.rounds.limit } : data.variant ? { used: 0, limit: 0 } : b.rounds
   // budget.requests counts web requests to literature sources, not model calls.
   const line = [model, speed(b.tokens.used, seconds), plural(data.calls.length, 'model call'),
     b.requests?.used ? plural(b.requests.used, 'web request') : '',
@@ -206,7 +207,7 @@ function ResearchFigures({ job, lane, bare }: { job: string; lane?: AgentLane; b
   return <StatsFrame lane={lane} look={researchLook(data.status, data.running, data.kind)} seconds={seconds} line={line.filter(Boolean)} bare={bare}>
     <div className="figures">
       {/* A write-up is reviewed and revised in rounds; the other skills name theirs plainly. */}
-      {rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : 'Rounds'} used={rounds.used} limit={rounds.limit} squares running={data.running} /> : null}
+      {rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : data.pipeline ? 'Model calls' : 'Rounds'} used={rounds.used} limit={rounds.limit} squares running={data.running} /> : null}
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
       <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
     </div>
