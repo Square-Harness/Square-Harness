@@ -6,7 +6,7 @@ import { api, type Activity, type AgentStatus, type Chat, type RouteMode } from 
 import { activeAgent, agentLabels, agentSquares, deriveAgents, skillName, stamp, type AgentLane } from '../agents'
 import { count, duration, elapsed, plural } from '../format'
 import { coverOf, MODE_CALLS } from '../modeCalls'
-import { openFile, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
+import { fileTabKey, openFile, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
 import { useApp, useNow, useTick } from '../store'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
@@ -242,7 +242,8 @@ export function openLane(lane: AgentLane) {
 
 /** Whether the notebook has this worker's page in front. */
 export function notebookShowing(route: Route, lane: AgentLane) {
-  if (!route.panel) return false
+  // A file or a result named by the address is the tab in front, whatever the panel still names.
+  if (!route.panel || fileTabKey(route)) return false
   return lane.page ? route.panel.tab === 'page' && route.panel.selected === pageKey(lane.page) : route.panel.selected === lane.id
 }
 
