@@ -620,6 +620,16 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .composer textarea:placeholder-shown { overflow: hidden; }
 .composer textarea:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
 .composer-field > .mode-message { display: flex; flex-direction: column; justify-content: flex-end; }
+/* In a conversation the Enter key sits at the end of the field, bare (no box, no border), in the ink when there is
+   something to send. */
+.composer-field-keyed { position: relative; }
+.composer .composer-field-keyed textarea { padding-right: 48px; }
+.composer-enter {
+  position: absolute; right: 8px; bottom: 8px; z-index: 1; display: grid; place-items: center; width: 32px; height: 32px; padding: 0;
+  border: 0; border-radius: var(--r-control); background: none; color: var(--text-3); cursor: default;
+}
+.composer-enter-ready { color: var(--ink); cursor: pointer; }
+.composer-enter:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
 .composer-actions { flex: none; display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; width: 104px; }
 .composer-actions-pair { display: flex; flex-direction: column; gap: 4px; }
 .composer-actions-crowded .composer-actions-pair { flex-direction: row; }

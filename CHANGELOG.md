@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- In a conversation the message box has no Send button: the Enter symbol at
+  the end of the field sends (it turns to the ink when there is something to
+  send); Enter sends and Shift+Enter starts a new line, as before. Pause, Stop
+  and Resume keep their place; the start page keeps its Send button.
+
 - Changing tab in the notebook is immediate: every tab, a file's too, stays as
   it was behind the one in front, so coming back to it loads nothing again, a
   PDF keeps its pages, zoom and place, and the editor keeps unsaved text, caret

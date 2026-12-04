@@ -6,7 +6,7 @@ import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteM
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
-import { CloseIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, SendIcon, StopIcon } from '../components/Icons'
+import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, SendIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
@@ -480,6 +480,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const stoppable = free && task?.kind === 'chat'
   // With Queue beside them, Pause and Stop keep only their icons on a narrow screen, so the text box keeps its room.
   const crowded = ours && canQueue && !!(draft.trim() || hasImages)
+  // Nothing running, paused or queued: no Send button, only the Enter key at the end of the field.
+  const keyed = !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
+  const ready = !((blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support))
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
   // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
@@ -566,14 +569,17 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>}
         <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
-        <div key="field" className="composer-field">
+        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
-          {!start && <div className={'composer-actions' + (crowded ? ' composer-actions-crowded' : '')}>
+          {!start && keyed && <button type="submit" className={'composer-enter' + (ready ? ' composer-enter-ready' : '')} disabled={!ready}
+            aria-label={uploading ? 'Uploading…' : canQueue ? 'Queue (Enter)' : 'Send (Enter)'} title={uploading ? 'Uploading…' : canQueue ? 'Queue (Enter)' : 'Send (Enter)'}>
+            <EnterIcon size={18} /></button>}
+          {!start && !keyed && <div className={'composer-actions' + (crowded ? ' composer-actions-crowded' : '')}>
           {ours && canQueue && (draft.trim() || hasImages) && (
             <button type="submit" className="btn btn-primary composer-send" disabled={sending || !!uploading || (hasImages && !app.status?.image_support)}
               title="Send this message after the current turn finishes (Enter or Ctrl+Enter)">
@@ -591,13 +597,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
               <PlayIcon size={16} /> {resuming ? 'Resuming…' : 'Resume'}
             </button>
             <StopButton disabled={work.blocked || resuming || sending} investigation={pausedInvestigation} onClick={stop} />
-          </> : work.queued && !work.active && !work.queued.followup ? (
+          </> : (
             <button type="button" className="btn composer-send composer-send-tall" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
               <CloseIcon size={16} /> Cancel queued turn
-            </button>
-          ) : (
-            <button type="submit" className="btn btn-primary composer-send composer-send-tall" disabled={(blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)} aria-label={canQueue ? 'Queue' : 'Send'}>
-              <SendIcon size={16} /> <span className="composer-send-label">{uploading ? 'Uploading…' : canQueue ? 'Queue' : 'Send'}</span>
             </button>
           )}
           </div>}
