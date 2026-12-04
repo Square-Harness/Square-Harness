@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type Account, type ChatListItem, type TaskSummary, type TesterAllowance } from '../api'
 import { activeTasks, chatWork, concurrencyLimits } from '../concurrency'
 import { chatDeleteBlocked } from '../chatDeletion'
-import { ago, count, elapsed, findFolded } from '../format'
+import { ago, count, elapsed, findFolded, plural } from '../format'
 import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
 import { href, notebook, projectHref, type Mode, type Route } from '../router'
@@ -621,14 +621,21 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
     }
   }
   const mode = taskMode(task, app)
+  // Named as the sidebar and the notebook name them: a conversation's turn by the conversation's title (not by the
+  // message it answers), a skill by its name and its task, with the conversation it works for.
+  const chatTitle = (id?: string | null) => id ? app.chats?.find((chat) => chat.id === id)?.title : undefined
+  const conversation = task.kind === 'chat' ? chatTitle(task.target) : undefined
+  const origin = task.kind !== 'chat' ? chatTitle(task.origin_chat) : undefined
+  const title = conversation || task.title
   return (
     <li className="work-row">
       {mode ? <span className={`route-cover mode-${mode}`} aria-hidden="true"><Glyph mode={mode} /></span> : <Square variant={queued ? 'ready' : 'running'} size={16} />}
       <div className="work-name">
-        <span className="work-kind">{!queued && <Square variant="running" size={11} />}{task.label}{queued && ' · queued'}</span>
+        <span className="work-kind">{!queued && <Square variant="running" size={11} />}{task.kind === 'chat' ? 'Assistant' : task.label}{queued && ' · queued'}</span>
         {task.target
-          ? <a href={taskHref(task, app)} onClick={onOpen}><Inline limit={90}>{task.title}</Inline></a>
-          : <span><Inline limit={90}>{task.title}</Inline></span>}
+          ? <a href={taskHref(task, app)} onClick={onOpen}><Inline mathProse limit={90}>{title}</Inline></a>
+          : <span><Inline mathProse limit={90}>{title}</Inline></span>}
+        {origin && <span className="work-origin">For the Assistant in <a href={href('free', task.origin_chat)} onClick={onOpen}><Inline mathProse limit={60}>{origin}</Inline></a></span>}
         <ErrorNote>{error}</ErrorNote>
       </div>
       <button type="button" className="btn btn-small" disabled={pending || pausing}
@@ -654,7 +661,10 @@ function ParallelWork({ onClose }: { onClose: () => void }) {
     <Modal title="Parallel work" icon={<StackIcon />} onClose={onClose}>
       <p className="modal-lede">Jobs and conversations using workers share {limits.chats} slots. When all slots are in use, additional work waits in the queue. Conversations and their workers can make up to {limits.requests} model requests at once.</p>
       <section aria-labelledby="parallel-active">
-        <h3 className="work-heading" id="parallel-active">Running now <span className="aside-count">{active.length}</span></h3>
+        {/* Counted as the notebook counts: conversations (their Assistant turns) apart from the skills working. */}
+        <h3 className="work-heading" id="parallel-active">Running now <span className="aside-count">{[
+          plural(active.filter(({ task }) => task.kind === 'chat').length, 'conversation'),
+          plural(active.filter(({ task }) => task.kind !== 'chat').length, 'skill')].filter((part) => !part.startsWith('0 ')).join(', ') || '0'}</span></h3>
         {active.length > 0 ? <ul className="work-list" role="list">
           {active.map(({ task }) => <WorkRow key={task.id} task={task} app={app} queued={false} onOpen={onClose} />)}
         </ul> : <p className="work-empty">Nothing is running.</p>}

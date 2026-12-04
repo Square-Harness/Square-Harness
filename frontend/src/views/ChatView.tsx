@@ -524,6 +524,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
   const transcript = data?.transcript || []
+  // While paused, the last pause notice is said once, in the line under the conversation, with its time.
+  const pauseNotice = paused && !ours ? transcript.map((item) => item.role === 'notice' && item.content.startsWith(PAUSE_NOTICE)).lastIndexOf(true) : -1
+  const pausedAt = pauseNotice >= 0 ? clock(transcript[pauseNotice].time || '') : ''
   // ↑ in an empty message box recalls what was sent: this conversation's messages, or this tab's in a new one.
   const sentHere = useMemo(() => sentMessages(data?.transcript || []), [data?.transcript])
   const recall = useRecall(sentHere.length ? sentHere : recentMessages(), draft, (text) => {
@@ -592,7 +595,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             <div className="turn"><UserMessage item={{ role: 'user', content: firstMessage, time: '' }} /></div>}
           {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
-            waiting={data?.waiting_for_results} paused={paused && !ours} running={ours} office={data?.office_outputs} />}
+            waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs} />}
           {routing && !live && (
             <div className="entry message message-model">
               <ModelMark thinking />
@@ -609,9 +612,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             <div className="entry message message-model">
               <ModelMark title={pausedInvestigation ? 'Investigation' : undefined} />
               <div>
-                <p className="notice">{pausedInvestigation
-                  ? 'The investigation is paused. Resume the plan or finish with a report on the evidence collected so far.'
-                  : 'The assistant is paused. Resume its saved work, stop it for good, or send a new message to set this turn aside.'}</p>
+                {/* One line: when it paused (the notice in the transcript is not repeated above) and what can be done. */}
+                <p className="notice">{pausedAt ? `Paused at ${pausedAt}. ` : ''}{pausedInvestigation
+                  ? (pausedAt ? 'Resume the plan or finish with a report on the evidence collected so far.' : 'The investigation is paused. Resume the plan or finish with a report on the evidence collected so far.')
+                  : (pausedAt ? 'Resume its saved work, stop it for good, or send a new message to set this turn aside.' : 'The assistant is paused. Resume its saved work, stop it for good, or send a new message to set this turn aside.')}</p>
                 {pausedInvestigation && <button type="button" className="btn btn-quiet btn-small" disabled={resuming || work.blocked}
                   onClick={stopInvestigation}>Stop and report</button>}
               </div>
@@ -751,9 +755,9 @@ function group(items: TranscriptItem[]): Turn[] {
   return turns
 }
 
-function Transcript({ items, mode, chatId, lanes, plan, waiting, paused, running, office }: {
+function Transcript({ items, mode, chatId, lanes, plan, waiting, hiddenPause, running, office }: {
   items: TranscriptItem[]; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
-  waiting?: Chat['waiting_for_results']; paused: boolean; running: boolean; office?: OfficeOutput[]
+  waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
 }) {
   const turns = group(items)
   const officeByTurn = new Map<number, OfficeOutput[]>()
@@ -802,7 +806,7 @@ function Transcript({ items, mode, chatId, lanes, plan, waiting, paused, running
           {turn.user && <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} prompt={turn.user?.content}
-            paused={paused && index === turns.length - 1} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)} />
+            hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} prompt={turn.user?.content} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -863,8 +867,8 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-function ModelSteps({ steps, mode, chatId, groups, prompt, paused, running, office }: {
-  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; prompt?: string; paused: boolean; running: boolean; office?: OfficeOutput[]
+function ModelSteps({ steps, mode, chatId, groups, prompt, hiddenPause, running, office }: {
+  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; prompt?: string; hiddenPause: number; running: boolean; office?: OfficeOutput[]
 }) {
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
@@ -936,11 +940,11 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused, running, offi
       if (item.discarded && steps.some(({ item: card }) => card.role === 'route' && card.orchestrated &&
           card.status === 'stopped' && card.error && item.content === 'Not added to the conversation: ' + card.error)) continue
       if (item.content.startsWith(PAUSE_NOTICE)) {
-        // While paused, the paused note under the conversation says it once; afterwards this is history.
-        const later = steps.slice(i + 1).some(({ item: next }) => next.role === 'notice' && next.content.startsWith(PAUSE_NOTICE))
-        if (paused && !later) continue
+        // While paused, the line under the conversation says it once, with this time; afterwards this is history.
+        if (index === hiddenPause) continue
         // Once the turn went on (later steps, or it runs again now), the pause is past: say it was resumed.
-        const resumed = running || steps.slice(i + 1).some(({ item: next }) => next.role !== 'notice')
+        // A later pause means this one was resumed in between.
+        const resumed = running || steps.slice(i + 1).some(({ item: next }) => next.role !== 'notice' || next.content.startsWith(PAUSE_NOTICE))
         blocks.push(<p key={index} className="notice notice-history">Paused{item.time && clock(item.time) ? ` at ${clock(item.time)}` : ''}{resumed ? ', then resumed' : ''}.</p>)
         continue
       }

@@ -574,6 +574,7 @@
 .work-kind { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; color: var(--text-3); }
 .work-kind .sq { color: var(--ink); }
 .work-name .error-note { margin: 4px 0 0; }
+.work-origin { font: var(--small); color: var(--text-3); }
 .work-empty { margin: 0 0 4px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: 6px; color: var(--text-3); font-size: 14px; }
 /* Switches listed as one card. */
 .option-list { display: grid; margin: 0 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--sheet); }
