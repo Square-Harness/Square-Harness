@@ -681,4 +681,4 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .writeup-pdf > .pdf-view { flex: 1 1 auto; }
 /* A partial result says so in one line, with its way to the gaps in Checks. */
 .result-state { margin: 0; font: var(--ui); color: var(--text-2); }
-.result-state .link-btn { font: inherit; }
+.result-state .link-btn { display: inline-block; padding-block: 2px; font: inherit; }

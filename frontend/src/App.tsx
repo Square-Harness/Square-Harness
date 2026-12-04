@@ -29,7 +29,7 @@ import { WriteupView } from './views/WriteupView'
 import { StyleNew, StyleView } from './views/Style'
 
 function View({ route, actions, onMenu }: { route: Route; actions?: ReactNode; onMenu: () => void }) {
-  if (route.mode === 'about') return <AboutView />
+  if (route.mode === 'about') return <AboutView actions={actions} onMenu={onMenu} />
   if (route.mode === 'file') return <FileView key={route.viewer && route.viewer.kind + route.viewer.path} target={route.viewer} />
   const info = MODES[route.mode]
   if (info.kind === 'proof') return route.id ? <ProofView key={route.id} id={route.id} tab={route.tab} /> : <ProofNew />
@@ -104,8 +104,9 @@ export function App() {
     return <div className="splash paper"><BrandMark size={56} /></div>
   }
   if (app.auth === 'needed') return <Login />
-  // A conversation carries Feedback (and Share) in its title bar; other pages keep them in the top right corner.
-  const conversation = ['free', 'critic', 'explore'].includes(route.mode)
+  // A conversation (and About, laid out as one) carries Feedback (and Share) in its title bar; other pages keep them
+  // in the top right corner.
+  const conversation = ['free', 'critic', 'explore', 'about'].includes(route.mode)
   const actions = <>
     {account?.sharing_enabled && feedbackChatId && <ShareButton key={feedbackChatId} chatId={feedbackChatId} />}
     <FeedbackButton chatId={feedbackChatId} chatTitle={app.chats?.find((chat) => chat.id === feedbackChatId)?.title} />

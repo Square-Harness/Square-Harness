@@ -3,13 +3,25 @@
 
 import { Glyph } from '../components/Glyph'
 import { callName, coverOf, LISTED_CALLS } from '../modeCalls'
+import type { ReactNode } from 'react'
+import { MenuIcon } from '../components/Icons'
+import { ScrollThumb } from '../components/ScrollThumb'
 import { href } from '../router'
 
-export function AboutView() {
+/** Laid out as a conversation: the same title bar (title on the column's edge, Feedback without a frame) and the
+ * same centred column. */
+export function AboutView({ actions, onMenu }: { actions?: ReactNode; onMenu?: () => void }) {
   return (
-    <div className="sheet paper">
-      <div className="sheet-inner">
-        <h1 className="page-title">About Square Harness</h1>
+    <div className="chat about-page">
+      <header className="chat-titlebar">
+        {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
+        <h1 className="chat-title">About Square Harness</h1>
+        <span className="chat-titlebar-space" />
+        <div className="chat-actions">{actions}</div>
+      </header>
+      <div className="chat-scroll sheet paper">
+      <ScrollThumb />
+      <div className="sheet-inner chat-inner about-inner">
         <p className="lede">
           Ask the Assistant a mathematical question in your own words. It can answer directly or start a focused job,
           such as a proof or a literature check, and bring the result back to the conversation.
@@ -44,6 +56,7 @@ export function AboutView() {
         <p className="about-style">
           <a href={href('style')}>Learn my writing style</a> uses your own articles to guide future write-ups.
         </p>
+      </div>
       </div>
     </div>
   )

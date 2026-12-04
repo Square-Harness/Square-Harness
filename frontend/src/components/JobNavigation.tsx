@@ -7,7 +7,8 @@ import { BackIcon } from './Icons'
 
 export function JobNavigation({ route }: { route: Route }) {
   const app = useApp()
-  if (!['prove', 'literature', 'referee', 'writeup', 'style', 'about', 'file'].includes(route.mode)) return null
+  // About is laid out as a conversation (its title bar, its column): it needs no way back above it.
+  if (!['prove', 'literature', 'referee', 'writeup', 'style', 'file'].includes(route.mode)) return null
   const origin = (route.id || route.mode === 'file') && route.from && (!app.chats || app.chats.some((chat) => chat.id === route.from))
     ? route.from : null
   return (

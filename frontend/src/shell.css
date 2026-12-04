@@ -807,8 +807,10 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .side-new:hover { background: var(--hover); }
 .side-search { margin: 0; height: 36px; padding: 0 6px 0 10px; gap: 8px; border-color: var(--line); border-radius: var(--r-control); background: var(--paper); }
 .side-search-input { height: 34px; font: var(--ui); }
-.side-search-key { border: 0; padding: 0; font: var(--small); }
-.side-list { padding: 8px 12px 12px; }
+.side-search-key { border: 0; padding: 0; font: var(--label); }
+.side-list { padding: 8px 12px 28px; }
+/* The list fades where it meets the model card, instead of being cut by it; its last row scrolls clear of the fade. */
+.side-list { mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
 .side-label { min-height: 24px; margin: 0 0 6px; padding: 0 2px 0 6px; }
 .side-section { margin-top: 20px; padding-bottom: 0; border-bottom: 0; }
 .side-quiet { padding: 0 6px; font: var(--small); color: var(--text-3); }
