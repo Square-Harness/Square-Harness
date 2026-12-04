@@ -182,3 +182,9 @@ code { font-family: var(--font-mono); }
     scroll-behavior: auto !important;
   }
 }
+
+/* The figure behind the middle pane (components/Figures.tsx): its lines at about 14% of the ink on the light themes
+   and 17% on Blue, its fills near 2%. */
+:root { --figure-strength: 0.14; }
+:root[data-theme='blue'] { --figure-strength: 0.17; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) { --figure-strength: 0.17; } }

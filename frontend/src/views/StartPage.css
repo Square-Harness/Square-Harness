@@ -87,3 +87,19 @@
 /* The page has its own way into the notes; the chips keep one line where they fit and wrap where they do not. */
 .chat-start .project-selector > .btn { display: none; }
 @container chat (max-width: 600px) { .chat-start .composer-top { flex-wrap: wrap; row-gap: 8px; } }
+
+/* The figure behind the middle pane: a square as tall as the pane, centred, in the ink, never taking clicks; full
+   strength on the start and project pages, 60% in a conversation, fading between. None for more contrast. */
+.chat { isolation: isolate; }
+.pane-figure-anchor { position: sticky; top: 0; z-index: -1; flex: none; height: 0; pointer-events: none; }
+.pane-figure {
+  position: absolute; top: 0; left: 0; right: 0; overflow: hidden; color: var(--ink);
+  opacity: var(--figure-strength); transition: opacity 0.5s ease;
+}
+.pane-figure-quiet { opacity: calc(var(--figure-strength) * 0.6); }
+.pane-figure .square-figure { position: absolute; top: 0; left: 50%; height: 100%; width: auto; aspect-ratio: 1; transform: translateX(-50%); }
+.pane-figure .square-figure > g { stroke-width: 1px; }
+.square-figure * { vector-effect: non-scaling-stroke; }
+@media (prefers-contrast: more) { .pane-figure-anchor { display: none; } }
+/* The panes over it let it show through. */
+.chat-scroll.sheet.paper { background: transparent; }

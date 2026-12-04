@@ -11,6 +11,7 @@ import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
 import { ModelMark, ThinkingLine } from '../components/ModelMark'
+import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
@@ -488,6 +489,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     <MathMacrosProvider definitions={data?.math_macros}>
     <div className="chat-workspace">
     <div className={'chat' + (start ? ' chat-start' : '')} ref={column}>
+      <PaneFigure key="figure" chat={id} />
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}

@@ -7,6 +7,7 @@ import { href } from '../router'
 import { applyTheme, INKS, readInk, readTheme, resolvedTheme, type Ink, type Theme } from '../store'
 import { ErrorNote, Loading, Modal, Toggle, useLoad } from './common'
 import { Glyph } from './Glyph'
+import { applyBackground, FIGURE_INFO, FIGURES, readBackground, SquareFigure, type BackgroundChoice, type FigureName } from './Figures'
 import { SlidersIcon } from './Icons'
 
 // Each card shows the side pane, the page and a message in that theme's colours.
@@ -16,13 +17,13 @@ const THEMES: { id: Exclude<Theme, 'system'>; name: string; text: string }[] = [
   { id: 'paper', name: 'Paper', text: 'Neutral white.' },
 ]
 
-type Look = { theme: Theme; ink: Ink }
+type Look = { theme: Theme; ink: Ink; background: BackgroundChoice }
 
-/** Theme and ink: applied and remembered in this browser as soon as they are chosen. */
-function Appearance({ look, onChoose }: { look: Look; onChoose: (theme: Theme, ink: Ink) => void }) {
-  const { theme, ink } = look
+/** Theme, ink and background: applied and remembered in this browser as soon as they are chosen. */
+function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => void }) {
+  const { theme, ink, background } = look
   const shown = resolvedTheme(theme)
-  const choose = onChoose
+  const choose = (theme: Theme, ink: Ink) => onChoose({ ...look, theme, ink })
   return <div className="appearance">
     <fieldset className="appearance-group">
       <legend className="field-label">Theme</legend>
@@ -48,6 +49,21 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (theme: Theme, i
       </div>
       <p className="field-hint">Blue-black is the default. The ink colours buttons, links, your messages and the Square Harness logo. Skill icons keep their own colours.</p>
     </fieldset>
+    <fieldset className="appearance-group">
+      <legend className="field-label">Background</legend>
+      <div className="figure-choices">
+        {(['none', 'auto', ...FIGURES] as BackgroundChoice[]).map((item) => {
+          const info = item === 'none' || item === 'auto' ? null : FIGURE_INFO[item]
+          return <label key={item} className={'figure-choice' + (background === item ? ' figure-choice-on' : '')} title={info ? `${info.caption} (${info.field})` : undefined}>
+            <input type="radio" name="background" className="sr-only" value={item} checked={background === item} onChange={() => onChoose({ ...look, background: item })} />
+            <span className="figure-choice-mark" aria-hidden="true">{info ? <SquareFigure name={item as FigureName} />
+              : item === 'auto' ? <SquareFigure name="pyth" /> : null}</span>
+            <span>{info ? info.name : item === 'none' ? 'None' : 'A different one for each conversation'}</span>
+          </label>
+        })}
+      </div>
+      <p className="field-hint">A small theorem that fits in a square, drawn faintly behind the conversation. Each conversation can keep its own among five calm ones; the start page shows Pythagoras.</p>
+    </fieldset>
   </div>
 }
 
@@ -57,16 +73,16 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const value = draft || data
-  // Theme and ink save themselves when chosen. Cancel, × and Esc put back the ones the dialog opened with.
-  const [opened] = useState<Look>(() => ({ theme: readTheme(), ink: readInk() }))
+  // Theme, ink and background save themselves when chosen. Cancel, × and Esc put back the ones the dialog opened with.
+  const [opened] = useState<Look>(() => ({ theme: readTheme(), ink: readInk(), background: readBackground() }))
   const [look, setLook] = useState<Look>(opened)
-  const lookChanged = look.theme !== opened.theme || look.ink !== opened.ink
-  const chooseLook = (theme: Theme, ink: Ink) => { setLook({ theme, ink }); applyTheme(theme, ink) }
-  const cancel = () => { if (lookChanged) applyTheme(opened.theme, opened.ink); onClose() }
+  const lookChanged = look.theme !== opened.theme || look.ink !== opened.ink || look.background !== opened.background
+  const chooseLook = (next: Look) => { setLook(next); applyTheme(next.theme, next.ink); applyBackground(next.background) }
+  const cancel = () => { if (lookChanged) { applyTheme(opened.theme, opened.ink); applyBackground(opened.background) } onClose() }
   async function save(event: FormEvent) {
     event.preventDefault()
     if (!value || saving) return
-    if (!draft) { onClose(); return }  // only the theme or the ink changed, and those are already saved
+    if (!draft) { onClose(); return }  // only the theme, the ink or the background changed, and those are already saved
     setSaving(true)
     setSaveError('')
     try {
