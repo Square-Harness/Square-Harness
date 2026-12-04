@@ -13,7 +13,7 @@ import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../compone
 import { ago, bytes, displayPath } from '../format'
 import { useTick } from '../store'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
-import { citationChat, citationTarget, closeFile, dropUnsavedFile, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
+import { citationChat, citationTarget, closeFile, filesDeleted, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
 import { useInFront } from '../keptTabs'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
@@ -359,8 +359,8 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     try {
       const { files } = await api.deleteFiles([path])
       if (!files[0]?.deleted) throw new Error(files[0]?.error || 'The file was not deleted.')
-      // Its unsaved changes go with it, so closing asks nothing.
-      drafts.delete(path); dropUnsavedFile(path)
+      // Its unsaved changes and its notebook tab go with it, so closing asks nothing.
+      drafts.delete(path); filesDeleted([path])
       closeFile()
     } catch (reason) {
       leaving.current = false; setDeleteError((reason as Error).message); setDeleting('ask')

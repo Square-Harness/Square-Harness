@@ -6,7 +6,7 @@ import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
 import { notebookPages, pageSection, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
-import { closeFile, fileTabKey, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, setViewerKept, useRoute, WORK_TABS, type NotebookPage, type ViewerTarget, type WorkTab } from '../router'
+import { closeFile, FILES_DELETED, fileTabKey, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, setViewerKept, useRoute, WORK_TABS, type NotebookPage, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
 import { chatOutputs } from '../outputs'
 import { FilePanel, InNotebookTab } from '../views/FileView'
@@ -175,6 +175,20 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     if (key === fileKey) closeFile()  // back to the tab that was in front before the file
     else if (key === frontKey) openWorkPanel('contents')
   }
+  // A deleted file's tab closes with it, in front or not, even with the notebook closed (its changes went with it).
+  useEffect(() => {
+    const deleted = (event: Event) => {
+      const gone = new Set((event as CustomEvent<string[]>).detail.map((path) => 'file:' + path))
+      if (!pages.some((key) => gone.has(key)) && !kept.some((key) => gone.has(key))) return
+      const next = pages.filter((key) => !gone.has(key))
+      setPages(next)
+      rememberNotebookPages(chat.id, next)
+      setKept(kept.filter((key) => !gone.has(key)))
+      for (const key of gone) targets.current.delete(key)
+    }
+    window.addEventListener(FILES_DELETED, deleted)
+    return () => window.removeEventListener(FILES_DELETED, deleted)
+  }, [pages, kept, chat.id])
   const expanded = useNotebookExpanded()
   const closeNotebook = () => {
     if (route.viewer && !leaveFile()) return

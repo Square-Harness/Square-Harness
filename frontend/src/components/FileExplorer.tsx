@@ -5,7 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type M
 import { api, fileDownloadUrl, type FolderFiles, type WorkspaceFile, type WorkspaceFolder } from '../api'
 import { ago, bytes, count, displayPath } from '../format'
 import { useApp, useTick } from '../store'
-import { closeFile, dropUnsavedFile, openFile, useRoute } from '../router'
+import { closeFile, filesDeleted, openFile, useRoute } from '../router'
 import { BackIcon, CheckIcon, ChevronIcon, DownloadIcon, FileIcon, FolderIcon, TrashIcon } from './Icons'
 import { ErrorNote, Loading, Modal } from './common'
 import { dropDraft } from '../views/FileView'
@@ -346,9 +346,10 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
     try {
       const { files } = await api.deleteFiles(selected)
       const gone = files.filter((item) => item.deleted).map((item) => item.path)
-      // A deleted file's unsaved changes go with it; open in the viewer, it closes.
+      // A deleted file's unsaved changes and its notebook tab go with it; open in the viewer, it closes.
       gone.forEach(dropDraft)
-      if (route.viewer?.kind === 'file' && gone.includes(route.viewer.path)) { dropUnsavedFile(route.viewer.path); closeFile() }
+      filesDeleted(gone)
+      if (route.viewer?.kind === 'file' && gone.includes(route.viewer.path)) closeFile()
       const failed = files.filter((item) => !item.deleted)
       if (!failed.length) { mode(false); return }
       setSelected(failed.map((item) => item.path))
