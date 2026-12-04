@@ -121,6 +121,25 @@
 .pane-figure .square-figure { position: absolute; top: 0; left: 50%; height: 100%; width: auto; aspect-ratio: 1; transform: translateX(-50%); }
 .pane-figure .square-figure > g { stroke-width: 1px; }
 .square-figure * { vector-effect: non-scaling-stroke; }
+/* Squared paper (the Background "Squared paper"): the interface's first look, a school notebook. Squares of 20px with
+   1px lines in the ink and a 2px red margin rule, as theme.css and content.css drew them before the redesign. Over the
+   whole pane, not tilted and not scrolling with the text; a vertical line falls on the column's text edge. The rule
+   stands in the middle of the column's side padding, left of the text, the cards and the message box; in a
+   conversation it starts under the title bar, so that it never crosses the title. */
+.pane-paper {
+  --paper-grid: color-mix(in srgb, var(--ink) var(--paper-grid-mix), transparent);
+  --rule-x: 12px;
+  position: absolute; top: 0; left: 0; right: 0;
+  background-image: linear-gradient(var(--paper-grid) 1px, transparent 1px), linear-gradient(90deg, var(--paper-grid) 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-position: calc(50% + 10px) 0;
+}
+.pane-paper-rule {
+  position: absolute; top: var(--paper-top, 56px); bottom: 0; width: 2px; left: calc(max(0px, (100% - var(--measure) - 48px) / 2) + var(--rule-x) - 1px);
+  background: var(--red); opacity: var(--paper-rule-strength);
+}
+.chat-start .pane-paper-rule { top: 0; }
+@container chat (max-width: 620px) { .chat:not(.chat-start) .pane-paper { --rule-x: 6px; } }
 @media (prefers-contrast: more) { .pane-figure-anchor { display: none; } }
 /* The panes over it let it show through. */
 .chat-scroll.sheet.paper { background: transparent; }

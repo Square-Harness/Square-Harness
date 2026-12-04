@@ -10,6 +10,11 @@
 - Backgrounds: a sixth figure, the four quarter circles, in the chooser and among
   those a conversation draws by chance (so a conversation may now show another
   figure than before).
+- Backgrounds: **Squared paper** brings back the first look as an option: small
+  squares of 20px in the ink over the whole middle pane (5% of the ink on the
+  light themes, 5.5% on the dark ones, so the faintest text keeps 4.5:1 over a
+  line) and a red margin rule left of the text column, starting under the title
+  bar. It is drawn only when chosen, never by chance.
 - The start page shows the version (1.1) and what is new in it under the skills:
   projects, one notebook layout for every skill, Black and the backgrounds
   (`frontend/src/whatsNew.ts`, updated at each release). A project's page has its

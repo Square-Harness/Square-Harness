@@ -7,7 +7,7 @@ import { href } from '../router'
 import { applyTheme, INKS, readInk, readTheme, resolvedTheme, type Ink, type Theme } from '../store'
 import { ErrorNote, Loading, Modal, Toggle, useLoad } from './common'
 import { Glyph } from './Glyph'
-import { applyBackground, FIGURE_INFO, FIGURES, readBackground, SquareFigure, type BackgroundChoice, type FigureName } from './Figures'
+import { applyBackground, FIGURE_INFO, FIGURES, PaperPreview, readBackground, SquareFigure, type BackgroundChoice, type FigureName } from './Figures'
 import { SlidersIcon } from './Icons'
 
 // Each card shows the side pane, the page and a message in that theme's colours.
@@ -53,17 +53,18 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
     <fieldset className="appearance-group">
       <legend className="field-label">Background</legend>
       <div className="figure-choices">
-        {(['none', 'auto', ...FIGURES] as BackgroundChoice[]).map((item) => {
-          const info = item === 'none' || item === 'auto' ? null : FIGURE_INFO[item]
-          return <label key={item} className={'figure-choice' + (background === item ? ' figure-choice-on' : '')} title={info ? `${info.caption} (${info.field})` : undefined}>
+        {(['none', 'auto', ...FIGURES, 'paper'] as BackgroundChoice[]).map((item) => {
+          const info = item === 'none' || item === 'auto' || item === 'paper' ? null : FIGURE_INFO[item]
+          return <label key={item} className={'figure-choice' + (background === item ? ' figure-choice-on' : '')}
+            title={info ? `${info.caption} (${info.field})` : item === 'paper' ? 'A school notebook: small squares and a red margin' : undefined}>
             <input type="radio" name="background" className="sr-only" value={item} checked={background === item} onChange={() => onChoose({ ...look, background: item })} />
             <span className="figure-choice-mark" aria-hidden="true">{info ? <SquareFigure name={item as FigureName} />
-              : item === 'auto' ? <SquareFigure name="pyth" /> : null}</span>
-            <span>{info ? info.name : item === 'none' ? 'None' : 'A different one for each conversation'}</span>
+              : item === 'auto' ? <SquareFigure name="pyth" /> : item === 'paper' ? <PaperPreview /> : null}</span>
+            <span>{info ? info.name : item === 'none' ? 'None' : item === 'paper' ? 'Squared paper' : 'A different one for each conversation'}</span>
           </label>
         })}
       </div>
-      <p className="field-hint">A small theorem that fits in a square, drawn faintly behind the conversation. Each conversation can keep its own among the six; the start page shows Pythagoras.</p>
+      <p className="field-hint">A small theorem that fits in a square, drawn faintly behind the conversation. Each conversation can keep its own among the six; the start page shows Pythagoras. Squared paper draws a school notebook's small squares and red margin instead.</p>
     </fieldset>
   </div>
 }

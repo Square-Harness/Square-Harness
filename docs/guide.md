@@ -690,8 +690,10 @@ one with a message.
     tilted, so that no line runs along the text. Black uses VS Code's dark
     greys. By default each
     conversation keeps its own among the six and the start page shows
-    Pythagoras; **None** removes it, and it is never drawn when the system asks
-    for more contrast. All three are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
+    Pythagoras; **Squared paper** draws instead a school notebook's small
+    squares over the whole pane, in the ink, with a red margin rule left of the
+    text (the interface's first look; only when chosen); **None** removes it, and
+    no background is drawn when the system asks for more contrast. All three are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
     instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply
     these preferences alongside the current request and any project notes.
   - **About** lists the skills with their `@` commands, explains which ones the

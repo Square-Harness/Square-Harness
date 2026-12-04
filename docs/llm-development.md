@@ -303,7 +303,8 @@ The source of truth for the machine-readable version is
     `#/free?project=<id>` (`router.ts`: `projectHref`, `goStart`), and on a start
     page App opens the address's project in the list (`projectFilter`), so the
     address, not the list, decides which page it is. The figure behind
-    the middle pane and the Background choice live in `components/Figures.tsx`;
+    the middle pane, the squared paper (`.pane-paper` in `views/StartPage.css`,
+    its strengths in `theme.css`) and the Background choice live in `components/Figures.tsx`;
     the thinking logo is `ModelMark` (`components/ModelMark.tsx`). The
     conversation, its list and the notebook's tabs draw their own thin
     scrollbar (`components/ScrollThumb.tsx`, first child of the scroller),

@@ -209,3 +209,9 @@ code { font-family: var(--font-mono); }
 :root { --figure-strength: 0.14; }
 :root:is([data-theme='blue'], [data-theme='black']) { --figure-strength: 0.26; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme]) { --figure-strength: 0.26; } }
+/* Squared paper instead (StartPage.css, .pane-paper): grid lines at 5% of the ink on the light themes and 5.5% on the
+   dark ones, faint enough that the faintest text (--text-3) keeps 4.5:1 where it crosses a line, whatever the ink; the
+   margin rule in the theme's red at half strength (40% on the dark themes), as the first interface drew it. */
+:root { --paper-grid-mix: 5%; --paper-rule-strength: 0.5; }
+:root:is([data-theme='blue'], [data-theme='black']) { --paper-grid-mix: 5.5%; --paper-rule-strength: 0.4; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) { --paper-grid-mix: 5.5%; --paper-rule-strength: 0.4; } }

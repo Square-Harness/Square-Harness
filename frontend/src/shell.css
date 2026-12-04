@@ -865,6 +865,14 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
 .figure-choice-mark .square-figure { width: 28px; height: 28px; }
 .figure-choice-mark .square-figure > g { stroke-width: 1.2px; }
 .figure-choice:first-child .figure-choice-mark { border: 1px dashed var(--line-strong); border-radius: 3px; width: 26px; height: 26px; }
+/* Squared paper, small: squares of 5px in the ink and the red margin rule, as the page draws them larger. */
+.paper-preview {
+  position: relative; width: 26px; height: 26px; border: 1px solid var(--line-strong); border-radius: 3px; overflow: hidden;
+  --preview-grid: color-mix(in srgb, currentColor 30%, transparent);
+  background: linear-gradient(var(--preview-grid) 1px, transparent 1px) 0 2px / 5px 5px,
+    linear-gradient(90deg, var(--preview-grid) 1px, transparent 1px) 2px 0 / 5px 5px;
+}
+.paper-preview > span { position: absolute; top: 0; bottom: 0; left: 6px; width: 1.5px; background: var(--red); }
 /* On a touch screen the options button is always there: it takes its own place at the end of the row again. */
 @media (hover: none) {
   .project-row .row-more, .side-chat-row .row-more { position: static; transform: none; background: none; }

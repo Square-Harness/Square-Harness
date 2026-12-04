@@ -4,10 +4,11 @@
 // Six small theorems that fit in a square, each drawn in a 100 x 100 box in the current colour (the ink), so that
 // every theme and ink draws them. One lies large and faint behind the middle pane (PaneFigure); the Personalization
 // dialog shows them small, to choose from. Every figure is tilted by 18 degrees, its square with it, so that no line
-// behind the text runs along it (a horizontal or vertical line reads as the grid paper that was removed). The busy
+// behind the text runs along it (a horizontal or vertical line reads as grid paper, which is its own choice: Squared
+// paper, drawn by PaneFigure over the whole pane). The busy
 // ones (a Brownian path, Hilbert's curve, Sierpiński's carpet, paths under the diagonal) were removed: too much
 // behind text.
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { reducedMotion } from '../pageMotion'
 
 export const FIGURES = ['pyth', 'circle', 'binom', 'odd', 'series', 'quarters4'] as const
@@ -72,16 +73,22 @@ export function SquareFigure({ name, className, frame = 1, pane = false }: { nam
 
 // -- the choice, remembered per browser like the theme and the ink -------------------------------------------------
 
-/** 'none', 'auto' (a different calm figure for each conversation, Pythagoras on the start page), or one figure. */
-export type BackgroundChoice = 'none' | 'auto' | FigureName
+/** 'none', 'auto' (a different calm figure for each conversation, Pythagoras on the start page), one figure, or
+ * 'paper': the squared paper of a school notebook, never drawn by chance. */
+export type BackgroundChoice = 'none' | 'auto' | 'paper' | FigureName
 const KEY = 'square-background'
 const CHANGE = 'square-background-change'
 
 export function readBackground(): BackgroundChoice {
   try {
     const value = localStorage.getItem(KEY)
-    return value === 'none' || (FIGURES as readonly string[]).includes(value || '') ? value as BackgroundChoice : 'auto'
+    return value === 'none' || value === 'paper' || (FIGURES as readonly string[]).includes(value || '') ? value as BackgroundChoice : 'auto'
   } catch { return 'auto' }
+}
+
+/** Squared paper, small, for the chooser: a few squares and the red margin rule. */
+export function PaperPreview() {
+  return <span className="paper-preview"><span /></span>
 }
 
 export function applyBackground(choice: BackgroundChoice) {
@@ -109,7 +116,8 @@ function figureFor(chat: string): FigureName {
  * hangs from a sticky anchor at the top of the column, so a start page that scrolls (a phone) leaves it in place. */
 export function PaneFigure({ chat }: { chat: string | null }) {
   const choice = useBackground()
-  const name = choice === 'none' ? null : choice === 'auto' ? (chat ? figureFor(chat) : 'pyth') : choice
+  const paper = choice === 'paper'
+  const name = choice === 'none' || choice === 'paper' ? null : choice === 'auto' ? (chat ? figureFor(chat) : 'pyth') : choice
   const [shown, setShown] = useState<{ name: FigureName; leaving: boolean }[]>(() => name ? [{ name, leaving: false }] : [])
   const anchor = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
@@ -137,15 +145,22 @@ export function PaneFigure({ chat }: { chat: string | null }) {
       figure.animate([{ opacity: fade === 'out' ? 1 : 0 }, { opacity: fade === 'out' ? 0 : 1 }], { duration: 500, easing: 'ease', fill: 'forwards' })
     })
   }, [shown])
+  // The pane's height, and (for the squared paper's margin rule, which starts under it) the title bar's.
+  const [titlebar, setTitlebar] = useState(0)
   useLayoutEffect(() => {
     const pane = anchor.current?.parentElement
     if (!pane) return
-    setHeight(pane.clientHeight)
-    const observer = new ResizeObserver(() => setHeight(pane.clientHeight))
+    const bar = pane.querySelector<HTMLElement>(':scope > .chat-titlebar')
+    const measure = () => { setHeight(pane.clientHeight); setTitlebar(bar?.offsetHeight ?? 0) }
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(pane)
+    if (bar) observer.observe(bar)
     return () => observer.disconnect()
   }, [])
   return <div className="pane-figure-anchor" ref={anchor} aria-hidden="true">
+    {/* Squared paper: the grid over the whole pane, not tilted, and the margin rule left of the column. */}
+    {paper && <div className="pane-paper" style={{ height, '--paper-top': titlebar + 'px' } as CSSProperties}><span className="pane-paper-rule" /></div>}
     {shown.length > 0 && <div className={'pane-figure' + (chat ? ' pane-figure-quiet' : '')} style={{ height }}>
       {shown.map((item) => <SquareFigure key={item.name} name={item.name} frame={0.4} pane className={item.leaving ? 'pane-figure-leaving' : undefined} />)}
     </div>}
