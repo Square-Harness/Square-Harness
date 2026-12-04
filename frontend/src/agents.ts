@@ -12,8 +12,10 @@ import { activityCaption, taskNotice, workNotice } from './workNotice'
 export const agentLabels: Record<AgentStatus, string> = {
   waiting: 'Waiting', running: 'Working', finished: 'Done', failed: 'Interrupted', stopped: 'Stopped',
 }
+// A worker stopped because the person paused or stopped the work is drawn as a pause, in the neutral colour: red is
+// for failures only.
 export const agentSquares: Record<AgentStatus, Variant> = {
-  waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'halted',
+  waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'paused',
 }
 export const skillName = researchModeName
 const summaryStages: Record<string, string> = {
