@@ -10,6 +10,7 @@ import { Login } from './components/Login'
 import { JobNavigation } from './components/JobNavigation'
 import { BrandMark, SideSpine, Sidebar, TopBar, useHostedAccount } from './components/Shell'
 import { MODES } from './modes'
+import { chatViewKey } from './pageMotion'
 import { usePanelHidden } from './panels'
 import { href, PAGE_MODES, useRoute, type Route } from './router'
 import { setPageSection } from './panels'
@@ -34,7 +35,8 @@ function View({ route, actions, onMenu }: { route: Route; actions?: ReactNode; o
   if (info.kind === 'chat' || info.kind === 'free') {
     // Older critique and exploration chats open as they were; new ones start in Default.
     const mode = route.id ? (route.mode as 'critic' | 'explore' | 'free') : 'free'
-    return <ChatView key={mode + (route.id || '')} mode={mode} id={route.id} actions={actions} onMenu={onMenu} />
+    // The start page keeps its view when its first message turns it into a conversation (pageMotion.ts).
+    return <ChatView key={chatViewKey(mode, route.id)} mode={mode} id={route.id} actions={actions} onMenu={onMenu} />
   }
   if (info.kind === 'writeup') return route.id ? <WriteupView key={route.id} id={route.id} tab={route.tab} /> : <WriteupNew />
   if (info.kind === 'style') return route.id ? <StyleView key={route.id} id={route.id} tab={route.tab} /> : <StyleNew />

@@ -42,3 +42,21 @@
   .start-title { font-size: 30px; line-height: 38px; }
   .start-label > span { display: none; }
 }
+
+/* From the start page to a conversation (ChatView, pageMotion.ts): the message box glides to the bottom while the
+   headline and the tiles give way, drawn one last time where they were; the title fades in when it arrives. */
+.chat { position: relative; }
+.chat-titlebar { transition: border-color 0.4s ease 0.15s; }
+.start-ghost { position: absolute; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; }
+.start-ghost > div { position: absolute; }
+.start-ghost .start-hero, .start-ghost .start-skills { margin: 0; }
+.start-ghost-hero { animation: start-hero-out 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; }
+.start-ghost-skills { animation: start-skills-out 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; }
+@keyframes start-hero-out { 55% { opacity: 0; } to { opacity: 0; transform: translateY(-28px); } }
+@keyframes start-skills-out { 45% { opacity: 0; } to { opacity: 0; transform: translateY(40px); } }
+.chat-title-arrive > * { animation: start-title-in 0.4s ease 0.15s backwards; }
+@keyframes start-title-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .start-ghost { display: none; }
+  .chat-titlebar { transition: none; }
+}

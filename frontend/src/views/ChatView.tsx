@@ -15,6 +15,7 @@ import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { SkillTiles, StartHero } from './StartPage'
+import { adoptChat, glide, GLIDE, reducedMotion, rememberField, takeField } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
@@ -43,8 +44,9 @@ import { RevisionActions } from '../components/Changes'
 import { AttachMenu } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
+type Box = { top: number; left: number; width: number }
 
-/** Carry a draft across the new conversation's first Send, or when its chat is deleted. */
+/** Carry an unsent draft to the new conversation that replaces a deleted one. */
 let carriedDraft: { destination: string | null; draft: string; attachments: string[]; staged: Map<string, string> } | null = null
 
 const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] }> = {
@@ -214,7 +216,78 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const [think, setThink] = useState<boolean>(app.status?.defaults.think ?? true)
   const scroller = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLFormElement>(null)
+  const column = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
+  // The first message: this view becomes the conversation (same message box), the start page gives way, the message
+  // is the first bubble until the saved transcript has it, and the title fades in when it arrives.
+  const [firstMessage, setFirstMessage] = useState('')
+  const [ghost, setGhost] = useState<{ hero?: Box; skills?: Box } | null>(null)
+  // The field's bottom edge: the bottom of the conversation's message box stays put while the field shrinks.
+  const departure = useRef<{ field: number; width: number; focused: boolean } | null>(null)
+  const depart = (chatId: string, content: string) => {
+    const chat = column.current
+    const field = composer.current?.querySelector('.composer-field > :first-child')
+    if (chat && field && !reducedMotion()) {
+      const base = chat.getBoundingClientRect()
+      const box = (selector: string) => {
+        const element = chat.querySelector(selector)
+        if (!element) return undefined
+        const rect = element.getBoundingClientRect()
+        return { top: rect.top - base.top, left: rect.left - base.left, width: rect.width }
+      }
+      const rect = field.getBoundingClientRect()
+      departure.current = { field: rect.bottom, width: rect.width, focused: !!composer.current?.contains(document.activeElement) }
+      setGhost({ hero: box('.start-hero'), skills: box('.start-skills') })
+    }
+    adoptChat(chatId)
+    setFirstMessage(content)
+    // The drop target keeps its project, so an upload that finishes now still joins this message box.
+    setProjectOverride(newProject)
+    setSending(false)
+    go(mode, chatId, undefined, undefined, parse(window.location.hash).viewer)
+  }
+  const wasStart = useRef(!id)
+  useLayoutEffect(() => {
+    const before = wasStart.current
+    wasStart.current = !id
+    const form = composer.current
+    if (!form) return
+    const field = form.querySelector('.composer-field')
+    const text = form.querySelector('.composer-field > :first-child')
+    if (before && id) {
+      // Leaving the start page: the field glides down to the bottom; the chips and Send find their new places.
+      const leave = departure.current
+      departure.current = null
+      if (!leave || !field || !text) return
+      const now = text.getBoundingClientRect()
+      glide(field, [{ transform: `translateY(${leave.field - now.bottom}px)` }, { transform: 'none' }])
+      glide(text, [{ marginRight: `${now.width - leave.width}px` }, { marginRight: '0px' }])
+      glide(form.querySelector('textarea'), [{ minHeight: '92px' }, { minHeight: '72px' }])
+      glide(form.querySelector('.composer-actions'), [{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 300 })
+      glide(form.querySelector('.composer-top'), [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 300, delay: 340 })
+      glide(column.current?.querySelector('.chat-scroll'), [{ opacity: 0, transform: 'translateY(160px)' }, { opacity: 1, transform: 'none' }], { delay: 80 })
+      if (leave.focused) form.querySelector('textarea')?.focus({ preventScroll: true })
+      const timer = window.setTimeout(() => setGhost(null), GLIDE + 60)
+      return () => window.clearTimeout(timer)
+    }
+    if (!id && before) {
+      // A new start page in place of a conversation: the same movement, backwards.
+      const from = takeField()
+      if (!from || !field || !text || reducedMotion()) return
+      const now = text.getBoundingClientRect()
+      glide(field, [{ transform: `translateY(${from.top - now.top}px)` }, { transform: 'none' }])
+      glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }])
+      glide(form.querySelector('textarea'), [{ minHeight: '72px' }, { minHeight: '92px' }])
+      glide(form.querySelector('.composer-top'), [{ opacity: 0 }, { opacity: 1 }], { duration: 320, delay: 260 })
+      glide(column.current?.querySelector('.start-hero'), [{ opacity: 0, transform: 'translateY(-28px)' }, { opacity: 1, transform: 'none' }], { delay: 120 })
+      glide(column.current?.querySelector('.start-skills'), [{ opacity: 0, transform: 'translateY(40px)' }, { opacity: 1, transform: 'none' }], { delay: 120 })
+    }
+  }, [id])
+  // A conversation remembers where its field is when it is replaced, for the start page that follows.
+  useLayoutEffect(() => {
+    if (!id) return
+    return () => rememberField(composer.current?.querySelector('.composer-field > :first-child'))
+  }, [id])
 
   // The sidebar follows the open conversation: a project view that does not contain it returns to all conversations.
   useEffect(() => {
@@ -250,16 +323,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     for (const upload of uploads) if (upload.upload_id) staged.current.set(upload.path, upload.upload_id)
     setAttachments((items) => [...new Set([...items, ...paths])])
   }, currentProject, true)
-  const [openedChat, setOpenedChat] = useState<string | null>(null)
-  useEffect(() => {
-    if (!openedChat || uploading) return
-    // A drop can finish during the first Send. Keep that selection for the next message in the new chat.
-    if (attachments.length || draft) {
-      carriedDraft = { destination: openedChat, draft, attachments, staged: new Map(staged.current) }
-      staged.current.clear()
-    }
-    go(mode, openedChat, undefined, undefined, parse(window.location.hash).viewer)
-  }, [openedChat, uploading, attachments, draft, mode])
   useEffect(() => { if (data) setThink(data.settings.think) }, [data?.id])
 
   // Follow new output while the reader is at the bottom; never yank them back up.
@@ -320,7 +383,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       for (const path of submitted) staged.current.delete(path)
       setAttachments(items => items.filter(path => !submitted.has(path)))
       pinned.current = true
-      if (!id) setOpenedChat(chatId)
+      if (!id) depart(chatId, content)
     } catch (reason) {
       setSendError((reason as Error).message)
       setBusyError(reason instanceof ApiError && reason.status === 409)
@@ -429,10 +492,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   return (
     <MathMacrosProvider definitions={data?.math_macros}>
     <div className="chat-workspace">
-    <div className={'chat' + (start ? ' chat-start' : '')}>
+    <div className={'chat' + (start ? ' chat-start' : '')} ref={column}>
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
-        {!start && <h1 className="chat-title" title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
+        {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
         {!start && <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours} queued={!!work.queued && !ours && !routing} />}
         <span className="chat-titlebar-space" />
         <div className="chat-actions">
@@ -444,8 +507,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
         {start ? <StartHero /> : <div className="sheet-inner chat-inner">
           {error && <ErrorNote>{error}</ErrorNote>}
-          {!data && !error && <Loading />}
-          {data && !transcript.length && !live && !routing && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
+          {!data && !error && !firstMessage && <Loading />}
+          {firstMessage && !transcript.some((item) => item.role === 'user') && !live?.user &&
+            <div className="turn"><UserMessage item={{ role: 'user', content: firstMessage, time: '' }} /></div>}
+          {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
             waiting={data?.waiting_for_results} paused={paused && !ours} running={ours} office={data?.office_outputs} />}
           {routing && !live && (
@@ -544,6 +609,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
       {start && <SkillTiles key="skills" onPick={pickSkill} />}
+      {ghost && <div key="ghost" className="start-ghost" aria-hidden="true" inert>
+        {ghost.hero && <div className="start-ghost-hero" style={ghost.hero}><StartHero /></div>}
+        {ghost.skills && <div className="start-ghost-skills" style={ghost.skills}><SkillTiles onPick={() => undefined} /></div>}
+      </div>}
     </div>
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
     {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} /> : null}

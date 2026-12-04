@@ -515,7 +515,7 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
    bubbles on the right in the ink's tint; the model's replies are plain text after the logo's small square. */
 .chat-titlebar {
   flex: none; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 20px 8px 24px;
-  border-bottom: 1px solid var(--line); background: var(--paper-2);
+  border-bottom: 1px solid var(--line); background: transparent;
 }
 .chat-title { min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--title); font-weight: 400; }
 .chat-title .prose-inline { font-family: var(--font-text); }
@@ -601,7 +601,7 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 
 /* The message box: one row of chips (folder, project, Attach files, then Reasoning on the right), the field two
    lines tall with Send, or Pause and Stop stacked, on its right. */
-.composer { flex: none; padding: 12px 24px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--paper-2); }
+.composer { flex: none; padding: 12px 24px calc(18px + env(safe-area-inset-bottom)); }
 .composer > * { max-width: var(--measure); margin-left: auto; margin-right: auto; }
 .composer-box { display: flex; flex-direction: column; gap: 8px; }
 .composer-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
