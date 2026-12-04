@@ -9,7 +9,8 @@ import type { Project, RouteMode } from '../api'
 import { SkillCover } from '../components/AgentGroup'
 import { ProjectIcon } from '../components/Icons'
 import { Inline, MathMacrosProvider } from '../components/Markdown'
-import { ProjectEditor, ProjectFiles } from '../components/Projects'
+import { openProject, ProjectEditor, ProjectFiles } from '../components/Projects'
+import { PersonalizationSettings } from '../components/Personalization'
 import { rowState } from '../components/Shell'
 import { Square } from '../components/Square'
 import { ago } from '../format'
@@ -17,6 +18,7 @@ import { LISTED_CALLS } from '../modeCalls'
 import { reducedMotion } from '../pageMotion'
 import { href } from '../router'
 import { refreshLists, useApp, useNow } from '../store'
+import { releaseOf, WHATS_NEW, type NewsAction } from '../whatsNew'
 import './StartPage.css'
 
 /** The skills shown, in the order of the approved design. A skill that becomes hidden (not callable) leaves the list. */
@@ -79,7 +81,28 @@ export function SkillShowcase({ paused }: { paused: boolean }) {
         <SkillCover mode={call.mode} /><span>{call.label}</span>
       </li>)}
     </ul>
+    <WhatsNew />
   </section>
+}
+
+/** This version's number and what is new in it (whatsNew.ts), under the skills; it gives way with them. */
+function WhatsNew() {
+  const version = useApp().status?.version
+  const [opened, setOpened] = useState<NewsAction | null>(null)
+  if (!version) return null
+  const release = releaseOf(version)
+  const items = (WHATS_NEW[release] || []).slice(0, 3)
+  return <div className="start-news">
+    <div className="start-label"><h2>{items.length ? `New in version ${release}` : `Version ${release}`}</h2></div>
+    {items.length > 0 && <ul className="start-news-list">{items.map((item) => <li key={item.title}>
+      <strong>{item.title}</strong>
+      <span>{item.text}</span>
+      {item.action && <button type="button" className="link-btn" onClick={() => setOpened(item.action!.opens)}>{item.action.label}</button>}
+    </li>)}</ul>}
+    {opened === 'personalization' && <PersonalizationSettings onClose={() => setOpened(null)} />}
+    {opened === 'new-project' && <ProjectEditor project={null} onClose={() => setOpened(null)}
+      onSaved={(project) => { refreshLists(); setOpened(null); openProject(project.id) }} />}
+  </div>
 }
 
 /** The first lines of a project's notes, as prose: headings and list marks are dropped. */

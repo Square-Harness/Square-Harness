@@ -538,6 +538,9 @@ one with a message.
   for each; pointing at a skill (or reaching it with the keyboard) shows its
   own example and what it does, and the examples wait while the pointer is
   there. It offers no button to call a skill. **About** describes them in full.
+  Under the skills, the version's number and what is new in it (at most three
+  short items, some with a link that opens **Personalization** or a new project);
+  a project's page does not show it.
 - **Send a message** with Enter (Shift+Enter starts a new line) or the Enter
   symbol at the end of the field, which turns to the ink when there is
   something to send. While work runs, **Pause** and **Stop** take its place;

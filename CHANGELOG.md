@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- The start page shows the version (1.1) and what is new in it under the skills:
+  projects, one notebook layout for every skill, Black and the backgrounds
+  (`frontend/src/whatsNew.ts`, updated at each release). A project's page has its
+  own address (`#/free?project=<id>`), kept by a reload and by Back and Forward.
+  A conversation keeps at most 40 notebook tabs (the one longest out of sight
+  closes first, never one with unsaved text), and a reload brings all of them back.
+- Fixes from the interface review of 2026-12-04: a first message whose start page
+  was left before the answer no longer pulls the reader back or takes over a new
+  start page, and a failure brings the message, its attachments and the error
+  back; text typed while sending stays; a deleted file's or proof's tab closes;
+  opening a project keeps a conversation's draft; reviews show no round count; a
+  write-up waiting for material and a proof waiting for evidence say so in their
+  head; Escape closes the ⋯ menu before the notebook; the proof's report is
+  reachable again; error toasts, marks on the ink, the toggle knob, the model
+  picker's letters and the thin scrollbar are readable on Blue and Black; the
+  theme is there from the first paint and follows other tabs; the background
+  cross-fades every time; the focus stays in the notebook under 1200 px; the thin
+  scrollbar pages on a click and its drag reaches the end; a long start page gets
+  its own thin bar; smaller fixes to the start page, the notebook and the cards.
+
 - The notebook: every skill's tab has one layout. A head of one line (the state,
   one action for it, **⋯** for the others) and one quiet line (progress in
   squares, working time), then the same views in the same order, each shown

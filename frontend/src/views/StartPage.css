@@ -35,8 +35,16 @@
 .showcase-skill-on { color: var(--text); }
 .showcase-skill-on .agent-cover { opacity: 1; filter: none; }
 
+/* What is new in this version: as quiet as the skills above it. */
+.start-news { margin-top: 36px; }
+.start-news-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 24px; margin: 0; padding: 0; list-style: none; }
+.start-news-list li { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; font: var(--small); color: var(--text-3); }
+.start-news-list strong { font: 600 14px/20px var(--font-ui); color: var(--text-2); }
+.start-news-list .link-btn { margin-top: 2px; font: var(--small); }
+
 @container chat (max-width: 720px) {
   .showcase-skills { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .start-news-list { grid-template-columns: minmax(0, 1fr); }
 }
 @container chat (max-width: 440px) {
   .showcase-skills { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
