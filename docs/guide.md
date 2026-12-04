@@ -139,8 +139,8 @@ the uncertainty. Reasoning tokens count toward generated-token usage.
 
 DS4 enables thinking for the solver and verifier. Its provider reasoning effort
 defaults to High and is separate from workflow limits. In the interface, the
-“Reasoning” setting above Send chooses Low, High or Max. Send and Queue
-record the displayed level for the turn. Its workers use that level whenever
+“Reasoning” setting above the message box chooses Low, High or Max. Sending
+or queueing a message records the displayed level for the turn. Its workers use that level whenever
 they reason, including after you resume. Changing the picker sets a new
 default for later turns. Each Proof call can use up
 to three hours by default, configurable with `--proof-call-seconds`. Five
@@ -530,9 +530,15 @@ one with a message.
   while the Assistant divides a large task into jobs the skills can handle.
   A skill forced onto a larger task can fail in unexpected ways (for example,
   `@writeup` on a whole 80-page paper). The start page shows example
-  requests, one after another, and lights the skills the assistant would call
-  for each; it offers no button to call a skill, and hovering a skill tells
-  what it does. **About** describes them in full.
+  requests, one after another, and lights the skill the assistant would call
+  for each; pointing at a skill (or reaching it with the keyboard) shows its
+  own example and what it does, and the examples wait while the pointer is
+  there. It offers no button to call a skill. **About** describes them in full.
+- **Send a message** with Enter (Shift+Enter starts a new line) or the Enter
+  symbol at the end of the field, which turns to the ink when there is
+  something to send. While work runs, **Pause** and **Stop** take its place;
+  a paused conversation shows **Resume**. The start page and a project's page
+  keep a **Send** button beside the chips.
 - **Your workspace** is shown above the text box: the agent has access to the
   files in the active workspace. Click it to select another workspace, a folder
   below `--gui-root` (by default only the workspace itself). Other open tabs
@@ -571,11 +577,13 @@ one with a message.
   **View file**, or a double click on a file attached above the text box or in a
   message, opens the file viewer as a tab of the notebook beside the
   conversation (a document icon, the file's name and its ×); opening the same
-  file again brings its tab forward. While a file is in front the notebook keeps
-  the viewer's own width: resize it by its left edge, up to 75% of the window,
-  and keep writing your message while you read. Closing the file's tab returns
-  to the tab that was in front before, and asks first if the file has unsaved
-  changes. In a conversation answer, click a paper citation such as
+  file again brings its tab forward. The file keeps the notebook's width: resize
+  it by its left edge, up to 75% of the window, and keep writing your message
+  while you read. Going to another tab and back keeps the file as it was: a PDF
+  is not loaded or drawn again and keeps its page and zoom, and the editor keeps
+  your unsaved text, caret and scroll, without asking anything. Closing the
+  file's tab returns to the tab that was in front before, and asks first if the
+  file has unsaved changes, as leaving the conversation does. In a conversation answer, click a paper citation such as
   **draft.tex:42–48** to open the source at those lines. You can edit a matching
   workspace text file there. If the worker cited a published paper and the
   passage can be located in a TeX manuscript used in this chat, the link
@@ -666,9 +674,11 @@ one with a message.
     pauses the turn, which keeps its work.
   - **Personalization** chooses the theme (Blue, Black, White or Paper, or following the
     system: Blue when it is dark, Paper when it is light) and one of eight inks
-    for buttons, links, your messages and the logo, and the **Background**: a
-    small theorem that fits in a square (Pythagoras, the disc in the square, a
-    torus…), drawn faintly in the ink behind the conversation. By default each
+    for buttons, links, your messages and the logo, and the **Background**: one
+    of eight small theorems that fit in a square (Pythagoras, the disc in the
+    square, a torus…), drawn faintly in the ink behind the conversation and
+    tilted, so that no line runs along the text. Black uses VS Code's dark
+    greys. By default each
     conversation keeps its own among four calm ones and the start page shows
     Pythagoras; **None** removes it, and it is never drawn when the system asks
     for more contrast. All three are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
@@ -709,12 +719,32 @@ the same child job; cancelled queued turns leave a clear notice in the chat.
 Each skill the assistant delegates shows as a card in the conversation: its
 icon, its name, one status line with its state square and **Open in notebook**
 (and a write-up's document buttons). **Open in notebook** opens the skill's own
-tab at once. The tab begins with its figures: the status and working time,
-attempts (or review rounds) counted in squares, output tokens and working time
-against their limits, then the model, its speed and the model calls; the work
-follows (for a proof, the current attempt first, then the earlier ones). A skill
-without a page of its own shows the same figures above its result. Workers that
-start together share one card that unfolds into their list.
+tab at once. Every skill's tab has the same layout. Its head is one line with
+the state square, the state in a short sentence and, on the right, the one
+action that state calls for (**Resume** when paused, **Download** when
+finished, none while it works) and a **⋯** button for the others (**Resume with
+more budget…**, **Delete…**, **Pause** while it works); under it, one quiet line
+with the progress in squares (attempt 1 of 5, review round 2 of 3) and the
+working time. Then the same five views, always in this order, each shown only
+when it has something, with its count beside its name:
+
+- **Result**: what you got. For a proof, the selected answer and its verdict
+  (or, before there is one, where the work stands, what **Resume** does and the
+  unfinished answer); for a literature review or a review, the report; for a
+  write-up, the document; for a writing style, the style. The tab opens here.
+- **Steps**: how it got there. For a proof, one line per attempt, the latest
+  first and open, with its answer, its review and its model calls; for the
+  other skills, the workflow and the plan, notes, outline or articles.
+- **Checks**: what is wrong or open: the reviewers' objections, the citation
+  checks, the compile log, the model review.
+- **Sources**: what it read: the files given, the sources and the evidence.
+- **Details**: what it cost and what was asked: the figures (attempts or rounds,
+  output tokens, working time), the model, the effort, the whole request, run
+  details and all the files of the run.
+
+A skill without a page of its own shows its result, its record and its figures
+in the same way. Workers that start together share one card that unfolds into
+their list.
 
 Open **Notebook** with the button in the conversation's title bar. It has two
 fixed tabs, **Contents** and **Findings** (and **Plan** during an
@@ -726,10 +756,9 @@ investigation), then one closable tab per page you open, like browser tabs.
   open its page, or, for a skill without a page of its own, its activity or
   result.
 - A **proof**, **literature review**, **review** (with proof checks, typo
-  checks and explanations) or **write-up** opens as its own tab holding the
-  whole page: status and request, its sections (Work, Report, Sources, Files…),
-  the selected answer, attempts and model calls. Older links to these pages
-  open the conversation with the tab in front.
+  checks and explanations) or **write-up** opens as its own tab, laid out as
+  above. Older links to these pages open the conversation with the tab in
+  front, on the view that now holds the section they named.
 - A **file** or a document an agent produced opens as a tab too, in the file
   viewer (see **The web app**).
 - **Findings** shows results and sources available in this conversation or project.
@@ -752,8 +781,9 @@ conversation, its title bar and the message box, up to the conversation list
 pointing inwards, brings it back to its width. Your unsent message, attachments
 and running work stay as they were underneath. The expanded notebook stays
 expanded after a reload; closing it ends that, so it reopens beside the
-conversation. Close it with
-Escape or its close button. The URL identifies the tab and selected item, so
+conversation. Changing tab is immediate: every tab you have opened stays as you
+left it (its scroll, its loaded text, its open rows) until you close it. Close
+the notebook with Escape or its close button. The URL identifies the tab and selected item, so
 you can reload or share a link within the same authorized workspace.
 
 ### The terminal

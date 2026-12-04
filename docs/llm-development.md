@@ -255,7 +255,7 @@ Version 1.1.0. The source of truth for the machine-readable version is
   first use as its own chunk, with its worker served from this origin (`.mjs`)
   and `useWasm: false`, since the policy allows neither eval nor WebAssembly.
 - Keep the visual identity (`theme.css`):
-  - three themes (Blue, White, Paper) and eight inks, set by `store.ts`
+  - four themes (Blue, Black, White, Paper) and eight inks, set by `store.ts`
     (`applyTheme`: `data-theme`, `data-ink`; without them the system decides).
     Use the tokens: surfaces `--paper-2` (side panes), `--paper` (page),
     `--sheet` (cards), and everything the ink derives (`--ink`, `--on-ink`,
@@ -279,14 +279,23 @@ Version 1.1.0. The source of truth for the machine-readable version is
     `useRoute`/`useRouteValue`, `useTick` and `useNow` (they hold still while
     the tab is hidden, `keptTabs.ts`), and gate window-wide shortcuts on
     `useInFront`. Do not hide a tab with `display: none` or React's `Activity`:
-    both drop its layout, and `Activity` runs its effects again on return;
+    both drop its layout, and `Activity` runs its effects again on return.
+    A skill's page, in a tab or on its own page, is laid out by
+    `components/SkillTab.tsx`: a head (state, one main action, the others
+    under ⋯; progress and working time) and the views Result, Steps, Checks,
+    Sources and Details, each given only when it has something; each view
+    maps the sections of its earlier page (`LEGACY`) so that old `tab=` links
+    keep working;
   - a new conversation's start page (`views/StartPage.tsx`) and the conversation
     its first message creates are one `ChatView`: `pageMotion.ts` keeps its key
     across that message so the message box is never remounted (draft, focus and
     attachments survive) and plays the glide; keep the column's children keyed.
     A project's page is the start page with a project chosen. The figure behind
     the middle pane and the Background choice live in `components/Figures.tsx`;
-    the thinking logo is `ModelMark` (`components/ModelMark.tsx`);
+    the thinking logo is `ModelMark` (`components/ModelMark.tsx`). The
+    conversation, its list and the notebook's tabs draw their own thin
+    scrollbar (`components/ScrollThumb.tsx`, first child of the scroller),
+    since overlay scrollbars (Firefox on GNOME) hide the system's;
   - every dialog is the shared `Modal`: its mark beside a serif title and its
     actions (`.modal-actions`) on the bottom edge. Pass an `icon`; do not style
     a dialog on its own;

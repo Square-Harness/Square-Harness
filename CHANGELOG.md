@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The notebook: every skill's tab has one layout. A head of one line (the state,
+  one action for it, **⋯** for the others) and one quiet line (progress in
+  squares, working time), then the same views in the same order, each shown
+  only when it has something: **Result**, **Steps**, **Checks**, **Sources**,
+  **Details**. The figures, the model, the request and the files moved to
+  Details. A proof's Steps show one line per attempt. Older links to a page's
+  sections open the view that now holds them.
+
 - Backgrounds: every figure is drawn tilted, its square with it, so that no
   line behind the text runs along it; the chooser keeps the eight calm ones
   (the Brownian path, Hilbert's curve, the carpet and the paths under the
