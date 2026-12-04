@@ -43,6 +43,17 @@
   for, and counts conversations and skills apart, as the notebook does.
 - A stop or a pause the person asked for is drawn in the secondary colour with a pause mark: "Not added to the
   conversation: you stopped this turn" and stopped workers are no longer red. Red is for failures.
+- Secondary sentences (status lines, the conversation list's excerpts, file kinds, "New in version", notes under a
+  title) are 13 px instead of 12; labels, counters, times and keyboard hints stay 12. The notebook's prose is 16 px
+  in its column and 17 px expanded, where it keeps a readable line length.
+- Personalization opens on the standing instructions, the LaTeX macros and the writing style; the appearance comes
+  after. With "Follow the system" on, no theme is shown as chosen: the one the system gives is marked "From the
+  system, now", and choosing a theme turns it off. Every dialog has its icon on the title line (no margin column),
+  and on White and Paper the page behind a dialog is dimmed less.
+- The conversation's title starts where its column starts. In a narrower conversation the state chip, Feedback and
+  Notebook show their marks only, before the title loses its words.
+- About has a conversation's title bar and centred column. The conversation list fades where it meets the model
+  card. "Open", "see the steps" and the links under "New in version" have click targets 24 px high.
 - The notebook has one bar: its tabs are on the title row. Contents and Findings stay in place while the open
   pages and files scroll; an edge that hides tabs fades and shows an arrow. A file's tab has one close cross.
 - The step in progress shows its **Prompt** beside its thinking: what the model was sent, message by message.
