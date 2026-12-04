@@ -14,7 +14,7 @@ import { PersonalizationSettings } from '../components/Personalization'
 import { rowState } from '../components/Shell'
 import { Square } from '../components/Square'
 import { ago } from '../format'
-import { LISTED_CALLS } from '../modeCalls'
+import { callName, LISTED_CALLS } from '../modeCalls'
 import { reducedMotion } from '../pageMotion'
 import { href } from '../router'
 import { refreshLists, useApp, useNow } from '../store'
@@ -68,7 +68,7 @@ export function SkillShowcase({ paused }: { paused: boolean }) {
     {shown && <div key={shown.mode} className="showcase-example">
       <p className="showcase-ask">“{EXAMPLES[shown.mode]}”</p>
       {/* The lit skill says which one it is; only a skill pointed at says, under its example, what it does. */}
-      {pointed && <p className="showcase-calls"><strong>{shown.label}.</strong> {shown.summary}</p>}
+      {pointed && <p className="showcase-calls"><strong>{shown.label}</strong> <code>@{callName(shown.mode)}</code>. {shown.summary}</p>}
     </div>}
     {/* A finger lifted leaves the skills at once: a tapped skill keeps its example until another tap elsewhere. */}
     <ul className="showcase-skills" aria-label="The assistant's skills" onPointerEnter={() => setOver(true)}

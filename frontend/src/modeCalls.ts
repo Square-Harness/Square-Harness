@@ -32,20 +32,27 @@ export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidd
 /** The skills the user can call: offered in the @ menu, recognised when typed and listed on the About page.
  *  A hidden entry only gives its label and mark to the cards of the Assistant's jobs and of saved conversations. */
 export const LISTED_CALLS = MODE_CALLS.filter((item) => !item.hidden)
-/** Exact names and id prefixes take precedence over words inside a label. */
+/** The handle a skill is called by, matching its name (@proof_check for Proof Check), where it differs from the
+ * engine's mode. The same table is in mathagent/router.py (CALL_HANDLES), which accepts a message with either. */
+const HANDLES: Partial<Record<string, string>> = { quick_review: 'proof_check', referee: 'review', typo_check: 'typo', check: 'literature_check' }
+/** The handle shown and typed: @proof_check, @review, @typo, @literature_check; else the mode itself. */
+export const callName = (mode: string) => HANDLES[mode] || mode
+/** Every handle that calls a mode, the shown one first. The mode's own name (@quick_review, @referee, @typo_check,
+ * @check) stays a silent alias: scripts and saved conversations use it. */
+export const callNames = (mode: string) => [...new Set([callName(mode), mode])]
+/** Exact names and handle prefixes take precedence over words inside a label. */
 export const modeOptions = (query: string) => {
-  const score = (item: typeof MODE_CALLS[number]) => item.mode === query || item.label.toLowerCase() === query ? 0
-    : item.mode.startsWith(query) ? 1 : item.label.toLowerCase().split(/\s+/).some((word) => word.startsWith(query)) ? 2 : 3
+  const names = (item: typeof MODE_CALLS[number]) => callNames(item.mode)
+  const score = (item: typeof MODE_CALLS[number]) => names(item).includes(query) || item.label.toLowerCase() === query ? 0
+    : names(item).some((name) => name.startsWith(query)) ? 1 : item.label.toLowerCase().split(/[\s-]+/).some((word) => word.startsWith(query)) ? 2 : 3
   return LISTED_CALLS.filter((item) => score(item) < 3).sort((a, b) => score(a) - score(b))
 }
 export type ModeCall = { mode: RouteMode; start: number; end: number }
 export type ModeQuery = { start: number; end: number; query: string }
-/** The manuscript Review retains its engine identifier in saved conversations. */
-export const callName = (mode: string) => mode === 'referee' ? 'review' : mode
 const word = (char: string) => /[\p{L}\p{N}_@.+/\-]/u.test(char)
 
 export function validCall(text: string, call: ModeCall | null): call is ModeCall {
-  return !!call && [call.mode, callName(call.mode)].includes(text.slice(call.start + 1, call.end)) && text[call.start] === '@'
+  return !!call && callNames(call.mode).includes(text.slice(call.start + 1, call.end)) && text[call.start] === '@'
     && (!call.start || !word(text[call.start - 1]))
     && (call.end === text.length || !word(text[call.end]))
 }
@@ -54,7 +61,7 @@ export function validCall(text: string, call: ModeCall | null): call is ModeCall
 export function typedCall(text: string, atEnd = false): ModeCall | null {
   for (const match of text.matchAll(/@([a-z_]+)/g)) {
     const start = match.index!, end = start + match[0].length
-    const selected = LISTED_CALLS.find(item => item.mode === match[1] || callName(item.mode) === match[1])
+    const selected = LISTED_CALLS.find(item => callNames(item.mode).includes(match[1]))
     if (!selected || (start && word(text[start - 1]))) continue
     if (end < text.length ? !/\s/.test(text[end]) : !atEnd) continue
     return { mode: selected.mode, start, end }

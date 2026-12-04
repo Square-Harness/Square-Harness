@@ -17,7 +17,7 @@ from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
                               bounded_json, copied_phrases, literature_goal, manuscript_head, missing_position, own_marks,
                               position_prompt, render_position)
-from .router import EXPLICIT_MODES, JOB_MODES, EFFORTS, LEGACY_EFFORTS, effort_for
+from .router import EXPLICIT_MODES, JOB_MODES, EFFORTS, LEGACY_EFFORTS, call_handle, call_tokens, effort_for
 from .source_tasks import (access_check_source, automatic_source_action, declines_lookup, excludes_external_sources, _instruction_text,
                            requests_literature_position, simple_manuscript_review, _source_text)
 from .refcheck import standalone_reference_request
@@ -333,13 +333,10 @@ def validated_mode_call(content, selection, files=()):
         raise ValueError('Unknown selected mode call')
     if mode in RETIRED_CALLS:
         raise ValueError(RETIRED_CALLS[mode])
-    token = '@' + mode
-    if mode == 'referee' and content.startswith('@review', start):
-        token = '@review'
-    end = start + len(token)
-    if (start < 0 or content[start:end] != token
-            or (start and _word(content[start - 1]))
-            or (end < len(content) and _word(content[end]))):
+    # The handle as shown (@proof_check) or the mode's own name (@quick_review), which stays accepted.
+    end = next((start + len(token) for token in call_tokens(mode) if start >= 0 and content.startswith(token, start)
+                and not (start + len(token) < len(content) and _word(content[start + len(token)]))), None)
+    if end is None or start < 0 or (start and _word(content[start - 1])):
         raise ValueError('The selected mode call no longer matches the message')
     query = (content[:start] + content[end:]).strip()
     if not query and mode == 'writeup' and files:
@@ -907,7 +904,7 @@ class ModeOrchestrator(Orchestrator):
         if self.required_mode is not None:
             action = {'mode': self.required_mode, 'request': query, 'files': list(files),
                       'effort': effort_for(self.required_mode, self.required_effort or 'high'),
-                      'reason': 'User explicitly selected @' + self.required_mode + '.'}
+                      'reason': 'User explicitly selected @' + call_handle(self.required_mode) + '.'}
             if self.required_mode in ('document', 'revise'):
                 # Never seeded: the main agent prepares it (WRITE_PREPARE), as the routing step plans a routed one.
                 from .revisions import named_target

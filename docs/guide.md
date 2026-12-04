@@ -523,11 +523,12 @@ one with a message.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
-- **While the Assistant works**, you can type your next message and **Queue** it:
-  it starts when the current turn ends, and **Cancel** removes it.
-- **Call a skill yourself** by typing `@` in the text box: `@prove`, `@check`,
-  `@literature`, `@quick_review`, `@referee`, `@typo_check`, `@explain`,
-  `@writeup`, `@document`, `@revise`, `@tikz`, `@explore`, `@python_lab`.
+- **While the Assistant works**, you can type your next message and press Enter:
+  it is queued and starts when the current turn ends, and **Cancel** removes it.
+- **Call a skill yourself** by typing `@` in the text box: `@prove`, `@literature_check`,
+  `@literature`, `@proof_check`, `@review`, `@typo`, `@explain`,
+  `@writeup`, `@document`, `@revise`, `@tikz`, `@investigate`, `@explore`, `@python_lab`. Each handle is
+  the skill's name; the earlier ones (`@check`, `@quick_review`, `@referee`, `@typo_check`) still work.
   Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
   selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
   This is for users who know the skills: each one is built for a specific goal,
@@ -842,11 +843,11 @@ app and the other way round: both use the same saved files.
 | Guided investigation | A research plan and an evidence-linked report | `@investigate` | `/investigate` |
 | Prove | A proof, its review and every attempt | `@prove`, New proof | `/prove` (default) |
 | Explore | Approaches and useful first steps with heuristics labelled | `@explore` | `/explore` |
-| Literature check | 1–2 references, each with its evidence level | `@check` | `/check` |
+| Literature check | 1–2 references, each with its evidence level | `@literature_check` (or `@check`) | `/check` |
 | Literature review | A survey of the requested question, with theorems in their settings, proof ideas and linked references | `@literature`, New literature review | `/literature` |
-| Quick review | Is this proof correct? Verdict and located issues | `@quick_review` | `/quick_review` |
+| Proof check | Is this proof correct? Verdict and located issues | `@proof_check` (or `@quick_review`) | `/quick_review` |
 | Review | Two independent whole-manuscript readings combined into a pre-submission report | `@review`, `@referee`, New review | `/referee` |
-| Typo check | The typos and presentation problems of a manuscript, each correction checked | `@typo_check`, New review | `/typo_check` |
+| Typo check | The typos and presentation problems of a manuscript, each correction checked | `@typo` (or `@typo_check`), New review | `/typo_check` |
 | Explain | A result and its proof, a passage or a whole paper explained from its source | `@explain` | `/explain` |
 | Write-up | Your notes or results as LaTeX in your own style, or a summary of the conversation | `@writeup`, New write-up | `/writeup` |
 | Document | A new workspace text file, such as a report, plan, script or data table | `@document`, automatic | web app only |
@@ -1281,7 +1282,7 @@ title ("Theorem 1 of T. E. Harris, 'A lower bound for …'") is always one of th
 candidates checked. Links in the question are opened as given; a refusal (such
 as arXiv's rule against automated source downloads) is reported as it is.
 
-A pasted reference list or an attached `.bib` with `@check` is checked entry by
+A pasted reference list or an attached `.bib` with `@literature_check` is checked entry by
 entry against the registries, without reading the papers: each entry is
 reported as matching a record, matching with differences (year, authors,
 title), naming a nonexistent identifier, or without a matching record. Entries
@@ -1391,7 +1392,7 @@ count against them.
 The review kinds work on a proof you paste, or on a manuscript you attach
 (TeX gives the best results: formulas extracted from a PDF can be garbled).
 
-- **Proof Check** (`@quick_review`): is this proof correct? It checks one result. Asked about a
+- **Proof Check** (`@proof_check`): is this proof correct? It checks one result. Asked about a
   whole document with several proofs ("is this note correct?"), it checks nothing,
   lists the proofs and asks which one, or suggests a whole-paper Review; when it checks
   one result of a longer document, the report says which proofs were not checked.
@@ -1432,7 +1433,7 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   Assistant then adds a comparison based on the literature review's sources.
   For an ordinary review, the agent can look up individual citations as needed.
 
-- **Typo check** (`@typo_check`): the typos and presentation problems of a
+- **Typo check** (`@typo`): the typos and presentation problems of a
   manuscript, and nothing else. The paper is proofread in parts of about 220
   lines (each call with the whole paper in view) for typos, misprinted formulas,
   undefined symbols, wrong cross-references and unclear sentences; every
@@ -1457,7 +1458,7 @@ The review kinds work on a proof you paste, or on a manuscript you attach
 You can read earlier reports and resume unfinished reviews with their saved
 pipeline and allowance. The earlier Detailed Review name still opens Review.
 
-To discuss a completed report, select `@referee` again and explain which comments
+To discuss a completed report, select `@review` again and explain which comments
 you dispute. When the target is unambiguous, the follow-up reuses the reviewed
 manuscript and keeps the original report. It addresses the contested comments
 and refers back to the original report. Ask explicitly for a full new

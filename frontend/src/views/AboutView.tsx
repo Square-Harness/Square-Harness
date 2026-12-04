@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { Glyph } from '../components/Glyph'
-import { coverOf, LISTED_CALLS } from '../modeCalls'
+import { callName, coverOf, LISTED_CALLS } from '../modeCalls'
 import { href } from '../router'
 
 export function AboutView() {
@@ -33,7 +33,7 @@ export function AboutView() {
                 <li key={mode}>
                   <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>
                   <div>
-                    <strong>{label}</strong> <code>@{mode}</code>
+                    <strong>{label}</strong> <code>@{callName(mode)}</code>
                     <p>{summary}</p>
                   </div>
                 </li>

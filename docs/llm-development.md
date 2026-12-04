@@ -1920,7 +1920,7 @@ statements and equations it cites (`P.AUDIT_PARTS_NOTE`). `_reads()` is what a j
 reads for typos and presentation: everything for a typo check, the parts of a
 small-context review (whose overview is written from the reading notes), nothing for
 a review with the whole paper in view, including the parts a saved review had planned.
-Such a review's report ends with `TYPOS_NOT_CHECKED`, which names `@typo_check`.
+Such a review's report ends with `TYPOS_NOT_CHECKED`, which names `@typo`.
 
 The attack (`_attack_job`, role `attack`, `state['attacks']` by unit id; whole-paper
 mode only) runs as soon as the scope is known, at the pool's highest priority: one

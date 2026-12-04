@@ -19,6 +19,22 @@ JOB_MODES = ('prove', 'explore', 'check', 'literature', 'referee', 'detailed_rev
 EXPLICIT_MODES = ('tikz',)
 # detailed_review is the former name of the review: still accepted (saved chats, explicit calls), never offered.
 OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review' and mode not in EXPLICIT_MODES)
+# The handle a person types to call a skill (@proof_check) where it differs from the engine's mode name. The mode
+# name stays accepted as a silent alias (@quick_review, @referee, @typo_check, @check): scripts and saved
+# conversations use it. The interface's list of skills (frontend/src/modeCalls.ts) shows the same handles.
+CALL_HANDLES = {'quick_review': 'proof_check', 'referee': 'review', 'typo_check': 'typo', 'check': 'literature_check'}
+
+
+def call_handle(mode):
+    """The handle shown and typed for a mode: @proof_check for quick_review."""
+    return CALL_HANDLES.get(mode, mode)
+
+
+def call_tokens(mode):
+    """Every way a message can name the mode, the shown handle first: ('@proof_check', '@quick_review')."""
+    return tuple(dict.fromkeys(('@' + call_handle(mode), '@' + mode)))
+
+
 # Old clients and saved jobs can still name the previous levels. New work uses High.
 EFFORTS = ('low', 'medium', 'high')
 LEGACY_EFFORTS = ('xhigh', 'poincare')

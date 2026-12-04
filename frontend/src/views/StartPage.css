@@ -27,16 +27,18 @@
 .showcase-ask { margin: 0; font: var(--writing); color: var(--text); }
 .showcase-calls { margin: 2px 0 0; font: var(--small); color: var(--text-3); }
 .showcase-calls strong { font-weight: 600; color: var(--text-2); }
+.showcase-calls code { font: 12px/16px var(--font-mono); color: var(--text-2); }
 @keyframes showcase-in { from { opacity: 0; transform: translateY(5px); } }
-.showcase-skills { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px 12px; margin: 8px 0 0; padding: 0; list-style: none; }
-.showcase-skill { display: flex; align-items: center; gap: 10px; min-width: 0; border-radius: var(--r-control); font: 14px/18px var(--font-ui); color: var(--text-3); cursor: default; transition: color 0.45s ease; }
+/* The skills are a legend, not controls: all twelve legible in the secondary colour, their marks at full strength, no
+   pointer; the lit one stands out by its name in the ink and in bold, never by dimming the others. Four columns of
+   three, and no name wraps. */
+.showcase-skills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 16px; margin: 8px 0 0; padding: 0; list-style: none; }
+.showcase-skill { display: flex; align-items: center; gap: 10px; min-width: 0; border-radius: var(--r-control); font: 14px/18px var(--font-ui); color: var(--text-2); cursor: default; transition: color 0.45s ease; }
 .showcase-skills:hover .showcase-skill, .showcase-skills:focus-within .showcase-skill { transition-duration: 0.15s; }
-.showcase-skills:hover .showcase-skill .agent-cover, .showcase-skills:focus-within .showcase-skill .agent-cover { transition-duration: 0.15s; }
-.showcase-skill > span:last-child { min-width: 0; overflow-wrap: anywhere; }
-.showcase-skill .agent-cover { flex: none; width: 32px; height: 32px; border-radius: 7px; font-size: 19px; opacity: 0.32; filter: saturate(0.55); transition: opacity 0.45s ease, filter 0.45s ease; }
-.showcase-skill .agent-cover.mode-check { font-size: 12px; }
-.showcase-skill-on { color: var(--text); }
-.showcase-skill-on .agent-cover { opacity: 1; filter: none; }
+.showcase-skill > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.showcase-skill .agent-cover { flex: none; width: 28px; height: 28px; border-radius: 6px; font-size: 17px; }
+.showcase-skill .agent-cover.mode-check { font-size: 11px; }
+.showcase-skill-on { color: var(--ink-strong); font-weight: 600; }
 
 /* What is new in this version: as quiet as the skills above it. */
 .start-news { margin-top: 64px; }
