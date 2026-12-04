@@ -752,7 +752,8 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .appearance-group { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .appearance-group > legend { padding: 0 0 10px; }
 .appearance .toggle { margin: 2px 0 0; }
-.theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.theme-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 640px) { .theme-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .theme-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--sheet); cursor: pointer; }
 .theme-card-on { border: 2px solid var(--ink); padding: 11px; }
 .theme-card:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -763,6 +764,9 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .theme-swatch-blue > span:first-child { background: #151a2a; }
 .theme-swatch-blue > span:last-child { background: #1a2033; }
 .theme-swatch-blue > span:last-child > span { background: color-mix(in srgb, var(--ink-d) 16%, #1a2033); }
+.theme-swatch-black > span:first-child { background: #0d0d0f; }
+.theme-swatch-black > span:last-child { background: #141416; }
+.theme-swatch-black > span:last-child > span { background: color-mix(in srgb, var(--ink-d) 16%, #141416); }
 .theme-swatch-white > span:first-child { background: #eceef6; }
 .theme-swatch-white > span:last-child { background: #f6f7fb; }
 .theme-swatch-white > span:last-child > span { background: color-mix(in srgb, var(--ink-l) 10%, #f6f7fb); }
@@ -865,3 +869,8 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
 @media (hover: none) {
   .project-row .row-more, .side-chat-row .row-more { position: static; transform: none; background: none; }
 }
+
+/* A page arriving in the middle pane fades in and rises a little; the open row of the list changes softly. */
+@keyframes view-in { from { opacity: 0; transform: translateY(8px); } }
+.main > .sheet, .job-source-workspace > :first-child { animation: view-in 0.26s ease backwards; }
+.side-item, .project-row { transition: background-color 0.15s ease, box-shadow 0.15s ease; }

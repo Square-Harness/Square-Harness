@@ -9,8 +9,9 @@ import { reducedMotion } from '../pageMotion'
 
 export const FIGURES = ['pyth', 'odd', 'binom', 'series', 'torus', 'commute', 'walk', 'hilbert', 'dyck', 'circle', 'carpet', 'root2'] as const
 export type FigureName = typeof FIGURES[number]
-/** The calm ones (no grid of lines that would compete with the interface's own edges) that conversations draw by chance. */
-const CALM: FigureName[] = ['pyth', 'circle', 'torus', 'commute', 'root2']
+/** The calm ones (no grid of lines that would compete with the interface's own edges) that conversations draw by chance.
+ * The torus is left out: at the size of the pane only its arrow heads show, and they read as stray marks. */
+const CALM: FigureName[] = ['pyth', 'circle', 'commute', 'root2']
 
 export const FIGURE_INFO: Record<FigureName, { name: string; caption: string; field: string }> = {
   pyth: { name: 'Pythagoras', caption: 'a² + b² = c²', field: 'Geometry' },

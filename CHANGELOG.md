@@ -3,9 +3,12 @@
 ## Unreleased
 
 - The start page and projects. A new conversation opens on "What are you
-  working on?" with the message box and the skills as square tiles (a tile
-  starts the message with its `@` call); the first message glides the box to
-  its place and the page becomes the conversation. Projects come first in the
+  working on?" with the message box and, beneath it, example requests that
+  follow one another, each lighting the skills the assistant would call for it
+  (nothing there is a button: the assistant chooses the skills). The first
+  message glides the box to its place and the page becomes the conversation;
+  opening a conversation from the list, changing conversation and opening a
+  project move the same way. Projects come first in the
   sidebar, the open one holding its conversations; opening one shows its page
   with the first lines of its notes, its conversations and its files (**Add
   files**). The assistant's messages carry the Square Harness logo, whose small
@@ -15,7 +18,7 @@
   work. **Personalization** adds a **Background**: one of twelve small theorems
   that fit in a square, drawn faintly behind the conversation.
 
-- A new look for the interface. Choose the theme (Blue, White or Paper) and one
+- A new look for the interface. Choose the theme (Blue, Black, White or Paper) and one
   of eight inks in Personalization; the squared paper and the red margin are
   gone. A conversation has a title bar with how long its work has run, your
   messages are bubbles, and each delegated skill is one card. The notebook's **Contents** replaces

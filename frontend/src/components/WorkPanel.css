@@ -18,7 +18,7 @@
   border-inline-start: 3px solid color-mix(in srgb, var(--ink) 62%, black);
   transition: transform 150ms ease;
 }
-:root[data-theme='blue'] .notebook-pull-cover { color: var(--on-ink); }
+:root:is([data-theme='blue'], [data-theme='black']) .notebook-pull-cover { color: var(--on-ink); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme]) .notebook-pull-cover { color: var(--on-ink); } }
 .notebook-pull:hover .notebook-pull-cover { transform: translateY(-2px); }
 .notebook-pull-agents .agent-squares { flex-direction: column; gap: 4px; padding-top: 4px; border-top: 1px solid var(--line); margin-top: 2px; }
@@ -28,13 +28,18 @@
   border-inline-start: 1px solid var(--line); box-shadow: var(--notebook-shadow, none); font-family: var(--font-ui);
   animation: notebook-arrive 170ms ease-out;
 }
-/* Blue theme: the notebook is a lighter sheet lying on the conversation. Its surfaces sit about 7 L* above the
+/* Blue and Black themes: the notebook is a lighter sheet lying on the conversation. Its surfaces sit about 7 L* above the
    conversation's, behind a bright edge and a shadow, and everything inside (cards, lines, tabs, viewers) steps up
    with it. The third text colour is lifted so that small labels keep 4.5:1 on the lighter sheet. */
 :root[data-theme='blue'] :is(.work-panel, .notebook-rail) {
   --paper: #252e4a; --paper-2: #212a45; --paper-3: #1c243c; --sheet: #2d3757;
   --line: #3a4568; --line-strong: #505c85; --text-3: #a0a7c0;
   --notebook-shadow: -12px 0 28px -8px rgba(4, 7, 16, 0.5); border-inline-start-color: var(--line-strong);
+}
+:root[data-theme='black'] :is(.work-panel, .notebook-rail) {
+  --paper: #1e1e22; --paper-2: #19191c; --paper-3: #151517; --sheet: #26262b;
+  --line: #34343a; --line-strong: #4b4b53; --text-3: #9d9da5;
+  --notebook-shadow: -12px 0 28px -8px rgba(0, 0, 0, 0.6); border-inline-start-color: var(--line-strong);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) :is(.work-panel, .notebook-rail) {
@@ -51,7 +56,7 @@
   width: 28px; height: 32px; border-radius: 2px 4px 4px 2px; color: white; background: var(--ink); font-size: 17px;
   border-inline-start: 3px solid color-mix(in srgb, var(--ink) 62%, black);
 }
-:root[data-theme='blue'] .notebook-header-mark { color: var(--on-ink); }
+:root:is([data-theme='blue'], [data-theme='black']) .notebook-header-mark { color: var(--on-ink); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme]) .notebook-header-mark { color: var(--on-ink); } }
 .notebook-heading { flex: 1; min-width: 0; }
 .work-panel-head h2 { flex: 1; margin: 0; font: var(--title); font-weight: 400; color: var(--text); }

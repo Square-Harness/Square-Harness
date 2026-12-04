@@ -17,7 +17,7 @@
 @font-face { font-family: 'Square Typewriter'; src: url('./fonts/square-typewriter-regular.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
 @font-face { font-family: 'Square Typewriter'; src: url('./fonts/square-typewriter-bold.woff2') format('woff2'); font-weight: 700; font-style: normal; font-display: swap; }
 
-/* Three themes (Blue, White, Paper) and eight inks. The theme sets the surfaces; the ink colours filled
+/* Four themes (Blue, Black, White, Paper) and eight inks. The theme sets the surfaces; the ink colours filled
    buttons, links, the reader's messages, the running dot, meters, the focus ring and the logo. Status colours
    (red, ochre, green) and skill icons never follow the ink. store.ts sets data-theme and data-ink; without
    them (a shared page, or before the script runs) the system decides: Blue when dark, Paper when light. */
@@ -101,7 +101,7 @@
     --you-mix: 16%; --you-line-mix: 34%; --soft-mix: 14%; --halo-mix: 24%; --dark-mix: 1;
   }
 }
-:root[data-theme='blue'] {
+:root:is([data-theme='blue'], [data-theme='black']) {
   color-scheme: dark;
   --paper-2: #151a2a; --paper: #1a2033; --paper-3: #111624; --sheet: #20273d; --field: #1e2539;
   --line: #2d3552; --line-strong: #3d4768; --text: #e6e8f2; --text-2: #b3b9d0; --text-3: #8a91ab;
@@ -113,6 +113,16 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.3), 0 18px 48px rgba(0, 0, 0, 0.45);
   --you-mix: 16%; --you-line-mix: 34%; --soft-mix: 14%; --halo-mix: 24%; --dark-mix: 1;
+}
+
+/* Black: fully dark, neutral surfaces with no blue in them. Status colours and the ink tints are Blue's. */
+:root[data-theme='black'] {
+  --paper-2: #0d0d0f; --paper: #141416; --paper-3: #09090a; --sheet: #1b1b1e; --field: #18181b;
+  --line: #29292e; --line-strong: #3b3b42; --text: #ececee; --text-2: #b4b4bb; --text-3: #8b8b93;
+  --on-ink: #101014;
+  --track: rgba(236, 236, 238, 0.1);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.45), 0 18px 48px rgba(0, 0, 0, 0.6);
 }
 
 /* The eight inks (Personalization). */
@@ -186,5 +196,5 @@ code { font-family: var(--font-mono); }
 /* The figure behind the middle pane (components/Figures.tsx): its lines at about 14% of the ink on the light themes
    and 17% on Blue, its fills near 2%. */
 :root { --figure-strength: 0.14; }
-:root[data-theme='blue'] { --figure-strength: 0.17; }
+:root:is([data-theme='blue'], [data-theme='black']) { --figure-strength: 0.17; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme]) { --figure-strength: 0.17; } }

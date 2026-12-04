@@ -3,7 +3,9 @@
 
 // The start page and a conversation are one view (ChatView). Its key is the same before and after the first message,
 // so React keeps the message box: the draft, the focus and the attachments survive, and the box glides to its place.
-// Going back to a new conversation mounts a fresh view, which plays the same movement in reverse.
+// Going back to a new conversation mounts a fresh view, which plays the same movement in reverse. Every other change
+// of view (a conversation opened from the list, from another conversation or from a project's page) is a fresh view
+// too: it takes the message box from where the last view left it, and its content fades in.
 
 export const GLIDE = 550
 export const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)'
@@ -24,15 +26,19 @@ export function adoptChat(chat: string) {
   startKey += 1
 }
 
-/** Where a conversation's message field was when the view left it, for the start page that replaces it. */
-type Place = { top: number; width: number; at: number }
+/** Where a view's message field was when the view left, and whether that view was a start page, for the view that
+ * replaces it. */
+type Place = { top: number; bottom: number; width: number; start: boolean; at: number }
 let lastField: Place | null = null
-export function rememberField(element: Element | null | undefined) {
+export function rememberField(element: Element | null | undefined, start = false) {
   if (!element) return
   const box = element.getBoundingClientRect()
-  lastField = { top: box.top, width: box.width, at: performance.now() }
+  lastField = { top: box.top, bottom: box.bottom, width: box.width, start, at: performance.now() }
 }
-/** The place recorded by the conversation that has just been replaced (in the same commit), if any. */
+/** The fade and the small movement of the start page's parts when they give way. */
+export const HERO_OUT: Keyframe[] = [{ opacity: 1 }, { opacity: 0, offset: 0.55 }, { opacity: 0, transform: 'translateY(-28px)' }]
+export const BELOW_OUT: Keyframe[] = [{ opacity: 1 }, { opacity: 0, offset: 0.45 }, { opacity: 0, transform: 'translateY(40px)' }]
+/** The place recorded by the view that has just been replaced (in the same commit), if any. */
 export function takeField() {
   const place = lastField
   lastField = null

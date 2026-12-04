@@ -38,7 +38,7 @@
   --tok-math: #1f677c; --tok-math-command: #0000ff;
   --diff-word-fill: 16%;
 }
-:root[data-theme='blue'] .diff-table {
+:root:is([data-theme='blue'], [data-theme='black']) .diff-table {
   --tok-comment: #9ebd90; --tok-keyword: #d4a5d0; --tok-storage: #87b9e2; --tok-constant: #87b9e2;
   --tok-string: #d9a996; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #53cbb2;
   --tok-variable: #9cdcfe; --tok-reference: #51c2ff; --tok-heading: #87b9e2;

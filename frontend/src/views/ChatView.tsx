@@ -16,8 +16,8 @@ import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
-import { ProjectHero, ProjectLists, SkillTiles, StartHero } from './StartPage'
-import { adoptChat, ghostOut, glide, reducedMotion, rememberField, takeField } from '../pageMotion'
+import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
+import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, takeField } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
@@ -230,10 +230,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     if (chat && field && !reducedMotion()) {
       const rect = field.getBoundingClientRect()
       departure.current = { field: rect.bottom, width: rect.width, focused: !!composer.current?.contains(document.activeElement) }
-      ghostOut([
-        [chat.querySelector('.start-hero'), [{ opacity: 1 }, { opacity: 0, offset: 0.55 }, { opacity: 0, transform: 'translateY(-28px)' }]],
-        [chat.querySelector('.start-below'), [{ opacity: 1 }, { opacity: 0, offset: 0.45 }, { opacity: 0, transform: 'translateY(40px)' }]],
-      ])
+      ghostOut([[chat.querySelector('.start-hero'), HERO_OUT], [chat.querySelector('.start-below'), BELOW_OUT]])
     }
     adoptChat(chatId)
     setFirstMessage(content)
@@ -243,13 +240,36 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     go(mode, chatId, undefined, undefined, parse(window.location.hash).viewer)
   }
   const wasStart = useRef(!id)
+  const arrived = useRef(false)
   useLayoutEffect(() => {
     const before = wasStart.current
     wasStart.current = !id
+    const first = !arrived.current
+    arrived.current = true
     const form = composer.current
     if (!form) return
     const field = form.querySelector('.composer-field')
     const text = form.querySelector('.composer-field > :first-child')
+    if (id && first) {
+      // A conversation opened from the list, from another conversation or from a project's page: it fades in, and
+      // the message box glides from where the last view left it (from a start page, the first message's movement).
+      const from = takeField()
+      if (reducedMotion()) return
+      const thread = column.current?.querySelector('.chat-scroll')
+      if (!from || !field || !text) { glide(thread, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260 }); return }
+      const now = text.getBoundingClientRect()
+      if (!from.start && Math.abs(from.bottom - now.bottom) < 4 && Math.abs(from.width - now.width) < 4) {
+        glide(thread, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260 })
+        return
+      }
+      glide(field, [{ transform: `translateY(${from.bottom - now.bottom}px)` }, { transform: 'none' }])
+      glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }])
+      if (from.start) glide(form.querySelector('textarea'), [{ minHeight: '92px' }, { minHeight: '72px' }])
+      glide(form.querySelector('.composer-actions'), [{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 300 })
+      glide(form.querySelector('.composer-top'), [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 300, delay: 340 })
+      glide(thread, [{ opacity: 0, transform: 'translateY(60px)' }, { opacity: 1, transform: 'none' }], { delay: 80 })
+      return
+    }
     if (before && id) {
       // Leaving the start page: the field glides down to the bottom; the chips and Send find their new places.
       const leave = departure.current
@@ -278,11 +298,17 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       glide(column.current?.querySelector('.start-below'), [{ opacity: 0, transform: 'translateY(40px)' }, { opacity: 1, transform: 'none' }], { delay: 120 })
     }
   }, [id])
-  // A conversation remembers where its field is when it is replaced, for the start page that follows.
-  useLayoutEffect(() => {
-    if (!id) return
-    return () => rememberField(composer.current?.querySelector('.composer-field > :first-child'))
-  }, [id])
+  // A view that is replaced remembers where its field is, for the view that follows. A start page that is replaced
+  // (a conversation opened from the list) gives way as it does for a first message.
+  const shownId = useRef(id)
+  shownId.current = id
+  useLayoutEffect(() => () => {
+    const start = !shownId.current
+    if (start && !reducedMotion()) {
+      ghostOut([[column.current?.querySelector('.start-hero'), HERO_OUT], [column.current?.querySelector('.start-below'), BELOW_OUT]])
+    }
+    rememberField(composer.current?.querySelector('.composer-field > :first-child'), start)
+  }, [])
 
   // The sidebar follows the open conversation: a project view that does not contain it returns to all conversations.
   useEffect(() => {
@@ -456,19 +482,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const crowded = ours && canQueue && !!(draft.trim() || hasImages)
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
-  // A skill's tile starts the message with its call (replacing one already there) and puts the caret after the text.
-  const pickSkill = (picked: RouteMode) => {
-    const token = '@' + callName(picked)
-    const rest = (validCall(draft, selectedCall) && selectedCall.start === 0 ? draft.slice(selectedCall.end) : draft).replace(/^\s+/, '')
-    const next = token + ' ' + rest
-    setDraft(next)
-    setSelectedCall({ mode: picked, start: 0, end: token.length })
-    requestAnimationFrame(() => {
-      const box = composer.current?.querySelector<HTMLTextAreaElement>('textarea')
-      box?.focus()
-      box?.setSelectionRange(next.length, next.length)
-    })
-  }
   // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
   const chips = <div key="chips" className="composer-top">
     <WorkspaceSwitch />
@@ -502,7 +515,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       </header>
       <div key="scroll" className="chat-scroll sheet paper" ref={scroller}
         onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
-        {start ? startProject ? <ProjectHero project={startProject} /> : <StartHero /> : <div className="sheet-inner chat-inner">
+        {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : <StartHero /> : <div className="sheet-inner chat-inner">
           {error && <ErrorNote>{error}</ErrorNote>}
           {!data && !error && !firstMessage && <Loading />}
           {firstMessage && !transcript.some((item) => item.role === 'user') && !live?.user &&
@@ -606,7 +619,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {!blocked && capacityFull(app.snapshot, app.status) && <BusyNote queue />}
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
-      {start && (startProject ? <ProjectLists key="below" project={startProject} /> : <SkillTiles key="below" onPick={pickSkill} />)}
+      {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : <SkillShowcase key="below" paused={!!draft.trim()} />)}
     </div>
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
     {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} /> : null}

@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
 /* The start page: one centred column (--measure) that scrolls as a whole. A large serif headline and its lede,
-   the message box with its chips on one line beneath it, then the skills as square tiles, six to a row. */
+   the message box with its chips on one line beneath it, then an example request and the skills it would call. */
 .chat-start { overflow-y: auto; overscroll-behavior: contain; }
 .chat-start > .chat-titlebar { position: relative; border-bottom-color: transparent; background: transparent; }
 .chat-start > .chat-scroll { flex: none; overflow: visible; }
@@ -19,28 +19,26 @@
 .start-label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; font: var(--small); color: var(--text-3); }
 .start-label h2 { margin: 0; font: inherit; }
 .start-label > span { text-align: right; }
-.skill-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
-.skill-tile {
-  display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start; aspect-ratio: 1; min-width: 0;
-  padding: 12px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--sheet); box-shadow: var(--shadow-sm);
-  color: var(--text); font: 600 14px/18px var(--font-ui); text-align: left; cursor: pointer;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
-}
-.skill-tile:hover { border-color: var(--line-strong); background: color-mix(in srgb, var(--sheet) 92%, var(--ink)); }
-.skill-tile:focus-visible { outline-offset: 2px; border-radius: var(--r-card); }
-.skill-tile .agent-cover { width: 44px; height: 44px; border-radius: 9px; font-size: 26px; }
-.skill-tile .agent-cover.mode-check { font-size: 17px; }
-.skill-tile-name { overflow-wrap: anywhere; }
+.showcase-example { min-height: 82px; animation: showcase-in 0.5s ease backwards; }
+.showcase-ask { margin: 0; font: var(--writing); color: var(--text); }
+.showcase-calls { margin: 2px 0 0; font: var(--small); color: var(--text-3); }
+@keyframes showcase-in { from { opacity: 0; transform: translateY(5px); } }
+.showcase-skills { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px 12px; margin: 8px 0 0; padding: 0; list-style: none; }
+.showcase-skill { display: flex; align-items: center; gap: 10px; min-width: 0; font: 14px/18px var(--font-ui); color: var(--text-3); transition: color 0.45s ease; }
+.showcase-skill > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.showcase-skill .agent-cover { flex: none; width: 32px; height: 32px; border-radius: 7px; font-size: 19px; opacity: 0.32; filter: saturate(0.55); transition: opacity 0.45s ease, filter 0.45s ease; }
+.showcase-skill .agent-cover.mode-check { font-size: 12px; }
+.showcase-skill-on { color: var(--text); }
+.showcase-skill-on .agent-cover { opacity: 1; filter: none; }
 
 @container chat (max-width: 720px) {
-  .skill-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .skill-tile { aspect-ratio: auto; min-height: 96px; gap: 12px; }
+  .showcase-skills { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @container chat (max-width: 440px) {
-  .skill-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .showcase-skills { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
+  .showcase-example { min-height: 110px; }
   .start-hero { padding-top: 32px; }
   .start-title { font-size: 30px; line-height: 38px; }
-  .start-label > span { display: none; }
 }
 
 /* From the start page to a conversation (ChatView, pageMotion.ts): the message box glides to the bottom while the
@@ -48,6 +46,11 @@
 .chat { position: relative; }
 .chat-titlebar { transition: border-color 0.4s ease 0.15s; }
 .start-ghost { position: fixed; z-index: 30; pointer-events: none; container: chat / inline-size; }
+.start-ghost * { animation: none !important; }
+/* A start page, a project's page or the parts of one arriving: a short fade and rise. The glides of pageMotion.ts
+   take over when the page replaces a conversation. */
+.start-hero, .start-below { animation: start-in 0.32s ease backwards; }
+@keyframes start-in { from { opacity: 0; transform: translateY(6px); } }
 .chat-title-arrive > * { animation: start-title-in 0.4s ease 0.15s backwards; }
 @keyframes start-title-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {

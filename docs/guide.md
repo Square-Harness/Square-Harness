@@ -529,9 +529,10 @@ one with a message.
   This is for users who know the skills: each one is built for a specific goal,
   while the Assistant divides a large task into jobs the skills can handle.
   A skill forced onto a larger task can fail in unexpected ways (for example,
-  `@writeup` on a whole 80-page paper). The start page shows the skills as
-  square tiles: choosing one starts the message with its `@` call, and hovering
-  it tells what the skill does. **About** describes them in full.
+  `@writeup` on a whole 80-page paper). The start page shows example
+  requests, one after another, and lights the skills the assistant would call
+  for each; it offers no button to call a skill, and hovering a skill tells
+  what it does. **About** describes them in full.
 - **Your workspace** is shown above the text box: the agent has access to the
   files in the active workspace. Click it to select another workspace, a folder
   below `--gui-root` (by default only the workspace itself). Other open tabs
@@ -663,12 +664,12 @@ one with a message.
     a turn that needs a worker waits in the queue (in order of request) for a
     place; a turn you resume goes ahead of new work. Cancelling that wait
     pauses the turn, which keeps its work.
-  - **Personalization** chooses the theme (Blue, White or Paper, or following the
+  - **Personalization** chooses the theme (Blue, Black, White or Paper, or following the
     system: Blue when it is dark, Paper when it is light) and one of eight inks
     for buttons, links, your messages and the logo, and the **Background**: a
     small theorem that fits in a square (Pythagoras, the disc in the square, a
     torus…), drawn faintly in the ink behind the conversation. By default each
-    conversation keeps its own among five calm ones and the start page shows
+    conversation keeps its own among four calm ones and the start page shows
     Pythagoras; **None** removes it, and it is never drawn when the system asks
     for more contrast. All three are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
     instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply

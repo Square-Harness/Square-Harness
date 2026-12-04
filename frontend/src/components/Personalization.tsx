@@ -13,6 +13,7 @@ import { SlidersIcon } from './Icons'
 // Each card shows the side pane, the page and a message in that theme's colours.
 const THEMES: { id: Exclude<Theme, 'system'>; name: string; text: string }[] = [
   { id: 'blue', name: 'Blue', text: 'Dark navy.' },
+  { id: 'black', name: 'Black', text: 'Fully dark, no blue.' },
   { id: 'white', name: 'White', text: 'Cool white, today\u2019s light theme.' },
   { id: 'paper', name: 'Paper', text: 'Neutral white.' },
 ]
@@ -42,7 +43,7 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
       <legend className="field-label">Ink</legend>
       <div className="ink-swatches">
         {INKS.map((item) => <label key={item.id} className={'ink-swatch' + (ink === item.id ? ' ink-swatch-on' : '')}>
-          <span className="ink-chip" aria-hidden="true" style={{ background: shown === 'blue' ? item.dark : item.light }} />
+          <span className="ink-chip" aria-hidden="true" style={{ background: shown === 'blue' || shown === 'black' ? item.dark : item.light }} />
           <input type="radio" name="ink" className="sr-only" value={item.id} checked={ink === item.id} onChange={() => choose(theme, item.id)} />
           <span>{item.name}</span>
         </label>)}
@@ -62,7 +63,7 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
           </label>
         })}
       </div>
-      <p className="field-hint">A small theorem that fits in a square, drawn faintly behind the conversation. Each conversation can keep its own among five calm ones; the start page shows Pythagoras.</p>
+      <p className="field-hint">A small theorem that fits in a square, drawn faintly behind the conversation. Each conversation can keep its own among four calm ones; the start page shows Pythagoras.</p>
     </fieldset>
   </div>
 }

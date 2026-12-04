@@ -487,7 +487,7 @@ export async function login(token: string) {
 
 /** Blue (dark navy), White (cool white) and Paper (neutral white); "system" follows the system's light or dark
  * setting: Blue when it is dark, Paper when it is light. Remembered per browser, as the ink is. */
-export type Theme = 'system' | 'blue' | 'white' | 'paper'
+export type Theme = 'system' | 'blue' | 'black' | 'white' | 'paper'
 export const INKS = [
   { id: 'blue-black', name: 'Blue-black', light: '#22306e', dark: '#a3b1ee' },
   { id: 'indigo', name: 'Indigo', light: '#2f3eb5', dark: '#97a4ff' },
@@ -506,7 +506,7 @@ export function readTheme(): Theme {
     const value = localStorage.getItem('square-theme')
     // Earlier versions saved 'light' (today's White) and 'dark' (Blue).
     return value === 'light' ? 'white' : value === 'dark' ? 'blue'
-      : value === 'blue' || value === 'white' || value === 'paper' ? value : 'system'
+      : value === 'blue' || value === 'black' || value === 'white' || value === 'paper' ? value : 'system'
   } catch {
     return 'system'
   }
