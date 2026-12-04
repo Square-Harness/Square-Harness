@@ -632,6 +632,8 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
   const conversation = task.kind === 'chat' ? chatTitle(task.target) : undefined
   const origin = task.kind !== 'chat' ? chatTitle(task.origin_chat) : undefined
   const title = conversation || task.title
+  // The skills at work in this conversation, as its notebook lists them.
+  const working = task.kind === 'chat' ? runningSkills(app, task.target) : []
   return (
     <li className="work-row">
       {mode ? <span className={`route-cover mode-${mode}`} aria-hidden="true"><Glyph mode={mode} /></span> : <Square variant={queued ? 'ready' : 'running'} size={16} />}
@@ -641,6 +643,7 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
           ? <a href={taskHref(task, app)} onClick={onOpen}><Inline mathProse limit={90}>{title}</Inline></a>
           : <span><Inline mathProse limit={90}>{title}</Inline></span>}
         {origin && <span className="work-origin">For the Assistant in <a href={href('free', task.origin_chat)} onClick={onOpen}><Inline mathProse limit={60}>{origin}</Inline></a></span>}
+        {!queued && working.length > 0 && <span className="work-origin">Working: {working.join(', ')}</span>}
         <ErrorNote>{error}</ErrorNote>
       </div>
       <button type="button" className="btn btn-small" disabled={pending || pausing}
@@ -657,19 +660,28 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
   )
 }
 
+/** The skills working in a conversation, by name, as its notebook's Contents counts them. */
+function runningSkills(app: AppState, chat: string | null) {
+  return (app.chats?.find((item) => item.id === chat)?.agent_statuses || []).filter((agent) => agent.status === 'running').map((agent) => skillName(agent.mode))
+}
+
 function ParallelWork({ onClose }: { onClose: () => void }) {
   const app = useApp()
   const limits = concurrencyLimits(app.snapshot, app.status)
   const active = activeTasks(app.snapshot)
   const queue = app.snapshot.queue
+  // Counted as the notebook counts: conversations at work, and the skills working (those of a conversation once,
+  // whether they run inside its turn or as their own job).
+  const conversations = active.filter(({ task }) => task.kind === 'chat').map(({ task }) => task.target)
+  const skills = conversations.reduce((sum, chat) => sum + runningSkills(app, chat).length, 0)
+    + active.filter(({ task }) => task.kind !== 'chat' && !conversations.includes(task.origin_chat ?? null)).length
   return (
     <Modal title="Parallel work" icon={<StackIcon />} onClose={onClose}>
       <p className="modal-lede">Jobs and conversations using workers share {limits.chats} slots. When all slots are in use, additional work waits in the queue. Conversations and their workers can make up to {limits.requests} model requests at once.</p>
       <section aria-labelledby="parallel-active">
         {/* Counted as the notebook counts: conversations (their Assistant turns) apart from the skills working. */}
         <h3 className="work-heading" id="parallel-active">Running now <span className="aside-count">{[
-          plural(active.filter(({ task }) => task.kind === 'chat').length, 'conversation'),
-          plural(active.filter(({ task }) => task.kind !== 'chat').length, 'skill')].filter((part) => !part.startsWith('0 ')).join(', ') || '0'}</span></h3>
+          plural(conversations.length, 'conversation'), plural(skills, 'skill') + ' working'].filter((part) => !part.startsWith('0 ')).join(', ') || '0'}</span></h3>
         {active.length > 0 ? <ul className="work-list" role="list">
           {active.map(({ task }) => <WorkRow key={task.id} task={task} app={app} queued={false} onOpen={onClose} />)}
         </ul> : <p className="work-empty">Nothing is running.</p>}
