@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Your messages sit in a tighter box: 8 px above and below the text and 16 px beside it (14 and 24 before).
 - Changing conversation is immediate: the row you clicked and the conversation you leave answer in the click's
   frame (about 8 ms, against 25 ms before), and nothing is held back any more (the old 120 ms step back is gone). A
   conversation opened before or read ahead (the pointer resting on its row) is drawn at once from memory and
