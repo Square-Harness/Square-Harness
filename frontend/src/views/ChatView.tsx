@@ -298,6 +298,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       if (!from || !field || !text) { fadeWhenShown.current = true; return }
       const now = text.getBoundingClientRect()
       if (!from.start && Math.abs(from.bottom - now.bottom) < 4 && Math.abs(from.width - now.width) < 4) { fadeWhenShown.current = true; return }
+      if (!from.start) {
+        // Between two conversations whose message boxes sit differently (a notebook open in one, Pause and Stop
+        // beside one): the box still moves to its new place, but within the rise, not in the start page's long glide.
+        glide(field, [{ transform: `translateY(${from.bottom - now.bottom}px)` }, { transform: 'none' }], { duration: RISE_TIME })
+        glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }], { duration: RISE_TIME })
+        fadeWhenShown.current = true
+        return
+      }
       glide(field, [{ transform: `translateY(${from.bottom - now.bottom}px)` }, { transform: 'none' }])
       glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }])
       if (from.start) glide(form.querySelector('textarea'), [{ minHeight: '92px' }, { minHeight: '72px' }])
