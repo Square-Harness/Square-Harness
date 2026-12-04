@@ -100,7 +100,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
           {waiting && <>
-            <ul className="issue-list">{needs.map((need, index) => <li key={index}>{need.type}{need.concerns.length > 0 && ` (${need.concerns.join(', ')})`}: {need.what}</li>)}</ul>
+            <ul className="issue-list">{needs.map((need, index) => <li key={index}>{need.type}{need.concerns.length > 0 && ` (${need.concerns.join(', ')})`}: <Inline>{need.what}</Inline></li>)}</ul>
             <p className="muted small">Provide it in the conversation and ask again, or write it anyway: what is missing becomes points to check.</p>
           </>}
           {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={task?.id} />}
@@ -314,12 +314,12 @@ function PlanTab({ plan }: { plan: WriteupPlan }) {
       </ol>
       {plan.problems.length > 0 && <>
         <p className="detail-label">Problems in the material</p>
-        <ul className="muted small">{plan.problems.map((problem, index) => <li key={index}>{problem.inventory_id}: {problem.what}</li>)}</ul>
+        <ul className="muted small">{plan.problems.map((problem, index) => <li key={index}>{problem.inventory_id}: <Inline>{problem.what}</Inline></li>)}</ul>
       </>}
       {plan.needs.length > 0 && <>
         <p className="detail-label">Missing from the material</p>
         <ul className="muted small">{plan.needs.map((need, index) => (
-          <li key={index}>{need.blocking && <span className="objection-label">Needed: </span>}{need.type}{need.concerns.length > 0 && ` (${need.concerns.join(', ')})`}: {need.what}</li>
+          <li key={index}>{need.blocking && <span className="objection-label">Needed: </span>}{need.type}{need.concerns.length > 0 && ` (${need.concerns.join(', ')})`}: <Inline>{need.what}</Inline></li>
         ))}</ul>
       </>}
       {plan.notation.length > 0 && <>
@@ -348,7 +348,7 @@ function Readiness({ data }: { data: ResearchDetail }) {
       <section className="aside-section">
         <h3 className="aside-title">Waiting for material</h3>
         <p className="small">Nothing was written: the material lacks what the document needs.</p>
-        <ul className="issue-list">{needs.map((need, index) => <li key={index}>{need.type}{need.concerns.length > 0 && ` (${need.concerns.join(', ')})`}: {need.what}</li>)}</ul>
+        <ul className="issue-list">{needs.map((need, index) => <li key={index}>{need.type}{need.concerns.length > 0 && ` (${need.concerns.join(', ')})`}: <Inline>{need.what}</Inline></li>)}</ul>
         <p className="muted small">Write it anyway or stop, at the top of the page.</p>
       </section>
     )
@@ -361,7 +361,7 @@ function Readiness({ data }: { data: ResearchDetail }) {
     <section className="aside-section">
       <h3 className="aside-title">{data.readiness === 'ready' ? (unreviewed ? 'Written, not reviewed' : 'Ready') : 'Draft'}</h3>
       <p className="small">{data.readiness === 'ready' ? (unreviewed ? 'It compiles. Its mathematical content was not reviewed.' : 'Every check passed. Read it before using it.') : 'Not ready to go into a paper:'}</p>
-      {(data.gates || []).length > 0 && <ul className="issue-list">{(data.gates || []).map((gate, index) => <li key={index}>{gate.message}</li>)}</ul>}
+      {(data.gates || []).length > 0 && <ul className="issue-list">{(data.gates || []).map((gate, index) => <li key={index}><Inline>{gate.message}</Inline></li>)}</ul>}
       {reviews.length > 0 && <p className="muted small">Review: {reviews.length} check{reviews.length === 1 ? '' : 's'}, {data.review_round || 0} revision round{data.review_round === 1 ? '' : 's'}{kept >= 0 && candidates.length > 1 ? `; version ${kept + 1} of ${candidates.length} kept` : ''}.</p>}
       {data.review_offer === 'offered' && !data.running && <>
         <p className="small">Run a verification of its mathematical content?</p>
@@ -386,7 +386,7 @@ function Aside({ data, issues, cite, onCite, sources }: { data: ResearchDetail; 
       <section className="aside-section">
         <h3 className="aside-title">Checks</h3>
         <p className="small">{todo ? `${todo} TODO comment${todo === 1 ? '' : 's'} left for you to settle.` : data.document ? 'No TODO comments.' : 'Checks run once the document is assembled.'}</p>
-        {issues.length > 0 && <ul className="issue-list">{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul>}
+        {issues.length > 0 && <ul className="issue-list">{issues.map((issue) => <li key={issue}><Inline>{issue}</Inline></li>)}</ul>}
       </section>
       <section className="aside-section">
         <h3 className="aside-title">Style</h3>

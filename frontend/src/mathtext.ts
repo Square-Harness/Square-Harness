@@ -145,8 +145,18 @@ function mathSpans(text: string): Span[] {
 /** A $ that delimits nothing is a literal dollar sign; escape it so Markdown math leaves it alone. */
 const literalDollars = (text: string) => text.replace(/(?<!\\)\$/g, '\\$')
 
+/** An underscore that reads as a subscript in prose (T_{A,A}, (X12)_{1,2}, x_1) is a letter, never the start or the end
+ * of Markdown emphasis: models write such notation without $, and pairs of them turned the text between into italics.
+ * Emphasis written as _word_ is kept (its underscores touch a space or punctuation outside). Links and the
+ * mathematics typesetSymbols has just delimited are left alone. */
+const SUBSCRIPT_UNDERSCORE = /(?<!\\)(?:(?<=[\p{L}\p{N})\]}])_(?=[\p{L}\p{N}{\\(])|_(?=\{))/gu
+export function subscriptUnderscores(text: string): string {
+  return text.split(/(https?:\/\/\S+|\]\([^\n)]*\)|\$[^$\n]*\$|\uE000[^\uE001]*\uE001)/g)
+    .map((part, index) => index % 2 ? part : part.replace(SUBSCRIPT_UNDERSCORE, '\\_')).join('')
+}
+
 function normalizeText(text: string, mathProse: boolean, state: Numbering): string {
-  const prepareProse = (part: string) => prose(mathProse ? typesetSymbols(literalDollars(part)) : literalDollars(part))
+  const prepareProse = (part: string) => subscriptUnderscores(prose(mathProse ? typesetSymbols(literalDollars(part)) : literalDollars(part)))
   text = text
     .replace(/\\\[([\s\S]+?)\\\]/g, (_m, body: string) => `$$${body}$$`)
     .replace(/\\\(([\s\S]+?)\\\)/g, (_m, body: string) => `$${body.trim()}$`)

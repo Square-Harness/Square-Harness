@@ -251,7 +251,7 @@ function Checks({ data, sources, issues, cite, onCite }: {
       {(data.pipeline !== READINGS_PIPELINE || issues.length > 0) && <section className="aside-section">
         <h3 className="aside-title">Citation checks</h3>
         {issues.length ? (
-          <ul className="issue-list">{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul>
+          <ul className="issue-list">{issues.map((issue) => <li key={issue}><Inline>{issue}</Inline></li>)}</ul>
         ) : (
           <p className="muted small">{data.pipeline === REVIEW_PIPELINE ? 'Every reference comes from a returned bibliographic record. Statements of results come from abstracts and, where marked, from full texts; this is a model-written survey to check against the papers.'
             : data.pipeline === LIST_PIPELINE ? 'Entries are checked against returned bibliographic records. This does not verify their mathematical claims or full text.' : data.draft ? 'No invalid source locators were detected. This checks locations, not mathematical correctness.' : 'Checks run when the draft is written.'}</p>
