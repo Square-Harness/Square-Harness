@@ -23,6 +23,8 @@ const drafts = new Map<string, { base: ViewedFile; text: string }>()
 window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
 /** A file was deleted: the unsaved edits kept for it go with it. */
 export function dropDraft(path: string) { drafts.delete(path) }
+/** Whether the file has unsaved edits, in a viewer or kept for its reopening. */
+export const hasDraft = (path: string) => drafts.has(path)
 // What the switch between a LaTeX source and its PDF has to say about the file it opens (unsaved changes left out of
 // the PDF, a compile that failed, a place that is only estimated), shown once there.
 type SwitchNote = { text: string; rebuild?: { tex: string; line: number } }

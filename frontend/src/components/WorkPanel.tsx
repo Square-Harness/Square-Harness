@@ -5,11 +5,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
-import { notebookPages, pageSection, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
+import { MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, setViewerKept, TABS_GONE, useRoute, WORK_TABS, type NotebookPage, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
 import { chatOutputs } from '../outputs'
-import { FilePanel, InNotebookTab } from '../views/FileView'
+import { FilePanel, hasDraft, InNotebookTab } from '../views/FileView'
 import { ResultPanel } from './ResultPanel'
 import { FileIcon } from './Icons'
 import { researchModeName } from '../outputs'
@@ -139,9 +139,26 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const front = !fileKey && selection?.tab === 'page' ? parsePage(selection.selected) : null
   const frontKey = fileKey || (front ? pageKey(front) : null)
   const [pages, setPages] = useState(() => notebookPages(chat.id))
+  // When each tab last left the front (a tab restored after a reload and not shown since: never).
+  const leftFront = useRef(new Map<string, number>())
+  const lastFront = useRef<string | null>(null)
+  useEffect(() => {
+    if (lastFront.current) leftFront.current.set(lastFront.current, Date.now())
+    lastFront.current = frontKey
+  }, [frontKey])
   useEffect(() => {
     if (!frontKey || pages.includes(frontKey)) return
-    const next = [...pages, frontKey]
+    let next = [...pages, frontKey]
+    // Past the limit, the tabs longest out of the front close; never the one in front, never a file with unsaved
+    // changes (the limit gives way rather than lose text or ask).
+    const spare = next.filter((key) => key !== frontKey && !(key.startsWith('file:') && hasDraft(key.slice(5))))
+      .sort((a, b) => (leftFront.current.get(a) ?? 0) - (leftFront.current.get(b) ?? 0))
+    const gone = new Set(spare.slice(0, Math.max(0, next.length - MAX_NOTEBOOK_TABS)))
+    if (gone.size) {
+      next = next.filter((key) => !gone.has(key))
+      setKept((items) => items.filter((key) => !gone.has(key)))
+      for (const key of gone) { targets.current.delete(key); leftFront.current.delete(key) }
+    }
     setPages(next)
     rememberNotebookPages(chat.id, next)
   }, [frontKey, pages, chat.id])

@@ -282,6 +282,9 @@ Version 1.1.0. The source of truth for the machine-readable version is
     the tab is hidden, `keptTabs.ts`), and gate window-wide shortcuts on
     `useInFront`. Do not hide a tab with `display: none` or React's `Activity`:
     both drop its layout, and `Activity` runs its effects again on return.
+    At most 40 closable tabs (`MAX_NOTEBOOK_TABS`, `panels.ts`) are open, and as
+    many come back after a reload: a 41st closes the tab longest out of the
+    front, never the one in front nor a file with unsaved changes.
     A skill's page, in a tab or on its own page, is laid out by
     `components/SkillTab.tsx`: a head (state, one main action, the others
     under ⋯; progress and working time) and the views Result, Steps, Checks,

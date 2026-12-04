@@ -583,7 +583,10 @@ one with a message.
   is not loaded or drawn again and keeps its page and zoom, and the editor keeps
   your unsaved text, caret and scroll, without asking anything. Closing the
   file's tab returns to the tab that was in front before, and asks first if the
-  file has unsaved changes, as leaving the conversation does. In a conversation answer, click a paper citation such as
+  file has unsaved changes, as leaving the conversation does. A conversation keeps
+  up to 40 such tabs open (they come back after a reload); opening one more closes
+  the tab you have not looked at for longest, never one with unsaved changes. A
+  deleted file's tab closes with it. In a conversation answer, click a paper citation such as
   **draft.tex:42–48** to open the source at those lines. You can edit a matching
   workspace text file there. If the worker cited a published paper and the
   passage can be located in a TeX manuscript used in this chat, the link

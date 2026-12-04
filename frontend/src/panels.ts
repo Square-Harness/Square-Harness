@@ -81,12 +81,16 @@ export function useNotebookExpanded(): boolean {
   return useSyncExternalStore(subscribe, () => notebookExpanded)
 }
 
+/** At most this many closable notebook tabs are open in a conversation (WorkPanel), and as many come back after a
+ * reload. */
+export const MAX_NOTEBOOK_TABS = 40
+
 /** The skill pages a conversation has open as notebook tabs, in the order they were opened; remembered per
  * browser like the notebook itself. */
 export function notebookPages(chat: string): string[] {
   try {
     const value = JSON.parse(localStorage.getItem('square-notebook-pages') || '{}')?.[chat]
-    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(0, 12) : []
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(-MAX_NOTEBOOK_TABS) : []
   } catch { return [] }
 }
 
@@ -94,7 +98,7 @@ export function rememberNotebookPages(chat: string, pages: string[]) {
   try {
     const all = JSON.parse(localStorage.getItem('square-notebook-pages') || '{}') || {}
     delete all[chat]
-    if (pages.length) all[chat] = pages.slice(-12)
+    if (pages.length) all[chat] = pages.slice(-MAX_NOTEBOOK_TABS)
     // Keep the pages of the 40 conversations most recently changed.
     const keys = Object.keys(all)
     for (const key of keys.slice(0, Math.max(0, keys.length - 40))) delete all[key]
