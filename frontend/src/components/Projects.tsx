@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, ApiError, type Project, type ProjectFile } from '../api'
 import { chatDeleteBlocked } from '../chatDeletion'
 import { refreshLists, setProjectFilter, useApp, useTick } from '../store'
 import { go, useRoute } from '../router'
 import { ErrorNote, Modal } from './common'
 import { Markdown } from './Markdown'
-import { FileIcon, MoreIcon, NotesIcon, PlusIcon, ProjectIcon, TrashIcon } from './Icons'
+import { MoreIcon, NotesIcon, PlusIcon, ProjectIcon, TrashIcon } from './Icons'
 import { bytes, plural } from '../format'
 
 const SHOWN = 6
@@ -79,32 +79,48 @@ export function ProjectSelector({ value, onChange, disabled = false }: { value: 
   </div>
 }
 
-/** The files saved in the project's folder, each one click from the next message. */
+/** The files saved in the project's folder, on its page: each one click from the next message. Add files saves files
+ * from this device in the folder at once (the message box's own attachments wait for the message). */
 export function ProjectFiles({ project }: { project: Project }) {
-  const [open, setOpen] = useState(false)
   const [files, setFiles] = useState<ProjectFile[] | null>(null)
   const [truncated, setTruncated] = useState(false)
   const [error, setError] = useState('')
+  const [adding, setAdding] = useState(false)
+  const picker = useRef<HTMLInputElement>(null)
   const changed = useTick('files')
-  useEffect(() => { setFiles(null) }, [project.id, changed])
+  const [reload, setReload] = useState(0)
   useEffect(() => {
-    if (!open || files) return
-    api.projectFiles(project.id).then((result) => { setFiles(result.files); setTruncated(!!result.truncated); setError('') },
-      (reason: Error) => setError(reason.message))
-  }, [open, files, project.id])
+    let current = true
+    api.projectFiles(project.id).then((result) => { if (current) { setFiles(result.files); setTruncated(!!result.truncated); setError('') } },
+      (reason: Error) => { if (current) setError(reason.message) })
+    return () => { current = false }
+  }, [project.id, changed, reload])
   const attach = (path: string) => window.dispatchEvent(new CustomEvent('square-attach-paths', { detail: [path] }))
-  return <details className="project-files" onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}>
-    <summary><FileIcon size={14} /> Files{files ? <span className="project-count">{files.length}{truncated ? '+' : ''}</span> : null}</summary>
+  const add = async (chosen: File[]) => {
+    if (!chosen.length) return
+    setAdding(true); setError('')
+    const failed: string[] = []
+    for (const file of chosen) {
+      try { await api.upload(file, project.id) } catch (reason) { failed.push(`${file.name}: ${(reason as Error).message}`) }
+    }
+    setAdding(false); setReload((n) => n + 1)
+    if (failed.length) setError(failed.join(' '))
+  }
+  return <section className="project-list" aria-labelledby="project-files-title">
+    <div className="start-label"><h2 id="project-files-title">Files</h2>
+      <button type="button" className="link-btn" disabled={adding} onClick={() => picker.current?.click()}>{adding ? 'Adding…' : 'Add files'}</button>
+      <input ref={picker} type="file" multiple hidden aria-label={`Add files to ${project.name}`}
+        onChange={(event) => { const chosen = Array.from(event.target.files || []); event.target.value = ''; void add(chosen) }} />
+    </div>
     <ErrorNote>{error}</ErrorNote>
-    {open && !files && !error && <p className="muted small">Reading the project folder…</p>}
-    {files && !files.length && <p className="muted small">No files yet. Drop files on a conversation of this project to add them.</p>}
-    {files && files.length > 0 && <ul className="project-file-list">{files.map((file) => <li key={file.path}>
-      <span className="project-file-name" title={file.path}>{file.name}</span>
-      <span className="muted small">{bytes(file.size)}</span>
-      <button type="button" className="btn btn-quiet btn-small" title="Attach to the next message" aria-label={`Attach ${file.name} to the next message`} onClick={() => attach(file.path)}>Attach</button>
+    {!files && !error && <p className="project-list-empty">Reading the project folder…</p>}
+    {files && !files.length && <p className="project-list-empty">No files yet. Add files here, or drop them on a conversation of this project.</p>}
+    {files && files.length > 0 && <ul className="project-rows">{files.map((file) => <li key={file.path} className="project-file">
+      <span className="project-row-text"><strong title={file.path}>{file.name}</strong><span>{bytes(file.size)}</span></span>
+      <button type="button" className="link-btn project-row-action" title="Attach to the next message" aria-label={`Attach ${file.name} to the next message`} onClick={() => attach(file.path)}>Attach</button>
     </li>)}</ul>}
-    {truncated && <p className="muted small">Only the first files are listed.</p>}
-  </details>
+    {truncated && <p className="project-list-empty">Only the first files are listed.</p>}
+  </section>
 }
 
 /** Deleting keeps everything the person made: conversations move to no project, files stay in the folder. */
@@ -135,7 +151,7 @@ type Draft = { name: string; notes: string }
 const draftOf = (project: Project | null): Draft => ({ name: project?.name || '', notes: project?.notes || '' })
 
 /** Notes remain a normal text draft; stale saves never replace what the person typed. */
-function ProjectEditor({ project, onClose, onSaved }: { project: Project | null; onClose: () => void; onSaved: (project: Project) => void }) {
+export function ProjectEditor({ project, onClose, onSaved }: { project: Project | null; onClose: () => void; onSaved: (project: Project) => void }) {
   const [baseline, setBaseline] = useState(project)
   const [draft, setDraft] = useState<Draft>(() => draftOf(project))
   const [backup, setBackup] = useState<Draft | null>(null)

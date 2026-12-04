@@ -47,16 +47,43 @@
    headline and the tiles give way, drawn one last time where they were; the title fades in when it arrives. */
 .chat { position: relative; }
 .chat-titlebar { transition: border-color 0.4s ease 0.15s; }
-.start-ghost { position: absolute; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; }
-.start-ghost > div { position: absolute; }
-.start-ghost .start-hero, .start-ghost .start-skills { margin: 0; }
-.start-ghost-hero { animation: start-hero-out 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; }
-.start-ghost-skills { animation: start-skills-out 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; }
-@keyframes start-hero-out { 55% { opacity: 0; } to { opacity: 0; transform: translateY(-28px); } }
-@keyframes start-skills-out { 45% { opacity: 0; } to { opacity: 0; transform: translateY(40px); } }
+.start-ghost { position: fixed; z-index: 30; pointer-events: none; container: chat / inline-size; }
 .chat-title-arrive > * { animation: start-title-in 0.4s ease 0.15s backwards; }
 @keyframes start-title-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .start-ghost { display: none; }
   .chat-titlebar { transition: none; }
 }
+
+/* A project's page: the start page in the project. Its name with the project mark, the first lines of its notes,
+   then, below the message box, its conversations and its files side by side. */
+.project-title { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.project-title > svg { flex: none; color: var(--ink); }
+.project-title > span { min-width: 0; overflow-wrap: anywhere; }
+.project-lede { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.project-notes-link { margin-top: 10px; font: var(--small); }
+.project-lists {
+  display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 32px; width: 100%;
+  max-width: calc(var(--measure) + 48px); margin: 40px auto 0; padding: 0 24px 48px;
+}
+.project-list .start-label { margin-bottom: 6px; }
+.project-list .start-label .link-btn { font: var(--small); }
+.project-rows { margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--line); }
+.project-rows > li { border-top: 1px solid var(--line); }
+.project-chat, .project-file { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 10px 0; color: var(--text); text-decoration: none; }
+.project-chat:hover strong { text-decoration: underline; text-underline-offset: 2px; }
+.project-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.project-row-text > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.project-row-text > span, .project-row-status { display: flex; align-items: center; gap: 8px; min-width: 0; font: var(--small); color: var(--text-2); }
+.project-row-status > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-row-time { flex: none; font: var(--small); color: var(--text-3); white-space: nowrap; }
+.project-row-action { flex: none; font: var(--small); }
+.project-list-empty { margin: 8px 0 0; font: var(--small); color: var(--text-3); }
+.project-show-all { margin-top: 10px; font: var(--small); }
+@container chat (max-width: 720px) {
+  .project-lists { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+}
+.project-row-text .prose-inline { font-family: inherit; font-size: inherit; line-height: inherit; }
+/* The page has its own way into the notes; the chips keep one line where they fit and wrap where they do not. */
+.chat-start .project-selector > .btn { display: none; }
+@container chat (max-width: 600px) { .chat-start .composer-top { flex-wrap: wrap; row-gap: 8px; } }

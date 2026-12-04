@@ -14,8 +14,8 @@ import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
-import { SkillTiles, StartHero } from './StartPage'
-import { adoptChat, glide, GLIDE, reducedMotion, rememberField, takeField } from '../pageMotion'
+import { ProjectHero, ProjectLists, SkillTiles, StartHero } from './StartPage'
+import { adoptChat, ghostOut, glide, reducedMotion, rememberField, takeField } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
@@ -44,7 +44,6 @@ import { RevisionActions } from '../components/Changes'
 import { AttachMenu } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
-type Box = { top: number; left: number; width: number }
 
 /** Carry an unsent draft to the new conversation that replaces a deleted one. */
 let carriedDraft: { destination: string | null; draft: string; attachments: string[]; staged: Map<string, string> } | null = null
@@ -221,23 +220,18 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // The first message: this view becomes the conversation (same message box), the start page gives way, the message
   // is the first bubble until the saved transcript has it, and the title fades in when it arrives.
   const [firstMessage, setFirstMessage] = useState('')
-  const [ghost, setGhost] = useState<{ hero?: Box; skills?: Box } | null>(null)
   // The field's bottom edge: the bottom of the conversation's message box stays put while the field shrinks.
   const departure = useRef<{ field: number; width: number; focused: boolean } | null>(null)
   const depart = (chatId: string, content: string) => {
     const chat = column.current
     const field = composer.current?.querySelector('.composer-field > :first-child')
     if (chat && field && !reducedMotion()) {
-      const base = chat.getBoundingClientRect()
-      const box = (selector: string) => {
-        const element = chat.querySelector(selector)
-        if (!element) return undefined
-        const rect = element.getBoundingClientRect()
-        return { top: rect.top - base.top, left: rect.left - base.left, width: rect.width }
-      }
       const rect = field.getBoundingClientRect()
       departure.current = { field: rect.bottom, width: rect.width, focused: !!composer.current?.contains(document.activeElement) }
-      setGhost({ hero: box('.start-hero'), skills: box('.start-skills') })
+      ghostOut([
+        [chat.querySelector('.start-hero'), [{ opacity: 1 }, { opacity: 0, offset: 0.55 }, { opacity: 0, transform: 'translateY(-28px)' }]],
+        [chat.querySelector('.start-below'), [{ opacity: 1 }, { opacity: 0, offset: 0.45 }, { opacity: 0, transform: 'translateY(40px)' }]],
+      ])
     }
     adoptChat(chatId)
     setFirstMessage(content)
@@ -267,8 +261,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       glide(form.querySelector('.composer-top'), [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 300, delay: 340 })
       glide(column.current?.querySelector('.chat-scroll'), [{ opacity: 0, transform: 'translateY(160px)' }, { opacity: 1, transform: 'none' }], { delay: 80 })
       if (leave.focused) form.querySelector('textarea')?.focus({ preventScroll: true })
-      const timer = window.setTimeout(() => setGhost(null), GLIDE + 60)
-      return () => window.clearTimeout(timer)
+      return
     }
     if (!id && before) {
       // A new start page in place of a conversation: the same movement, backwards.
@@ -280,7 +273,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       glide(form.querySelector('textarea'), [{ minHeight: '72px' }, { minHeight: '92px' }])
       glide(form.querySelector('.composer-top'), [{ opacity: 0 }, { opacity: 1 }], { duration: 320, delay: 260 })
       glide(column.current?.querySelector('.start-hero'), [{ opacity: 0, transform: 'translateY(-28px)' }, { opacity: 1, transform: 'none' }], { delay: 120 })
-      glide(column.current?.querySelector('.start-skills'), [{ opacity: 0, transform: 'translateY(40px)' }, { opacity: 1, transform: 'none' }], { delay: 120 })
+      glide(column.current?.querySelector('.start-below'), [{ opacity: 0, transform: 'translateY(40px)' }, { opacity: 1, transform: 'none' }], { delay: 120 })
     }
   }, [id])
   // A conversation remembers where its field is when it is replaced, for the start page that follows.
@@ -333,8 +326,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   }, [data, liveSize, routing])
 
   const free = mode === 'free'
-  // A new conversation is the start page until its first message is sent.
+  // A new conversation is the start page until its first message is sent; in a project, the project's page.
   const start = !id
+  const startProject = start ? app.projects?.find((item) => item.id === currentProject) : undefined
   const hasImages = attachments.some(isImagePath)
   const paused = free && assistantResumable(data)
   const pausedInvestigation = paused && !!data?.investigation?.current
@@ -505,7 +499,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       </header>
       <div key="scroll" className="chat-scroll sheet paper" ref={scroller}
         onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
-        {start ? <StartHero /> : <div className="sheet-inner chat-inner">
+        {start ? startProject ? <ProjectHero project={startProject} /> : <StartHero /> : <div className="sheet-inner chat-inner">
           {error && <ErrorNote>{error}</ErrorNote>}
           {!data && !error && !firstMessage && <Loading />}
           {firstMessage && !transcript.some((item) => item.role === 'user') && !live?.user &&
@@ -557,7 +551,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
         <div key="field" className="composer-field">
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
-            placeholder={start ? 'Describe what you want to do, or drag and drop files here.' : undefined}
+            placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
@@ -608,11 +602,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {!blocked && capacityFull(app.snapshot, app.status) && <BusyNote queue />}
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
-      {start && <SkillTiles key="skills" onPick={pickSkill} />}
-      {ghost && <div key="ghost" className="start-ghost" aria-hidden="true" inert>
-        {ghost.hero && <div className="start-ghost-hero" style={ghost.hero}><StartHero /></div>}
-        {ghost.skills && <div className="start-ghost-skills" style={ghost.skills}><SkillTiles onPick={() => undefined} /></div>}
-      </div>}
+      {start && (startProject ? <ProjectLists key="below" project={startProject} /> : <SkillTiles key="below" onPick={pickSkill} />)}
     </div>
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
     {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} /> : null}

@@ -44,3 +44,23 @@ export function glide(element: Element | null | undefined, frames: Keyframe[], o
   if (!element || !('animate' in element)) return
   ;(element as HTMLElement).animate(frames, { duration: GLIDE, easing: EASE, fill: 'backwards', ...options })
 }
+
+/** The parts of the start page that give way are drawn one last time where they were, as inert copies outside the
+ * app (so React never sees them), and fade out with their own movement. */
+export function ghostOut(parts: [Element | null | undefined, Keyframe[]][]) {
+  for (const [element, frames] of parts) {
+    if (!element) continue
+    const box = element.getBoundingClientRect()
+    const ghost = document.createElement('div')
+    ghost.className = 'start-ghost'
+    ghost.setAttribute('aria-hidden', 'true')
+    ghost.inert = true
+    Object.assign(ghost.style, { left: box.left + 'px', top: box.top + 'px', width: box.width + 'px' })
+    const copy = element.cloneNode(true) as HTMLElement
+    copy.style.margin = '0'
+    ghost.append(copy)
+    document.body.append(ghost)
+    const animation = ghost.animate(frames, { duration: GLIDE, easing: EASE, fill: 'forwards' })
+    animation.finished.catch(() => undefined).finally(() => ghost.remove())
+  }
+}

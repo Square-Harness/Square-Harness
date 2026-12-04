@@ -261,7 +261,7 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
 
 /** The state a conversation row reports with a square: its work running or queued. A conversation at rest shows the
  * start of its last answer, without a square. */
-function rowState(chat: ChatListItem, app: AppState, now: number) {
+export function rowState(chat: ChatListItem, app: AppState, now: number) {
   const work = chatWork(app.snapshot, chat.id)
   const running = (chat.agent_statuses || []).filter((agent) => agent.status === 'running')
   const started = work.active?.task.started
