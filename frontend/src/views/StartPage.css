@@ -6,6 +6,7 @@
 .chat-start { overflow-y: auto; overscroll-behavior: contain; }
 .chat-start > .chat-titlebar { position: relative; border-bottom-color: transparent; background: transparent; }
 .chat-start > .chat-scroll { flex: none; overflow: visible; }
+.chat-start > .chat-scroll > .scroll-rail { display: none; }
 .start-hero { width: 100%; max-width: calc(var(--measure) + 48px); margin: 0 auto; padding: 72px 24px 0; }
 .start-title { margin: 0; font: 400 38px/46px var(--font-text); letter-spacing: -0.01em; }
 .start-lede { max-width: 560px; margin: 10px 0 0; font: var(--writing); color: var(--text-2); }

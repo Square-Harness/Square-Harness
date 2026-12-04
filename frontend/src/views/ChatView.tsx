@@ -552,6 +552,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     <MathMacrosProvider definitions={data?.math_macros}>
     <div className="chat-workspace">
     <div className={'chat' + (start ? ' chat-start' : '')} ref={column}>
+      {/* The start page scrolls as a whole column: its thin bar is the column's, not the inner sheet's. */}
+      {start && <ScrollThumb key="start-thumb" />}
       <PaneFigure key="figure" chat={id} />
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
