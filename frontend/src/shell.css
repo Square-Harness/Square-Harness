@@ -282,6 +282,13 @@
 @media (min-width: 761px) {
   .list-hidden .sidebar { width: 0; border-right-width: 0; visibility: hidden; transition: width 0.22s ease, visibility 0s linear 0.22s; }
 }
+/* Folded for the notebook, the list opens from its spine over the page, as on a phone. */
+@media (min-width: 761px) and (max-width: 1199px) {
+  .list-hidden .nav-open .sidebar {
+    position: fixed; inset: 0 auto 0 0; z-index: 50; width: 264px; visibility: visible; border-right-width: 1px;
+    box-shadow: var(--shadow-lg); transition: none;
+  }
+}
 
 @media (max-width: 760px) {
   .page-actions { top: calc(6px + env(safe-area-inset-top)); right: 10px; }

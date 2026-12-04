@@ -159,7 +159,7 @@ if (typeof window !== 'undefined') window.addEventListener('hashchange', (event)
   // the full width of the window first, then squeezed beside it ("it goes super wide", Louis, 2026-12-05).
   if (conversation(after) && !after.panel && !after.viewer && (!conversation(before) || before.id !== after.id)) {
     const kept = workPreferences()
-    if (kept.open && window.matchMedia('(min-width: 1200px)').matches) {
+    if (kept.open && window.matchMedia('(min-width: 761px)').matches) {
       const tab = !kept.tab || kept.tab === 'plan' ? 'contents' : kept.tab
       window.history.replaceState(null, '', href(after.mode, after.id, after.tab, after.from, { tab, selected: null }, undefined, after.result))
       shownHash = window.location.hash

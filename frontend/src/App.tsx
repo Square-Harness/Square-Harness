@@ -12,6 +12,7 @@ import { BrandMark, SideSpine, Sidebar, TopBar, useHostedAccount } from './compo
 import { MODES } from './modes'
 import { chatViewKey } from './pageMotion'
 import { usePanelHidden } from './panels'
+import { useListFolds } from './components/PanelResize'
 import { href, PAGE_MODES, useRoute, type Route } from './router'
 import { setPageSection } from './panels'
 import { dismissFolderNotice, getState, setProjectFilter, useApp } from './store'
@@ -51,7 +52,14 @@ export function App() {
   const account = useHostedAccount(app.auth === 'ok', app.status?.instance)
   const [drawer, setDrawer] = useState(false)
   const navigation = useRef<HTMLDivElement>(null)
-  const listHidden = usePanelHidden('sidebar')
+  const hiddenByChoice = usePanelHidden('sidebar')
+  // Between a phone's width and a wide window, an open notebook stands beside the conversation and the list folds to
+  // its spine meanwhile (the reader's own choice to show or hide it is kept for later); the spine then opens it over
+  // the page.
+  const folds = useListFolds()
+  const notebookOpen = ['free', 'critic', 'explore'].includes(route.mode) && !!route.id && !!(route.panel || route.viewer || route.result)
+  const foldedForNotebook = folds && notebookOpen && !hiddenByChoice
+  const listHidden = hiddenByChoice || foldedForNotebook
   const feedbackChatId = ['free', 'critic', 'explore'].includes(route.mode) ? route.id
     : app.chats?.some((chat) => chat.id === route.from) ? route.from : null
   // Opening a project (its page is the new conversation's) closes the drawer too.
@@ -113,7 +121,7 @@ export function App() {
         role={drawer ? 'dialog' : undefined} aria-modal={drawer || undefined} aria-label={drawer ? 'Navigation' : undefined}>
         <Sidebar route={route} account={account} />
       </div>
-      {listHidden && <SideSpine route={route} />}
+      {listHidden && <SideSpine route={route} onOpen={foldedForNotebook ? openMenu : undefined} />}
       {drawer && <div className="scrim" onClick={() => setDrawer(false)} />}
       <main className="main" tabIndex={-1}>
         {!conversation && <TopBar route={route} onMenu={openMenu} />}

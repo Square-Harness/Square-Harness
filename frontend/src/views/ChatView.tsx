@@ -18,7 +18,7 @@ import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
-import { clampPanel, WIDE } from '../components/PanelResize'
+import { clampPanel, NOTEBOOK_BESIDE } from '../components/PanelResize'
 import { workPreferences } from '../panels'
 import { chatNow } from '../chatAhead'
 import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, takeField, takeRise } from '../pageMotion'
@@ -689,7 +689,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
     {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} />
       // The notebook's place is kept while the conversation is read, so that nothing changes width when it arrives.
-      : id && route.panel && window.matchMedia(WIDE).matches ? <div className="work-panel work-panel-waiting" aria-hidden="true"
+      : id && route.panel && window.matchMedia(NOTEBOOK_BESIDE).matches ? <div className="work-panel work-panel-waiting" aria-hidden="true"
         style={{ width: clampPanel(workPreferences().width ?? 500) }} /> : null}
     </div>
     </MathMacrosProvider>

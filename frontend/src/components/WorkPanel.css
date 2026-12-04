@@ -97,10 +97,14 @@
 }
 @media(min-width:1200px) {
   .main:has(.work-panel) > .page-actions { right: calc(var(--work-panel-width, 380px) + 16px); }
+}
+/* From a tablet's width the notebook is a column beside the conversation, never over its message box (WorkPanel). */
+@media(min-width:761px) {
   .chat-workspace:has(.work-panel) .composer { padding-right: 20px; }
 }
+/* The file viewer beside a job's page still covers it in a narrower window. */
 @media(max-width:1199px) {
-  .work-panel { position: fixed; inset: 0 0 0 auto; z-index: 48; width: min(480px, 87vw); box-shadow: var(--shadow-lg); }
+  .work-panel.file-panel { position: fixed; inset: 0 0 0 auto; z-index: 48; box-shadow: var(--shadow-lg); }
 }
 /* Expanded: the notebook covers the conversation, its title bar and the message box, up to the conversation list
    (the whole window when the list is hidden). The conversation stays mounted underneath, at its own width. */
@@ -116,7 +120,7 @@
 @media(max-width:760px) {
   /* A phone's notebook already fills the screen. */
   .work-panel-expand { display: none; }
-  .work-panel { z-index: 58; inset: 0; width: 100%; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  .work-panel { position: fixed; z-index: 58; inset: 0; width: 100%; box-shadow: var(--shadow-lg); padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
   .work-panel-scroll { padding: 16px; }
   .work-panel-head .icon-btn, .work-panel-tabs button { min-height: 44px; }
   .notebook-rail { position: absolute; top: calc(4px + env(safe-area-inset-top)); right: 56px; z-index: 10; display: block; padding: 0; border: 0; background: none; }

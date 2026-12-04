@@ -26,7 +26,7 @@ import { ScrollThumb } from './ScrollThumb'
 import { PlanTab } from './PlanTab'
 import { RecordTab } from './RecordTab'
 import { CloseIcon, ExpandIcon, NotebookIcon, RestoreIcon } from './Icons'
-import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from './PanelResize'
+import { PanelGrip, useFittedNotebook, useListFolds, useNotebookBeside, usePanelWidth, usePublishedWidth } from './PanelResize'
 import './WorkPanel.css'
 
 const DEFAULT_WIDTH = 500
@@ -222,11 +222,14 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const tick = useTick(chat.id)
   // Contents and Findings read the same saved index: it is loaded once, while the notebook is open.
   const index = useLoad(() => open ? api.index({ chat: chat.id }) : Promise.resolve(null), [chat.id, chat.project_id, open], tick)
-  const wide = useWide()
+  // Beside the conversation from a tablet's width: below the widest windows the conversation list folds to its spine
+  // meanwhile (App), and the notebook takes what the conversation can spare.
+  const wide = useNotebookBeside()
+  const folds = useListFolds()
   const [notebookWidth, setNotebookWidth] = usePanelWidth(() => workPreferences().width ?? DEFAULT_WIDTH)
   // One width for every tab, a file's too: changing tab never moves the conversation beside it.
   const [dragging, setDragging] = useState(false)
-  const width = notebookWidth
+  const width = useFittedNotebook(notebookWidth)
   const pane = useRef<HTMLElement>(null)
   const tablist = useRef<HTMLDivElement>(null)
   const initialized = useRef(false)
