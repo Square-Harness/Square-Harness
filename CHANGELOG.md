@@ -2,10 +2,18 @@
 
 ## Unreleased
 
-- Changing conversation is one movement: at the click the conversation you leave steps back and the row you
-  clicked answers; the next one's messages rise into place when they are drawn. With reduced motion nothing moves.
-  A notebook kept open comes with the conversation: it used to be reopened only after the conversation had loaded,
-  so the conversation was drawn across the whole window first, then squeezed beside it.
+- Changing conversation is immediate: the row you clicked and the conversation you leave answer in the click's
+  frame (about 8 ms, against 25 ms before), and nothing is held back any more (the old 120 ms step back is gone). A
+  conversation opened before or read ahead (the pointer resting on its row) is drawn at once from memory and
+  brought up to date right after; a long one draws its last turns first and the rest after that first paint;
+  typeset mathematics is kept from one opening to the next. The messages rise into place in 200 ms (420 ms before).
+  Measured in headless Chromium at 1440x900: a short conversation is drawn in about 30 ms instead of 180, the 32,000
+  px literature review in about 30 ms instead of 550, a mathematics-heavy one with the notebook open in 130 ms
+  (250 ms the first time) instead of 370. With reduced motion nothing moves. A notebook kept open comes with the
+  conversation: it used to be reopened only after the conversation had loaded, so the conversation was drawn across
+  the whole window first, then squeezed beside it.
+- The queued message's note wraps as a sentence beside the notebook ("Queued" no longer breaks inside the word).
+  Parallel work says which skills are working in each conversation, as its notebook does.
 - A skill's page has no "more" button: Pause, Stop and the extra downloads close its Details view. While work
   runs, the message box draws no Enter symbol (it used to lie over the Stop button) and has no Queue button; Enter
   still sends a message, which waits its turn.
