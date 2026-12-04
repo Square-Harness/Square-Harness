@@ -58,7 +58,7 @@
 .about-skills li > div { min-width: 0; }
 .about-skills .route-cover { flex: none; }
 .about-skills code { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
-.about-skills p { margin: 3px 0 0; font-size: 12px; color: var(--text-2); }
+.about-skills p { margin: 3px 0 0; font: var(--small); color: var(--text-2); }
 .about-style { margin: 18px 0 0; color: var(--text-2); }
 
 /* Typeset writing */
@@ -110,7 +110,7 @@
   margin: 8px 0; padding: 12px 14px; overflow-x: auto; white-space: pre-wrap; word-break: break-word;
   font: 14px/20px var(--font-mono); background: var(--sheet); border: 1px solid var(--line); border-radius: 6px;
 }
-.small .link-btn { font-size: 12px; }
+.small .link-btn { font-size: inherit; }
 
 /* Job pages */
 .job { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; transition: grid-template-columns 0.22s ease; }
@@ -136,7 +136,7 @@
 .job-stop { font-size: 14px; color: var(--text-3); }
 .job-goal .prose { font-size: 20px; line-height: 1.45; }
 .job-goal-clamped { max-height: 9.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 65%, transparent); mask-image: linear-gradient(#000 65%, transparent); }
-.job-settings-note { margin-top: 8px; color: var(--text-2); font: 12px/16px var(--font-ui); }
+.job-settings-note { margin-top: 8px; color: var(--text-2); font: var(--small); }
 .job-settings-note summary { width: fit-content; padding: 3px 0; cursor: pointer; }
 .job-facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; font-size: 12px; color: var(--text-3); }
 .fact-file { font-family: var(--font-mono); color: var(--text-2); }
@@ -345,11 +345,11 @@
 }
 .speaker-model.mode-explore { font-size: 17px; }
 .message-body { min-width: 0; max-width: var(--measure); }
-.message-time { display: block; margin-top: 4px; font-size: 12px; color: var(--text-3); }
+.message-time { display: block; margin-top: 4px; font: var(--small); color: var(--text-3); }
 .message-discarded .prose { color: var(--text-3); }
 .step + .step { margin-top: 6px; }
 .interim.prose { font-size: 17px; color: var(--text-2); }
-.notice { margin: 6px 0; font-size: 12px; color: var(--text-3); }
+.notice { margin: 6px 0; font: var(--small); color: var(--text-3); }
 /* A turn the person stopped is not an error: said in the secondary colour, as any notice. */
 .notice-discarded { color: var(--text-2); }
 .notice-history { font-style: italic; }
@@ -402,7 +402,7 @@
 
 /* Attachments and Free-mode suggestions */
 .attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.message-sources { margin: 8px 0 0; color: var(--text-2); font: 12px/16px var(--font-ui); overflow-wrap: anywhere; }
+.message-sources { margin: 8px 0 0; color: var(--text-2); font: var(--small); overflow-wrap: anywhere; }
 .message-sources > span { color: var(--text-3); }
 .chip-static { padding-right: 9px; }
 .route { margin-bottom: 18px; }
@@ -531,7 +531,7 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .chat-menu { display: none; }
 .status-pill {
   flex: none; display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 10px; border-radius: 12px;
-  background: var(--ink-soft); color: var(--text); font: var(--small); white-space: nowrap;
+  background: var(--ink-soft); color: var(--text); font: var(--label); white-space: nowrap;
 }
 .status-pill-quiet { background: var(--track); color: var(--text-2); }
 .chat-actions { flex: none; display: flex; align-items: center; gap: 4px; }
@@ -587,7 +587,7 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .chat-inner .model-mark { width: 22px; margin-top: 3px; }
 .model-mark .brand-mark { display: block; }
 .figures { display: flex; flex-wrap: wrap; gap: 14px 24px; }
-.figure { flex: 1 1 150px; min-width: 0; display: flex; flex-direction: column; gap: 4px; font: var(--small); white-space: nowrap; }
+.figure { flex: 1 1 150px; min-width: 0; display: flex; flex-direction: column; gap: 4px; font: var(--label); white-space: nowrap; }
 .figure-label { color: var(--text-2); }
 .figure strong { font-size: 14px; font-variant-numeric: tabular-nums; }
 .figure-of { color: var(--text-3); font-variant-numeric: tabular-nums; }

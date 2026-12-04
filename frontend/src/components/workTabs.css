@@ -9,8 +9,8 @@
 .work-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .work-section-head { padding-bottom: 9px; border-bottom: 1px solid var(--line-strong); margin-bottom: 12px; }
 .work-section-head h3 { margin: 0; color: var(--text); font: 700 20px/28px var(--font-text); }
-.work-section-head small, .work-state, .work-entry-note, .work-result-byline,
-.work-entry-kind { font: 12px/16px var(--font-ui); color: var(--text-2); }
+.work-section-head small, .work-state, .work-entry-note, .work-result-byline { font: var(--small); color: var(--text-2); }
+.work-entry-kind { font: var(--label); color: var(--text-2); }
 .work-section-head small, .work-state { flex: none; }
 .work-state, .work-assessment { display: inline-flex; align-items: center; gap: 5px; }
 .work-question { margin: 5px 0 23px; padding: 2px 0 3px 13px; border-inline-start: 2px solid var(--margin); }
@@ -18,7 +18,7 @@
 .work-step-head { margin-bottom: 0; }
 .work-step-head h3 { font-size: 17px; }
 .work-output-list, .work-record-list { list-style: none; margin: 0; padding: 0; }
-.work-step-note.prose { color: var(--text-2); font: 12px/16px var(--font-ui); }
+.work-step-note.prose { color: var(--text-2); font: var(--small); }
 .work-stop { margin-top: 8px; }
 .work-text-link, .work-back {
   border: 0; background: transparent; padding: 0; color: var(--ink-strong); cursor: pointer;
@@ -73,7 +73,7 @@
 .work-output-title { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .work-output-title strong { font: 700 17px/28px var(--font-text); }
 .work-output-title > .prose-inline { color: var(--text-2); font: 17px/28px var(--font-text); }
-.work-output-title small { font: 12px/16px var(--font-ui); color: var(--text-2); }
+.work-output-title small { font: var(--small); color: var(--text-2); }
 .work-entry-arrow { color: var(--text-3); font: 20px/28px var(--font-ui); }
 .work-back { display: inline-flex; align-items: center; gap: 2px; margin: 0 0 14px -3px; }
 .work-output-preview, .work-result-byline { min-width: 0; }

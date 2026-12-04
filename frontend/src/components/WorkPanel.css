@@ -61,7 +61,7 @@
 @media (prefers-color-scheme: dark) { :root:not([data-theme]) .notebook-header-mark { color: var(--on-ink); } }
 .notebook-heading { flex: 1; min-width: 0; }
 .work-panel-head h2 { flex: 1; margin: 0; font: var(--title); font-weight: 400; color: var(--text); }
-.notebook-head-status { display: flex; gap: 6px; align-items: center; margin-top: 3px; color: var(--text-2); font-size: 12px; line-height: 1.3; }
+.notebook-head-status { display: flex; gap: 6px; align-items: center; margin-top: 3px; color: var(--text-2); font: var(--small); }
 .work-panel-head .icon-btn { flex: none; width: 32px; height: 32px; }
 .work-panel-tabs {
   display: flex; align-items: flex-end; gap: 12px; padding: 0 12px 0 24px; box-shadow: inset 0 -1px 0 var(--line-strong);
@@ -160,7 +160,7 @@
 .contents-section { display: flex; flex-direction: column; }
 .contents-head { display: flex; align-items: baseline; gap: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .contents-head h3 { flex: 1; margin: 0; font: 700 12px/16px var(--font-ui); color: var(--text-3); }
-.contents-head > span { font: var(--small); color: var(--text-3); }
+.contents-head > span { font: var(--label); color: var(--text-3); }
 .contents-list { margin: 0; padding: 0; list-style: none; }
 .contents-row {
   display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 6px 4px 6px 0; border: 0;
@@ -172,11 +172,11 @@
 .contents-name { font-weight: 600; overflow-wrap: anywhere; }
 .contents-name .prose-inline { font-family: var(--font-ui); }
 .contents-status { display: flex; align-items: center; gap: 8px; font: var(--small); color: var(--text-2); }
-.contents-time { flex: none; font: var(--small); color: var(--text-3); white-space: nowrap; }
+.contents-time { flex: none; font: var(--label); color: var(--text-3); white-space: nowrap; }
 .contents-empty { margin: 0; padding: 10px 0; font: var(--small); color: var(--text-2); }
 .contents-file { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .contents-file-icon { flex: none; display: flex; justify-content: center; width: 28px; color: var(--text-2); }
-.contents-link { flex: none; font: var(--small); color: var(--ink); }
+.contents-link { flex: none; display: inline-flex; align-items: center; min-height: 24px; padding: 0 2px; font: var(--small); color: var(--ink); }
 .contents .waiting-for-results { margin-top: 12px; }
 
 /* The notebook's one bar: its tabs on the title row, the expand and close buttons at its end. */
@@ -245,7 +245,7 @@
 .notebook-page .round-number { font: var(--writing); color: var(--text-3); }
 .notebook-page .round-pending .round-number { color: var(--ink); }
 .notebook-page .round-head h2, .notebook-page .candidate-title { font: var(--title); font-weight: 400; }
-.notebook-page .calls { font: var(--small); }
+.notebook-page .calls { font: var(--label); }
 .notebook-page .ledger-tab { max-width: none; }
 
 .notebook-count, .phone-only { display: none; color: var(--text-2); }
@@ -305,7 +305,7 @@
 .skill-stats { display: flex; flex-direction: column; gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--sheet); }
 .skill-stats-status { display: flex; align-items: center; gap: 8px; margin: 0; font: 13px/18px var(--font-ui); color: var(--text); }
 .skill-stats-status > span { flex: 1; min-width: 0; }
-.skill-stats-status > time { flex: none; font: var(--small); color: var(--text-3); }
+.skill-stats-status > time { flex: none; font: var(--label); color: var(--text-3); }
 .skill-stats .figures { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.3fr) minmax(0, 1.1fr); gap: 14px; }
 .skill-stats .figure { white-space: normal; }
 .skill-stats .figure-line { color: var(--text-3); }
@@ -313,3 +313,12 @@
 .agent-details > .skill-stats { margin-bottom: 4px; }
 @container (max-width: 380px) { .skill-stats .figures { grid-template-columns: minmax(0, 1fr); } }
 .work-results > .skill-stats { margin: 4px 0 18px; }
+
+/* The notebook's prose: 16px in its column, 17px expanded (as the conversation), where its text keeps a readable
+   line length instead of running across the window. Headings keep their size. */
+.work-panel { --nb-prose: 16px; --nb-line: 26px; --writing: 16px/26px var(--font-text); }
+.work-panel.work-panel-expanded { --nb-prose: 17px; --nb-line: 28px; --writing: 17px/28px var(--font-text); }
+.work-panel .work-panel-body :is(.prose, .lede, .empty-note, .summary, .route-summary, .outline-list, .literature-text, .work-excerpt,
+  .agent-choice-objective, .agent-single-question, .work-output-title > .prose-inline, .work-record-list summary > .prose-inline,
+  .sk-text, .sk-request > .prose, .sk-request > div, .email-draft-body) { font-size: var(--nb-prose); line-height: var(--nb-line); }
+.work-panel-expanded .work-panel-scroll:not(.work-panel-file) > :not(.scroll-rail) { max-width: calc(var(--measure) + 48px); margin-inline: auto; }
