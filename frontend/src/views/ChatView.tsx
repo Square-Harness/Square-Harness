@@ -48,8 +48,16 @@ import { AttachMenu } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
 
-/** Carry an unsent draft to the new conversation that replaces a deleted one. */
-let carriedDraft: { destination: string | null; draft: string; attachments: string[]; staged: Map<string, string> } | null = null
+/** Carry an unsent draft to the new conversation that replaces a deleted one, or a message that failed after its view
+ * was left (with the error) to the next view of the same conversation or start page. */
+let carriedDraft: { destination: string | null; draft: string; attachments: string[]; staged: Map<string, string>; error?: string } | null = null
+
+/** A message whose view was left before the server answered: a view of the same conversation (or a start page) opened
+ * meanwhile hears how it ended, so that it neither offers the sent text again nor loses a failed message. */
+type Settled = { chat: string | null; sent: string; error?: string; attachments?: string[]; staged?: Map<string, string> }
+const SETTLED = 'square-message-settled'
+/** What remains of a draft once `sent` has gone: the text typed while it was being sent. */
+const unsent = (now: string, sent: string) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now)
 
 const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] }> = {
   free: {
@@ -174,10 +182,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       window.removeEventListener('pagehide', pageHide)
       document.removeEventListener('visibilitychange', visible)
       window.clearInterval(timer)
+      departed.current = true  // at once: a message still being sent must not move a view that is gone
       leaving.current = window.setTimeout(closing, 0)
     }
   }, [])
-  const [deletedNotice, setDeletedNotice] = useState(kept?.destination === null)
+  const [deletedNotice, setDeletedNotice] = useState(kept?.destination === null && !kept.error)
   const defaultProject = app.projects?.some((project) => project.id === app.projectFilter) ? app.projectFilter : null
   const [newProject, setNewProject] = useState<string | null>(defaultProject)
   const [projectOverride, setProjectOverride] = useState<string | null | undefined>(undefined)
@@ -186,7 +195,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const savedProject = data ? data.project_id || null : app.chats?.find((chat) => chat.id === id)?.project_id || null
   const currentProject = id ? (projectOverride !== undefined ? projectOverride : savedProject) : newProject
   useEffect(() => { if (!id && !createdChat.current) setNewProject(defaultProject) }, [defaultProject, id])
-  const [sendError, setSendError] = useState('')
+  const [sendError, setSendError] = useState(kept?.error || '')
   // A refusal because this conversation is busy (another tab sent first) clears once its turn ends.
   const [busyError, setBusyError] = useState(false)
   const [sending, setSending] = useState(false)
@@ -202,6 +211,20 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     window.addEventListener('square-chat-deleted', deleted)
     return () => window.removeEventListener('square-chat-deleted', deleted)
   })
+  useEffect(() => {
+    const settled = (event: Event) => {
+      const detail = (event as CustomEvent<Settled>).detail
+      if (detail.chat !== id) return
+      event.preventDefault()
+      if (!detail.error) { setDraft((now) => unsent(now, detail.sent)); return }
+      setDraft((now) => now.trim() ? now : detail.sent)
+      for (const [path, upload] of detail.staged || []) staged.current.set(path, upload)
+      setAttachments((items) => [...new Set([...items, ...detail.attachments || []])])
+      setSendError(detail.error)
+    }
+    window.addEventListener(SETTLED, settled)
+    return () => window.removeEventListener(SETTLED, settled)
+  }, [id])
   useEffect(() => {
     const prepare = (event: Event) => {
       if (sending) { event.preventDefault(); setSendError('Wait for the message to be sent before changing projects.'); return }
@@ -385,6 +408,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     const queue = canQueue
     if (!content.trim() || pausedInvestigation || sending || resuming || projectSaving || uploading || (work.blocked && !queue) || (hasImages && !app.status?.image_support)) return
     const submitted = new Set(attachments)
+    const sent = draft
     const uploads = attachments.flatMap(path => {
       const upload = staged.current.get(path)
       return upload ? [upload] : []
@@ -400,15 +424,32 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       if (free) await api.route(chatId, message, modeCall, queue)
       else await api.send(chatId, message)
       if (text === undefined) rememberMessage(content)
-      saveDraft(id, '')  // at once: a first message leaves this view before the draft effect runs
-      setDraft('')
+      // Text typed while the message was being sent stays. At once: a first message's view leaves the start page
+      // before the draft effect runs, and takes that text to its conversation.
+      saveDraft(id, !id && !departed.current ? '' : unsent(loadDraft(id), sent))
+      setDraft((now) => unsent(now, sent))
       setSelectedCall(null)
       for (const path of submitted) staged.current.delete(path)
       setAttachments(items => items.filter(path => !submitted.has(path)))
       pinned.current = true
-      if (!id) depart(chatId, content)
+      // A view left meanwhile stays left: the start page opened since stays a start page.
+      if (departed.current) window.dispatchEvent(new CustomEvent<Settled>(SETTLED, { detail: { chat: id, sent }, cancelable: true }))
+      else if (!id) depart(chatId, content)
     } catch (reason) {
-      setSendError((reason as Error).message)
+      const message = (reason as Error).message
+      if (departed.current) {
+        // The view was left meanwhile: the message, its attachments and the error go to the next view of this
+        // conversation (of a new one, for a first message); a view already open takes them at once.
+        const carried = new Map([...submitted].flatMap((path): [string, string][] => {
+          const upload = staged.current.get(path)
+          return upload ? [[path, upload]] : []
+        }))
+        for (const path of carried.keys()) staged.current.delete(path)
+        const detail: Settled = { chat: id, sent, error: message, attachments: [...submitted], staged: carried }
+        if (window.dispatchEvent(new CustomEvent<Settled>(SETTLED, { detail, cancelable: true })))
+          carriedDraft = { destination: id, draft: loadDraft(id) || sent, attachments: [...submitted], staged: carried, error: message }
+      }
+      setSendError(message)
       setBusyError(reason instanceof ApiError && reason.status === 409)
     } finally {
       inFlight.current.clear()
