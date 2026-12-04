@@ -73,11 +73,12 @@ function MoreMenu({ children }: { children: ReactNode }) {
     document.addEventListener('pointerdown', away)
     return () => document.removeEventListener('pointerdown', away)
   }, [open])
-  return <span className="sk-more" ref={box}>
+  // Escape closes the open menu only, from its button too (the notebook would take it to close itself).
+  return <span className="sk-more" ref={box}
+    onKeyDown={(event) => { if (open && event.key === 'Escape') { event.stopPropagation(); setOpen(false); box.current?.querySelector<HTMLElement>('.sk-more-button')?.focus() } }}>
     <button type="button" className="btn sk-more-button" aria-expanded={open} aria-label="More actions" title="More actions"
       onClick={() => setOpen(!open)}><MoreIcon size={16} /></button>
-    <span className="sk-more-menu" hidden={!open} onClick={(event) => { if ((event.target as HTMLElement).closest('button, a')) setOpen(false) }}
-      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); box.current?.querySelector<HTMLElement>('.sk-more-button')?.focus() } }}>
+    <span className="sk-more-menu" hidden={!open} onClick={(event) => { if ((event.target as HTMLElement).closest('button, a')) setOpen(false) }}>
       {children}
     </span>
   </span>
