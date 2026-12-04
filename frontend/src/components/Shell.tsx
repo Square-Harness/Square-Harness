@@ -232,18 +232,21 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
   if (!app.chats) return <p className="side-empty muted">Loading…</p>
   const project = app.projects?.find((item) => item.id === app.projectFilter)
   const searching = !!query.trim()
-  // Search results keep the live list's rows (status, deletions) and add the server's excerpt. A search looks in every
-  // conversation; otherwise, while a project is open, its conversations are under its row and this list keeps the rest.
+  // Search results keep the live list's rows (status, deletions) and add the server's excerpt; a search stays within
+  // the open project. Otherwise, while a project is open, its conversations are under its row and this list keeps the
+  // ones outside any project.
   const live = new Map(app.chats.map((chat) => [chat.id, chat]))
   const chats = searching ? (search.result?.chats || []).flatMap((hit) => live.has(hit.id) ? [{ ...live.get(hit.id)!, match: hit.match }] : [])
+    .filter((chat) => !project || chat.project_id === project.id)
     : project ? app.chats.filter((chat) => !chat.project_id) : app.chats
+  const label = searching ? (project ? 'Matches in this project' : 'Matching conversations') : 'Conversations'
   return (
-    <section className="side-section side-conversations" aria-label={searching ? 'Matching conversations' : 'Conversations'}>
-      <div className="side-label"><span>{searching ? 'Matching conversations' : 'Conversations'}</span></div>
+    <section className="side-section side-conversations" aria-label={label}>
+      <div className="side-label"><span>{label}</span></div>
       {searching && <ErrorNote>{search.error}</ErrorNote>}
       {searching && search.searching && !search.result && <p className="side-empty muted" role="status">Searching…</p>}
       {searching && search.result && !chats.length && <p className="side-empty muted" role="status">
-        No conversation mentions “{query.trim()}”. Search looks in titles and messages.
+        No conversation{project ? ' in this project' : ''} mentions “{query.trim()}”.{project ? ' Close the project to search everywhere.' : ' Search looks in titles and messages.'}
       </p>}
       {searching && search.result?.truncated && <p className="side-empty muted small">Only the most recent conversations were searched. Use more specific words to search further.</p>}
       {!searching && !chats.length && <p className="side-empty muted">{project ? 'Every conversation here belongs to a project.' : MODES.free.empty}</p>}

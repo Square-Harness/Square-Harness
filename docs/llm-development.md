@@ -272,6 +272,13 @@ Version 1.1.0. The source of truth for the machine-readable version is
     the message box; the notebook beside it has the fixed tabs Contents and
     Findings, then closable tabs for skill pages (`views/*View.tsx` with
     `embedded`) and files (the viewer, mounted unchanged);
+  - a new conversation's start page (`views/StartPage.tsx`) and the conversation
+    its first message creates are one `ChatView`: `pageMotion.ts` keeps its key
+    across that message so the message box is never remounted (draft, focus and
+    attachments survive) and plays the glide; keep the column's children keyed.
+    A project's page is the start page with a project chosen. The figure behind
+    the middle pane and the Background choice live in `components/Figures.tsx`;
+    the thinking logo is `ModelMark` (`components/ModelMark.tsx`);
   - every dialog is the shared `Modal`: its mark beside a serif title and its
     actions (`.modal-actions`) on the bottom edge. Pass an `icon`; do not style
     a dialog on its own;

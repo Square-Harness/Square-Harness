@@ -54,7 +54,8 @@ export function App() {
   const listHidden = usePanelHidden('sidebar')
   const feedbackChatId = ['free', 'critic', 'explore'].includes(route.mode) ? route.id
     : app.chats?.some((chat) => chat.id === route.from) ? route.from : null
-  useEffect(() => setDrawer(false), [route.mode, route.id])
+  // Opening a project keeps the address (its page is the new conversation's) but closes the drawer too.
+  useEffect(() => setDrawer(false), [route.mode, route.id, app.projectFilter])
   // A skill page opened from a conversation (#/prove/<id>?from=<chat>, as older links read) is a tab of that
   // conversation's notebook: open the conversation with the page in front. Without a conversation the page stands alone.
   const pageChat = route.id && route.from && (PAGE_MODES as readonly string[]).includes(route.mode) && !route.viewer

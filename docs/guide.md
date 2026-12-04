@@ -245,11 +245,15 @@ No effort or Proof budgets are increased by adding images.
 
 Use **New project** (the `+` beside **Projects** in the sidebar) to group
 conversations around one research problem. The sidebar lists your projects
-above all conversations, each with its number of conversations; a conversation
-that belongs to a project shows the project's name. Opening a project shows
-only its conversations, under a card with the project's name and its
-**Project notes**; **All conversations** leads back. Open **Project notes** to
-write Markdown in the editor, with a live preview beside it (below it on a
+above the conversations, one line each with its number of conversations. The
+open project holds its conversations under its row, and the list below keeps
+the conversations outside any project; choosing the open project again on its
+page closes it. Opening a project shows its page in the middle: its name, the
+first lines of its notes with **Edit the notes**, the message box (a message
+sent from there starts a conversation in the project), then its conversations
+with their state and its files. **Edit the notes** (or **Project notes** in a
+project's row menu and beside the project chip of a conversation) opens the
+notes. Write Markdown in the editor, with a live preview beside it (below it on a
 narrow screen). The placeholder shows `#` and
 `##` headings. A useful notebook states the goal, definitions,
 notation, assumptions, established results with their sources, conjectures and
@@ -285,9 +289,9 @@ also offers this action. The top-level list includes unassigned chats.
 Opening a project in the sidebar also opens a new conversation in that project;
 an unsent draft is not discarded without confirmation. When you send or queue
 the message, its dropped or pasted files are saved in their selected project
-folder. **Files** on the project card
+folder. **Files** on the project's page
 lists what the project's folder holds; **Attach** adds a file to your next
-message. The folder picker shows a project's folder by the project's name and
+message, and **Add files** saves files from your device in the folder at once. The folder picker shows a project's folder by the project's name and
 does not open it as a separate folder. **Delete project…** in **Project notes**
 removes the project from the list after a confirmation: its conversations move
 to *No project* with their messages, and its files stay in its folder. A project
@@ -499,10 +503,16 @@ one on the same folder refuses to start, and a busy port moves to the next free
 one with a message.
 
 - **Conversations** are the entry point (the sidebar title is "Square Harness").
-  Ask in plain words. The Assistant answers directly, or starts focused jobs
-  (a proof, a literature check, a review, …), reads their results and continues.
-  Each job has a card in the conversation and a page of its own showing
-  everything it did.
+  A new conversation opens on the start page: "What are you working on?", the
+  message box, then the skills. When the first message is sent the box glides
+  to the bottom and the page becomes the conversation; **New conversation**
+  plays it backwards (without movement when the system asks for reduced
+  motion). Ask in plain words. The Assistant answers directly, or starts
+  focused jobs (a proof, a literature check, a review, …), reads their results
+  and continues. Its messages carry the Square Harness logo; while it thinks,
+  before its answer and between its steps, the logo's small square walks round
+  its corners beside the time since the turn began. Each job has a card in the
+  conversation and a page of its own showing everything it did.
 - **Search** sits above the conversation list (Ctrl+K, or ⌘K on a Mac). It
   finds conversations whose title or messages contain your words, ignoring case
   and accents, shows the matching passage, and stays within the open project.
@@ -519,8 +529,9 @@ one with a message.
   This is for users who know the skills: each one is built for a specific goal,
   while the Assistant divides a large task into jobs the skills can handle.
   A skill forced onto a larger task can fail in unexpected ways (for example,
-  `@writeup` on a whole 80-page paper). The start page therefore does not list
-  the skills; it points to **About**, which does.
+  `@writeup` on a whole 80-page paper). The start page shows the skills as
+  square tiles: choosing one starts the message with its `@` call, and hovering
+  it tells what the skill does. **About** describes them in full.
 - **Your workspace** is shown above the text box: the agent has access to the
   files in the active workspace. Click it to select another workspace, a folder
   below `--gui-root` (by default only the workspace itself). Other open tabs
@@ -654,8 +665,12 @@ one with a message.
     pauses the turn, which keeps its work.
   - **Personalization** chooses the theme (Blue, White or Paper, or following the
     system: Blue when it is dark, Paper when it is light) and one of eight inks
-    for buttons, links, your messages and the logo; both are remembered in this
-    browser. It also opens **Learn my writing style** and saves standing chat
+    for buttons, links, your messages and the logo, and the **Background**: a
+    small theorem that fits in a square (Pythagoras, the disc in the square, a
+    torus…), drawn faintly in the ink behind the conversation. By default each
+    conversation keeps its own among five calm ones and the start page shows
+    Pythagoras; **None** removes it, and it is never drawn when the system asks
+    for more contrast. All three are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
     instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply
     these preferences alongside the current request and any project notes.
   - **About** lists the skills with their `@` commands, explains which ones the
@@ -691,10 +706,14 @@ the same child job; cancelled queued turns leave a clear notice in the chat.
 ### Following agents in a conversation
 
 Each skill the assistant delegates shows as a card in the conversation: its
-icon, its name, one sentence on what it is doing and **Open in notebook**. Its
-**Advanced** fold shows what the work has used against its limits (attempts,
-output tokens, working time), then its model calls, input context and answers
-so far. Workers that start together share one card that unfolds into their list.
+icon, its name, one status line with its state square and **Open in notebook**
+(and a write-up's document buttons). **Open in notebook** opens the skill's own
+tab at once. The tab begins with its figures: the status and working time,
+attempts (or review rounds) counted in squares, output tokens and working time
+against their limits, then the model, its speed and the model calls; the work
+follows (for a proof, the current attempt first, then the earlier ones). A skill
+without a page of its own shows the same figures above its result. Workers that
+start together share one card that unfolds into their list.
 
 Open **Notebook** with the button in the conversation's title bar. It has two
 fixed tabs, **Contents** and **Findings** (and **Plan** during an

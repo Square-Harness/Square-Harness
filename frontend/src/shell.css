@@ -877,3 +877,7 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
 .figure-choice-mark .square-figure { width: 28px; height: 28px; }
 .figure-choice-mark .square-figure > g { stroke-width: 1.2px; }
 .figure-choice:first-child .figure-choice-mark { border: 1px dashed var(--line-strong); border-radius: 3px; width: 26px; height: 26px; }
+/* On a touch screen the options button is always there: it takes its own place at the end of the row again. */
+@media (hover: none) {
+  .project-row .row-more, .side-chat-row .row-more { position: static; transform: none; background: none; }
+}

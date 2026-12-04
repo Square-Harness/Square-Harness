@@ -2,11 +2,23 @@
 
 ## Unreleased
 
+- The start page and projects. A new conversation opens on "What are you
+  working on?" with the message box and the skills as square tiles (a tile
+  starts the message with its `@` call); the first message glides the box to
+  its place and the page becomes the conversation. Projects come first in the
+  sidebar, the open one holding its conversations; opening one shows its page
+  with the first lines of its notes, its conversations and its files (**Add
+  files**). The assistant's messages carry the Square Harness logo, whose small
+  square walks round its corners while the assistant thinks. Skill cards keep
+  their icon, name, status and **Open in notebook**, which opens the skill's tab
+  on its figures (attempts in squares, tokens, time, model, speed), then its
+  work. **Personalization** adds a **Background**: one of twelve small theorems
+  that fit in a square, drawn faintly behind the conversation.
+
 - A new look for the interface. Choose the theme (Blue, White or Paper) and one
   of eight inks in Personalization; the squared paper and the red margin are
   gone. A conversation has a title bar with how long its work has run, your
-  messages are bubbles, and each delegated skill is one card with an
-  **Advanced** fold for what it used. The notebook's **Contents** replaces
+  messages are bubbles, and each delegated skill is one card. The notebook's **Contents** replaces
   Agents and Results; a proof, review, literature review, write-up or file
   opens as a closable notebook tab beside the conversation (older page links
   open the conversation with that tab); a button in its header expands it over
