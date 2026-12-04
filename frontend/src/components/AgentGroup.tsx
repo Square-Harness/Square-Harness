@@ -16,6 +16,7 @@ import { Glyph } from './Glyph'
 import { changesId, RevisionActions } from './Changes'
 import { DocumentActions, hasDocument, JobDownloads, writeupFiles } from './JobDownloads'
 import { Inline, Markdown } from './Markdown'
+import { SkillTab, type SkillViews, type ViewId } from './SkillTab'
 import { CountSquares, countsInSquares, Square, type Variant } from './Square'
 import '../agentGroups.css'
 
@@ -484,18 +485,36 @@ export function AgentsTab({ chat, selected, onSelect }: { chat: Chat; selected: 
   return <div className="agent-inspector">
     <button className="agent-back" ref={backButton} onClick={() => onSelect(null)} type="button"><BackIcon size={15} /> Contents</button>
     {lane ? <section className="agent-details" key={lane.id} aria-label={skillName(lane.mode) + ' activity'}>
-      <SkillStats lane={lane} />
       <header><SkillCover mode={lane.mode} /><h3>{skillName(lane.mode)}</h3></header>
-      {lane.notebook && <NotebookAction lane={lane} primary />}
-      <div className="agent-question"><Markdown mathProse>{lane.objective}</Markdown></div>
-      <p className="agent-outcome"><Square variant={lane.result.variant} size={15} /> {lane.result.label}</p>
-      {lane.step && lane.step !== lane.result.label && <p className="agent-outcome-note">{lane.step}</p>}
-      {lane.answer_id && <SavedAnswer key={lane.answer_id} chat={chat.id} id={lane.answer_id} />}
-      {!lane.answer_id && !lane.notebook && lane.result.outputId && <button className="btn btn-small" onClick={() => openWorkPanel('outputs', lane.result.outputId)}>View result <ChevronIcon size={13} /></button>}
-      {events.length > 0 && <details className="agent-observations"><summary>Recent activity</summary><ol className="agent-timeline" aria-label="Activity history">
-        {events.map(e => <li key={e.time + e.text}><span>{e.text}</span>
-          <time dateTime={new Date(e.time * 1000).toISOString()}>{new Date(e.time * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time></li>)}
-      </ol></details>}
+      <LaneTab lane={lane} chat={chat.id} events={events} />
     </section> : <p className="empty-note">This task is unavailable.</p>}
   </div>
+}
+
+/** A skill without a page of its own, laid out as every skill's page (SkillTab): its result, its record, its figures. */
+function LaneTab({ lane, chat, events }: { lane: AgentLane; chat: string; events: { time: number; text: string }[] }) {
+  const [view, setView] = useState<ViewId>('result')
+  const now = useNow()
+  const seconds = lane.usage?.seconds ?? laneSeconds(lane, now)
+  const views: SkillViews = {
+    result: { content: <>
+      {lane.result.label !== laneStatus(lane) && <p className="agent-outcome"><Square variant={lane.result.variant} size={15} /> {lane.result.label}</p>}
+      {lane.step && lane.step !== lane.result.label && <p className="agent-outcome-note">{lane.step}</p>}
+      {lane.answer_id && <SavedAnswer key={lane.answer_id} chat={chat} id={lane.answer_id} />}
+      {!lane.answer_id && !lane.notebook && lane.result.outputId && <div className="sk-acts">
+        <button className="btn" onClick={() => openWorkPanel('outputs', lane.result.outputId)}>View the result <ChevronIcon size={13} /></button></div>}
+    </> },
+    steps: events.length ? { count: events.length, content: <ol className="agent-timeline" aria-label="Activity history">
+      {events.map(e => <li key={e.time + e.text}><span>{e.text}</span>
+        <time dateTime={new Date(e.time * 1000).toISOString()}>{new Date(e.time * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time></li>)}
+    </ol> } : null,
+    details: { content: <>
+      <div className="sk-figures"><SkillStats lane={lane} bare /></div>
+      <p className="sk-label"><span>What was asked</span></p>
+      <div className="agent-question"><Markdown mathProse>{lane.objective}</Markdown></div>
+    </> },
+  }
+  return <SkillTab variant={lane.status === 'running' ? 'running' : lane.result.variant} sentence={laneStatus(lane)}
+    action={lane.notebook ? <NotebookAction lane={lane} primary /> : undefined} seconds={Number.isFinite(seconds) ? seconds : undefined}
+    views={views} view={view} onView={setView} />
 }
