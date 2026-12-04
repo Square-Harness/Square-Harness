@@ -149,9 +149,15 @@
   .bubble { padding: 12px 14px; }
   .skill-card-more { padding-left: 12px; }
 }
+/* A narrower conversation (a window below about 900px beside the list): the state chip, Feedback and Notebook keep
+   their marks and lose their words before the title loses its own. */
+@container chat (max-width: 640px) {
+  .chat-titlebar .status-pill { padding: 0 6px; }
+  .chat-titlebar .status-pill-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .chat-actions .chat-action-label, .chat-actions .feedback-open span { display: none; }
+}
 @container chat (max-width: 420px) {
   .chat-titlebar .status-pill { display: none; }
-  .chat-actions .chat-action-label, .chat-actions .feedback-open span { display: none; }
   .composer-send-label { display: none; }
 }
 

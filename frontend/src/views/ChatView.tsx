@@ -712,10 +712,13 @@ function StopButton({ disabled, investigation, compact, onClick }: { disabled: b
 /** The conversation's state in its title bar: how long its work has run, or that it is paused or queued. */
 function StatusPill({ started, paused, queued }: { started?: number | null; paused: boolean; queued: boolean }) {
   const now = useNow()
-  if (started !== undefined) return <span className="status-pill" role="status">
-    <Square variant="running" size={14} />Running{started ? ', ' + elapsed(now / 1000 - started) : ''}</span>
-  if (paused) return <span className="status-pill status-pill-quiet" role="status">Paused</span>
-  if (queued) return <span className="status-pill status-pill-quiet" role="status">Queued</span>
+  // Each state has its square, so that the chip still says it when a narrow title bar keeps only the mark.
+  if (started !== undefined) {
+    const text = 'Running' + (started ? ', ' + elapsed(now / 1000 - started) : '')
+    return <span className="status-pill" role="status" title={text}><Square variant="running" size={14} /><span className="status-pill-text">{text}</span></span>
+  }
+  if (paused) return <span className="status-pill status-pill-quiet" role="status" title="Paused"><Square variant="paused" size={14} /><span className="status-pill-text">Paused</span></span>
+  if (queued) return <span className="status-pill status-pill-quiet" role="status" title="Queued"><Square variant="ready" size={14} /><span className="status-pill-text">Queued</span></span>
   return null
 }
 

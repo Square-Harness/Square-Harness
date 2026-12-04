@@ -524,6 +524,8 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
   flex: none; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 20px 8px 24px;
   border-bottom: 1px solid var(--line); background: transparent;
 }
+/* The title starts where the conversation's column starts (the column is centred, at most the measure wide). */
+.chat:not(.chat-start) > .chat-titlebar { padding-left: max(24px, (100% - var(--measure) - 48px) / 2 + 24px); }
 .chat-title { min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--title); font-weight: 400; }
 .chat-title .prose-inline { font-family: var(--font-text); }
 .chat-title .katex { font-size: 1.1em; }
