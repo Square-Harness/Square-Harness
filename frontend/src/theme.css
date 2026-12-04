@@ -175,6 +175,14 @@ a { color: var(--ink); text-underline-offset: 2px; }
 ::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
 ::-webkit-scrollbar-button { display: none; }
+/* The conversation, its list and the notebook draw their own bar (components/ScrollThumb.tsx), shown whenever their
+   content is longer than they are, also where the system's bars overlay and fade (Firefox on GNOME). */
+.scroll-thumbed { scrollbar-width: none; }
+.scroll-thumbed::-webkit-scrollbar { display: none; }
+.scroll-rail { position: sticky; top: 0; z-index: 5; height: 0; pointer-events: none; }
+.scroll-thumb { position: absolute; top: 0; right: 3px; width: 6px; border-radius: 3px; background: var(--line-strong); pointer-events: auto; touch-action: none; }
+.scroll-thumb:hover, .scroll-thumb:active { background: var(--text-3); }
+.scroll-thumb[hidden] { display: none; }
 ::selection { background: var(--ink-soft-strong); }
 code { font-family: var(--font-mono); }
 .muted { color: var(--text-3); }

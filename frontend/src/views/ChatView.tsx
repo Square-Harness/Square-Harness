@@ -6,6 +6,7 @@ import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteM
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
+import { ScrollThumb } from '../components/ScrollThumb'
 import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, SendIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
@@ -518,6 +519,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       </header>
       <div key="scroll" className="chat-scroll sheet paper" ref={scroller}
         onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
+        <ScrollThumb key="thumb" />
         {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : <StartHero /> : <div className="sheet-inner chat-inner">
           {error && <ErrorNote>{error}</ErrorNote>}
           {!data && !error && !firstMessage && <Loading />}

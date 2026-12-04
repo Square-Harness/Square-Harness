@@ -20,6 +20,7 @@ import { Inline, MathMacrosProvider } from './Markdown'
 import { Glyph } from './Glyph'
 import { ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, TrashIcon } from './Icons'
 import { clearDrafts } from '../drafts'
+import { ScrollThumb } from './ScrollThumb'
 import { CountSquares, proofLook, researchLook, reviewStatusLook, Square } from './Square'
 import { VARIANT_NAMES, VERDICTS } from '../review'
 import { skillName } from '../agents'
@@ -88,6 +89,7 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
           {chats && <ChatSearch value={query} onChange={setQuery} />}
         </header>
         <div className="side-list">
+          <ScrollThumb />
           <ErrorNote>{app.listError}</ErrorNote>
           {/* Projects come first; the open one holds its conversations, the list below keeps the others. */}
           {info.kind === 'free' && <ProjectNav nest={(project) =>

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The conversation, the conversation list and the notebook show a thin
+  scrollbar in the theme's colours whenever they hold more than fits, and
+  none when everything fits, also in Firefox on Linux, whose own bars stay
+  hidden until you scroll. The bar can be dragged.
+
 - In a conversation the message box has no Send button: the Enter symbol at
   the end of the field sends (it turns to the ink when there is something to
   send); Enter sends and Shift+Enter starts a new line, as before. Pause, Stop

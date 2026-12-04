@@ -22,6 +22,7 @@ import { api } from '../api'
 import { useTick } from '../store'
 import { useLoad } from './common'
 import { ContentsTab } from './ContentsTab'
+import { ScrollThumb } from './ScrollThumb'
 import { PlanTab } from './PlanTab'
 import { RecordTab } from './RecordTab'
 import { CloseIcon, ExpandIcon, NotebookIcon, RestoreIcon } from './Icons'
@@ -328,6 +329,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
           return <div key={key} role="tabpanel" id={active ? 'work-panel-content' : undefined} aria-labelledby={'work-tab-' + key}
             tabIndex={active ? 0 : -1} className={'work-panel-scroll' + (page ? ' work-panel-page' : target ? ' work-panel-file' : '')
               + (active ? '' : ' work-panel-kept')}>
+            {target === undefined && <ScrollThumb />}
             <KeptTab.Provider value={key}>
               {page ? <Kept active={active} deps={[chat]}><SkillPage page={page} chat={chat} /></Kept>
                 : target !== undefined ? <Kept active={active} deps={[chat, typeof target === 'string' ? target : JSON.stringify(target)]}>
