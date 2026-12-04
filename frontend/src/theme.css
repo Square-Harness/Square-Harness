@@ -181,9 +181,10 @@ a { color: var(--ink); text-underline-offset: 2px; }
 .scroll-thumbed { scrollbar-width: none; }
 .scroll-thumbed::-webkit-scrollbar { display: none; }
 .scroll-rail { position: sticky; top: 0; z-index: 5; height: 0; pointer-events: none; }
-.scroll-thumb { position: absolute; top: 0; right: 3px; width: 6px; border-radius: 3px; background: var(--line-strong); pointer-events: auto; touch-action: none; }
-.scroll-thumb:hover, .scroll-thumb:active { background: var(--text-3); }
-.scroll-thumb[hidden] { display: none; }
+.scroll-thumb { position: absolute; top: 0; right: 3px; width: 6px; border-radius: 3px; background: var(--text-3); pointer-events: auto; touch-action: none; }
+.scroll-thumb:hover, .scroll-thumb:active { background: var(--text-2); }
+.scroll-track { position: absolute; top: 0; right: 0; width: 12px; pointer-events: auto; }
+.scroll-thumb[hidden], .scroll-track[hidden] { display: none; }
 ::selection { background: var(--ink-soft-strong); }
 code { font-family: var(--font-mono); }
 .muted { color: var(--text-3); }
