@@ -494,7 +494,10 @@
 div.queued-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; max-width: calc(var(--measure) + 40px); }
 /* Under the message box, as wide as the box. */
 .composer > div.queued-note { max-width: var(--measure); }
-div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+/* One sentence that wraps as text (an inline-flex line squeezed "Queued:" into "Queue / d:" beside the notebook). */
+div.queued-note > span { display: block; min-width: 0; overflow-wrap: break-word; }
+div.queued-note > span > .sq { margin-right: 6px; vertical-align: -1px; }
+div.queued-note > span > span { margin-left: 0.3em; }
 .effort-suggested { font-weight: 400; color: var(--text-3); font-size: 12px; }
 .effort-summary-compact { margin-top: 6px; }
 
@@ -682,3 +685,7 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 /* A partial result says so in one line, with its way to the gaps in Checks. */
 .result-state { margin: 0; font: var(--ui); color: var(--text-2); }
 .result-state .link-btn { display: inline-block; padding-block: 2px; font: inherit; }
+
+/* A long conversation's last turns, drawn first (ChatView): held at the bottom, where they stay once the earlier
+   turns are drawn above them. */
+.chat-scroll .sheet-inner.chat-inner.chat-inner-tail { justify-content: flex-end; }
