@@ -170,7 +170,8 @@ function Work({ data, ours, onArtifact, follow }: { data: ProofDetail; ours: boo
     // Only when the page opens on a running job.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  const list = attempts(data)
+  // In a notebook tab, under the figures, the current attempt comes first and the earlier ones follow.
+  const list = follow ? attempts(data) : attempts(data).reverse()
   const selected = data.candidates.find((candidate) => candidate.id === data.selected_candidate)
   return (
     <div className="work">

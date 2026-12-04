@@ -256,3 +256,18 @@
 .file-tab .file-panel-head h2 { font: 600 14px/20px var(--font-ui); }
 .file-tab .notebook-head-status { margin-top: 0; font: var(--small); }
 .work-file-mark { flex: none; display: grid; place-items: center; width: 18px; height: 18px; color: var(--text-2); }
+
+/* A skill's tab opens on its figures: the status line and working time, attempts in squares, tokens and time as bars,
+   then the model, the speed and the model calls. The page's own status line is not repeated under them. */
+.skill-stats-wrap { padding: 0 0 16px; }
+.skill-stats { display: flex; flex-direction: column; gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--sheet); }
+.skill-stats-status { display: flex; align-items: center; gap: 8px; margin: 0; font: 13px/18px var(--font-ui); color: var(--text); }
+.skill-stats-status > span { flex: 1; min-width: 0; }
+.skill-stats-status > time { flex: none; font: var(--small); color: var(--text-3); }
+.skill-stats .figures { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.3fr) minmax(0, 1.1fr); gap: 14px; }
+.skill-stats .figure { white-space: normal; }
+.skill-stats .figure-line { color: var(--text-3); }
+.skill-stats-wrap + .notebook-page .job-status { display: none; }
+.agent-details > .skill-stats { margin-bottom: 4px; }
+@container (max-width: 380px) { .skill-stats .figures { grid-template-columns: minmax(0, 1fr); } }
+.work-results > .skill-stats { margin: 4px 0 18px; }

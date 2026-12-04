@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, type Activity, type AgentStatus, type Chat, type RouteMode } from '../api'
 import { activeAgent, agentLabels, agentSquares, deriveAgents, skillName, stamp, type AgentLane } from '../agents'
 import { count, duration, elapsed, plural } from '../format'
@@ -10,7 +10,7 @@ import { openFile, openNotebookPage, openResult, openWorkPanel, pageKey, useRout
 import { useApp, useNow, useTick } from '../store'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
-import { candidateLook } from './Square'
+import { candidateLook, proofLook, researchLook } from './Square'
 import { BackIcon, ChevronIcon } from './Icons'
 import { Glyph } from './Glyph'
 import { changesId, RevisionActions } from './Changes'
@@ -110,14 +110,17 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
 }
 
 /** The model a job ran on, by its name in the model menu when it is one of them. */
-function ModelLine({ model }: { model?: string }) {
+function useModelName(model?: string) {
   const choices = useApp().status?.model_choices
-  if (!model) return null
-  return <span>Model {choices?.find((choice) => choice.id === model)?.name || model}</span>
+  return model ? choices?.find((choice) => choice.id === model)?.name || model : ''
 }
 
-/** A figure as "value of limit", with a thin meter when there is a limit. */
-/** `squares`: a count of attempts or rounds, drawn in squares when it is small enough, in place of the bar. */
+/** Output tokens over working time, once the work has run long enough for the figure to mean something. */
+const speed = (tokens: number | undefined, seconds: number) =>
+  tokens && Number.isFinite(seconds) && seconds >= 5 ? '≈ ' + (tokens / seconds < 10 ? (tokens / seconds).toFixed(1) : count(Math.round(tokens / seconds))) + ' tokens/s' : ''
+
+/** A figure as "value of limit", with a thin meter when there is a limit. `squares`: a count of attempts or rounds,
+ * drawn in squares when it is small enough, in place of the bar. */
 function Figure({ label, used, limit, format = count, squares = false, running = false }: { label: string; used: number; limit?: number | null; format?: (value: number) => string; squares?: boolean; running?: boolean }) {
   const ratio = limit ? Math.max(0, Math.min(1, used / limit)) : null
   const counted = squares && countsInSquares(limit)
@@ -132,11 +135,28 @@ function Figure({ label, used, limit, format = count, squares = false, running =
 
 const span = (seconds: number) => elapsed(seconds) || '0 s'
 
-/** A skill's figures, at the top of its notebook tab: attempts (or rounds) in squares, output tokens and working time
- * against their limits, then the model, the speed and the model calls. A skill shows only what its record provides. */
-export function SkillFigures({ lane }: { lane: AgentLane }) {
-  return lane.mode === 'prove' && lane.job_id ? <ProofFigures job={lane.job_id} />
-    : lane.job_id && lane.notebook ? <ResearchFigures job={lane.job_id} /> : <LaneFigures lane={lane} />
+/** The block at the top of a skill's notebook tab: its status line and working time, its attempts (or rounds) in
+ * squares, output tokens and working time against their limits, then the model, the speed and the model calls. The
+ * worker's own status (the card's) leads when the tab belongs to a worker of the conversation; a skill without a
+ * record of its own shows what its worker reported. */
+export function SkillStats({ lane, job, mode }: { lane?: AgentLane; job?: string | null; mode?: string }) {
+  const id = job ?? lane?.job_id
+  const skill = mode ?? lane?.mode
+  if (skill === 'prove' && id) return <ProofFigures job={id} lane={lane} />
+  if (id && (job || lane?.notebook)) return <ResearchFigures job={id} lane={lane} />
+  return lane ? <LaneFigures lane={lane} /> : null
+}
+
+function StatsFrame({ lane, look, seconds, children, line }: { lane?: AgentLane; look: { variant: Variant; label: string }; seconds: number; children: ReactNode; line: string[] }) {
+  return <section className="skill-stats" aria-label="Figures">
+    <p className="skill-stats-status">
+      {lane ? <LaneMark lane={lane} /> : <Square variant={look.variant} size={12} />}
+      <span>{lane ? laneStatus(lane) : look.label}</span>
+      {Number.isFinite(seconds) && seconds >= 1 && <time>{span(seconds)}</time>}
+    </p>
+    {children}
+    {line.length > 0 && <p className="figure-line">{line.join(', ')}</p>}
+  </section>
 }
 
 /** A running job's working time goes on from the moment its record was read, as the card's header does. */
@@ -146,69 +166,65 @@ function useLiveSeconds(data: { running: boolean; budget: { seconds: { used: num
   return data ? data.budget.seconds.used + (data.running ? Math.max(0, now - read) / 1000 : 0) : 0
 }
 
-function ProofFigures({ job }: { job: string }) {
+function ProofFigures({ job, lane }: { job: string; lane?: AgentLane }) {
   const tick = useTick(job)
   const { data, error } = useLoad(() => api.proof(job), [job], tick)
   const seconds = useLiveSeconds(data)
+  const model = useModelName(data?.settings?.model)
   if (!data) return <p className="figure-note">{error || 'Loading…'}</p>
   const b = data.budget
   const reviewed = data.candidates.map((candidate) => candidateLook(candidate).label.toLowerCase())
   const same = reviewed.length > 1 && reviewed.every((label) => label === reviewed[0])
-  return <>
+  const line = [model, speed(b.tokens.used, seconds), plural(data.calls.length, 'model call'),
+    b.context ? `input context ${count(b.context.used)}${b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens` : '',
+    reviewed.length ? `${plural(reviewed.length, 'answer')} so far, ${same ? (reviewed.length === 2 ? 'both ' : 'all ') + reviewed[0] : reviewed.join(', ')}` : '']
+  return <StatsFrame lane={lane} look={proofLook(data.status, data.running, data.version)} seconds={seconds} line={line.filter(Boolean)}>
     <div className="figures">
       <Figure label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} squares running={data.running} />
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
       <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
     </div>
-    <p className="figure-line">
-      <ModelLine model={data.settings?.model} />
-      <span>{plural(data.calls.length, 'model call')}</span>
-      {b.context && <span>Input context {count(b.context.used)}{b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens</span>}
-      {reviewed.length > 0 && <span>{plural(reviewed.length, 'answer')} so far, {same ? (reviewed.length === 2 ? 'both ' : 'all ') + reviewed[0] : reviewed.join(', ')}</span>}
-    </p>
-  </>
+  </StatsFrame>
 }
 
-function ResearchFigures({ job }: { job: string }) {
+function ResearchFigures({ job, lane }: { job: string; lane?: AgentLane }) {
   const tick = useTick(job)
   const { data, error } = useLoad(() => api.research(job), [job], tick)
   const seconds = useLiveSeconds(data)
+  const model = useModelName(data?.settings?.model)
   if (!data) return <p className="figure-note">{error || 'Loading…'}</p>
   const b = data.budget
   // A write-up counts its rounds in review_round (its rounds_started stays 0); max_rounds bounds them, the pass
   // after the last round included.
   const rounds = data.kind === 'writeup' ? { used: data.review_round || 0, limit: b.rounds.limit } : b.rounds
-  return <>
+  // budget.requests counts web requests to literature sources, not model calls.
+  const line = [model, speed(b.tokens.used, seconds), plural(data.calls.length, 'model call'),
+    b.requests?.used ? plural(b.requests.used, 'web request') : '',
+    b.input_tokens?.used ? `${count(b.input_tokens.used)} input tokens in all` : '']
+  return <StatsFrame lane={lane} look={researchLook(data.status, data.running, data.kind)} seconds={seconds} line={line.filter(Boolean)}>
     <div className="figures">
       {/* A write-up is reviewed and revised in rounds; the other skills name theirs plainly. */}
       {rounds.limit ? <Figure label={data.kind === 'writeup' ? 'Review rounds' : 'Rounds'} used={rounds.used} limit={rounds.limit} squares running={data.running} /> : null}
       <Figure label="Output tokens" used={b.tokens.used} limit={b.tokens.limit} />
       <Figure label="Working time" used={seconds} limit={b.seconds.limit} format={span} />
     </div>
-    <p className="figure-line">
-      <ModelLine model={data.settings?.model} />
-      {/* budget.requests counts web requests to literature sources, not model calls. */}
-      <span>{plural(data.calls.length, 'model call')}</span>
-      {b.requests?.used ? <span>{plural(b.requests.used, 'web request')}</span> : null}
-      {b.context && <span>Input context {count(b.context.used)}{b.context.limit ? ` of ${count(b.context.limit)}` : ''} tokens</span>}
-      {b.input_tokens?.used ? <span>{count(b.input_tokens.used)} input tokens in all</span> : null}
-    </p>
-  </>
+  </StatsFrame>
 }
 
 /** A skill without its own record: what the worker reported. */
 function LaneFigures({ lane }: { lane: AgentLane }) {
+  const now = useNow()
   const usage = lane.usage || {}
-  const parts = [usage.requests ? plural(usage.requests, 'model call') : '', usage.input_tokens ? count(usage.input_tokens) + ' input tokens' : '']
-    .filter(Boolean)
-  if (!usage.output_tokens && !usage.seconds && !parts.length) return <p className="figure-note">No usage has been recorded for this worker yet.</p>
-  return <>
-    <div className="figures">
+  const seconds = laneSeconds(lane, now)
+  const time = usage.seconds ?? seconds
+  const line = [speed(usage.output_tokens, time), usage.requests ? plural(usage.requests, 'model call') : '',
+    usage.input_tokens ? count(usage.input_tokens) + ' input tokens' : ''].filter(Boolean)
+  return <StatsFrame lane={lane} look={lane.result} seconds={time} line={line}>
+    {usage.output_tokens !== undefined || usage.seconds !== undefined ? <div className="figures">
       {usage.output_tokens !== undefined && <Figure label="Output tokens" used={usage.output_tokens} limit={lane.allowance} />}
       {usage.seconds !== undefined && <Figure label="Working time" used={usage.seconds} format={span} />}
-    </div>
-    {parts.length > 0 && <p className="figure-line">{parts.map((part) => <span key={part}>{part}</span>)}</p>}
-  </>
+    </div> : <p className="figure-note">No usage has been recorded for this worker yet.</p>}
+  </StatsFrame>
 }
 
 /** Open a worker's page in the notebook (a skill with its own page), or its result as the notebook lists it. */
@@ -467,6 +483,7 @@ export function AgentsTab({ chat, selected, onSelect }: { chat: Chat; selected: 
   return <div className="agent-inspector">
     <button className="agent-back" ref={backButton} onClick={() => onSelect(null)} type="button"><BackIcon size={15} /> Contents</button>
     {lane ? <section className="agent-details" key={lane.id} aria-label={skillName(lane.mode) + ' activity'}>
+      <SkillStats lane={lane} />
       <header><SkillCover mode={lane.mode} /><h3>{skillName(lane.mode)}</h3></header>
       {lane.notebook && <NotebookAction lane={lane} primary />}
       <div className="agent-question"><Markdown mathProse>{lane.objective}</Markdown></div>

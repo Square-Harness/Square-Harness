@@ -7,7 +7,7 @@ import { activeAgent, deriveAgents, skillName, stamp, type AgentLane } from '../
 import { displayPath, elapsed, plural } from '../format'
 import { openFile, openResult, openWorkPanel, type WorkSelection } from '../router'
 import { useApp, useNow } from '../store'
-import { AgentsTab, laneStatus, LaneAttempts, LaneMark, openLane, SkillCover, WaitingForResults, workSeconds } from './AgentGroup'
+import { AgentsTab, laneStatus, LaneAttempts, LaneMark, openLane, SkillCover, SkillStats, WaitingForResults, workSeconds } from './AgentGroup'
 import { ChevronIcon, FileIcon } from './Icons'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { isDocument, OutputsTab, useChatOutputs, type SavedIndex } from './OutputsTab'
@@ -19,7 +19,8 @@ import './workTabs.css'
 export function ContentsTab({ chat, selection, index }: { chat: Chat; selection: WorkSelection; index?: SavedIndex }) {
   const back = (tab: 'agents' | 'outputs') => (id: string | null) => openWorkPanel(id ? tab : 'contents', id)
   if (selection.tab === 'agents' && selection.selected) return <AgentsTab chat={chat} selected={selection.selected} onSelect={back('agents')} />
-  if (selection.tab === 'outputs' && selection.selected) return <OutputsTab chat={chat} selected={selection.selected} onSelect={back('outputs')} />
+  if (selection.tab === 'outputs' && selection.selected) return <OutputsTab chat={chat} selected={selection.selected} onSelect={back('outputs')}
+    header={<ResultStats chat={chat} output={selection.selected} />} />
   return <div className="work-tab-content contents">
     <MathMacrosProvider definitions={chat.math_macros}>
       <AgentList chat={chat} />
@@ -27,6 +28,14 @@ export function ContentsTab({ chat, selection, index }: { chat: Chat; selection:
       <ProducedFiles chat={chat} index={index} />
     </MathMacrosProvider>
   </div>
+}
+
+/** A skill without a page of its own opens on its result: the figures of the worker that produced it lead. */
+function ResultStats({ chat, output }: { chat: Chat; output: string }) {
+  const app = useApp()
+  const lanes = useMemo(() => deriveAgents(chat, app.proofs || [], app.research || []), [chat, app.proofs, app.research])
+  const lane = lanes.find((item) => item.result.outputId === output || item.answer_id === output)
+  return lane && !lane.page ? <SkillStats lane={lane} /> : null
 }
 
 function Section({ title, aside, children }: { title: string; aside?: string; children: React.ReactNode }) {

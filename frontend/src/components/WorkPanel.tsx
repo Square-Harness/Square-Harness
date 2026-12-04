@@ -3,7 +3,7 @@
 
 import { Activity, memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Square } from './Square'
-import { agentLabels, skillName } from '../agents'
+import { agentLabels, deriveAgents, skillName } from '../agents'
 import type { Chat } from '../api'
 import { filePanelWidth, notebookPages, pageSection, rememberFilePanelWidth, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, useRoute, WORK_TABS, type NotebookPage, type WorkTab } from '../router'
@@ -16,7 +16,7 @@ import { useApp } from '../store'
 import { ProofView } from '../views/ProofView'
 import { ResearchView } from '../views/ResearchView'
 import { WriteupView } from '../views/WriteupView'
-import { SkillCover } from './AgentGroup'
+import { SkillCover, SkillStats } from './AgentGroup'
 import { api } from '../api'
 import { useTick } from '../store'
 import { useLoad } from './common'
@@ -108,14 +108,20 @@ function FileTab({ chat, tabKey, front, onClose, onKey }: { chat: Chat; tabKey: 
 const Kept = memo(function Kept({ children }: { active: boolean; children: ReactNode }) { return <>{children}</> },
   (_, next) => !next.active)
 
-/** A skill's page in a notebook tab: its own sections switch in place and are kept while the tab stays open. */
-function SkillPage({ page }: { page: NotebookPage }) {
+/** A skill's page in a notebook tab: its figures first, then its work. Its own sections switch in place and are kept
+ * while the tab stays open. */
+function SkillPage({ page, chat }: { page: NotebookPage; chat: Chat }) {
   const key = pageKey(page)
+  const { proofs, research } = useApp()
   const [section, setSection] = useState(() => pageSection(key))
   const embedded = useMemo(() => ({ onTab: (next: string | null) => { setPageSection(key, next); setSection(next) } }), [key])
-  if (page.mode === 'prove') return <ProofView id={page.id} tab={section} embedded={embedded} />
-  if (page.mode === 'writeup') return <WriteupView id={page.id} tab={section} embedded={embedded} />
-  return <ResearchView id={page.id} tab={section} embedded={embedded} />
+  const lane = useMemo(() => deriveAgents(chat, proofs || [], research || []).find((item) => item.job_id === page.id), [chat, proofs, research, page.id])
+  return <>
+    <div className="skill-stats-wrap"><SkillStats lane={lane} job={page.id} mode={page.mode} /></div>
+    {page.mode === 'prove' ? <ProofView id={page.id} tab={section} embedded={embedded} />
+      : page.mode === 'writeup' ? <WriteupView id={page.id} tab={section} embedded={embedded} />
+      : <ResearchView id={page.id} tab={section} embedded={embedded} />}
+  </>
 }
 
 export function WorkPanel({ chat }: { chat: Chat }) {
@@ -315,7 +321,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
           <div role="tabpanel" id={active ? 'work-panel-content' : undefined} hidden={!active} aria-labelledby={'work-tab-' + key}
             tabIndex={0} className={'work-panel-scroll' + (page ? ' work-panel-page' : '')}>
             <Kept active={active}>
-              {page ? <SkillPage page={page} />
+              {page ? <SkillPage page={page} chat={chat} />
                 : key === 'contents' ? <ContentsTab chat={chat} selection={active && selection || { tab: 'contents', selected: null }} index={index} />
                 : key === 'record' ? <RecordTab chat={chat} index={index} onOutput={(id) => openWorkPanel('outputs', id)} />
                 : <PlanTab chat={chat} />}

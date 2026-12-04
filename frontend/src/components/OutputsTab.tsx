@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, PDF_FIT, type Chat, type ProofDetail, type RecordEntry, type ResearchDetail } from '../api'
 import { displayOf } from '../artifacts'
 import { ago, plural } from '../format'
@@ -90,7 +90,8 @@ export function PendingReview({ url }: { url: string }) {
   return <p role="status">This worker has not saved a review yet. <a href={url}>View review progress</a></p>
 }
 
-export function OutputsTab({ chat, selected, onSelect }: Props) {
+/** `header`: what leads one result once it is chosen (the figures of the skill that produced it). */
+export function OutputsTab({ chat, selected, onSelect, header }: Props & { header?: ReactNode }) {
   const workspacePath = useApp().status?.workspace_path
   const folder = workspacePath ? workspacePath + '/' : ''  // Document paths are relative to the open folder
   const { outputs, pendingReview, loaded, error } = useChatOutputs(chat, selected)
@@ -128,6 +129,7 @@ export function OutputsTab({ chat, selected, onSelect }: Props) {
     <MathMacrosProvider definitions={chat.math_macros}>
       {chosen ? <>
         <button type="button" className="work-back" onClick={() => choose(null)}><BackIcon size={15} /> Contents</button>
+        {header}
         <OutputPreview key={chat.id + ':' + chosen.id} output={chosen} chat={chat.id} />
       </> : <>
         <div className="work-section-head"><h3>Results</h3><small>{plural(outputs.length, 'item')}</small></div>
