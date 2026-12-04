@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
-/* The start page: one centred column (--measure) that scrolls as a whole. A large serif headline and its lede,
+/* The start page: one centred column (--measure) that scrolls as a whole. A large serif headline (a project's page
+   adds its notes),
    the message box with its chips on one line beneath it, then an example request and the skills it would call. */
 .chat-start { overflow-y: auto; overscroll-behavior: contain; }
 .chat-start > .chat-titlebar { position: relative; border-bottom-color: transparent; background: transparent; }
@@ -14,6 +15,8 @@
 /* The message box on the start page: the field first, then one line of chips with Reasoning and Send on the right. */
 .chat-start > .composer { padding: 28px 24px 0; border-top: 0; background: transparent; }
 .chat-start .composer textarea { min-height: 92px; }
+/* Under the headline alone (no lede: a project's page keeps its notes), the box sits close beneath it. */
+.chat-start:has(.start-hero:not(.project-hero)) > .composer { padding-top: 20px; }
 .composer-send-start { height: 32px; min-height: 32px; margin-left: auto; padding: 0 14px; }
 
 .start-skills { width: 100%; max-width: calc(var(--measure) + 48px); margin: 40px auto 0; padding: 0 24px 48px; }

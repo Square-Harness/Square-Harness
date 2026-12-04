@@ -4,6 +4,9 @@
 
 - The start page's examples no longer say "The assistant would call …": the lit
   skill shows it. A skill pointed at still shows its example and what it does.
+- The start page's headline stands alone, the message box close beneath it (the
+  two lines under "What are you working on?" are gone); a project's page keeps
+  its notes under its name.
 - The start page shows the version (1.1) and what is new in it under the skills:
   projects, one notebook layout for every skill, Black and the backgrounds
   (`frontend/src/whatsNew.ts`, updated at each release). A project's page has its

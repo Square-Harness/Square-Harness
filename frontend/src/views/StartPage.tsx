@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// The start page: a new conversation before its first message. A headline and its lede, the message box (ChatView's
+// The start page: a new conversation before its first message. A headline, the message box (ChatView's
 // own, between them and the rest), then what it can do, shown by example. The message box is never part of this file, so
 // that it stays the same element when the first message turns the page into a conversation.
 import { useEffect, useState } from 'react'
@@ -28,7 +28,6 @@ const TILES: RouteMode[] = ['prove', 'quick_review', 'referee', 'typo_check', 'l
 export function StartHero() {
   return <div className="start-hero">
     <h1 className="start-title">What are you working on?</h1>
-    <p className="start-lede">Ask a question, share a proof or attach your notes. The assistant picks the skills and brings their results back here.</p>
   </div>
 }
 
