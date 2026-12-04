@@ -136,6 +136,9 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   // when the address names the file (file=, document=, result=), as the viewer's links always have.
   const fileKey = fileTabKey(route)
   const open = !!selection || !!fileKey
+  // Open from its first drawing (it came with the conversation): no arrival movement. Closed once, it arrives as usual.
+  const steady = useRef(open)
+  if (!open) steady.current = false
   const front = !fileKey && selection?.tab === 'page' ? parsePage(selection.selected) : null
   const frontKey = fileKey || (front ? pageKey(front) : null)
   const [pages, setPages] = useState(() => notebookPages(chat.id))
@@ -326,7 +329,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     {!wide && !expanded && <div className="work-panel-scrim" onClick={closeNotebook} aria-hidden="true" />}
     {/* Expanded, the notebook covers the conversation, which stays mounted (and keeps its width) underneath. */}
     {wide && expanded && <div className="work-panel-space" style={{ width }} aria-hidden="true" />}
-    <aside className={'work-panel' + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} tabIndex={-1} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
+    <aside className={'work-panel' + (steady.current ? ' work-panel-steady' : '') + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} tabIndex={-1} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
       aria-labelledby="work-panel-title" style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
       {wide && !expanded && <PanelGrip label="Notebook width" width={notebookWidth} onWidth={setNotebookWidth}
         onCommit={(value) => rememberWorkPanel({ width: value })} onDragging={setDragging} />}

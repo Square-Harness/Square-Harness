@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { elapsed } from '../format'
-import { MoreIcon } from './Icons'
 import { CountSquares, Square, type Variant } from './Square'
 import './SkillTab.css'
 
@@ -32,6 +31,8 @@ export function SkillTab({ variant, sentence, action, more, progress, seconds, v
   progress?: { label: string; used: number; limit: number | null | undefined; running?: boolean }
   seconds?: number; views: SkillViews; view: ViewId; onView: (view: ViewId) => void; notes?: ReactNode
 }) {
+  // The actions other than the main one (pause, stop, downloads) close the Details view: no menu in the head.
+  if (more) views = { ...views, details: { ...views.details, content: <>{views.details?.content}<div className="sk-acts sk-acts-more">{more}</div></> } }
   const offered = VIEWS.filter((id) => id === 'result' || views[id])
   const shown = offered.includes(view) ? view : 'result'
   // A view stays as it was once seen (its scroll, its opened rows, its loaded text): changing view is immediate.
@@ -43,7 +44,7 @@ export function SkillTab({ variant, sentence, action, more, progress, seconds, v
       <div className="sk-state">
         <Square variant={variant} size={14} />
         <strong>{sentence}</strong>
-        <span className="sk-actions">{action}{more && <MoreMenu>{more}</MoreMenu>}</span>
+        <span className="sk-actions">{action}</span>
       </div>
       {(progress || time) && <p className="sk-line">
         {progress && <span className="sk-progress">{progress.label} {Math.max(0, Math.floor(progress.used))} of {progress.limit}
@@ -60,28 +61,6 @@ export function SkillTab({ variant, sentence, action, more, progress, seconds, v
     {[...new Set([...seen, shown])].filter((id) => offered.includes(id)).map((id) =>
       <div key={id} className="sk-pane" hidden={id !== shown}>{views[id]?.content}</div>)}
   </div>
-}
-
-/** The "more" button: the actions other than the main one. They stay mounted while the menu is closed, so a dialog one
- * of them opened stays open. */
-function MoreMenu({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(false)
-  const box = useRef<HTMLSpanElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const away = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) setOpen(false) }
-    document.addEventListener('pointerdown', away)
-    return () => document.removeEventListener('pointerdown', away)
-  }, [open])
-  // Escape closes the open menu only, from its button too (the notebook would take it to close itself).
-  return <span className="sk-more" ref={box}
-    onKeyDown={(event) => { if (open && event.key === 'Escape') { event.stopPropagation(); setOpen(false); box.current?.querySelector<HTMLElement>('.sk-more-button')?.focus() } }}>
-    <button type="button" className="btn sk-more-button" aria-expanded={open} aria-label="More actions" title="More actions"
-      onClick={() => setOpen(!open)}><MoreIcon size={16} /></button>
-    <span className="sk-more-menu" hidden={!open} onClick={(event) => { if ((event.target as HTMLElement).closest('button, a')) setOpen(false) }}>
-      {children}
-    </span>
-  </span>
 }
 
 /** A line of Steps: its state, its title and what happened, its time; opened, what it holds. */

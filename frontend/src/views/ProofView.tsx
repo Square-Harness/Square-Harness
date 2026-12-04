@@ -13,7 +13,7 @@ import { ago, bytes, count, duration, plural } from '../format'
 import { go, href, useRouteValue } from '../router'
 import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
-import { ActivityLog, ArtifactViewer, BusyNote, JobFrame, ReviewBody, ROLES, StreamBody, useJobClass, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobFrame, Prompt, ReviewBody, ROLES, StreamBody, useJobClass, useLiveStream, type Embedded } from './shared'
 
 const KINDS: Record<string, string> = {
   initial: 'initial solve', repair: 'repair', continue: 'continuation', retry: 'fresh solve',
@@ -93,9 +93,6 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
   const more = <>
     {ours && <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>}
     {ours && <StopTurn task={task} onError={setActionError} />}
-    {extendable && <ResumeMore kind="proof" id={data.id} disabled={queued} tokenStep={step}
-      usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds, rounds: data.budget.rounds }} />}
-    {!data.legacy && !data.running && !queued && <DeleteProof id={data.id} />}
   </>
   const list = attempts(data).reverse()
   // Checks: the last review of each answer that raised objections, the selected answer's first.
@@ -200,7 +197,7 @@ function AttemptStep({ attempt, data, ours, open, onArtifact }: { attempt: Attem
     )}
     {candidate && <CandidateEntry id={data.id} candidate={candidate} calls={calls} selected={candidate.id === data.selected_candidate} onArtifact={onArtifact} />}
     {reviews.map((item) => <ReviewEntry key={item.id} review={item} />)}
-    {current && data.running && data.live && data.live.round === index && <LiveCall id={data.id} role={data.live.role} file={data.live.file} ours={ours} />}
+    {current && data.running && data.live && data.live.round === index && <LiveCall id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} />}
     {current && !data.running && <p className="muted small">Resuming continues from its last saved checkpoint; saved calls are not repeated.</p>}
     {calls.length > 0 && <Collapse summary={plural(calls.length, 'model call')}><CallList calls={calls} onArtifact={onArtifact} /></Collapse>}
   </StepRow>
@@ -291,6 +288,7 @@ function CandidateEntry({ id, candidate, calls, selected, onArtifact }: {
         {!candidate.transport_complete && (
           <p className="muted small">The response stopped before a finished written answer, so it was kept as partial work and continued rather than reviewed.</p>
         )}
+        {open && call && <Prompt job="proof" id={id} name={call.request} />}
         {open && call && <StreamBody stream={stream} role="solver" />}
         <p className="small">
           <button type="button" className="link-btn" onClick={() => onArtifact(candidate.artifact)}>Open the saved answer</button>
@@ -313,13 +311,14 @@ function ReviewEntry({ review }: { review: Review }) {
   )
 }
 
-function LiveCall({ id, role, file, ours }: { id: string; role: string; file: string; ours: boolean }) {
+function LiveCall({ id, role, file, request, ours }: { id: string; role: string; file: string; request?: string; ours: boolean }) {
   const stream = useLiveStream('proof', id, file)
   const app = useApp()
   return (
     <div className="live" id="live" aria-live="off">
       <p className="live-head"><Square variant="running" size={14} /> {ROLES[role]?.active || role}</p>
       {ours && <ActivityLog items={taskForJob(app.snapshot, 'proof', id)?.activity || []} />}
+      <Prompt job="proof" id={id} name={request} />
       <StreamBody stream={stream} role={role} live />
     </div>
   )

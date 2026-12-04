@@ -882,3 +882,7 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
 @keyframes view-in { from { opacity: 0; transform: translateY(8px); } }
 .main > .sheet, .job-source-workspace > :first-child { animation: view-in 0.26s ease backwards; }
 .side-item, .project-row { transition: background-color 0.15s ease, box-shadow 0.15s ease; }
+
+/* The row just clicked takes the open look at once, and the one being left gives it up (Shell.tsx). */
+.side-chat-row.side-item-opening { background: var(--sheet); }
+.side-chat-row.side-item-leaving { background: transparent; box-shadow: none; }

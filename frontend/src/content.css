@@ -656,3 +656,12 @@ div.queued-note > span { display: inline-flex; align-items: baseline; gap: 6px; 
 .critique > *, .claim-detail > *, .structured > *, .experiment > * { min-width: 0; }
 /* The table of model calls keeps its words whole and scrolls sideways in a narrow notebook. */
 .calls th, .calls td { overflow-wrap: normal; word-break: normal; white-space: nowrap; }
+
+/* A call's prompt, read where its thinking is: plain text, as it was sent. */
+.prompt-text { max-height: 420px; }
+.prompt-part + .prompt-part { margin-top: 10px; }
+.prompt-part > .detail-label { margin: 0 0 2px; text-transform: capitalize; }
+
+/* The note of a conversation being read appears only when the wait is long: a short gap stays empty and quiet. */
+.chat-inner > .loading { animation: loading-late 0.2s ease 0.7s backwards; }
+@keyframes loading-late { from { opacity: 0; } }

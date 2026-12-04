@@ -12,21 +12,6 @@
 .sk-progress { display: inline-flex; align-items: center; gap: 8px; }
 .sk-head .error-note, .sk-head .warning-note, .sk-head .busy-note { margin: 0; }
 
-.sk-more { position: relative; display: inline-flex; }
-/* No other action in this state (a job running in another process, a write-up with nothing to download): no ⋯. */
-.sk-more:has(> .sk-more-menu:empty) { display: none; }
-.sk-more-button { width: 30px; height: 30px; min-height: 30px; padding: 0; justify-content: center; }
-.sk-more-menu {
-  position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; display: flex; flex-direction: column; align-items: stretch;
-  min-width: 220px; padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--sheet); box-shadow: var(--shadow-lg);
-}
-.sk-more-menu[hidden] { display: none; }
-.sk-more-menu .btn, .sk-more-menu a {
-  justify-content: flex-start; height: 34px; min-height: 34px; padding: 0 10px; border: 0; border-radius: var(--r-control);
-  background: none; color: var(--text); font: var(--ui); font-weight: 400; text-decoration: none; white-space: nowrap;
-}
-.sk-more-menu .btn:hover, .sk-more-menu a:hover { background: var(--hover); }
-.sk-more-menu .btn-delete { color: var(--red); }
 
 .sk-views {
   display: flex; flex-wrap: wrap; gap: 4px; align-self: flex-start; max-width: 100%; padding: 3px;
@@ -46,6 +31,8 @@
 .sk-text { margin: 0; font: 16px/26px var(--font-text); color: var(--text-2); }
 .sk-label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 8px 0 0; font: var(--small); color: var(--text-3); }
 .sk-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.sk-acts-more { margin-top: 12px; }
+.sk-acts-more:empty { display: none; }
 .sk-acts > .btn, .sk-acts > a.btn { height: 30px; min-height: 30px; }
 
 .sk-piece { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--sheet); }

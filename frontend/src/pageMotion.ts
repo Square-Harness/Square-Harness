@@ -70,3 +70,33 @@ export function ghostOut(parts: [Element | null | undefined, Keyframe[]][]) {
     animation.finished.catch(() => undefined).finally(() => ghost.remove())
   }
 }
+
+// -- One conversation to another ------------------------------------------------------------------------------------
+// The old conversation used to vanish, the pane stayed empty while the new one loaded, then its messages appeared at
+// once. Now it is one movement, played on the page's own elements (opacity and a small vertical shift, nothing else):
+//   1. at the click the old conversation steps back (it dims and lifts a little, in 120 ms) and its title fades;
+//   2. the address changes; the new conversation's pane is empty for the moment it takes to read and draw it;
+//   3. its messages rise into place, with the easing of the start page's glide.
+// The browser's view transitions were tried for step 2 (they hold a picture of the old page meanwhile) and removed
+// on 2026-12-05: a picture of the conversation is rescaled when the two states differ in size, and Louis saw the
+// conversation "go super wide" in his Firefox. Nothing here takes a picture of anything. With reduced motion
+// nothing moves.
+
+/** Step 1: the conversation on screen steps back at once (its inner column, not the scrolling pane). */
+export const STEP_BACK = 120
+export function stepBack(): Promise<void> {
+  const column = document.querySelector('.chat:not(.chat-start) > .chat-scroll .chat-inner')
+  if (!column || !('animate' in column) || reducedMotion()) return Promise.resolve()
+  const animation = (column as HTMLElement).animate([{ opacity: 1, transform: 'none' }, { opacity: 0.18, transform: 'translateY(-6px)' }],
+    { duration: STEP_BACK, easing: 'ease-out', fill: 'forwards' })
+  // The title leaves with it, so that the new one never appears over it.
+  const title = document.querySelector('.chat:not(.chat-start) .chat-title')
+  if (title && 'animate' in title) (title as HTMLElement).animate([{ opacity: 1 }, { opacity: 0 }], { duration: STEP_BACK, easing: 'ease-out', fill: 'forwards' })
+  return animation.finished.then(() => undefined, () => undefined)
+}
+/** The conversation about to open rises in when its messages arrive. */
+let risePending = false
+export const setRise = (value: boolean) => { risePending = value }
+export const takeRise = () => { const value = risePending; risePending = false; return value }
+/** Step 3: the new messages rise into place. */
+export const RISE: Keyframe[] = [{ opacity: 0, transform: 'translateY(20px)' }, { opacity: 1, transform: 'none' }]

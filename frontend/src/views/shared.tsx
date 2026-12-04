@@ -282,6 +282,48 @@ export function Thinking({ text, live }: { text: string; live?: boolean }) {
   )
 }
 
+/** What the model was sent for a call (its request, as saved with the job): read when the entry is opened. A saved
+ * request is the provider's payload; its messages are shown one after the other, each under its role, as plain text. */
+type PromptPart = { role: string; text: string }
+function promptParts(artifact: Artifact): PromptPart[] {
+  let payload: unknown = artifact.json
+  if (payload === undefined) { try { payload = JSON.parse(artifact.text) } catch { payload = null } }
+  const messages = payload && typeof payload === 'object' ? (payload as { messages?: unknown }).messages : null
+  if (!Array.isArray(messages)) return [{ role: '', text: artifact.text }]
+  const text = (content: unknown): string => typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map((part) => typeof part === 'string' ? part
+      : part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text
+        : JSON.stringify(part)).join('\n')
+      : JSON.stringify(content, null, 2)
+  return messages.map((message) => {
+    const item = (message || {}) as { role?: unknown; content?: unknown }
+    return { role: typeof item.role === 'string' ? item.role : 'message', text: text(item.content) }
+  })
+}
+
+export function Prompt({ job, id, name }: { job: 'proof' | 'research'; id: string; name?: string }) {
+  const [parts, setParts] = useState<PromptPart[] | null>(null)
+  const [error, setError] = useState('')
+  if (!name) return null
+  const load = (open: boolean) => {
+    if (!open || parts !== null) return
+    const request = job === 'proof' ? api.proofArtifact(id, name) : api.researchArtifact(id, name)
+    request.then((artifact) => setParts(promptParts(artifact)), (reason: Error) => setError(reason.message))
+  }
+  return (
+    <details className="collapse thinking" onToggle={(event) => load((event.currentTarget as HTMLDetailsElement).open)}>
+      <summary>Prompt <span className="muted">what the model was sent</span></summary>
+      <div className="collapse-body">
+        {error ? <p className="error-note">{error}</p> : parts === null ? <p className="muted small">Loading…</p>
+          : parts.map((part, index) => <div key={index} className="prompt-part">
+            {part.role && <p className="detail-label">{part.role}</p>}
+            <pre className="json-live prompt-text">{part.text}</pre>
+          </div>)}
+      </div>
+    </details>
+  )
+}
+
 function prettyJson(text: string): string | null {
   try {
     return JSON.stringify(JSON.parse(text), null, 2)

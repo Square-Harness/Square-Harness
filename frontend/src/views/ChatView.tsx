@@ -7,7 +7,7 @@ import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { ScrollThumb } from '../components/ScrollThumb'
-import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, SendIcon, StopIcon } from '../components/Icons'
+import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
@@ -18,7 +18,10 @@ import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
-import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, takeField } from '../pageMotion'
+import { clampPanel, WIDE } from '../components/PanelResize'
+import { workPreferences } from '../panels'
+import { chatNow } from '../chatAhead'
+import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, takeField, takeRise } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
@@ -124,7 +127,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const personalizationTick = useTick('personalization')
   // Reloaded when a turn ends too: its last save may have arrived before the turn was marked done.
   const [ended, setEnded] = useState(0)
-  const { data, error } = useLoad(() => (id ? api.chat(id) : Promise.resolve(null)), [id], [tick, ended, personalizationTick].join('/'))
+  const { data, error } = useLoad(() => (id ? chatNow(id) : Promise.resolve(null)), [id], [tick, ended, personalizationTick].join('/'))
   const agentLanes = useMemo(() => data && data.id === id ? deriveAgents(data, app.proofs || [], app.research || []) : [],
     [data, id, app.proofs, app.research])
   const work = chatWork(app.snapshot, id)
@@ -269,6 +272,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   }
   const wasStart = useRef(!id)
   const arrived = useRef(false)
+  const fadeWhenShown = useRef(false)
   useLayoutEffect(() => {
     const before = wasStart.current
     wasStart.current = !id
@@ -282,14 +286,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       // A conversation opened from the list, from another conversation or from a project's page: it fades in, and
       // the message box glides from where the last view left it (from a start page, the first message's movement).
       const from = takeField()
+      // From another conversation (pageMotion): the messages rise in when they arrive.
+      if (takeRise()) fadeWhenShown.current = true
       if (reducedMotion()) return
       const thread = column.current?.querySelector('.chat-scroll')
-      if (!from || !field || !text) { glide(thread, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260 }); return }
+      // Nothing to glide: the conversation fades in when its messages arrive (below), not while the pane is empty.
+      if (!from || !field || !text) { fadeWhenShown.current = true; return }
       const now = text.getBoundingClientRect()
-      if (!from.start && Math.abs(from.bottom - now.bottom) < 4 && Math.abs(from.width - now.width) < 4) {
-        glide(thread, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260 })
-        return
-      }
+      if (!from.start && Math.abs(from.bottom - now.bottom) < 4 && Math.abs(from.width - now.width) < 4) { fadeWhenShown.current = true; return }
       glide(field, [{ transform: `translateY(${from.bottom - now.bottom}px)` }, { transform: 'none' }])
       glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }])
       if (from.start) glide(form.querySelector('textarea'), [{ minHeight: '92px' }, { minHeight: '72px' }])
@@ -326,6 +330,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       glide(column.current?.querySelector('.start-below'), [{ opacity: 0, transform: 'translateY(40px)' }, { opacity: 1, transform: 'none' }], { delay: 120 })
     }
   }, [id])
+  // The conversation's messages are drawn: they rise into place.
+  const drawn = !!id && data?.id === id
+  useLayoutEffect(() => {
+    if (!drawn || !fadeWhenShown.current) return
+    fadeWhenShown.current = false
+    if (!reducedMotion()) glide(column.current?.querySelector('.chat-scroll .chat-inner'), RISE, { duration: 420 })
+  }, [drawn])
   // A view that is replaced remembers where its field is, for the view that follows. A start page that is replaced
   // (a conversation opened from the list) gives way as it does for a first message.
   const shownId = useRef(id)
@@ -530,8 +541,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const blocked = work.blocked
   // Only an Assistant turn is closed by Stop; a job started from a card pauses and resumes from its own page.
   const stoppable = free && task?.kind === 'chat'
-  // With Queue beside them, Pause and Stop keep only their icons on a narrow screen, so the text box keeps its room.
-  const crowded = ours && canQueue && !!(draft.trim() || hasImages)
+  // Pause and Stop keep their words: nothing stands beside them any more (a message sent while work runs waits its
+  // turn, by the Enter key or its symbol in the field, as any message).
+  const crowded = false
   // Nothing running, paused or queued: no Send button, only the Enter key at the end of the field.
   const keyed = !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
   const ready = !((blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support))
@@ -625,23 +637,17 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>}
         <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
-        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')}>
+        <div key="field" className={'composer-field' + (!start && (keyed || (ours && canQueue)) ? ' composer-field-keyed' : '')}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
-          {!start && keyed && <button type="submit" className={'composer-enter' + (ready ? ' composer-enter-ready' : '')} disabled={!ready}
+          {!start && (keyed || (ours && canQueue)) && <button type="submit" className={'composer-enter' + (ready ? ' composer-enter-ready' : '')} disabled={!ready}
             aria-label={uploading ? 'Uploading…' : canQueue ? 'Queue (Enter)' : 'Send (Enter)'} title={uploading ? 'Uploading…' : canQueue ? 'Queue (Enter)' : 'Send (Enter)'}>
             <EnterIcon size={18} /></button>}
           {!start && !keyed && <div className={'composer-actions' + (crowded ? ' composer-actions-crowded' : '')}>
-          {ours && canQueue && (draft.trim() || hasImages) && (
-            <button type="submit" className="btn btn-primary composer-send" disabled={sending || !!uploading || (hasImages && !app.status?.image_support)}
-              title="Send this message after the current turn finishes (Enter or Ctrl+Enter)">
-              <SendIcon size={16} /> {sending ? 'Queueing…' : 'Queue'}
-            </button>
-          )}
           {ours ? <div className="composer-actions-pair">
             <button type="button" className="btn composer-send" disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).catch((reason: Error) => setSendError(reason.message))}
               aria-label={free ? 'Pause' : 'Stop'} title={free ? 'Pause at the next checkpoint: the work is saved and can be resumed' : undefined}>
@@ -680,7 +686,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : awaitingProject ? null : <SkillShowcase key="below" paused={!!draft.trim()} />)}
     </div>
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
-    {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} /> : null}
+    {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} />
+      // The notebook's place is kept while the conversation is read, so that nothing changes width when it arrives.
+      : id && route.panel && window.matchMedia(WIDE).matches ? <div className="work-panel work-panel-waiting" aria-hidden="true"
+        style={{ width: clampPanel(workPreferences().width ?? 500) }} /> : null}
     </div>
     </MathMacrosProvider>
   )

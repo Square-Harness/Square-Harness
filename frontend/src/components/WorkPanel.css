@@ -50,6 +50,7 @@
 }
 /* The pane takes the focus as a whole when it opens over the conversation on load: no ring around it. */
 .work-panel:focus { outline: none; }
+.work-panel-steady, .work-panel-waiting { animation: none; }
 @keyframes notebook-arrive { from { transform: translateX(10px); opacity: .65; } to { transform: translateX(0); opacity: 1; } }
 .work-panel-head { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 8px 12px 8px 24px; }
 .notebook-header-mark {

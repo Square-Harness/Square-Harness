@@ -15,7 +15,7 @@ import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobFrame, ROLES, StreamBody, Thinking, useJobClass, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobFrame, Prompt, ROLES, StreamBody, Thinking, useJobClass, useLiveStream, type Embedded } from './shared'
 
 const STEPS = ['style', 'outline', 'draft', 'compile', 'review', 'export']
 const CONVERSION_STEPS = ['convert_markdown', 'compile', 'export']
@@ -60,7 +60,8 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const needs = (data.needs || []).filter((need) => need.blocking)
   const decide = (choice: 'waive' | 'stop') => { setDeciding(true); act(api.writeupNeeds(data.id, choice).finally(() => setDeciding(false))) }
   const action = ours ? null
-    : waiting ? <button type="button" className="btn btn-primary" disabled={deciding} onClick={() => decide('waive')}>Write anyway</button>
+    : waiting ? <><button type="button" className="btn btn-primary" disabled={deciding} onClick={() => decide('waive')}>Write anyway</button>
+        <button type="button" className="btn" disabled={deciding} onClick={() => decide('stop')}>Stop</button></>
     : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true))}>
         {queued ? 'Waiting in the queue' : busy ? 'Queue resume' : 'Resume'}</button>
     : data.compile?.pdf ? <a className="btn" href={api.researchPdfDownloadUrl(data.id)} download>Download</a>
@@ -68,7 +69,6 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const more = <>
     {ours && <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>}
     {ours && <StopTurn task={task} onError={setActionError} />}
-    {waiting && <button type="button" className="btn" disabled={deciding} onClick={() => decide('stop')}>Stop</button>}
     {data.compile?.pdf && <a className="btn" href={api.researchPdfUrl(data.id)} target="_blank" rel="noopener">Open the PDF</a>}
     {data.outputs?.source && <a className="btn" href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Sources (.zip)</a>}
     {data.outputs?.download && <a className="btn" href={api.researchTexUrl(data.id)} download={data.outputs.download}>Main .tex only</a>}
@@ -166,7 +166,7 @@ function DocumentTab({ data, ours, onCite }: { data: ResearchDetail; ours: boole
   const errorLines = new Set((data.compile?.errors || []).filter((e) => e.file === 'document.tex' && e.line).map((e) => e.line as number))
   return (
     <div className="document">
-      {data.running && data.live && <LiveWriteup id={data.id} role={data.live.role} file={data.live.file} ours={ours} owner={data.owner_task} />}
+      {data.running && data.live && <LiveWriteup id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} owner={data.owner_task} />}
       {data.document ? (
         <>
           <p className="caveat">{data.conversion_source ? 'Converted from the saved Markdown source.' : data.document.includes('% src:')
@@ -189,13 +189,14 @@ function DocumentTab({ data, ours, onCite }: { data: ResearchDetail; ours: boole
   )
 }
 
-function LiveWriteup({ id, role, file, ours, owner }: { id: string; role: string; file: string; ours: boolean; owner?: ResearchDetail['owner_task'] }) {
+function LiveWriteup({ id, role, file, request, ours, owner }: { id: string; role: string; file: string; request?: string; ours: boolean; owner?: ResearchDetail['owner_task'] }) {
   const stream = useLiveStream('research', id, file)
   const app = useApp()
   return (
     <div className="live" id="live">
       <p className="live-head"><Square variant="running" size={14} /> {ROLES[role === 'plan' ? 'outline' : role]?.active || role}</p>
       {ours && <ActivityLog items={taskForJob(app.snapshot, 'research', id)?.activity || activeTasks(app.snapshot).find((entry) => entry.task.id === owner?.id)?.activity || []} />}
+      <Prompt job="research" id={id} name={request} />
       {role === 'plan' ? <StreamBody stream={stream} role="outline" live />
         : role === 'fidelity' ? <StreamBody stream={stream} role="fidelity" live />
         : <>

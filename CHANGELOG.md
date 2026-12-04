@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Changing conversation is one movement: at the click the conversation you leave steps back and the row you
+  clicked answers; the next one's messages rise into place when they are drawn. With reduced motion nothing moves.
+  A notebook kept open comes with the conversation: it used to be reopened only after the conversation had loaded,
+  so the conversation was drawn across the whole window first, then squeezed beside it.
+- A skill's page has no "more" button: Pause, Stop and the extra downloads close its Details view. While work
+  runs, the message box keeps the Enter symbol and has no Queue button; a message sent then still waits its turn.
+- The step in progress shows its **Prompt** beside its thinking: what the model was sent, message by message.
+  A written answer of a proof shows it too.
+
 - The start page's examples no longer say "The assistant would call …": the lit
   skill shows it. A skill pointed at still shows its example and what it does.
 - The start page's headline stands alone, the message box close beneath it (the

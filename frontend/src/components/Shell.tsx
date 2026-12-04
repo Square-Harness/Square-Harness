@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
+import { readAhead } from '../chatAhead'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type Account, type ChatListItem, type TaskSummary, type TesterAllowance } from '../api'
 import { activeTasks, chatWork, concurrencyLimits } from '../concurrency'
@@ -290,7 +291,16 @@ function ChatRows({ route, app, chats, query = '', nested = false }: { route: Ro
         return (
           <MathMacrosProvider key={chat.id} definitions={chat.math_macros}>
           <div className={'side-chat-row' + (route.id === chat.id ? ' side-item-active' : '')}>
-            <a href={href(chat.kind, chat.id)} className="side-item" aria-current={route.id === chat.id ? 'page' : undefined}>
+            <a href={href(chat.kind, chat.id)} className="side-item" aria-current={route.id === chat.id ? 'page' : undefined}
+              onPointerEnter={() => { if (route.id !== chat.id) readAhead(chat.id) }} onPointerDown={() => { if (route.id !== chat.id) readAhead(chat.id) }}
+              onFocus={() => { if (route.id !== chat.id) readAhead(chat.id) }}
+              onClick={(event) => {
+                // The row answers at once, before the conversation has been drawn: the page holds the old one
+                // until then (pageMotion's cross-fade), and a click with no answer would feel stuck.
+                if (route.id === chat.id || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return
+                document.querySelectorAll('.side-chat-row.side-item-active').forEach((row) => row.classList.add('side-item-leaving'))
+                event.currentTarget.closest('.side-chat-row')?.classList.add('side-item-opening')
+              }}>
               <span className="side-body">
                 <span className="side-name">{query && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
                 {query && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}

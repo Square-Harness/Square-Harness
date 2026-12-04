@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
+import { flushSync } from 'react-dom'
+import { setRise, stepBack } from './pageMotion'
 import { useKeptStore } from './keptTabs'
-import { rememberWorkPanel } from './panels'
+import { rememberWorkPanel, workPreferences } from './panels'
 
 export type Mode = 'free' | 'prove' | 'critic' | 'explore' | 'literature' | 'referee' | 'writeup' | 'style'
 export const MODE_ORDER: Mode[] = ['free', 'prove', 'critic', 'explore', 'literature', 'referee', 'writeup', 'style']
@@ -138,6 +140,46 @@ function subscribe(callback: () => void) {
   window.addEventListener('hashchange', callback)
   return () => window.removeEventListener('hashchange', callback)
 }
+
+// From one conversation to another, the change of address is held back while the old one steps back (pageMotion):
+// this listener runs before the views' own (it is registered first, and in the capture phase), stops the event, and
+// sends it again a moment later.
+let shownHash = typeof window === 'undefined' ? '' : window.location.hash
+let replaying = false
+let tickets = 0
+const CONVERSATIONS = ['free', 'critic', 'explore']
+if (typeof window !== 'undefined') window.addEventListener('hashchange', (event) => {
+  if (replaying) return
+  const before = parse(shownHash)
+  const after = parse(window.location.hash)
+  shownHash = window.location.hash
+  const conversation = (route: Route) => CONVERSATIONS.includes(route.mode) && !!route.id
+  // A conversation opened while the notebook is kept open arrives with the notebook in its address. The notebook
+  // used to be reopened only once the conversation had loaded (WorkPanel's effect): the conversation was drawn at
+  // the full width of the window first, then squeezed beside it ("it goes super wide", Louis, 2026-12-05).
+  if (conversation(after) && !after.panel && !after.viewer && (!conversation(before) || before.id !== after.id)) {
+    const kept = workPreferences()
+    if (kept.open && window.matchMedia('(min-width: 1200px)').matches) {
+      const tab = !kept.tab || kept.tab === 'plan' ? 'contents' : kept.tab
+      window.history.replaceState(null, '', href(after.mode, after.id, after.tab, after.from, { tab, selected: null }, undefined, after.result))
+      shownHash = window.location.hash
+    }
+  }
+  if (!conversation(before) || !conversation(after) || before.id === after.id) return
+  // The change is held back for the step back (pageMotion), then applied; the new conversation rises in when its
+  // messages arrive. A second click during the step back replaces the first.
+  event.stopImmediatePropagation()
+  const ticket = ++tickets
+  const apply = () => {
+    replaying = true
+    try { flushSync(() => { window.dispatchEvent(new HashChangeEvent('hashchange')) }) } finally { replaying = false }
+  }
+  void stepBack().then(() => {
+    if (ticket !== tickets) return
+    setRise(conversation(parse(window.location.hash)))
+    apply()
+  })
+}, true)
 
 export function useRoute(): Route {
   const hash = useKeptStore(subscribe, () => window.location.hash)

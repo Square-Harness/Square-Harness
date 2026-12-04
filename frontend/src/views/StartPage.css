@@ -39,7 +39,7 @@
 .showcase-skill-on .agent-cover { opacity: 1; filter: none; }
 
 /* What is new in this version: as quiet as the skills above it. */
-.start-news { margin-top: 36px; }
+.start-news { margin-top: 64px; }
 /* Its heading is a step above the quiet labels of the page: it is there to be noticed. */
 .start-news > .start-label { margin-bottom: 12px; }
 .start-news > .start-label h2 { font: 400 18px/26px var(--font-text); color: var(--text); }
