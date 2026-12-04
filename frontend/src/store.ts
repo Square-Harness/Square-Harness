@@ -537,7 +537,15 @@ function paintBar() {
   if (color) document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute('content', color))
 }
 
-export function applyTheme(theme: Theme, ink: Ink = readInk()) {
+/** Another tab of this browser changed the theme or the ink: this one follows, as it does for the background, without
+ * writing them back (the two changes may arrive one at a time). */
+function followOtherTabs(event: StorageEvent) {
+  if (event.key === 'square-theme' || event.key === 'square-ink') applyTheme(readTheme(), readInk(), false)
+}
+
+export function applyTheme(theme: Theme, ink: Ink = readInk(), save = true) {
+  window.removeEventListener('storage', followOtherTabs)
+  window.addEventListener('storage', followOtherTabs)
   const root = document.documentElement
   root.dataset.theme = resolvedTheme(theme)
   if (ink === 'blue-black') delete root.dataset.ink
@@ -550,7 +558,7 @@ export function applyTheme(theme: Theme, ink: Ink = readInk()) {
     followSystem = () => { root.dataset.theme = resolvedTheme('system'); paintBar() }
     query.addEventListener('change', followSystem)
   }
-  try {
+  if (save) try {
     localStorage.setItem('square-theme', theme)
     localStorage.setItem('square-ink', ink)
   } catch {
