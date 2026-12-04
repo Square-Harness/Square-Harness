@@ -30,44 +30,49 @@ export function StartHero() {
   </div>
 }
 
-/** What the harness can do, shown rather than offered: an example request, and the skills the assistant would call
+/** What the harness can do, shown rather than offered: an example request, and the skill the assistant would call
  * for it, lit among all of them. Nothing here is a control: the assistant chooses the skills. The examples follow
- * one another slowly, and stop while a message is being written. */
-const EXAMPLES: { ask: string; calls: RouteMode[] }[] = [
-  { ask: 'Prove that a bounded sequence in a Hilbert space has a weakly convergent subsequence.', calls: ['prove'] },
-  { ask: 'Check the proof of Lemma 2 in my notes.', calls: ['quick_review'] },
-  { ask: 'Where is this inequality stated in the literature?', calls: ['check'] },
-  { ask: 'Review the manuscript I attached, its statements and its proofs.', calls: ['referee', 'typo_check'] },
-  { ask: 'What is known about the narrow escape problem in dimension three?', calls: ['literature'] },
-  { ask: 'Explain Section 3 of this paper to me.', calls: ['explain'] },
-  { ask: 'Write this conversation up as a LaTeX note.', calls: ['writeup'] },
-  { ask: 'Draw the domain, with a small window on its boundary.', calls: ['tikz'] },
-  { ask: 'Test this conjecture numerically before I try to prove it.', calls: ['python_lab'] },
-  { ask: 'Change the notation in my file and list every change.', calls: ['revise'] },
-  { ask: 'Make a plan for this problem and follow several lines of attack.', calls: ['investigate'] },
-]
+ * one another slowly; they stop while a message is being written, and while the pointer is on the skills, where
+ * the skill pointed at (or focused from the keyboard) shows its own example and what it does. */
+const EXAMPLES: Partial<Record<RouteMode, string>> = {
+  prove: 'Prove that a bounded sequence in a Hilbert space has a weakly convergent subsequence.',
+  quick_review: 'Check the proof of Lemma 2 in my notes.',
+  referee: 'Review the manuscript I attached, its statements and its proofs.',
+  typo_check: 'Find the typos and misprints in my draft before I send it.',
+  literature: 'What is known about the narrow escape problem in dimension three?',
+  check: 'Where is this inequality stated in the literature?',
+  explain: 'Explain Section 3 of this paper to me.',
+  writeup: 'Write this conversation up as a LaTeX note.',
+  revise: 'Change the notation in my file and list every change.',
+  tikz: 'Draw the domain, with a small window on its boundary.',
+  investigate: 'Make a plan for this problem and follow several lines of attack.',
+  python_lab: 'Test this conjecture numerically before I try to prove it.',
+}
 const EXAMPLE_TIME = 4800
 
 export function SkillShowcase({ paused }: { paused: boolean }) {
   const [index, setIndex] = useState(0)
+  const [pointed, setPointed] = useState<RouteMode | null>(null)
+  const [over, setOver] = useState(false)
   useEffect(() => {
-    if (paused || reducedMotion()) return
-    const timer = window.setInterval(() => { if (!document.hidden) setIndex((value) => (value + 1) % EXAMPLES.length) }, EXAMPLE_TIME)
+    if (paused || over || reducedMotion()) return
+    const timer = window.setInterval(() => { if (!document.hidden) setIndex((value) => value + 1) }, EXAMPLE_TIME)
     return () => window.clearInterval(timer)
-  }, [paused])
-  const skills = TILES.flatMap((mode) => LISTED_CALLS.filter((call) => call.mode === mode))
-  // An example whose skills are all hidden in this installation is skipped.
-  const usable = EXAMPLES.filter((example) => example.calls.some((mode) => skills.some((call) => call.mode === mode)))
-  const example = usable[index % Math.max(usable.length, 1)]
-  const called = example ? skills.filter((call) => example.calls.includes(call.mode)) : []
+  }, [paused, over])
+  // The skills of this installation that have an example, in the order of the approved design.
+  const skills = TILES.flatMap((mode) => LISTED_CALLS.filter((call) => call.mode === mode && EXAMPLES[mode]))
+  const shown = skills.find((call) => call.mode === pointed) ?? skills[index % Math.max(skills.length, 1)]
   return <section className="start-skills start-below" aria-labelledby="start-skills-title">
     <div className="start-label"><h2 id="start-skills-title">For example</h2></div>
-    {example && <div key={example.ask} className="showcase-example">
-      <p className="showcase-ask">“{example.ask}”</p>
-      <p className="showcase-calls">The assistant would call {called.map((call) => call.label).join(' and ')}.</p>
+    {shown && <div key={shown.mode} className="showcase-example" aria-live={pointed ? 'polite' : 'off'}>
+      <p className="showcase-ask">“{EXAMPLES[shown.mode]}”</p>
+      <p className="showcase-calls">{pointed ? <><strong>{shown.label}.</strong> {shown.summary}</> : `The assistant would call ${shown.label}.`}</p>
     </div>}
-    <ul className="showcase-skills" aria-label="The assistant's skills">
-      {skills.map((call) => <li key={call.mode} className={'showcase-skill' + (called.includes(call) ? ' showcase-skill-on' : '')} title={call.summary}>
+    <ul className="showcase-skills" aria-label="The assistant's skills" onPointerEnter={() => setOver(true)}
+      onPointerLeave={() => { setOver(false); setPointed(null) }}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPointed(null) }}>
+      {skills.map((call) => <li key={call.mode} tabIndex={0} className={'showcase-skill' + (call === shown ? ' showcase-skill-on' : '')}
+        onPointerEnter={() => setPointed(call.mode)} onFocus={() => setPointed(call.mode)}>
         <SkillCover mode={call.mode} /><span>{call.label}</span>
       </li>)}
     </ul>

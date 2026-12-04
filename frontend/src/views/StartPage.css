@@ -22,9 +22,12 @@
 .showcase-example { min-height: 82px; animation: showcase-in 0.5s ease backwards; }
 .showcase-ask { margin: 0; font: var(--writing); color: var(--text); }
 .showcase-calls { margin: 2px 0 0; font: var(--small); color: var(--text-3); }
+.showcase-calls strong { font-weight: 600; color: var(--text-2); }
 @keyframes showcase-in { from { opacity: 0; transform: translateY(5px); } }
 .showcase-skills { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px 12px; margin: 8px 0 0; padding: 0; list-style: none; }
-.showcase-skill { display: flex; align-items: center; gap: 10px; min-width: 0; font: 14px/18px var(--font-ui); color: var(--text-3); transition: color 0.45s ease; }
+.showcase-skill { display: flex; align-items: center; gap: 10px; min-width: 0; border-radius: var(--r-control); font: 14px/18px var(--font-ui); color: var(--text-3); cursor: default; transition: color 0.45s ease; }
+.showcase-skills:hover .showcase-skill, .showcase-skills:focus-within .showcase-skill { transition-duration: 0.15s; }
+.showcase-skills:hover .showcase-skill .agent-cover, .showcase-skills:focus-within .showcase-skill .agent-cover { transition-duration: 0.15s; }
 .showcase-skill > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .showcase-skill .agent-cover { flex: none; width: 32px; height: 32px; border-radius: 7px; font-size: 19px; opacity: 0.32; filter: saturate(0.55); transition: opacity 0.45s ease, filter 0.45s ease; }
 .showcase-skill .agent-cover.mode-check { font-size: 12px; }

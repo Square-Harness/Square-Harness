@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On the start page, pointing at a skill (or reaching it with the keyboard)
+  shows an example request for it and what it does, and the examples stop
+  following one another while the pointer is on the skills. Every skill has
+  its own example. The skills still cannot be clicked: the assistant chooses.
+
 - The conversation, the conversation list and the notebook show a thin
   scrollbar in the theme's colours whenever they hold more than fits, and
   none when everything fits, also in Firefox on Linux, whose own bars stay
