@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Backgrounds: every figure is drawn tilted, its square with it, so that no
+  line behind the text runs along it; the chooser keeps the eight calm ones
+  (the Brownian path, Hilbert's curve, the carpet and the paths under the
+  diagonal are gone, and a saved choice of one of them becomes "A different
+  one for each conversation"); on Blue and Black the lines are stronger.
+
 - The Black theme takes VS Code's dark greys: a lighter side pane (#181818),
   the page #1f1f1f and cards #262626, with the notebook a step lighter; every
   text colour keeps 4.5:1 on its surface.
@@ -41,7 +47,7 @@
   square walks round its corners while the assistant thinks. Skill cards keep
   their icon, name, status and **Open in notebook**, which opens the skill's tab
   on its figures (attempts in squares, tokens, time, model, speed), then its
-  work. **Personalization** adds a **Background**: one of twelve small theorems
+  work. **Personalization** adds a **Background**: one of eight small theorems
   that fit in a square, drawn faintly behind the conversation.
 
 - A new look for the interface. Choose the theme (Blue, Black, White or Paper) and one
