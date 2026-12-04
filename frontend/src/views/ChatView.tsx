@@ -202,6 +202,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const createdChat = useRef<string | null>(null)
   useEffect(() => {
     const deleted = (event: Event) => {
+      // The conversation a failed first message created is gone: the next message makes a new one.
+      if ((event as CustomEvent<string>).detail === createdChat.current) createdChat.current = null
       if ((event as CustomEvent<string>).detail !== id) return
       carriedDraft = { destination: null, draft, attachments, staged: new Map(staged.current) }
       staged.current.clear()  // they travel with the unsent message
