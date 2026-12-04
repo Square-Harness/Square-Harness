@@ -257,6 +257,8 @@ Version 1.1.0. The source of truth for the machine-readable version is
 - Keep the visual identity (`theme.css`):
   - four themes (Blue, Black, White, Paper) and eight inks, set by `store.ts`
     (`applyTheme`: `data-theme`, `data-ink`; without them the system decides).
+    `public/theme.js` sets the same two from browser storage before the first
+    paint (the policy allows no inline script): keep it in step with `applyTheme`.
     Use the tokens: surfaces `--paper-2` (side panes), `--paper` (page),
     `--sheet` (cards), and everything the ink derives (`--ink`, `--on-ink`,
     `--you` for the reader's messages, `--halo`, `--brand`). Status colours

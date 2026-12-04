@@ -529,16 +529,25 @@ export const resolvedTheme = (theme: Theme): Exclude<Theme, 'system'> =>
   theme !== 'system' ? theme : window.matchMedia?.(DARK).matches ? 'blue' : 'paper'
 
 let followSystem: (() => void) | null = null
+/** The browser's own bar (theme-color) takes the side pane's colour of the theme shown, not the system's. */
+function paintBar() {
+  const color = getComputedStyle(document.documentElement).getPropertyValue('--paper-2').trim()
+  // As the page opens, the style sheets may not have arrived yet.
+  if (!color && document.readyState !== 'complete') window.addEventListener('load', paintBar, { once: true })
+  if (color) document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute('content', color))
+}
+
 export function applyTheme(theme: Theme, ink: Ink = readInk()) {
   const root = document.documentElement
   root.dataset.theme = resolvedTheme(theme)
   if (ink === 'blue-black') delete root.dataset.ink
   else root.dataset.ink = ink
+  paintBar()
   const query = window.matchMedia?.(DARK)
   if (followSystem) query?.removeEventListener('change', followSystem)
   followSystem = null
   if (theme === 'system' && query) {
-    followSystem = () => { root.dataset.theme = resolvedTheme('system') }
+    followSystem = () => { root.dataset.theme = resolvedTheme('system'); paintBar() }
     query.addEventListener('change', followSystem)
   }
   try {
