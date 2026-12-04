@@ -251,7 +251,7 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
         No conversation{project ? ' in this project' : ''} mentions “{query.trim()}”.{project ? ' Close the project to search everywhere.' : ' Search looks in titles and messages.'}
       </p>}
       {searching && search.result?.truncated && <p className="side-empty muted small">Only the most recent conversations were searched. Use more specific words to search further.</p>}
-      {!searching && !chats.length && <p className="side-empty muted">{project ? 'Every conversation here belongs to a project.' : MODES.free.empty}</p>}
+      {!searching && !chats.length && <p className="side-empty muted">{project && app.chats.length ? 'Every conversation here belongs to a project.' : MODES.free.empty}</p>}
       <ChatRows route={route} app={app} chats={chats} query={searching ? query : ''} />
     </section>
   )
