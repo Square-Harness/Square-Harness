@@ -353,7 +353,7 @@
   background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s ease;
 }
 .toggle input:checked + .toggle-track { background: var(--ink); }
-.toggle input:checked + .toggle-track .toggle-thumb { transform: translateX(14px); }
+.toggle input:checked + .toggle-track .toggle-thumb { transform: translateX(14px); background: var(--on-ink); }
 .toggle input:focus-visible + .toggle-track { outline: 2px solid var(--focus); outline-offset: 2px; }
 .toggle-text { display: grid; gap: 2px; font-size: 14px; font-weight: 700; }
 .toggle-disabled { opacity: 0.55; cursor: not-allowed; }

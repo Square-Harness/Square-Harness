@@ -68,7 +68,7 @@
 .work-output-list button:hover, .work-output-list button:focus-visible { background: var(--hover); }
 .work-result-mark { display: inline-grid; width: 27px; height: 31px; place-items: center; position: relative;
   border-radius: 1px 3px 3px 1px; color: white; font: 700 17px/28px var(--font-text); }
-.work-result-mark:not([class*="mode-"]) { background: var(--ink); }
+.work-result-mark:not([class*="mode-"]) { background: var(--ink); color: var(--on-ink); }
 .work-result-mark::before { content: ''; position: absolute; inset: 0 auto 0 3px; border-inline-start: 1px solid rgb(255 255 255 / .35); }
 .work-output-title { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .work-output-title strong { font: 700 17px/28px var(--font-text); }

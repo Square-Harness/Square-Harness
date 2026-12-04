@@ -415,6 +415,8 @@
 .route-mode:hover { border-color: var(--ink); }
 .route-mode-active { border-color: var(--ink); color: var(--text); box-shadow: 0 0 0 2px var(--ink-soft-strong); }
 .route-cover { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: #fff; font: 13px/1 var(--font-math); }
+/* The assistant's square takes the colour drawn on its cover (dark on the light inks of Blue and Black), not white. */
+.speaker-model.mode-free, .route-cover.mode-free { color: var(--on-brand); }
 .route-cover.mode-literature { font-size: 15px; }
 .route-cover.mode-check { font: 700 10px/1 var(--font-text); letter-spacing: -0.02em; }
 .route-cover.mode-python_lab, .route-cover.mode-document, .route-cover.mode-revise, .route-cover.mode-tikz, .route-cover.mode-explain, .route-cover.mode-proof_check, .route-cover.mode-typo { font-size: 15px; }
