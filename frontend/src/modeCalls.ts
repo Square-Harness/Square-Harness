@@ -72,9 +72,10 @@ export function typedCall(text: string, atEnd = false): ModeCall | null {
 export function modeQuery(text: string, caret: number, end = caret): ModeQuery | null {
   if (caret !== end) return null
   const before = text.slice(0, caret)
-  const match = /@([a-z]*)$/i.exec(before)
+  // Handles have underscores (@proof_check, @literature_check): the list follows them as they are typed.
+  const match = /@([a-z_]*)$/i.exec(before)
   if (!match || (match.index && word(text[match.index - 1]))) return null
-  const tail = /^[a-z]*/i.exec(text.slice(caret))![0]
+  const tail = /^[a-z_]*/i.exec(text.slice(caret))![0]
   const tokenEnd = caret + tail.length
   if (tokenEnd < text.length && word(text[tokenEnd])) return null
   return { start: match.index, end: tokenEnd, query: match[1].toLowerCase() }

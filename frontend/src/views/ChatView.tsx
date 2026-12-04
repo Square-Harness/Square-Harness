@@ -439,7 +439,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     // A message that is only a mode name ("@writeup") is that call, picked from the menu or not.
     const call = validCall(raw, selectedCall) ? selectedCall : imageOnlyCall || (raw.trim().match(/^@[a-z_]+$/) ? typedCall(raw, true) : null)
     const modeCall = free && text === undefined ? callPayload(raw, call) : undefined
-    const content = modeCall ? raw : raw.trim()
+    const typed = modeCall ? raw : raw.trim()
+    // The skill goes to the server under its engine name (@quick_review for @proof_check), which every version of the
+    // server accepts at that place; it is taken out of the message there. What was typed is what is remembered.
+    const content = modeCall && call && raw.slice(call.start + 1, call.end) !== call.mode
+      ? raw.slice(0, call.start) + '@' + call.mode + raw.slice(call.end) : typed
     // A new message while the Assistant is paused sets that turn aside (the server says so in the conversation).
     const queue = canQueue
     if (!content.trim() || pausedInvestigation || sending || resuming || projectSaving || uploading || (work.blocked && !queue) || (hasImages && !app.status?.image_support)) return
@@ -459,7 +463,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: thinking ?? undefined, model }
       if (free) await api.route(chatId, message, modeCall, queue)
       else await api.send(chatId, message)
-      if (text === undefined) rememberMessage(content)
+      if (text === undefined) rememberMessage(typed)
       // Text typed while the message was being sent stays. At once: a first message's view leaves the start page
       // before the draft effect runs, and takes that text to its conversation.
       saveDraft(id, !id && !departed.current ? '' : unsent(loadDraft(id), sent))
@@ -470,7 +474,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       pinned.current = true
       // A view left meanwhile stays left: the start page opened since stays a start page.
       if (departed.current) window.dispatchEvent(new CustomEvent<Settled>(SETTLED, { detail: { chat: id, sent }, cancelable: true }))
-      else if (!id) depart(chatId, content)
+      else if (!id) depart(chatId, typed)
     } catch (reason) {
       const message = (reason as Error).message
       if (departed.current) {

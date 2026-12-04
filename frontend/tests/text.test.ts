@@ -3,7 +3,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { callName, modeOptions, typedCall, validCall } from '../src/modeCalls.ts'
+import { callName, modeOptions, modeQuery, typedCall, validCall } from '../src/modeCalls.ts'
 import { normalizeMath } from '../src/mathtext.ts'
 import { chatTitle } from '../src/format.ts'
 
@@ -21,6 +21,9 @@ test('a skill is called by its name, and its earlier handle still calls it', () 
     assert.ok(validCall(text, call), text)
   }
   assert.equal(modeOptions('proof')[0].mode, 'quick_review')
+  // The list follows a handle with an underscore as it is typed.
+  assert.equal(modeQuery('@proof_c', 8)?.query, 'proof_c')
+  assert.deepEqual(modeOptions('proof_c').map((item) => item.mode), ['quick_review'])
   assert.ok(modeOptions('ty').some((item) => item.mode === 'typo_check'))
 })
 
