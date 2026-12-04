@@ -3,6 +3,7 @@
 
 // Application state fed by one Server-Sent Events connection.
 import { useKeptStore } from './keptTabs'
+import { forgetChat as forgetKeptChat } from './chatAhead'
 import {
   api, ApiError, onUnauthorized,
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
@@ -172,6 +173,7 @@ export function refreshLists(delay = 0, scope: 'all' | 'chats' = 'all') {
 
 function forgetChat(id: string, seq?: number) {
   deletedChats.add(id)
+  forgetKeptChat(id)
   const project = state.chats?.find((chat) => chat.id === id)?.project_id
   // The open composer keeps its unsent message before the view leaves the deleted conversation.
   window.dispatchEvent(new CustomEvent('square-chat-deleted', { detail: id }))

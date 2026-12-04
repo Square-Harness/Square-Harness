@@ -295,11 +295,16 @@ function ChatRows({ route, app, chats, query = '', nested = false }: { route: Ro
               onPointerEnter={() => { if (route.id !== chat.id) readAhead(chat.id) }} onPointerDown={() => { if (route.id !== chat.id) readAhead(chat.id) }}
               onFocus={() => { if (route.id !== chat.id) readAhead(chat.id) }}
               onClick={(event) => {
-                // The row answers at once, before the conversation has been drawn: the page holds the old one
-                // until then (pageMotion's cross-fade), and a click with no answer would feel stuck.
-                if (route.id === chat.id || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return
+                // The row answers at once: it takes the open look and the conversation on screen dims, painted in
+                // this frame; the address changes right after that paint. Drawing a conversation full of
+                // mathematics takes about a tenth of a second, and a click with no answer meanwhile would feel stuck.
+                if (route.id === chat.id || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+                event.preventDefault()
+                const target = event.currentTarget.getAttribute('href') || href(chat.kind, chat.id)
                 document.querySelectorAll('.side-chat-row.side-item-active').forEach((row) => row.classList.add('side-item-leaving'))
                 event.currentTarget.closest('.side-chat-row')?.classList.add('side-item-opening')
+                document.querySelector('.chat:not(.chat-start)')?.classList.add('chat-leaving')
+                requestAnimationFrame(() => window.setTimeout(() => { window.location.hash = target }, 0))
               }}>
               <span className="side-body">
                 <span className="side-name">{query && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>

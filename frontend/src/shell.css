@@ -905,3 +905,6 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
 /* The row just clicked takes the open look at once, and the one being left gives it up (Shell.tsx). */
 .side-chat-row.side-item-opening { background: var(--sheet); }
 .side-chat-row.side-item-leaving { background: transparent; box-shadow: none; }
+/* The conversation being left dims for the frame before the next one is drawn. */
+.chat-leaving > .chat-scroll .chat-inner, .chat-leaving .chat-title { opacity: 0.5; transition: opacity 0.08s ease-out; }
+@media (prefers-reduced-motion: reduce) { .chat-leaving > .chat-scroll .chat-inner, .chat-leaving .chat-title { transition: none; } }

@@ -221,19 +221,42 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   const Wrapper = inline ? 'span' : 'div'
   const box = useRef<HTMLElement>(null)
   useWideFormulas(box, inline ? null : source)
+  // The typeset text: parsed, with its mathematics set by KaTeX, once per text and settings. A text drawn before (a
+  // conversation opened again) takes its earlier result instead of setting it again (a long literature review is a
+  // third of a second of KaTeX). Texts whose links call back into the page (citations) are set each time.
+  const tree = useMemo(() => {
+    const make = () => ReactMarkdown({
+      remarkPlugins: plugins, components, urlTransform: safeUrl, children: source,
+      rehypePlugins: [rehypeNumericColumns, [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
+    })
+    if (onCite || flagged || papers?.size || live) return make()
+    return typesetOnce([inline ? 'i' : 'b', quiet ? 'q' : '', JSON.stringify(macros), source].join('\u0000'), source.length, make)
+  }, [plugins, components, source, katex, onCite, flagged, papers, live, inline, quiet, macros])
   return (
     <Wrapper ref={box as RefObject<HTMLDivElement & HTMLSpanElement>} className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
-      <ReactMarkdown
-        remarkPlugins={plugins}
-        rehypePlugins={[rehypeNumericColumns, [rehypeUnknownMacros, katex], [rehypeKatex, katex]]}
-        components={components}
-        urlTransform={safeUrl}
-      >
-        {source}
-      </ReactMarkdown>
+      {tree}
     </Wrapper>
   )
 })
+
+// Typeset texts kept for the next drawing, the most recently used last, up to a total of TYPESET_CHARS characters.
+const TYPESET_CHARS = 3_000_000
+const typeset = new Map<string, { tree: ReactNode; size: number }>()
+let typesetSize = 0
+function typesetOnce(key: string, size: number, make: () => ReactNode) {
+  const kept = typeset.get(key)
+  if (kept) { typeset.delete(key); typeset.set(key, kept); return kept.tree }
+  const tree = make()
+  if (size > TYPESET_CHARS / 4) return tree
+  typeset.set(key, { tree, size })
+  typesetSize += size
+  for (const [old, entry] of typeset) {
+    if (typesetSize <= TYPESET_CHARS) break
+    typeset.delete(old)
+    typesetSize -= entry.size
+  }
+  return tree
+}
 
 /** One line of text with its mathematics typeset, shortened safely. */
 export function Inline({ children, limit, className, mathProse }: { children: string; limit?: number; className?: string; mathProse?: boolean }) {

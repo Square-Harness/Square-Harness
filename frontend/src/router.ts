@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { flushSync } from 'react-dom'
-import { setRise, stepBack } from './pageMotion'
+import { setRise } from './pageMotion'
 import { useKeptStore } from './keptTabs'
 import { rememberWorkPanel, workPreferences } from './panels'
 
@@ -141,15 +140,11 @@ function subscribe(callback: () => void) {
   return () => window.removeEventListener('hashchange', callback)
 }
 
-// From one conversation to another, the change of address is held back while the old one steps back (pageMotion):
-// this listener runs before the views' own (it is registered first, and in the capture phase), stops the event, and
-// sends it again a moment later.
+// From one conversation to another the address changes at once; the new conversation rises in when it is drawn
+// (pageMotion). This listener runs before the views' own (it is registered first, and in the capture phase).
 let shownHash = typeof window === 'undefined' ? '' : window.location.hash
-let replaying = false
-let tickets = 0
 const CONVERSATIONS = ['free', 'critic', 'explore']
-if (typeof window !== 'undefined') window.addEventListener('hashchange', (event) => {
-  if (replaying) return
+if (typeof window !== 'undefined') window.addEventListener('hashchange', () => {
   const before = parse(shownHash)
   const after = parse(window.location.hash)
   shownHash = window.location.hash
@@ -165,20 +160,7 @@ if (typeof window !== 'undefined') window.addEventListener('hashchange', (event)
       shownHash = window.location.hash
     }
   }
-  if (!conversation(before) || !conversation(after) || before.id === after.id) return
-  // The change is held back for the step back (pageMotion), then applied; the new conversation rises in when its
-  // messages arrive. A second click during the step back replaces the first.
-  event.stopImmediatePropagation()
-  const ticket = ++tickets
-  const apply = () => {
-    replaying = true
-    try { flushSync(() => { window.dispatchEvent(new HashChangeEvent('hashchange')) }) } finally { replaying = false }
-  }
-  void stepBack().then(() => {
-    if (ticket !== tickets) return
-    setRise(conversation(parse(window.location.hash)))
-    apply()
-  })
+  if (conversation(before) && conversation(after) && before.id !== after.id) setRise(true)
 }, true)
 
 export function useRoute(): Route {

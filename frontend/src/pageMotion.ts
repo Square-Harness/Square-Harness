@@ -72,31 +72,20 @@ export function ghostOut(parts: [Element | null | undefined, Keyframe[]][]) {
 }
 
 // -- One conversation to another ------------------------------------------------------------------------------------
-// The old conversation used to vanish, the pane stayed empty while the new one loaded, then its messages appeared at
-// once. Now it is one movement, played on the page's own elements (opacity and a small vertical shift, nothing else):
-//   1. at the click the old conversation steps back (it dims and lifts a little, in 120 ms) and its title fades;
-//   2. the address changes; the new conversation's pane is empty for the moment it takes to read and draw it;
-//   3. its messages rise into place, with the easing of the start page's glide.
-// The browser's view transitions were tried for step 2 (they hold a picture of the old page meanwhile) and removed
-// on 2026-12-05: a picture of the conversation is rescaled when the two states differ in size, and Louis saw the
-// conversation "go super wide" in his Firefox. Nothing here takes a picture of anything. With reduced motion
-// nothing moves.
+// One short movement, played on the page's own elements (opacity and a small vertical shift, nothing else). The click
+// changes the address at once (nothing is held back); the row clicked takes the open look in the same frame; the new
+// conversation is drawn at once from its last copy when it has one (chatAhead.ts), else as soon as it is read, and its
+// messages rise into place in RISE_TIME. A long conversation draws its last turns first (ChatView).
+// Measured on 2026-12-05 (headless Chromium, 1440x900, the median of five): the earlier version held the old
+// conversation for a 120 ms step back, then rose in 420 ms after the messages arrived, and drew a long transcript
+// whole before showing it. The browser's view transitions were tried and removed: a picture of the conversation is
+// rescaled when the two states differ in size ("it goes super wide", Louis, Firefox). With reduced motion nothing
+// moves.
 
-/** Step 1: the conversation on screen steps back at once (its inner column, not the scrolling pane). */
-export const STEP_BACK = 120
-export function stepBack(): Promise<void> {
-  const column = document.querySelector('.chat:not(.chat-start) > .chat-scroll .chat-inner')
-  if (!column || !('animate' in column) || reducedMotion()) return Promise.resolve()
-  const animation = (column as HTMLElement).animate([{ opacity: 1, transform: 'none' }, { opacity: 0.18, transform: 'translateY(-6px)' }],
-    { duration: STEP_BACK, easing: 'ease-out', fill: 'forwards' })
-  // The title leaves with it, so that the new one never appears over it.
-  const title = document.querySelector('.chat:not(.chat-start) .chat-title')
-  if (title && 'animate' in title) (title as HTMLElement).animate([{ opacity: 1 }, { opacity: 0 }], { duration: STEP_BACK, easing: 'ease-out', fill: 'forwards' })
-  return animation.finished.then(() => undefined, () => undefined)
-}
-/** The conversation about to open rises in when its messages arrive. */
+/** The conversation about to open rises in when its messages are drawn. */
 let risePending = false
 export const setRise = (value: boolean) => { risePending = value }
 export const takeRise = () => { const value = risePending; risePending = false; return value }
-/** Step 3: the new messages rise into place. */
-export const RISE: Keyframe[] = [{ opacity: 0, transform: 'translateY(20px)' }, { opacity: 1, transform: 'none' }]
+/** The new messages rise into place: from a little below and already partly visible, so that nothing flashes. */
+export const RISE: Keyframe[] = [{ opacity: 0.35, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }]
+export const RISE_TIME = 200

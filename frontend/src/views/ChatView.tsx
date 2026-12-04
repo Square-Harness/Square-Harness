@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
@@ -20,8 +20,8 @@ import { callName, callPayload, typedCall, validCall, type ModeCall } from '../m
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
 import { clampPanel, NOTEBOOK_BESIDE } from '../components/PanelResize'
 import { workPreferences } from '../panels'
-import { chatNow } from '../chatAhead'
-import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, takeField, takeRise } from '../pageMotion'
+import { chatNow, keptChat } from '../chatAhead'
+import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
@@ -127,7 +127,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const personalizationTick = useTick('personalization')
   // Reloaded when a turn ends too: its last save may have arrived before the turn was marked done.
   const [ended, setEnded] = useState(0)
-  const { data, error } = useLoad(() => (id ? chatNow(id) : Promise.resolve(null)), [id], [tick, ended, personalizationTick].join('/'))
+  const { data: loaded, error } = useLoad(() => (id ? chatNow(id) : Promise.resolve(null)), [id], [tick, ended, personalizationTick].join('/'))
+  // A conversation opened before (or read ahead) is drawn at once from its last copy; the request made at the same
+  // time replaces it with what changed since (chatAhead.ts).
+  const [kept0] = useState(() => (id ? keptChat(id) : null))
+  const data = loaded ?? kept0
   const agentLanes = useMemo(() => data && data.id === id ? deriveAgents(data, app.proofs || [], app.research || []) : [],
     [data, id, app.proofs, app.research])
   const work = chatWork(app.snapshot, id)
@@ -335,8 +339,20 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   useLayoutEffect(() => {
     if (!drawn || !fadeWhenShown.current) return
     fadeWhenShown.current = false
-    if (!reducedMotion()) glide(column.current?.querySelector('.chat-scroll .chat-inner'), RISE, { duration: 420 })
+    if (!reducedMotion()) glide(column.current?.querySelector('.chat-scroll .chat-inner'), RISE, { duration: RISE_TIME })
   }, [drawn])
+  // A long conversation is drawn from its end: the last turns first (what the reader sees, at the bottom), the
+  // earlier ones right after that first paint, without a jump (the column is held at the bottom meanwhile).
+  const transcriptItems = data?.transcript
+  const tail = useMemo(() => tailStart(transcriptItems || []), [transcriptItems])
+  const [whole, setWhole] = useState(false)
+  useEffect(() => {
+    if (whole || !tail) return
+    let timer = 0
+    const frame = requestAnimationFrame(() => { timer = window.setTimeout(() => startTransition(() => setWhole(true)), 0) })
+    return () => { cancelAnimationFrame(frame); window.clearTimeout(timer) }
+  }, [whole, tail])
+  const from = whole ? 0 : tail
   // A view that is replaced remembers where its field is, for the view that follows. A start page that is replaced
   // (a conversation opened from the list) gives way as it does for a first message.
   const shownId = useRef(id)
@@ -391,7 +407,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   useLayoutEffect(() => {
     const element = scroller.current
     if (element && pinned.current) element.scrollTop = element.scrollHeight
-  }, [data, liveSize, routing])
+  }, [data, liveSize, routing, from])
 
   const free = mode === 'free'
   // A new conversation is the start page until its first message is sent; in a project, the project's page.
@@ -588,13 +604,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <div key="scroll" className="chat-scroll sheet paper" ref={scroller}
         onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
         <ScrollThumb key="thumb" />
-        {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <div className="sheet-inner chat-inner">
+        {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <div className={'sheet-inner chat-inner' + (from ? ' chat-inner-tail' : '')}>
           {error && <ErrorNote>{error}</ErrorNote>}
           {!data && !error && !firstMessage && <Loading />}
           {firstMessage && !transcript.some((item) => item.role === 'user') && !live?.user &&
             <div className="turn"><UserMessage item={{ role: 'user', content: firstMessage, time: '' }} /></div>}
           {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
-          {id && <Transcript items={transcript} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
+          {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs} />}
           {routing && !live && (
             <div className="entry message message-model">
@@ -758,8 +774,23 @@ function group(items: TranscriptItem[]): Turn[] {
   return turns
 }
 
-function Transcript({ items, mode, chatId, lanes, plan, waiting, hiddenPause, running, office }: {
-  items: TranscriptItem[]; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
+/** Where a long transcript's first drawing starts: the turn from which its end holds about TAIL_CHARS characters
+ * (0, all of it, for a conversation short enough to draw at once). */
+const TAIL_CHARS = 6_000
+function tailStart(items: TranscriptItem[]) {
+  const size = (item: TranscriptItem) => (item.content?.length || 0) + (item.thinking?.length || 0)
+  const starts: number[] = []
+  items.forEach((item, index) => { if (item.role === 'user' || !index) starts.push(index) })
+  const turns = starts.map((start, turn) => items.slice(start, starts[turn + 1] ?? items.length).reduce((sum, item) => sum + size(item), 0))
+  if (turns.reduce((sum, chars) => sum + chars, 0) <= TAIL_CHARS * 1.5) return 0
+  // The last turn always; earlier ones while they fit in TAIL_CHARS.
+  let chars = turns[turns.length - 1], turn = turns.length - 1
+  while (turn > 0 && chars + turns[turn - 1] <= TAIL_CHARS) chars += turns[--turn]
+  return turn
+}
+
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hiddenPause, running, office }: {
+  items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
 }) {
   const turns = group(items)
@@ -804,7 +835,7 @@ function Transcript({ items, mode, chatId, lanes, plan, waiting, hiddenPause, ru
   }
   return (
     <>
-      {turns.map((turn, index) => (
+      {turns.map((turn, index) => index < from ? null : (
         <div key={index} className="turn">
           {turn.user && <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
