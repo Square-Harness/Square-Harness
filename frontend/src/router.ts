@@ -287,12 +287,16 @@ export function dropUnsavedFile(path: string) {
   unsaved.delete(path)
 }
 
-/** Files were deleted: their unsaved changes go without asking, and their notebook tabs close, in front or not
- * (WorkPanel). Close the viewer afterwards if it shows one of them. */
-export const FILES_DELETED = 'square-files-deleted'
+/** What some notebook tabs showed was deleted (a file, a proof): the tabs close, in front or not (WorkPanel). */
+export const TABS_GONE = 'square-notebook-tabs-gone'
+export function closeGoneTabs(keys: string[]) {
+  window.dispatchEvent(new CustomEvent(TABS_GONE, { detail: keys }))
+}
+
+/** Files were deleted: their unsaved changes go without asking, and their notebook tabs close. */
 export function filesDeleted(paths: string[]) {
   for (const path of paths) dropUnsavedFile(path)
-  window.dispatchEvent(new CustomEvent(FILES_DELETED, { detail: paths }))
+  closeGoneTabs(paths.map((path) => 'file:' + path))
 }
 
 /** True when the viewer may be replaced: nothing unsaved (in `path`, or in any file), or the reader agreed to drop

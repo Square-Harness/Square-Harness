@@ -4,10 +4,11 @@
 // Job page actions that change a saved job: resuming with an explicit extra allowance, and deletion.
 // Both are explicit user actions; the server records an addition in the job's state and report.
 // StopTurn ends the Assistant turn that is running the job.
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { api, type AllowanceAdditions, type Budget, type TaskSummary } from '../api'
 import { count, duration } from '../format'
-import { go } from '../router'
+import { closeGoneTabs, go } from '../router'
+import { KeptTab } from '../keptTabs'
 import { refreshLists } from '../store'
 import { ErrorNote, Modal, NumberField } from './common'
 import { PlayIcon, StopIcon, TrashIcon } from './Icons'
@@ -112,6 +113,7 @@ export function StopTurn({ task, onError }: { task?: TaskSummary; onError: (mess
 }
 
 export function DeleteProof({ id, disabled }: { id: string; disabled?: boolean }) {
+  const tab = useContext(KeptTab)
   const [open, setOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
@@ -120,7 +122,8 @@ export function DeleteProof({ id, disabled }: { id: string; disabled?: boolean }
     try {
       await api.deleteProof(id)
       refreshLists()
-      go('prove')
+      // In a notebook tab, the tab closes and the conversation stays; on its own page, the proofs' page follows.
+      if (tab) closeGoneTabs([tab]); else go('prove')
     } catch (reason) { setError((reason as Error).message); setDeleting(false) }
   }
   return <>
