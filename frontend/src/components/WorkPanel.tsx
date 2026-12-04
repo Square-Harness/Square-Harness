@@ -3,7 +3,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Square } from './Square'
-import { agentLabels, deriveAgents, skillName } from '../agents'
+import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
 import { notebookPages, pageSection, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, setViewerKept, useRoute, WORK_TABS, type NotebookPage, type ViewerTarget, type WorkTab } from '../router'
@@ -17,7 +17,7 @@ import { useApp } from '../store'
 import { ProofView } from '../views/ProofView'
 import { ResearchView } from '../views/ResearchView'
 import { WriteupView } from '../views/WriteupView'
-import { SkillCover, SkillStats } from './AgentGroup'
+import { SkillCover } from './AgentGroup'
 import { api } from '../api'
 import { useTick } from '../store'
 import { useLoad } from './common'
@@ -113,20 +113,15 @@ function Kept({ active, deps, children }: { active: boolean; deps: unknown[]; ch
   return kept.current.children
 }
 
-/** A skill's page in a notebook tab: its figures first, then its work. Its own sections switch in place and are kept
- * while the tab stays open. */
-function SkillPage({ page, chat }: { page: NotebookPage; chat: Chat }) {
+/** A skill's page in a notebook tab, laid out as every skill's (SkillTab). Its view (Result, Steps…) is kept while the
+ * tab stays open. */
+function SkillPage({ page }: { page: NotebookPage }) {
   const key = pageKey(page)
-  const { proofs, research } = useApp()
   const [section, setSection] = useState(() => pageSection(key))
   const embedded = useMemo(() => ({ onTab: (next: string | null) => { setPageSection(key, next); setSection(next) } }), [key])
-  const lane = useMemo(() => deriveAgents(chat, proofs || [], research || []).find((item) => item.job_id === page.id), [chat, proofs, research, page.id])
-  return <>
-    {page.mode === 'writeup' && <div className="skill-stats-wrap"><SkillStats lane={lane} job={page.id} mode={page.mode} /></div>}
-    {page.mode === 'prove' ? <ProofView id={page.id} tab={section} embedded={embedded} />
-      : page.mode === 'writeup' ? <WriteupView id={page.id} tab={section} embedded={embedded} />
-      : <ResearchView id={page.id} tab={section} embedded={embedded} />}
-  </>
+  return page.mode === 'prove' ? <ProofView id={page.id} tab={section} embedded={embedded} />
+    : page.mode === 'writeup' ? <WriteupView id={page.id} tab={section} embedded={embedded} />
+    : <ResearchView id={page.id} tab={section} embedded={embedded} />
 }
 
 export function WorkPanel({ chat }: { chat: Chat }) {
@@ -331,7 +326,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
               + (active ? '' : ' work-panel-kept')}>
             {target === undefined && <ScrollThumb />}
             <KeptTab.Provider value={key}>
-              {page ? <Kept active={active} deps={[chat]}><SkillPage page={page} chat={chat} /></Kept>
+              {page ? <Kept active={active} deps={[key]}><SkillPage page={page} /></Kept>
                 : target !== undefined ? <Kept active={active} deps={[chat, typeof target === 'string' ? target : JSON.stringify(target)]}>
                   <InNotebookTab.Provider value={true}>
                     {typeof target === 'string' ? <ResultPanel chat={chat} id={target} /> : <FilePanel target={target} />}

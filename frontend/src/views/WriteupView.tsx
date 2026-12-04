@@ -3,19 +3,19 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 import { api, type ResearchDetail, type WriteupPlan } from '../api'
-import { ErrorNote, Loading, Tabs, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
-import { PauseIcon, PlayIcon } from '../components/Icons'
+import { SkillStats, useLiveSeconds, useModelName } from '../components/AgentGroup'
+import { Collapse, ErrorNote, Loading, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
 import { StopTurn } from '../components/JobActions'
+import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
 import { Inline, Markdown } from '../components/Markdown'
 import { researchLook, researchResumable, Square, type Variant } from '../components/Square'
 import { ago } from '../format'
-import { isPanelHidden } from '../panels'
 import { go, href, useRouteValue } from '../router'
 import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
-import { Files } from './ProofView'
+import { Files, Request } from './ProofView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobAside, JobFrame, ROLES, StreamBody, Thinking, useJobClass, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobFrame, ROLES, StreamBody, Thinking, useJobClass, useLiveStream, type Embedded } from './shared'
 
 const STEPS = ['style', 'outline', 'draft', 'compile', 'review', 'export']
 const CONVERSION_STEPS = ['convert_markdown', 'compile', 'export']
@@ -23,6 +23,9 @@ const STEP_NAMES: Record<string, string> = {
   style: 'Style', outline: 'Outline', draft: 'Writing', review: 'Review', compile: 'Compile', repair: 'Repair', export: 'Export', done: 'Done',
   convert_markdown: 'Convert Markdown',
 }
+
+// The sections of the earlier page, as the views that now hold them (old links keep working).
+const LEGACY: Record<string, ViewId> = { document: 'result', outline: 'steps', checks: 'checks', compile: 'checks', review: 'checks', sources: 'sources', files: 'details' }
 
 export function WriteupView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
@@ -32,106 +35,117 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const sources = useLoad(() => api.researchSources(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
   const [cite, setCite] = useState<string | null>(null)
-  const active = tab || 'document'
+  const [actionError, setActionError] = useState('')
+  const seconds = useLiveSeconds(data)
   const jobClass = useJobClass()
   const task = taskForJob(app.snapshot, 'research', id)?.task || data?.owner_task || (data?.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
   const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
-  const goTab = (next: string | null) => embedded ? embedded.onTab(next) : go('writeup', id, next)
-  const openCite = (ref: string) => {
-    setCite(ref)
-    if (embedded || isPanelHidden('aside') || window.matchMedia('(max-width: 1179px)').matches) goTab('checks')
-  }
+  const onView = (next: ViewId) => { const value = next === 'result' ? null : next; if (embedded) embedded.onTab(value); else go('writeup', id, value) }
+  const openCite = (ref: string) => { setCite(ref); onView('checks') }
   if (!data) {
     return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
   }
   const issues = [...new Set([...data.citation_issues, ...data.warnings])]
-  const aside = <Aside data={data} issues={issues} cite={cite} onCite={setCite} sources={sources.data?.sources || null} />
+  const look = researchLook(data.status, data.running)
+  const busy = capacityFull(app.snapshot, app.status)
+  const queued = app.snapshot.queue.some((item) => item.target === data.id)
+  const resumable = data.progress?.resumable ?? researchResumable(data.status)
+  const act = (action: Promise<unknown>) => { setActionError(''); action.catch((reason: Error) => setActionError(reason.message)) }
+  const pausing = task?.state === 'pausing'
+  const owner = task?.kind === 'chat' ? task.target : from
+  const sentence = ours ? (pausing ? 'Pausing at the next checkpoint' : 'Working') : resumable && look.variant === 'paused' ? 'Paused. The work is saved.' : look.label
+  const action = ours ? null
+    : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true))}>
+        {queued ? 'Waiting in the queue' : busy ? 'Queue resume' : 'Resume'}</button>
+    : data.compile?.pdf ? <a className="btn" href={api.researchPdfDownloadUrl(data.id)} download>Download</a>
+    : data.outputs?.source ? <a className="btn" href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Download</a> : null
+  const more = <>
+    {ours && <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>}
+    {ours && <StopTurn task={task} onError={setActionError} />}
+    {data.compile?.pdf && <a className="btn" href={api.researchPdfUrl(data.id)} target="_blank" rel="noopener">Open the PDF</a>}
+    {data.outputs?.source && <a className="btn" href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Sources (.zip)</a>}
+    {data.outputs?.download && <a className="btn" href={api.researchTexUrl(data.id)} download={data.outputs.download}>Main .tex only</a>}
+    {data.outputs?.download && data.outputs.body && <a className="btn" href={api.researchBodyUrl(data.id)} download={data.outputs.body}>Body .tex</a>}
+  </>
+  const rounds = data.review_round || 0
+  const checks = issues.length + (data.compile?.errors.length || 0)
+  const views: SkillViews = {
+    result: { content: <>
+      {(data.outputs?.tex || data.outputs?.download || data.outputs?.source || data.compile?.pdf) && <Outputs data={data} />}
+      <DocumentTab data={data} ours={ours} onCite={openCite} />
+    </> },
+    steps: { content: <><Workflow data={data} />{data.outline && <OutlineTab data={data} />}</> },
+    checks: { count: checks || undefined, content: <>
+      <div className="ledger-tab"><Aside data={data} issues={issues} cite={cite} onCite={setCite} sources={sources.data?.sources || null} /></div>
+      <section><h3 className="section-title">Compile</h3><CompileTab data={data} onArtifact={setArtifact} /></section>
+      {data.review && <Collapse summary="Model review"><Markdown>{data.review}</Markdown></Collapse>}
+    </> },
+    sources: data.sources.length ? { count: data.sources.length, content: sources.error
+      ? <><ErrorNote>{sources.error}</ErrorNote><button type="button" className="btn" onClick={sources.reload}>Retry loading sources</button></>
+      : <SourcesTab data={data} sources={sources.data?.sources || null} /> } : null,
+    details: { content: <WriteupDetails data={data} onArtifact={setArtifact} /> },
+  }
   return (
-    <JobFrame embedded={embedded} jobClass={jobClass} aside={<JobAside label="Checks">{aside}</JobAside>}
+    <JobFrame embedded={embedded} jobClass={jobClass} aside={null}
       after={artifact && <ArtifactViewer job="research" id={id} name={artifact} onClose={() => setArtifact(null)} />}>
-          <Header data={data} ours={ours} pausing={task?.state === 'pausing'} />
-          <Tabs active={active} onChange={(next) => goTab(next === 'document' ? null : next)} tabs={[
-            { id: 'document', label: 'Document' },
-            { id: 'checks', label: 'Checks', badge: issues.length || undefined, narrowOnly: !embedded },
-            { id: 'compile', label: 'Compile', badge: data.compile?.errors.length || undefined },
-            { id: 'review', label: 'Model review', hidden: !data.review },
-            { id: 'outline', label: 'Outline', hidden: !data.outline },
-            { id: 'sources', label: 'Sources', badge: data.sources.length || undefined },
-            { id: 'files', label: 'Files', badge: data.artifacts.length || undefined },
-          ]} />
-          {active === 'document' && <DocumentTab data={data} ours={ours} onCite={openCite} />}
-          {active === 'checks' && <div className="ledger-tab">{aside}</div>}
-          {active === 'compile' && <CompileTab data={data} onArtifact={setArtifact} />}
-          {active === 'review' && <Markdown>{data.review}</Markdown>}
-          {active === 'outline' && <OutlineTab data={data} />}
-          {active === 'sources' && <>{sources.error ? <><ErrorNote>{sources.error}</ErrorNote><button type="button" className="btn" onClick={sources.reload}>Retry loading sources</button></> : <SourcesTab data={data} sources={sources.data?.sources || null} />}</>}
-          {active === 'files' && <Files names={data.artifacts} onOpen={setArtifact} />}
+      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={more}
+        progress={data.budget.rounds.limit ? { label: 'Review round', used: rounds, limit: data.budget.rounds.limit, running: data.running } : undefined}
+        seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
+        notes={<>
+          {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={task?.id} />}
+          {data.running && owner && <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>}
+          {!ours && busy && resumable && !queued && <BusyNote queue />}
+          <ErrorNote>{actionError}</ErrorNote>
+        </>} />
     </JobFrame>
   )
 }
 
-function Header({ data, ours, pausing }: { data: ResearchDetail; ours: boolean; pausing: boolean }) {
-  const app = useApp()
-  const look = researchLook(data.status, data.running)
-  const [error, setError] = useState('')
-  const busy = capacityFull(app.snapshot, app.status)
-  const from = useRouteValue((route) => route.from)
-  const ownTask = taskForJob(app.snapshot, 'research', data.id)?.task || data.owner_task || (data.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
-  const queued = app.snapshot.queue.some((item) => item.target === data.id)
-  const resumable = data.progress?.resumable ?? researchResumable(data.status)
-  const act = (action: Promise<unknown>) => { setError(''); action.catch((reason: Error) => setError(reason.message)) }
+/** Where the write-up was saved, and its files to download. */
+function Outputs({ data }: { data: ResearchDetail }) {
+  return <div className="outputs">
+    {data.outputs?.tex && <span className="output-file">Saved as <code>{data.outputs.tex}</code>{typeof data.outputs.pdf === 'string' && <>, <code>{data.outputs.pdf}</code></>}{data.outputs.body && <> and the body alone, <code>{data.outputs.body}</code>,</>} in your folder</span>}
+    {data.compile?.pdf && <a className="btn btn-small btn-primary" href={api.researchPdfDownloadUrl(data.id)} download>Download PDF</a>}
+    {data.outputs?.source && <a className={'btn btn-small' + (data.compile?.pdf ? '' : ' btn-primary')} href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Sources (.zip)</a>}
+    {data.outputs?.download && <a className={'btn btn-small' + (data.compile?.pdf || data.outputs.source ? '' : ' btn-primary')} href={api.researchTexUrl(data.id)} download={data.outputs.download} title="Only the main LaTeX file. Images and template files must be beside it to compile; use Sources (.zip) for the complete bundle.">Main .tex only</a>}
+    {data.outputs?.download && data.outputs.body && <a className="btn btn-small" href={api.researchBodyUrl(data.id)} download={data.outputs.body} title="The text alone, without preamble, title or bibliography: paste it into your paper or \input it. Definitions it needs are listed at its top.">Body .tex</a>}
+    {data.compile?.pdf && <a className="btn btn-small btn-quiet" href={api.researchPdfUrl(data.id)} target="_blank" rel="noopener">Open the PDF</a>}
+  </div>
+}
+
+/** The workflow's phases, each with its square. */
+function Workflow({ data }: { data: ResearchDetail }) {
   const phase = data.phase === 'repair' || data.phase === 'assemble' ? 'compile'
     : data.phase === 'check' || data.phase === 'revise' || data.phase === 'select' ? 'review' : data.phase
   const steps = data.conversion_source ? CONVERSION_STEPS : STEPS
   const current = steps.indexOf(phase)
-  return (
-    <header className="job-head">
-      <div className="job-status">
-        <Square variant={look.variant} size={18} label={look.label} />
-        <span className="job-status-label">{look.label}</span>
-        <span className="job-stop">{String(data.variant) === 'summary' ? 'Summary' : 'Write-Up'}</span>
-      </div>
-      <div className="job-goal"><Markdown>{data.goal}</Markdown></div>
-      <ol className="phases phases-wide" aria-label="Workflow">
-        {steps.map((step, index) => {
-          const variant: Variant = index < current || data.phase === 'done' ? 'complete' : index === current ? (data.running ? 'running' : 'paused') : 'ready'
-          return <li key={step} className={'phase phase-' + variant}><Square variant={variant} size={10} />{step === 'compile' && data.phase === 'repair' ? 'Repair' : STEP_NAMES[step]}</li>
-        })}
-      </ol>
-      <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={ownTask?.id} />
-      <details className="job-settings-note">
-        <summary>Run details</summary>
-        <div className="job-facts">
-          {data.sources.map((source) => <span key={source.id} className="fact-file">{source.path}</span>)}
-          <span>{String(data.settings.model)}</span>
-          <span>Started {ago(data.created_at)}</span>
-        </div>
-      </details>
-      {(data.outputs?.tex || data.outputs?.download || data.outputs?.source || data.compile?.pdf) && (
-        <div className="outputs">
-          {data.outputs?.tex && <span className="output-file">Saved as <code>{data.outputs.tex}</code>{typeof data.outputs.pdf === 'string' && <>, <code>{data.outputs.pdf}</code></>}{data.outputs.body && <> and the body alone, <code>{data.outputs.body}</code>,</>} in your folder</span>}
-          {data.compile?.pdf && <a className="btn btn-small btn-primary" href={api.researchPdfDownloadUrl(data.id)} download>Download PDF</a>}
-          {data.outputs?.source && <a className={'btn btn-small' + (data.compile?.pdf ? '' : ' btn-primary')} href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Sources (.zip)</a>}
-          {data.outputs?.download && <a className={'btn btn-small' + (data.compile?.pdf || data.outputs.source ? '' : ' btn-primary')} href={api.researchTexUrl(data.id)} download={data.outputs.download} title="Only the main LaTeX file. Images and template files must be beside it to compile; use Sources (.zip) for the complete bundle.">Main .tex only</a>}
-          {data.outputs?.download && data.outputs.body && <a className="btn btn-small" href={api.researchBodyUrl(data.id)} download={data.outputs.body} title="The text alone, without preamble, title or bibliography: paste it into your paper or \input it. Definitions it needs are listed at its top.">Body .tex</a>}
-          {data.compile?.pdf && <a className="btn btn-small btn-quiet" href={api.researchPdfUrl(data.id)} target="_blank" rel="noopener">Open the PDF</a>}
-        </div>
-      )}
-      <div className="job-actions">
-        {ours ? (
-          <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(ownTask!.id))}>{pausing ? <PlayIcon size={16} /> : <PauseIcon size={16} />} {pausing ? 'Pausing…' : 'Pause'}</button>
-        ) : resumable ? (
-          <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true))}>
-            <PlayIcon size={16} /> {queued ? 'Waiting in the queue' : busy ? 'Queue resume' : 'Resume saved work'}
-          </button>
-        ) : null}
-        {ours && <StopTurn task={ownTask} onError={setError} />}
-        {data.running && (ownTask?.kind === 'chat' || from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : from)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === (ownTask?.target || from))?.title || 'the conversation'}</Inline></a>.</span>}
-      </div>
-      {!ours && busy && resumable && !queued && <BusyNote queue />}
-      <ErrorNote>{error}</ErrorNote>
-    </header>
-  )
+  return <ol className="phases phases-wide" aria-label="Workflow">
+    {steps.map((step, index) => {
+      const variant: Variant = index < current || data.phase === 'done' ? 'complete' : index === current ? (data.running ? 'running' : 'paused') : 'ready'
+      return <li key={step} className={'phase phase-' + variant}><Square variant={variant} size={10} />{step === 'compile' && data.phase === 'repair' ? 'Repair' : STEP_NAMES[step]}</li>
+    })}
+  </ol>
+}
+
+/** Details: what it cost, the style and template, what was asked, and every file of the run. */
+function WriteupDetails({ data, onArtifact }: { data: ResearchDetail; onArtifact: (name: string) => void }) {
+  const [files, setFiles] = useState(false)
+  const model = useModelName(data.settings.model ? String(data.settings.model) : undefined)
+  return <>
+    <div className="sk-figures"><SkillStats job={data.id} mode="writeup" bare /></div>
+    <dl className="sk-kv">
+      <dt>Kind</dt><dd>{String(data.variant) === 'summary' ? 'Summary' : 'Write-Up'}</dd>
+      <dt>Model</dt><dd>{model || String(data.settings.model)}</dd>
+      {data.style && <><dt>Style</dt><dd>{data.style.label}</dd></>}
+      {data.sources.length > 0 && <><dt>Files given</dt><dd>{data.sources.map((source) => source.path).join(', ')}</dd></>}
+      <dt>Started</dt><dd>{ago(data.created_at)}</dd>
+      {data.stop_reason && !data.running && <><dt>Stopped</dt><dd>{data.stop_reason}</dd></>}
+    </dl>
+    <Request goal={data.goal} label="The request" more="Show all of it" />
+    {data.artifacts.length > 0 && <div className="sk-acts">
+      <button type="button" className="btn" aria-expanded={files} onClick={() => setFiles(!files)}>All files of this run ({data.artifacts.length})</button></div>}
+    {files && <Files names={data.artifacts} onOpen={onArtifact} />}
+  </>
 }
 
 function DocumentTab({ data, ours, onCite }: { data: ResearchDetail; ours: boolean; onCite: (ref: string) => void }) {
