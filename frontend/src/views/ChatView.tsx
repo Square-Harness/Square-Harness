@@ -229,6 +229,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   }, [id])
   useEffect(() => {
     const prepare = (event: Event) => {
+      // Only a start page becomes the project's page; a conversation keeps its draft for when it is opened again.
+      if (id) return
       if (sending) { event.preventDefault(); setSendError('Wait for the message to be sent before changing projects.'); return }
       if ((draft.trim() || attachments.length) && !window.confirm('Start a new conversation in this project? Your unsent message and attachments will be cleared.')) {
         event.preventDefault(); return
@@ -238,7 +240,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     }
     window.addEventListener('square-new-project-chat', prepare)
     return () => window.removeEventListener('square-new-project-chat', prepare)
-  }, [draft, attachments, sending])
+  }, [id, draft, attachments, sending])
   const [resuming, setResuming] = useState(false)
   const [think, setThink] = useState<boolean>(app.status?.defaults.think ?? true)
   const scroller = useRef<HTMLDivElement>(null)
