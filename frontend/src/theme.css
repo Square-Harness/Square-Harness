@@ -115,14 +115,15 @@
   --you-mix: 16%; --you-line-mix: 34%; --soft-mix: 14%; --halo-mix: 24%; --dark-mix: 1;
 }
 
-/* Black: fully dark, neutral surfaces with no blue in them. Status colours and the ink tints are Blue's. */
+/* Black: VS Code's dark greys, neutral surfaces with no blue in them: the side pane #181818, the page #1f1f1f, cards
+   #262626. Every text colour keeps 4.5:1 on the cards. Status colours and the ink tints are Blue's. */
 :root[data-theme='black'] {
-  --paper-2: #0d0d0f; --paper: #141416; --paper-3: #09090a; --sheet: #1b1b1e; --field: #18181b;
-  --line: #29292e; --line-strong: #3b3b42; --text: #ececee; --text-2: #b4b4bb; --text-3: #8b8b93;
+  --paper-2: #181818; --paper: #1f1f1f; --paper-3: #141414; --sheet: #262626; --field: #242424;
+  --line: #2f2f2f; --line-strong: #404040; --text: #d8d8d8; --text-2: #adadad; --text-3: #8e8e8e;
   --on-ink: #101014;
-  --track: rgba(236, 236, 238, 0.1);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.45), 0 18px 48px rgba(0, 0, 0, 0.6);
+  --track: rgba(216, 216, 216, 0.1);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.4), 0 18px 48px rgba(0, 0, 0, 0.55);
 }
 
 /* The eight inks (Personalization). */

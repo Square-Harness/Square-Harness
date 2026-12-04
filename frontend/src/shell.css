@@ -764,9 +764,9 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .theme-swatch-blue > span:first-child { background: #151a2a; }
 .theme-swatch-blue > span:last-child { background: #1a2033; }
 .theme-swatch-blue > span:last-child > span { background: color-mix(in srgb, var(--ink-d) 16%, #1a2033); }
-.theme-swatch-black > span:first-child { background: #0d0d0f; }
-.theme-swatch-black > span:last-child { background: #141416; }
-.theme-swatch-black > span:last-child > span { background: color-mix(in srgb, var(--ink-d) 16%, #141416); }
+.theme-swatch-black > span:first-child { background: #181818; }
+.theme-swatch-black > span:last-child { background: #1f1f1f; }
+.theme-swatch-black > span:last-child > span { background: color-mix(in srgb, var(--ink-d) 16%, #1f1f1f); }
 .theme-swatch-white > span:first-child { background: #eceef6; }
 .theme-swatch-white > span:last-child { background: #f6f7fb; }
 .theme-swatch-white > span:last-child > span { background: color-mix(in srgb, var(--ink-l) 10%, #f6f7fb); }

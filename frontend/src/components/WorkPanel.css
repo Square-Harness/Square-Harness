@@ -37,9 +37,9 @@
   --notebook-shadow: -12px 0 28px -8px rgba(4, 7, 16, 0.5); border-inline-start-color: var(--line-strong);
 }
 :root[data-theme='black'] :is(.work-panel, .notebook-rail) {
-  --paper: #1e1e22; --paper-2: #19191c; --paper-3: #151517; --sheet: #26262b;
-  --line: #34343a; --line-strong: #4b4b53; --text-3: #9d9da5;
-  --notebook-shadow: -12px 0 28px -8px rgba(0, 0, 0, 0.6); border-inline-start-color: var(--line-strong);
+  --paper: #2a2a2a; --paper-2: #262626; --paper-3: #222222; --sheet: #323232;
+  --line: #3c3c3c; --line-strong: #4c4c4c; --text-3: #9c9c9c;
+  --notebook-shadow: -12px 0 28px -8px rgba(0, 0, 0, 0.55); border-inline-start-color: var(--line-strong);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) :is(.work-panel, .notebook-rail) {

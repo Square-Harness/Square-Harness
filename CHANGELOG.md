@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Black theme takes VS Code's dark greys: a lighter side pane (#181818),
+  the page #1f1f1f and cards #262626, with the notebook a step lighter; every
+  text colour keeps 4.5:1 on its surface.
+
 - On the start page, pointing at a skill (or reaching it with the keyboard)
   shows an example request for it and what it does, and the examples stop
   following one another while the pointer is on the skills. Every skill has

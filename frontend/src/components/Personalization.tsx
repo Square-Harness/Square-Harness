@@ -13,7 +13,7 @@ import { SlidersIcon } from './Icons'
 // Each card shows the side pane, the page and a message in that theme's colours.
 const THEMES: { id: Exclude<Theme, 'system'>; name: string; text: string }[] = [
   { id: 'blue', name: 'Blue', text: 'Dark navy.' },
-  { id: 'black', name: 'Black', text: 'Fully dark, no blue.' },
+  { id: 'black', name: 'Black', text: 'Dark greys, no blue.' },
   { id: 'white', name: 'White', text: 'Cool white, today\u2019s light theme.' },
   { id: 'paper', name: 'Paper', text: 'Neutral white.' },
 ]
