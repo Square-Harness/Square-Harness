@@ -273,6 +273,8 @@
   font: 14px/20px var(--font-mono); background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap;
 }
 .source-line { display: grid; grid-template-columns: 3.4em minmax(0, 1fr); }
+/* A whole LaTeX source is thousands of lines: those out of view are skipped until scrolled to. */
+.source-line { content-visibility: auto; contain-intrinsic-size: auto 20px; }
 .source-number { margin-right: 12px; padding-right: 10px; text-align: right; color: var(--text-3); border-right: 2px solid var(--line); user-select: none; }
 .source-text { padding-right: 14px; white-space: pre-wrap; word-break: break-word; }
 .source-read .source-number { color: var(--green); border-right-color: var(--green); }

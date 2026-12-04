@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { Activity, memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Square } from './Square'
 import { agentLabels, deriveAgents, skillName } from '../agents'
 import type { Chat } from '../api'
-import { filePanelWidth, notebookPages, pageSection, rememberFilePanelWidth, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
-import { closeFile, fileTabKey, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, useRoute, WORK_TABS, type NotebookPage, type WorkTab } from '../router'
+import { notebookPages, pageSection, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
+import { closeFile, fileTabKey, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, setViewerKept, useRoute, WORK_TABS, type NotebookPage, type ViewerTarget, type WorkTab } from '../router'
+import { KeptTab, setFrontTab } from '../keptTabs'
 import { chatOutputs } from '../outputs'
 import { FilePanel, InNotebookTab } from '../views/FileView'
 import { ResultPanel } from './ResultPanel'
@@ -84,7 +85,7 @@ function FileName({ name }: { name: string }) {
 }
 
 /** A file's tab: a document icon, the file's name and its ×. */
-function FileTab({ chat, tabKey, front, onClose, onKey }: { chat: Chat; tabKey: string; front: boolean; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {
+function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; tabKey: string; front: boolean; onOpen: () => void; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {
   const { proofs, research } = useApp()
   const at = tabKey.indexOf(':'), kind = tabKey.slice(0, at), path = tabKey.slice(at + 1)
   const name = useMemo(() => {
@@ -97,16 +98,19 @@ function FileTab({ chat, tabKey, front, onClose, onKey }: { chat: Chat; tabKey: 
   return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}>
     <span className="work-file-mark" aria-hidden="true"><FileIcon size={15} /></span>
     <button type="button" role="tab" id={'work-tab-' + tabKey} aria-selected={front} tabIndex={front ? 0 : -1} aria-controls="work-panel-content"
-      className="work-page-name" title={kind === 'file' ? path : name} onKeyDown={onKey} onClick={() => openFileTab(tabKey)}><FileName name={name} /></button>
+      className="work-page-name" title={kind === 'file' ? path : name} onKeyDown={onKey} onClick={onOpen}><FileName name={name} /></button>
     <button type="button" className="work-page-close" aria-label={`Close the ${name} tab`} title={`Close the ${name} tab`} onClick={onClose}>
       <CloseIcon size={13} /></button>
   </div>
 }
 
-/** A kept tab's content: rendered only while it is in front. Going to the back it keeps what it last showed, instead
- * of rendering once more with the props of a moment it is no longer seen. */
-const Kept = memo(function Kept({ children }: { active: boolean; children: ReactNode }) { return <>{children}</> },
-  (_, next) => !next.active)
+/** A kept tab's content, rendered again only in front and only when what it shows changed (`deps`): going to the back
+ * it keeps what it last showed, and coming back with nothing changed it is only painted again. */
+function Kept({ active, deps, children }: { active: boolean; deps: unknown[]; children: ReactNode }) {
+  const kept = useRef<{ deps: unknown[]; children: ReactNode } | null>(null)
+  if (!kept.current || active && deps.some((value, i) => value !== kept.current!.deps[i])) kept.current = { deps, children }
+  return kept.current.children
+}
 
 /** A skill's page in a notebook tab: its figures first, then its work. Its own sections switch in place and are kept
  * while the tab stays open. */
@@ -146,22 +150,32 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     rememberNotebookPages(chat.id, next)
   }, [frontKey, pages, chat.id])
   const shownPages = frontKey && !pages.includes(frontKey) ? [...pages, frontKey] : pages
-  // Every tab but a file's is kept, hidden (React's Activity), once it has been in front: coming back to it is
-  // immediate, with its scroll position and its loaded data, instead of a new mount (Findings alone can take a fifth
-  // of a second to render). Hidden, its effects are off and its updates wait until the browser is idle, so it never
-  // slows the tab in front. A file's tab still mounts when it comes to front, as the viewer always has.
-  const shown = fileKey ? null : frontKey || tab
+  // Every tab, a file's too, stays mounted once it has been in front, behind the one in front: coming back to it is a
+  // repaint, with its scroll, its data, its PDF pages and an editor's unsaved text, caret and scroll as they were.
+  // React's Activity hid tabs with display: none, which threw their layout away and ran their effects again on the
+  // way back (every request again, a PDF opened again); a tab kept here is only made invisible, and the hooks in it
+  // hold still until it comes back (keptTabs.ts).
+  const shown = frontKey || tab
   const [kept, setKept] = useState<string[]>([])
   useEffect(() => { if (shown && !kept.includes(shown)) setKept([...kept, shown]) }, [shown, kept])
   useEffect(() => { if (!open) setKept([]) }, [open])  // reopened, the notebook mounts only the tab it shows
-  const live = [...kept, ...(shown && !kept.includes(shown) ? [shown] : [])]
-    .filter((key) => (tabs as string[]).includes(key) || shownPages.includes(key))
+  useLayoutEffect(() => { setFrontTab(open ? shown : null) }, [open, shown])
+  useLayoutEffect(() => { setViewerKept(open); return () => setViewerKept(false) }, [open])
+  // A file's tab shows what the address named when it was last in front (its lines, its PDF place); coming back to
+  // it asks for the same, so nothing in it moves.
+  const targets = useRef(new Map<string, ViewerTarget | string>())
+  if (fileKey) targets.current.set(fileKey, route.viewer ?? route.result!)
+  const live = [...kept, ...(!kept.includes(shown) ? [shown] : [])]
+    .filter((key) => (tabs as string[]).includes(key) || shownPages.includes(key) && (!!parsePage(key) || targets.current.has(key)))
   const closePage = (key: string) => {
-    // A file with unsaved edits asks first, as the viewer always has; nothing is lost silently.
-    if (key === fileKey && route.viewer && !leaveFile()) return
+    // A file with unsaved edits asks first, in front or not; nothing is lost silently.
+    const target = targets.current.get(key)
+    if (typeof target === 'object' && target.kind === 'file' && !leaveFile(target.path)) return
     const next = pages.filter((item) => item !== key)
     setPages(next)
     rememberNotebookPages(chat.id, next)
+    setKept(kept.filter((item) => item !== key))
+    targets.current.delete(key)
     if (key === fileKey) closeFile()  // back to the tab that was in front before the file
     else if (key === frontKey) openWorkPanel('contents')
   }
@@ -178,10 +192,9 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const index = useLoad(() => open ? api.index({ chat: chat.id }) : Promise.resolve(null), [chat.id, chat.project_id, open], tick)
   const wide = useWide()
   const [notebookWidth, setNotebookWidth] = usePanelWidth(() => workPreferences().width ?? DEFAULT_WIDTH)
-  // A file in front keeps the viewer's own remembered width (up to 75% of the window); other tabs the notebook's.
-  const [fileWidth, setFileWidth] = usePanelWidth(() => filePanelWidth() ?? Math.round(window.innerWidth * 0.45))
+  // One width for every tab, a file's too: changing tab never moves the conversation beside it.
   const [dragging, setDragging] = useState(false)
-  const width = fileKey ? fileWidth : notebookWidth
+  const width = notebookWidth
   const pane = useRef<HTMLElement>(null)
   const tablist = useRef<HTMLDivElement>(null)
   const initialized = useRef(false)
@@ -269,7 +282,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   if (!open) return <span aria-live="polite" className="sr-only">{announcement}</span>
   const choose = (key: FixedTab) => openWorkPanel(key)
   // Arrow keys move across every tab, fixed and open pages alike.
-  const all = [...tabs.map((key) => () => choose(key)), ...shownPages.map((key) => () => { const page = parsePage(key); if (page) openNotebookPage(page); else openFileTab(key) })]
+  const openFile = (key: string) => { const target = targets.current.get(key); openFileTab(key, typeof target === 'object' ? target : undefined) }
+  const all = [...tabs.map((key) => () => choose(key)), ...shownPages.map((key) => () => { const page = parsePage(key); if (page) openNotebookPage(page); else openFile(key) })]
   const keys = (event: KeyboardEvent, index: number) => {
     const target = event.key === 'ArrowRight' ? (index + 1) % all.length : event.key === 'ArrowLeft'
       ? (index + all.length - 1) % all.length : event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : -1
@@ -282,11 +296,10 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     {!wide && !expanded && <div className="work-panel-scrim" onClick={closeNotebook} aria-hidden="true" />}
     {/* Expanded, the notebook covers the conversation, which stays mounted (and keeps its width) underneath. */}
     {wide && expanded && <div className="work-panel-space" style={{ width }} aria-hidden="true" />}
-    <aside className={'work-panel' + (fileKey ? ' file-panel' : '') + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} tabIndex={-1} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
+    <aside className={'work-panel' + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} tabIndex={-1} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
       aria-labelledby="work-panel-title" style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
-      {wide && !expanded && (fileKey
-        ? <PanelGrip key="file" label="File viewer width" width={fileWidth} onWidth={setFileWidth} onCommit={rememberFilePanelWidth} onDragging={setDragging} />
-        : <PanelGrip key="notebook" label="Notebook width" width={notebookWidth} onWidth={setNotebookWidth} onCommit={(value) => rememberWorkPanel({ width: value })} />)}
+      {wide && !expanded && <PanelGrip label="Notebook width" width={notebookWidth} onWidth={setNotebookWidth}
+        onCommit={(value) => rememberWorkPanel({ width: value })} onDragging={setDragging} />}
       <header className="work-panel-head">
         <h2 id="work-panel-title">Notebook</h2>
         <span aria-live="polite" className="sr-only">{announcement}</span>
@@ -306,29 +319,30 @@ export function WorkPanel({ chat }: { chat: Chat }) {
         {shownPages.length > 0 && <div className="work-page-tabs">{shownPages.map((key, i) => {
           const page = parsePage(key)
           return page ? <PageTab key={key} page={page} front={key === frontKey} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
-            : <FileTab key={key} chat={chat} tabKey={key} front={key === frontKey} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
+            : <FileTab key={key} chat={chat} tabKey={key} front={key === frontKey} onOpen={() => openFile(key)} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
         })}</div>}
       </div>
-      {fileKey && <div role="tabpanel" id="work-panel-content" aria-labelledby={'work-tab-' + fileKey} tabIndex={0}
-        className="work-panel-scroll work-panel-file" key={fileKey}>
-        <InNotebookTab.Provider value={true}>
-          {route.viewer ? <FilePanel key={fileKey} target={route.viewer} /> : <ResultPanel key={fileKey} chat={chat} id={route.result!} />}
-        </InNotebookTab.Provider>
-      </div>}
-      {live.map((key) => {
-        const page = parsePage(key), active = key === shown
-        return <Activity key={key} mode={active ? 'visible' : 'hidden'}>
-          <div role="tabpanel" id={active ? 'work-panel-content' : undefined} hidden={!active} aria-labelledby={'work-tab-' + key}
-            tabIndex={0} className={'work-panel-scroll' + (page ? ' work-panel-page' : '')}>
-            <Kept active={active}>
-              {page ? <SkillPage page={page} chat={chat} />
-                : key === 'contents' ? <ContentsTab chat={chat} selection={active && selection || { tab: 'contents', selected: null }} index={index} />
-                : key === 'record' ? <RecordTab chat={chat} index={index} onOutput={(id) => openWorkPanel('outputs', id)} />
-                : <PlanTab chat={chat} />}
-            </Kept>
+      <div className="work-panel-body">
+        {live.map((key) => {
+          const page = parsePage(key), active = key === shown, target = page ? undefined : targets.current.get(key)
+          return <div key={key} role="tabpanel" id={active ? 'work-panel-content' : undefined} aria-labelledby={'work-tab-' + key}
+            tabIndex={active ? 0 : -1} className={'work-panel-scroll' + (page ? ' work-panel-page' : target ? ' work-panel-file' : '')
+              + (active ? '' : ' work-panel-kept')}>
+            <KeptTab.Provider value={key}>
+              {page ? <Kept active={active} deps={[chat]}><SkillPage page={page} chat={chat} /></Kept>
+                : target !== undefined ? <Kept active={active} deps={[chat, typeof target === 'string' ? target : JSON.stringify(target)]}>
+                  <InNotebookTab.Provider value={true}>
+                    {typeof target === 'string' ? <ResultPanel chat={chat} id={target} /> : <FilePanel target={target} />}
+                  </InNotebookTab.Provider></Kept>
+                : key === 'contents' ? <Kept active={active} deps={[chat, index.data, index.error, selection?.tab, selection?.selected]}>
+                  <ContentsTab chat={chat} selection={active && selection || { tab: 'contents', selected: null }} index={index} /></Kept>
+                : key === 'record' ? <Kept active={active} deps={[chat, index.data, index.error]}>
+                  <RecordTab chat={chat} index={index} onOutput={(id) => openWorkPanel('outputs', id)} /></Kept>
+                : <Kept active={active} deps={[chat]}><PlanTab chat={chat} /></Kept>}
+            </KeptTab.Provider>
           </div>
-        </Activity>
-      })}
+        })}
+      </div>
     </aside>
   </>
 }

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Changing tab in the notebook is immediate: every tab, a file's too, stays as
+  it was behind the one in front, so coming back to it loads nothing again, a
+  PDF keeps its pages, zoom and place, and the editor keeps unsaved text, caret
+  and scroll (changing tab no longer asks about unsaved changes; closing the
+  file's tab or the conversation still does). Files open at the notebook's
+  width, so the conversation no longer moves when you change tab.
+
 - The start page and projects. A new conversation opens on "What are you
   working on?" with the message box and, beneath it, example requests that
   follow one another, each lighting the skills the assistant would call for it

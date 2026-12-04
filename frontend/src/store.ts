@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // Application state fed by one Server-Sent Events connection.
-import { useSyncExternalStore } from 'react'
+import { useKeptStore } from './keptTabs'
 import {
   api, ApiError, onUnauthorized,
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
@@ -74,7 +74,7 @@ function subscribe(listener: () => void) {
 }
 
 export function useApp(): AppState {
-  return useSyncExternalStore(subscribe, () => state)
+  return useKeptStore(subscribe, () => state)
 }
 
 export function getState() {
@@ -90,20 +90,21 @@ export function setProjectFilter(projectFilter: string) {
 let clockNow = Date.now()
 const clockListeners = new Set<() => void>()
 let clockTimer: number | undefined
+function subscribeClock(listener: () => void) {
+  clockListeners.add(listener)
+  if (clockTimer === undefined) clockTimer = window.setInterval(() => { clockNow = Date.now(); clockListeners.forEach((l) => l()) }, 1000)
+  return () => {
+    clockListeners.delete(listener)
+    if (!clockListeners.size) { window.clearInterval(clockTimer); clockTimer = undefined }
+  }
+}
 export function useNow(): number {
-  return useSyncExternalStore((listener) => {
-    clockListeners.add(listener)
-    if (clockTimer === undefined) clockTimer = window.setInterval(() => { clockNow = Date.now(); clockListeners.forEach((l) => l()) }, 1000)
-    return () => {
-      clockListeners.delete(listener)
-      if (!clockListeners.size) { window.clearInterval(clockTimer); clockTimer = undefined }
-    }
-  }, () => clockNow)
+  return useKeptStore(subscribeClock, () => clockNow)
 }
 
 /** Changes whenever the server reports a change to this job or chat, or the connection returns. */
 export function useTick(id: string | null | undefined): number {
-  return useSyncExternalStore(subscribe, () => (id ? state.ticks[id] || 0 : 0) + state.resync * 1_000_000)
+  return useKeptStore(subscribe, () => (id ? state.ticks[id] || 0 : 0) + state.resync * 1_000_000)
 }
 
 function bump(id: string | null | undefined) {

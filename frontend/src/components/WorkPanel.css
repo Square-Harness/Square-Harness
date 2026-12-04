@@ -75,7 +75,17 @@
 .work-tab-fixed[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--ink); }
 .work-tab-count { font-weight: 400; color: var(--text-3); }
 .work-tab-live { display: inline-block; width: 6px; height: 6px; margin-inline-start: 6px; vertical-align: 1px; background: var(--green); }
-.work-panel-scroll[hidden] { display: none; }
+/* The tabs lie on one another in one cell; those not in front are only invisible, so that they keep their layout and
+   their scroll and come back with a repaint (see keptTabs.ts), never display: none, which drops the layout. Measured
+   on a 10,000-node write-up tab (2026-12-04): Chromium shows it again in about 90 ms with content-visibility: hidden
+   and about 140 ms with visibility: hidden (which restyles every node); Firefox the reverse, about 80 ms with
+   visibility: hidden and 300 ms with content-visibility: hidden (which lays the tab out again). */
+.work-panel-body { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.work-panel-body > .work-panel-scroll { grid-area: 1 / 1; position: relative; z-index: 1; }
+.work-panel-body > .work-panel-kept { z-index: 0; opacity: 0; content-visibility: hidden; }
+@supports (-moz-appearance: none) {
+  .work-panel-body > .work-panel-kept { opacity: 1; content-visibility: visible; visibility: hidden; }
+}
 .work-panel-scroll { min-width: 0; min-height: 0; flex: 1; padding: 20px 24px 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; background: var(--paper); }
 .work-panel-grip { position: absolute; z-index: 2; left: -5px; top: 0; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; }
 .work-panel-grip:is(:hover,:focus-visible)::after { content: ''; display: block; height: 100%; width: 2px; margin: auto; background: var(--ink); }

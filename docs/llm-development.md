@@ -271,7 +271,15 @@ Version 1.1.0. The source of truth for the machine-readable version is
   - the conversation is a title bar, a centred column (`--measure`, 760px) and
     the message box; the notebook beside it has the fixed tabs Contents and
     Findings, then closable tabs for skill pages (`views/*View.tsx` with
-    `embedded`) and files (the viewer, mounted unchanged);
+    `embedded`) and files (the viewer, mounted unchanged). Every tab stays
+    mounted once shown and is only made invisible behind the one in front
+    (`WorkPanel.css`), so that coming back is a repaint: no request again, no
+    PDF drawn again, an editor's unsaved text, caret and scroll kept. Inside a
+    tab, read the app's state, the address and the clock through `useApp`,
+    `useRoute`/`useRouteValue`, `useTick` and `useNow` (they hold still while
+    the tab is hidden, `keptTabs.ts`), and gate window-wide shortcuts on
+    `useInFront`. Do not hide a tab with `display: none` or React's `Activity`:
+    both drop its layout, and `Activity` runs its effects again on return;
   - a new conversation's start page (`views/StartPage.tsx`) and the conversation
     its first message creates are one `ChatView`: `pageMotion.ts` keeps its key
     across that message so the message box is never remounted (draft, focus and

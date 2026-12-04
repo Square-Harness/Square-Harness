@@ -13,7 +13,8 @@ import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../compone
 import { ago, bytes, displayPath } from '../format'
 import { useTick } from '../store'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
-import { citationChat, citationTarget, closeFile, dropUnsavedFile, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRoute, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
+import { citationChat, citationTarget, closeFile, dropUnsavedFile, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
+import { useInFront } from '../keptTabs'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
 // brings them back while the file on disk is unchanged.
@@ -117,7 +118,10 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const { kind, path: requestedPath } = target
   const docId = kind === 'document' ? requestedPath : target.citation?.id
   const cited = kind === 'document' ? target.lines : target.citation?.lines
-  const chat = citationChat(useRoute())
+  const chat = useRouteValue(citationChat)
+  // In a notebook tab not in front, the file keeps its state but answers no shortcut, link or reveal.
+  const inFront = useInFront()
+  const inTab = useContext(InNotebookTab)
   const filesChanged = useTick('files')
   const [lines, setLines] = useState<LineRange>()
   const dirty = !!original && original.text !== undefined && draft !== original.text
@@ -224,11 +228,11 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   }, [filesChanged])
 
   useEffect(() => {
-    if (!docId) return
+    if (!docId || !inFront) return
     const reveal = () => setRecheck((n) => n + 1)
     window.addEventListener(REVEAL_LINES, reveal)
     return () => window.removeEventListener(REVEAL_LINES, reveal)
-  }, [docId])
+  }, [docId, inFront])
 
   const save = useCallback(async () => {
     if (!file || !file.sha256 || !dirty || saving) return
@@ -246,12 +250,13 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   }, [file, path, draft, dirty, saving])
 
   useEffect(() => {
+    if (!inFront) return
     const keys = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && file?.editable) { event.preventDefault(); void save() }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [save, file?.editable])
+  }, [save, file?.editable, inFront])
   useEffect(() => { if (dirty) setSaved('') }, [dirty])
   // Unsaved changes: kept for a reopening, announced to whatever would replace the viewer.
   useEffect(() => {
@@ -261,22 +266,24 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   }, [path, original?.sha256, draft, dirty])
   useEffect(() => {
     if (!dirty) return
-    setUnsavedFile({ path, discard: () => { drafts.delete(path) } })
-    return () => setUnsavedFile(null)
+    setUnsavedFile(path, () => { drafts.delete(path) })
+    return () => setUnsavedFile(path, null)
   }, [dirty, path])
   // Links (Back to conversation, the sidebar, a job) replace the viewer in this window: unsaved changes ask first.
+  // In the notebook, a link that stays in the conversation keeps this file's tab, and so its changes.
   useEffect(() => {
     if (!dirty) return
     const guard = (event: MouseEvent) => {
       const link = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null
-      if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-      const next = parse(link.getAttribute('href') || '').viewer
-      const same = next?.kind === kind && next.path === requestedPath
-      if (!same && !leaveFile()) { event.preventDefault(); event.stopPropagation() }
+      if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+      const route = parse(link.getAttribute('href') || '')
+      const same = route.viewer?.kind === kind && route.viewer.path === requestedPath
+      if (same || inTab && route.id && route.id === parse(window.location.hash).id) return
+      if (!leaveFile()) { event.preventDefault(); event.stopPropagation() }
     }
     document.addEventListener('click', guard, true)
     return () => document.removeEventListener('click', guard, true)
-  }, [dirty, kind, requestedPath])
+  }, [dirty, kind, requestedPath, inTab])
 
   /** The line the reader is at in the source: the caret's, when it is on screen, else a third of the way down. */
   const currentLine = () => {
