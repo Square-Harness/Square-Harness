@@ -851,6 +851,9 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
 .project-row .row-more, .side-chat-row .row-more { position: absolute; right: 3px; top: 50%; margin: 0; transform: translateY(-50%); background: color-mix(in srgb, var(--ink) 6%, var(--paper-2)); }
 .side-item-active .row-more, .project-row-open .row-more { background: var(--sheet); }
 .project-row-open:not(:hover):not(:focus-within) .row-more { opacity: 0; }
+/* While the options button shows (the open conversation, a row pointed at or focused), the title and the line under
+   it end with their ellipsis before it instead of running beneath it. */
+.side-chat-row.side-item-active > .side-item, .side-chat-row:hover > .side-item, .side-chat-row:focus-within > .side-item { padding-right: 38px; }
 .project-row:focus-within .project-count { visibility: hidden; }
 /* Personalization: the background as small figures in the ink, None and "a different one" first. */
 .figure-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
@@ -876,6 +879,7 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
 /* On a touch screen the options button is always there: it takes its own place at the end of the row again. */
 @media (hover: none) {
   .project-row .row-more, .side-chat-row .row-more { position: static; transform: none; background: none; }
+  .side-chat-row.side-item-active > .side-item, .side-chat-row:focus-within > .side-item { padding-right: 4px; }
 }
 
 /* A page arriving in the middle pane fades in and rises a little; the open row of the list changes softly. */
