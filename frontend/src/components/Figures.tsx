@@ -119,9 +119,14 @@ export function PaneFigure({ chat }: { chat: string | null }) {
   useLayoutEffect(() => {
     if (!changed.current) { changed.current = true; return }
     if (reducedMotion()) return
-    anchor.current?.querySelectorAll('.square-figure').forEach((figure) => {
-      const leaving = figure.classList.contains('pane-figure-leaving')
-      if (!figure.getAnimations().length) figure.animate([{ opacity: leaving ? 1 : 0 }, { opacity: leaving ? 0 : 1 }], { duration: 500, easing: 'ease', fill: 'forwards' })
+    // Each figure fades once per change of its part (in, then out): a figure kept from the last change has its
+    // finished fade-in still attached, which must not stop its fade-out.
+    anchor.current?.querySelectorAll<SVGSVGElement>('.square-figure').forEach((figure) => {
+      const fade = figure.classList.contains('pane-figure-leaving') ? 'out' : 'in'
+      if (figure.dataset.fade === fade) return
+      figure.dataset.fade = fade
+      figure.getAnimations().forEach((animation) => animation.cancel())
+      figure.animate([{ opacity: fade === 'out' ? 1 : 0 }, { opacity: fade === 'out' ? 0 : 1 }], { duration: 500, easing: 'ease', fill: 'forwards' })
     })
   }, [shown])
   useLayoutEffect(() => {
