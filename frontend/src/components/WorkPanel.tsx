@@ -279,7 +279,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
       }
       if (wide || event.key !== 'Tab') return
       const controls = Array.from(el.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],input:not([disabled]),select,[tabindex="0"]'))
-        .filter((item) => item.tabIndex >= 0 && item.getClientRects().length)
+        // Not those of the tabs kept behind the one in front: they cannot take the focus.
+        .filter((item) => item.tabIndex >= 0 && item.getClientRects().length && !item.closest('.work-panel-kept'))
       const first = controls[0], last = controls.at(-1)
       if (event.shiftKey && (document.activeElement === first || !el.contains(document.activeElement))) {
         event.preventDefault(); last?.focus()
