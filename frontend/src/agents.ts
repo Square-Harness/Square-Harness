@@ -66,10 +66,13 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const phase = (agent.mode === 'summarize' && summaryStages[phaseId]) ||
       (agent.progress && agent.progress.total > 1 ? workProgressText(agent.progress, status, status === 'running') : PHASES[phaseId])
     const latest = agent.timeline?.map(activityCaption).filter(Boolean).at(-1)
+    // A Proof that asked for a reference check: the card names the skill at work, then what it is doing.
+    const nested = status === 'running' && agent.using ? 'Using ' + skillName(agent.using.mode) : ''
     const step = status === 'waiting' ? 'Waiting to start'
       : pausedHere && look.variant === 'paused' ? 'Paused with the Assistant; Resume continues it'
       : operational ? (agent.error?.code === 'worker_budget_exhausted' ? '' : taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || []))
-      : status === 'running' ? phase || latest || 'Starting work' : workNotice(agent.outcome || '')
+      : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : phase || latest || 'Starting work')
+      : workNotice(agent.outcome || '')
     const cardOutput = agent.card_index != null && (item?.outputs || oldAnswers.has(agent.card_index))
     const nativeOutput = agent.job_id && (agent.mode === 'check' || proof || job) ? agent.job_id : null
     let outputId = agent.answer_id || nativeOutput || (cardOutput ? 'card-' + agent.card_index : null)

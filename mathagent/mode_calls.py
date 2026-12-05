@@ -686,7 +686,9 @@ class ModeOrchestrator(Orchestrator):
         if workspace is None or tool not in ('search_text', 'read_file'):
             return 'Tool error: file inspection is unavailable here'
         self.emit('progress', 'Looking at the workspace files…')
-        return self._workspace_excerpt(workspace, tool, arguments)
+        excerpt = self._workspace_excerpt(workspace, tool, arguments)
+        frames = self._presentation_frames(workspace, tool, arguments, excerpt, remember=False)
+        return excerpt + ('\n\n' + frames if frames else '')
 
     def _mode_payload(self, tools):
         if not self._proof_pending():
@@ -1006,6 +1008,8 @@ class ModeOrchestrator(Orchestrator):
             # Proof. Its saved budget still governs the controller handoff.
             allow_tools = True
         super()._complete_pending(allow_tools=allow_tools)
+        if self._slides_steps(allow_tools):
+            return
         state = self.state
         if (getattr(self.agent.client, 'profile', 'default') not in HOSTED_DS4
                 or self.required_mode is not None or state.get('required_mode')
@@ -1080,6 +1084,10 @@ class ModeOrchestrator(Orchestrator):
             if not actions:
                 state['force_final'] = True
                 self._save()
+                return
+            if decision['route'] == 'workers' and self._slides_documents():
+                # Slides about an attached document are not routed to a worker here: the controller starts their
+                # reading (_slides_steps), and a design that awaits the user's answer is carried out by the Assistant.
                 return
             # A plan chosen before the Assistant's first call can name a worker that cannot run as planned (a
             # source it does not read, a file that is not there). That is never the end of the turn: the

@@ -85,7 +85,15 @@ observations and suggested approaches from that shared objective. writeup and su
 also receive the conversation's results (proofs, reports) as their source and write
 a .tex file; summarize recaps the important results obtained so far. Delegate a
 write-up only when the user asks for one, with the user's own words as its request
-(do not restate or correct the mathematics). A write-up that returns status
+(do not restate or correct the mathematics). Slides for a talk are a write-up: it
+writes a Beamer presentation. For slides about a paper or another long document the
+user attaches (a PDF or a .tex file), the controller itself starts the first step: an
+explore worker that reads the document in full and designs the talk (its main result,
+the concepts it needs, how it is obtained, the story built around it, the storyboard
+frame by frame). No slide is written in that turn: you show the design to the user and
+ask whether to write the slides, and the write-up starts on their answer. It receives
+the design with the conversation's results, follows it, and cuts the paper's numbered
+figures out of a PDF itself. Do not start the reading again. A write-up that returns status
 needs_input has written nothing. Its needs are its planner's reading, not checked
 facts: first look for each one in the conversation and the files (read the place);
 a need they already meet needs nothing. Obtain only what is really missing (check
@@ -128,7 +136,9 @@ typeset document (it is then compiled and repaired). When the user asks for such
 document holds the detailed answer: your reply is a short recap of it, never its content.
 revise modifies an existing file of the folder when the user asks for a change to it (complete, fix,
 edit, shorten, rename, reorganise, translate or reformat it or a part of it), in any format: set target to
-that one file, by its path in the folder, and give in the request every change to make, in full. A request
+that one file, by its path in the folder, and give in the request every change to make, in full. When the user
+names a slide, a page or a frame of a presentation by its number, keep their own words in the request ("slide 3"):
+the worker has the pages of each frame, and a frame shown in steps takes several. A request
 to correct the file itself (fix its typos, errors or bugs) is a revise; typo_check, quick_review and referee
 only list problems. document and revise only write: they read the user's files but cannot search, prove or
 compute. Plan what they are to write as you would if the user asked for it in the conversation, and
@@ -320,6 +330,73 @@ WRITEUP_HAND_BACK = ('The write-up stopped before writing. Its planner listed po
                      'available material and marks remaining gaps. Report unresolved needs if further delegation '
                      'is unavailable.')
 WRITEUP_NEEDS = 'The write-up needs more material before it can be written.'
+
+# The request of the reading that designs a talk (an Explore worker), started by the controller before the write-up of
+# slides about an attached document. The story is what makes a talk: the brief asks for it before anything else.
+SLIDES_BRIEF = """Read the attached document in full and design a talk about it. Another worker will write the slides from your design: write no slides and no LaTeX.
+
+The user's request, at the end, gives the duration, the audience and whatever else they want. When it names no audience, take mathematicians who are not specialists of the topic: they know analysis and probability at the level of a first year of a PhD, and none of the words of the field. Where the request itself gives the message, the story, the plan or the frames of the talk, keep them as they are (the same frames in the same order, their titles word for word) and fill each of them in from the document: do not replace, rename, add or split them. Follow what the request says the audience wants or does not want to see.
+
+A talk is not the paper read aloud, and it does not tell the paper's whole story: it tells one coherent and interesting story, built around the main result. A listener cannot go back a page: every notion they have not been given is lost, every formula they cannot read in five seconds is lost. So first understand the main result, then build the story around it, and report this, in this order.
+
+(1) The main result, as you understand it: state it as the document does, then say in plain sentences what it means: which objects it is about, what it computes or proves, in which regime, and what it adds to what was known before (as the document says). Name the notions it cannot be stated without and the key object or idea of its proof, in the document's own words. This section is for the design: it may use formulas.
+
+(2) The question and the message. The question: the one question the talk answers, asked as a question in plain words, and reached from something the audience already knows (a classical result, a familiar phenomenon or a concrete situation that the document's own abstract or introduction gives); with it, the document's own reason why its setting matters (why this generality, this dimension, this regime), and what was known before and what was missing. The message: the one sentence the audience must leave with, at most twenty-five words, in the document's own terms. It is the answer to the question and says what the document proves, nothing more.
+
+(3) The main concepts: the notions of the document that the audience must understand before the result can mean anything (at most three), and only those that the statement of the theorem uses. Each keeps the document's own name, which the talk uses from then on: a metaphor may explain it, never replace it. For each: the need it answers in the story (what could not be said or computed without it: the talk brings it in by that need, before defining it); its definition, said precisely in words, with its defining formula or property when that helps; an example; and the picture that shows it. Say exactly what each picture draws: the shapes, what is coloured or shaded, the labels, the arrows. Every other word of the field is left out of the talk, and so is every symbol that would appear on one frame only: it is said in words.
+
+(4) The idea of the proof: what in the proof would interest the audience, not its technical points. That is usually not how the key object is built, but what makes it the natural thing to try (the observation or heuristic that suggests it, when the document gives one: what a picture or a simple case shows) and how it is related to what the theorem is about: why it gives the result (the identity, comparison or principle that turns it into the result). Name the key object by the document's name and say in a few sentences what it is, then give this idea, with a picture, or with the one identity of the document that carries it, as the document writes it, if it helps. Its construction, the geometry, the estimates, the regularity and the error terms are not this idea: they stay out of the talk or go to the backup frames.
+
+(5) The story, six to eight steps of one or two sentences, each following from the one before by "but" or "therefore", never by "and then", in this order: the opening (from what the audience already knows to the question of (2): what the problem is, said with an everyday picture or a concrete situation; why it is interesting, by the document's own reasons; what was missing before and what the authors set out to answer); the setting, in one frame; the main concepts, each brought in by the need it answers; the main theorem, stated early, right after the concepts; its explanation (what it says, its simplest special case, its striking consequences); the idea of the proof; and the conclusion. Write it in plain sentences, with the document's names for its notions: no formula, no reference number, no page or line number.
+
+(6) What to leave out: the parts of the document that do not serve the story (generalisations, refinements, side remarks, secondary results, technical conditions, and the technical lemmas with their constructions, geometry and estimates), each in a few words. What is left out appears nowhere on the main frames, neither in words nor as a picture: a figure that illustrates a technical step belongs to that step. A second main result gets one frame of its own if the story needs it, and is otherwise only mentioned.
+
+(7) The storyboard: the frames in the order of the story, at most one for every two minutes (about ten for twenty minutes, fifteen for thirty), opening frames included, no outline frame, and fewer when the story needs fewer: no frame is there to reach a number, the setting takes one frame, and two frames that say one thing are one frame. The first frame after the title is the opening, before the setting and before any notation (one frame; two in a talk of thirty minutes or more): it starts from what the audience already knows, gives the document's own reasons why its setting matters and what was missing, as found in (2), with an everyday picture or a concrete situation, and ends on the question of (2). It is never dropped and never merged into the setting. The main theorem has a frame of its own right after the main concepts, in a theorem block: its statement as the document gives it, with long technical hypotheses said in a few words (and said to be shortened); the frames after it explain it. The idea of the proof takes one or two frames in a talk of up to thirty minutes. The headlines, read alone in their order, must tell the story. Every main frame fills its slide with what it has to show, never with added lines: a frame that would hold only a formula and a line or two is given the picture that shows its point, or is joined to the frame it explains when the two fit on one slide. For each frame:
+- its headline, at most eight words, with no final full stop: the name of its subject for a frame that defines or sets up something, the finding itself for a frame that establishes one (a finding the audience did not know before the frame, never something evident), or the question the frame answers; never an order to the audience, never "From X to Y", never a title that could head a section of the document's preliminaries;
+- its point: the one thing the audience must take from the frame, in one short line, which the slide sets apart;
+- its picture, planned here so that the writer only has to draw it. A picture shows what words cannot (the geometry of the setting, the shape of a function, a comparison that surprises); most main frames have one, but none is drawn to fill a frame. It is a figure of the document where one shows what the frame says (named by its number), otherwise a drawing specified exactly as in (3) (the shapes, what is shaded, the labels, the arrows; each thing labelled once, with the words and symbols of the frame's text), simple enough to be drawn in TikZ in twenty lines; a plot is the graph of a function the document gives, named with its formula. The picture of the setting may come back on a later frame with what that frame adds marked on it; any other figure appears once. Write "none" for the theorem frame, the conclusion and a frame whose point is a formula, a statement or a few numbers, and say then how the frame is laid out (the formula large in the middle with what it means under it, a small table, two cases side by side);
+- at most one displayed formula besides the theorem block, one that the document displays, as it writes it, or its special case;
+- its text as it will be written on the slide: besides the point, at most three short lines that support it, in the written style of a slide: fragments and short statements, not a paragraph and not the sentences of a speaker ("we ask", "let us", "now" are said, not written). Their form follows what they say and changes from frame to frame: a lead-in such as "Setting:" or "Goal:", a consequence after "so", a question asked as a question, a list for truly parallel items (on few frames). No line repeats what the picture, the formula or another line shows, and none only says that something depends on, governs or measures something without saying how. Plain words: no em dash or semicolon between phrases, no slogan, no empty label, no "not X but Y".
+Most links between frames are said by the speaker, not written on the slides. On the two to four frames where the story turns, the frame ends on the question the next one answers or on the consequence the next one uses, in one short line; no other frame ends on a line that leads to the next. No word is used on a frame before the frame that defines it. The last frame, headed "Conclusion", gives the one message of (2) and the reference of the presented document (its authors, title, identifier and year, each as the document prints it: one it does not print is a placeholder in square brackets, never supplied from memory), which the opening frames do not cite; with them, two or three short lines that recall what the talk showed (each result by its name, no new word or notation), the main picture of the talk shown again, and, in one line, the question the document itself leaves open, if it names one. No other headline is a word about the talk itself (such as "The message" or "Keep this one sentence"), and there is no frame on what the result does not cover. The conclusion needs none of the frames before it, so that the speaker can jump to it. The full statements, with all their hypotheses and constants, are listed after the storyboard as backup frames: at most four, one statement each.
+
+(8) For the title frame: the authors and their institutions as the document gives them, and whatever the request says of the speaker, the event, the place and the date.
+
+(9) Sources: for each notion, claim and interpretation used in (2) to (7), the place in the document that says it (section, page or numbered result). Everything in the talk is the document's own: bring in no notion, name, reading of a formula or claim that the document does not contain, even one you believe is true. What you cannot point to is left out.
+
+THE USER'S REQUEST:
+"""
+# The user reads the design before any slide is written. What they answer follows their first request, word for word,
+# in the request of the next step: the write-up, or another design.
+SLIDES_ANSWER = '\n\nThe user was shown the design of the talk and answered:\n'
+# The opening words of the request by which the Assistant asks for another design (the controller then gives the
+# worker the brief, the first request and the files itself).
+SLIDES_AGAIN = 'DESIGN THE TALK AGAIN'
+# What the Assistant is told after a reading that designed a talk, and while a design awaits the user's answer.
+SLIDES_DESIGNED = (
+    '\nTHE TALK IS DESIGNED AND NO SLIDE IS WRITTEN YET: the design is in the result above and on its card. Reply in '
+    'the language of the user\'s message, from the design alone and adding nothing to it: the message of the talk in '
+    'one sentence, its story in a few short sentences, then the frames in their order, each by its headline and a few '
+    'words on what it shows (the backup frames in one line). End by asking whether to write the slides from this '
+    'design (a button under your reply answers yes), and say that changes can be asked for first. Write no slide and '
+    'no LaTeX, and do not start the write-up: it starts on the user\'s answer.\n')
+SLIDES_AWAITED = (
+    '\nA TALK DESIGN AWAITS THE USER\'S ANSWER: an earlier reply showed the design of a talk about %(files)s and asked '
+    'whether to write the slides; no slide is written yet. When this message accepts the design, with or without '
+    'changes, call delegate once with mode writeup, files %(list)s and the user\'s message as the request: the '
+    'controller adds the first request, and the writer finds the design in the conversation. When it asks for another '
+    'design before any slide is written (another message, story or choice of what to show), call delegate with mode '
+    'explore, the same files, and a request that starts with the words "' + SLIDES_AGAIN + '" followed by the user\'s '
+    'message; the new design is then shown and the question asked again. When the message is about something else, '
+    'answer it as usual.\n')
+SLIDES_DELIVERED = (
+    '\nTHE SLIDES ARE WRITTEN: their files are on the card, and the result above says what was verified and what is '
+    'left. Reply in the language the user wrote their request for the slides in (an answer given with the button '
+    'under the design is in English whatever their language), in at most four short sentences of plain prose and '
+    'nothing else: the reported readiness; what the verification covered (the layout of the compiled slides, not their '
+    'mathematics); and in a few words each what is left to settle (TODOs, placeholders, slides that still show a '
+    'defect). Ask no question about a verification. Do not reproduce, rewrite or describe the slides, and write no '
+    'LaTeX source, heading or list.\n')
+
 
 _PROMISE = re.compile(r"(?:(?:now|next|then|first|so)\s*,?\s+)?(?:let me|let's|i will|i'll|i am going to|i'm going to|"
                       r"i need to|i must|we will|we'll|je vais|laissez-moi|nous allons)\s+"
@@ -709,7 +786,7 @@ class Orchestrator:
 
     def _from_user(self, filename):
         """A file the user attached to this turn or named in their own messages."""
-        if filename in self.state['files']:
+        if filename in self.state['files'] or filename in (self._slides_design() or {}).get('files', ()):
             return True
         from .source_tasks import named_attachments
         known = [*self.state.get('workspace_paths', ()), *self.state['files'], filename]
@@ -834,6 +911,28 @@ class Orchestrator:
                 paths.append(path)
             return f'Tool error: {path} has no extractable text for read_file. Use inspect_office with its path and page for local OCR.'
         return excerpt
+
+    def _presentation_frames(self, workspace, name, args, excerpt, remember=True):
+        """With the first excerpt read from a Beamer source in a turn: the table of its frames (revisions.frame_table,
+        without pages: nothing is compiled here), so that the Assistant does not count frames itself. The routing step
+        gets it with each read (`remember` false): it writes a revise objective before the Assistant reads anything."""
+        path = args.get('path')
+        if (name != 'read_file' or not isinstance(path, str) or not path.lower().endswith('.tex')
+                or excerpt.startswith('Tool error') or (remember and path in self.state.get('presentation_frames', ()))):
+            return ''
+        from . import revisions
+        try:
+            source = workspace.path(path)
+            if not revisions.is_revisable(source):
+                return ''
+            rows = revisions.slides(revisions.decode_text(source.read_bytes(), source.name)[0].replace('\r\n', '\n'))
+        except (ValueError, OSError):
+            return ''
+        if not rows:
+            return ''
+        if remember:
+            self.state.setdefault('presentation_frames', []).append(path)
+        return revisions.frame_table(path, rows, worker=False)
 
     def _numerics(self):
         """The sandbox session bound by the controller, if any (never a python-lab binding here)."""
@@ -962,10 +1061,11 @@ class Orchestrator:
                 'to settle are; then ask whether the user wants to run a verification of the mathematical content of '
                 'the write-up (buttons under your reply answer that question). Do not reproduce, rewrite or describe '
                 'the document, and write no LaTeX source, heading or list.\n' if self._review_offer() is not None else
+                SLIDES_DELIVERED if self._slides_delivered() is not None else
                 '\nReport the Write-Up result from its saved status. For a draft, give the reason, whether a PDF '
                 'exists and any unresolved references the worker reports. The card carries the files. '
                 'Do not restate the mathematics or imply that the document received a mathematical review.\n'
-                if self._document_delivered() else '')}]
+                if self._document_delivered() else '') + self._slides_note(tools)}]
                 + [{'role': 'user', 'content': value} for value in
                    (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
                     WORKSPACE_FILES + self.state['workspace_overview'] if self.state.get('workspace_overview') else '')
@@ -1336,6 +1436,8 @@ class Orchestrator:
         keys = set(args) - {'format', 'target'}
         if args.get('mode') == 'web_research' and type(args.get('continues_web_topic')) is bool:
             keys.discard('continues_web_topic')
+        if self._talk_design(args):
+            keys.discard('slides_files')  # the other files of a request for slides, kept for its write-up
         if keys != {'mode', 'request', 'files', 'effort', 'reason'}:
             raise ValueError('delegate requires exactly mode, request, files, effort and reason (and format for '
                              'document, target for revise)')
@@ -1367,9 +1469,10 @@ class Orchestrator:
         for key in ('request', 'reason'):
             if not isinstance(args[key], str) or not args[key].strip():
                 raise ValueError(f'{key} must be nonempty text')
-        files = args['files']
-        if not isinstance(files, list):
+        if not isinstance(args['files'], list):
             raise ValueError('files must be a list of workspace references')
+        self._slides_answer(args)
+        files = args['files']
         workspace = getattr(self.agent, 'workspace', None)
         sandbox_files = set()
         experiments = None
@@ -1421,6 +1524,8 @@ class Orchestrator:
                                          'turn with search_text or read_file: ' + filename)
         if sandbox_files:
             args['files'] = [f for f in files if f not in sandbox_files]
+        if wait := self._slides_wait(args):
+            raise ValueError(wait)
         if target is not None:
             args['files'] = list(dict.fromkeys([target, *args['files']]))  # the worker reads the file it changes
         if args['mode'] in ('document', 'revise'):
@@ -1488,6 +1593,153 @@ class Orchestrator:
         args['target'] = relative
         return relative
 
+    def _talk_design(self, args):
+        """Whether these arguments of a delegate start a reading that designs a talk (SLIDES_BRIEF)."""
+        return (isinstance(args, dict) and args.get('mode') == 'explore' and isinstance(args.get('request'), str)
+                and args['request'].startswith(SLIDES_BRIEF))
+
+    def _slides_design(self):
+        """The design of a talk that awaits the user's answer, from the earlier turns of the conversation: the last
+        reading that designed a talk, when it gave a design and no write-up was started after it. As {'request': the
+        user's words so far (their first request, then each answer to a design), 'files': the files of that request,
+        'documents': those the reading read, 'fresh': whether the user has not written since}. None otherwise."""
+        found, answered = None, set()
+        for message in self.state['history']:
+            if message.get('role') == 'user' and found:
+                found['fresh'] = False
+            if message.get('role') == 'tool' and found and message.get('tool_call_id') == found['call']:
+                try:
+                    result = loads(message.get('content') or '').get('result')
+                except (ValueError, TypeError, AttributeError):
+                    result = None
+                if isinstance(result, dict) and isinstance(result.get('answer'), str) and result['answer'].strip():
+                    answered.add(found['call'])
+            for call in message.get('tool_calls') or []:
+                function = call.get('function') if isinstance(call, dict) else None
+                args = function.get('arguments') if isinstance(function, dict) else None
+                if isinstance(args, str):
+                    try:
+                        args = loads(args)
+                    except (ValueError, TypeError):
+                        continue
+                if not isinstance(function, dict) or function.get('name') != 'delegate' or not isinstance(args, dict):
+                    continue
+                if args.get('mode') == 'writeup':
+                    found = None
+                elif self._talk_design(args):
+                    documents = [f for f in args.get('files') or [] if isinstance(f, str)]
+                    found = {'call': call.get('id'), 'request': args['request'][len(SLIDES_BRIEF):], 'documents': documents,
+                             'files': list(dict.fromkeys(documents + [f for f in args.get('slides_files') or []
+                                                                      if isinstance(f, str)])), 'fresh': True}
+        return found if found and found['call'] in answered else None
+
+    def _slides_designed_now(self):
+        """The reading of this turn that designed a talk, if any: its design is shown before any slide is written."""
+        return next((c for c in reversed(self.state['children']) if self._talk_design(c['action'])), None)
+
+    def _slides_answer(self, args):
+        """Complete the delegate by which the user's answer to a design is carried out. A write-up of the slides gets
+        the user's own words (their first request, then this message) and the files of that request; another design
+        (a request that opens with SLIDES_AGAIN) gets the brief, the same words and the same documents. The main
+        model only decides which of the two the message asks for: it reworded the request, or named the wrong
+        files, too often. A write-up is the slides when the message answers the design directly, or when the
+        message, the worker's request or its files speak of the slides or of the presented documents; one that
+        names other files only is another document. A skill the user selected (@writeup) keeps their words."""
+        design = self._slides_design()
+        if not design or self._slides_designed_now() is not None or self.state.get('required_mode'):
+            return
+        from .format_request import SLIDES_REQUEST
+        named = [f for f in args['files'] if isinstance(f, str)]
+        if args.get('mode') == 'explore' and args['request'].lstrip().upper().startswith(SLIDES_AGAIN):
+            args['request'] = SLIDES_BRIEF + design['request'] + SLIDES_ANSWER + self.state['query']
+            args['files'] = list(design['documents'])
+            args['slides_files'] = [f for f in design['files'] if f not in design['documents']]
+        elif args.get('mode') == 'writeup' and (
+                set(named) & set(design['files']) or SLIDES_REQUEST.search(args['request'])
+                or SLIDES_REQUEST.search(self.state['query']) or (design['fresh'] and not named)):
+            args['request'] = design['request'] + SLIDES_ANSWER + self.state['query']
+            args['files'] = list(design['files'])
+
+    def _slides_wait(self, args):
+        """Why a write-up cannot start now, or '': the design of a talk made in this turn is shown to the user
+        first, and slides about an attached document that no design covers are written after its reading (which the
+        controller starts). An explicit @writeup starts at once."""
+        if args.get('mode') != 'writeup':
+            return ''
+        if self._slides_designed_now() is not None:
+            return ('The design of the talk is shown to the user before any slide is written: present it and ask '
+                    'whether to write the slides. The write-up starts on their answer.')
+        documents, design = self._slides_documents(), self._slides_design()
+        if documents and not (design and set(documents) <= set(design['files'])):
+            return ('Slides about an attached document are written after a reading that designs the talk, which the '
+                    'controller starts. Do not start the write-up yourself.')
+        return ''
+
+    def _slides_note(self, tools):
+        """What the Assistant is told about a talk in the making: after this turn's reading, to show the design and
+        ask; while a design awaits the user's answer, how that answer is carried out."""
+        designed = self._slides_designed_now()
+        if designed is not None:
+            answer = (designed.get('result') or {}).get('answer')
+            return SLIDES_DESIGNED if designed['status'] == 'complete' and isinstance(answer, str) and answer.strip() else ''
+        design = self._slides_design()
+        if (not design or not any(tool['function']['name'] == 'delegate' for tool in tools)
+                or any(c['action']['mode'] == 'writeup' for c in self.state['children'])):
+            return ''
+        return SLIDES_AWAITED % {'files': ', '.join(design['documents']), 'list': json.dumps(design['files'], ensure_ascii=False)}
+
+    def _slides_steps(self, allow_tools):
+        """Slides about an attached document take two steps, with the user's word between them. The controller
+        starts the first itself: an Explore worker that reads the document and designs the talk (SLIDES_BRIEF).
+        The main model is not asked to arrange it: it skipped the reading, or asked it to write slides, too
+        often. The Assistant then shows the design and asks; the write-up starts in a later turn, on the user's
+        answer (_slides_answer). Nothing is started while a design of these documents awaits its answer. Returns
+        whether the reading was started."""
+        documents, state = self._slides_documents(), self.state
+        call_id = state['id'] + '_slides_explore'
+        design = self._slides_design()
+        if (not documents or not allow_tools or state.get('pending_calls') or state['children']
+                or (design and set(documents) <= set(design['files']))
+                or any(call.get('id') == call_id for message in state['messages'] for call in message.get('tool_calls', []))
+                or not self._action_room()):
+            return False
+        action = {'mode': 'explore', 'request': SLIDES_BRIEF + state['query'], 'files': list(documents),
+                  'effort': 'high', 'reason': 'A talk is designed from a reading of its document.',
+                  'slides_files': [f for f in state['files'] if f not in documents]}
+        self._validate_delegate(action)
+        self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': [
+            {'id': call_id, 'type': 'function', 'function': {'name': 'delegate', 'arguments': action}}]})
+        self._complete_pending_base(allow_tools)
+        return True
+
+    def _complete_pending_base(self, allow_tools):
+        Orchestrator._complete_pending(self, allow_tools=allow_tools)
+
+    def _slides_documents(self):
+        """The documents (PDF or .tex files) attached to a request for slides; none for an explicit @ mode. A .tex
+        file that is itself a Beamer presentation is not a document to present: the user speaks of its slides to
+        have them changed (a revise), or gives it as a template."""
+        from .format_request import SLIDES_REQUEST
+        if self.state.get('required_mode') or not SLIDES_REQUEST.search(self.state['query']):
+            return []
+        return [f for f in self.state['files'] if isinstance(f, str) and f.lower().endswith(('.pdf', '.tex'))
+                and not self._beamer_file(f)]
+
+    def _beamer_file(self, path):
+        """Whether this file of the folder is the source of a Beamer presentation."""
+        if not path.lower().endswith('.tex'):
+            return False
+        try:
+            root = Path(self.agent.workspace.root).resolve()
+            file = (root / path).resolve()
+            if root not in file.parents or not file.is_file():
+                return False
+            with open(file, 'rb') as handle:
+                head = handle.read(200_000).decode('utf-8', 'replace')
+        except OSError:
+            return False
+        return bool(re.search(r'^[^%\n]*\\documentclass\s*(?:\[[^\]]*\]\s*)?\{beamer\}', head, re.M))
+
     def _child(self, pending, args, *, shared_proof_objective=None):
         child = next((item for item in self.state['children'] if item['id'] == pending['child_id']), None)
         files = self._worker_files(args)
@@ -1529,6 +1781,10 @@ class Orchestrator:
                         'messages_scope': 'current_turn',
                         'images': copy.deepcopy(self.state.get('images', []))},
         }
+        if args['mode'] == 'writeup' and SLIDES_ANSWER in args['request']:
+            # The slides written on the user's answer to a design: the write-up starts from the user's words on this
+            # talk (their first request, then their answers), not from the answer alone.
+            child['context']['query'] = args['request']
         if args['mode'] == 'web_research':
             child['context'] = {'query': args['request'], 'messages': [], 'history': [], 'files': [], 'images': []}
             if args.get('continues_web_topic'):
@@ -1756,6 +2012,9 @@ class Orchestrator:
                         and isinstance(args.get('path'), str) and source_suffix(args['path']) in OFFICE_SUFFIXES):
                     raise ValueError('read_file reads text by lines. Read a Word or Excel file with inspect_office.')
                 result = {'source_excerpt': self._workspace_excerpt(workspace, name, args)}
+                frames = self._presentation_frames(workspace, name, args, result['source_excerpt'])
+                if frames:
+                    result['presentation_frames'] = frames
                 if name == 'read_file' and office is not None and office.active and not result['source_excerpt'].startswith('Tool error:'):
                     office.remember(self.state.setdefault('office_sources', []), args['path'])
                 if cache_key is not None:
@@ -2097,8 +2356,8 @@ class Orchestrator:
                     return self._saved_reply({'kind': 'web_lookup'}, value['answer'])
         if decision.get('route') == 'workers':
             return None  # The parent must account for every branch, including a request for clarification.
-        if self._review_offer() is not None:
-            return None  # The Assistant words the short reply and its question itself, in the user's language.
+        if self._review_offer() is not None or self._slides_delivered() is not None:
+            return None  # The Assistant words the short reply (and the question) itself, in the user's language.
         reviews = self._reviews()
         if reviews and len(reviews) == len(self.state['children']):
             return self._worker_reply(reviews[-1][0], '\n\n---\n\n'.join(review for _, review in reviews))
@@ -2151,11 +2410,24 @@ class Orchestrator:
         """The turn's last worker when it is a write-up that delivered its document and asks whether to review it,
         started alone after the turn's other workers (their results were its material; a worker started beside it
         is another branch, which the reply still has to report). None otherwise."""
+        last = self._last_writeup()
+        return last if last is not None and last['result'].get('review_offer') == 'offered' else None
+
+    def _slides_delivered(self):
+        """The turn's last worker when it is a write-up that delivered the slides of a talk, started alone as for
+        _review_offer. Slides are verified in their own way and offer no review: the Assistant words the short
+        reply from the result, without a question. None otherwise."""
+        last = self._last_writeup()
+        value = last['result'] if last is not None else {}
+        return last if (value.get('kind') == 'slides' and value.get('status') in ('complete', 'partial')
+                        and isinstance(value.get('answer'), str) and value['answer'].strip()) else None
+
+    def _last_writeup(self):
         decision = self.state.get('proof_routing') or {}
         children = self.state['children']
         last = children[-1] if children else None
         if (last is not None and last['action']['mode'] == 'writeup' and last['status'] == 'complete'
-                and (last.get('result') or {}).get('review_offer') == 'offered'
+                and isinstance(last.get('result'), dict)
                 and not any(c is not last and c.get('batch_id') == last.get('batch_id') for c in children)
                 and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery'))):
             return last
@@ -2164,7 +2436,7 @@ class Orchestrator:
     def _offer_reply(self, content):
         """The Assistant's reply after such a write-up, or the write-up's own message when the model wrote none or
         printed a document instead of the short reply (LaTeX source, or far more than a few sentences)."""
-        child = self._review_offer()
+        child = self._review_offer() or self._slides_delivered()
         if child is None:
             return content
         if content.strip() and len(content) <= 1500 and not re.search(r'\\documentclass|\\begin\{document\}|```', content):

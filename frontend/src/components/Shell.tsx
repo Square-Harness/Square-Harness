@@ -75,6 +75,9 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
   const info = MODES[notebook(route.mode)]
   const [query, setQuery] = useState('')
   const chats = info.kind === 'chat' || info.kind === 'free'
+  // A job opened from its conversation ("Back to conversation") is that conversation's work: new work starts
+  // there, so the standalone "New proof", "New review"… button is not offered beside it.
+  const ofConversation = !!route.id && !!route.from && ['proof', 'research', 'writeup'].includes(info.kind)
   return (
     <aside className="sidebar" aria-label={info.historyLabel}>
       <div className="sidebar-inner">
@@ -87,8 +90,8 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
             </button>
           </div>
           {/* With a project open, a new conversation starts in it (its page). */}
-          <a className="btn btn-block side-new" href={info.kind === 'free' && app.projects?.some((project) => project.id === app.projectFilter)
-            ? projectHref(app.projectFilter) : href(info.mode)}><PlusIcon size={16} /> {info.newLabel}</a>
+          {!ofConversation && <a className="btn btn-block side-new" href={info.kind === 'free' && app.projects?.some((project) => project.id === app.projectFilter)
+            ? projectHref(app.projectFilter) : href(info.mode)}><PlusIcon size={16} /> {info.newLabel}</a>}
           {chats && <ChatSearch value={query} onChange={setQuery} />}
         </header>
         <div className="side-list">

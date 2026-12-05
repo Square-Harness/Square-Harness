@@ -10,6 +10,7 @@ import { Piece, SkillTab, StepRow, viewOf, type SkillViews, type ViewId } from '
 import { Inline, Markdown } from '../components/Markdown'
 import { candidateLook, proofLook, proofResumable, Square, type Variant } from '../components/Square'
 import { ago, bytes, count, duration, plural } from '../format'
+import { researchModeName } from '../outputs'
 import { go, href, useRouteValue } from '../router'
 import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
@@ -57,7 +58,15 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
   const from = useRouteValue((route) => route.from)
   // The conversation the page is shown in, as a notebook tab: it need not name itself.
   const shownIn = useRouteValue((route) => embedded ? route.id : null)
-  const { data, error } = useLoad(() => api.proof(id), [id, tick])
+  const { data, error, reload } = useLoad(() => api.proof(id), [id, tick])
+  // The job that serves an evidence request saves its own state, not this proof's: while it runs,
+  // read the page again so that its output tokens and working time keep growing here.
+  const serving = !!data?.running && !!data.evidence_request
+  useEffect(() => {
+    if (!serving) return
+    const timer = window.setInterval(reload, 3000)
+    return () => window.clearInterval(timer)
+  }, [serving, reload])
   const [artifact, setArtifact] = useState<string | null>(null)
   const [actionError, setActionError] = useState('')
   const seconds = useLiveSeconds(data)
@@ -131,6 +140,8 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
           {data.recovery_notice && <p className="warning-note">{data.recovery_notice}</p>}
+          {/* While another skill serves the proof's request, say which: its usage is counted here. */}
+          {data.running && data.evidence_request && <EvidenceNote request={data.evidence_request} running />}
           {data.running && owner && owner !== shownIn && <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>}
           {data.running && !ours && !owner && <p className="muted small">Running in another process, such as a terminal.</p>}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
@@ -322,6 +333,15 @@ function ReviewEntry({ review, data }: { review: Review; data: ProofDetail }) {
       )}
     </div>
   )
+}
+
+/** Names the skill that works for the proof while its request is served: its usage is counted with the proof's. */
+function EvidenceNote({ request, running }: { request: NonNullable<ProofDetail['evidence_request']>; running: boolean }) {
+  const skill = researchModeName(request.kind || 'check').toLowerCase()
+  const role = (ROLES[request.role]?.name || request.role).toLowerCase()
+  return <p className="muted small">{running
+    ? `A ${skill} is running for the ${role}. Its output tokens and working time are counted under Usage.`
+    : `The ${role} asked for a ${skill}.`} Question: {request.question}</p>
 }
 
 function LiveCall({ id, role, file, request, ours }: { id: string; role: string; file: string; request?: string; ours: boolean }) {

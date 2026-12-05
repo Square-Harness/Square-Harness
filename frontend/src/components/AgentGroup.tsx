@@ -359,12 +359,14 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
       return <li key={lane.id} className={'agent-lane agent-lane-' + lane.status}>
         <SkillCover mode={lane.mode} />
         <div className="agent-lane-copy">
-          <button className="agent-row-link" type="button" onClick={() => openWorkPanel('agents', lane.id)}>
-            {skillName(lane.mode)}<span className="agent-sr-only"> · {lane.objective}</span>
-          </button>
+          <span className="agent-lane-head">
+            <button className="agent-row-link" type="button" onClick={() => openWorkPanel('agents', lane.id)}>
+              {skillName(lane.mode)}<span className="agent-sr-only"> · {lane.objective}</span>
+            </button>
+            {lane.step && lane.step !== lane.result.label && activeAgent(lane) && lane.status !== 'waiting' &&
+              <span className="agent-step"><Square variant={agentSquares[lane.status]} size={14} />{lane.step}</span>}
+          </span>
           <span className="agent-objective"><Inline mathProse limit={210}>{lane.objective}</Inline></span>
-          {lane.step && lane.step !== lane.result.label && activeAgent(lane) && lane.status !== 'waiting' &&
-            <span className="agent-step">{lane.step}</span>}
           {lane.notebook && <NotebookAction lane={lane} />}
           <LaneDocuments lane={lane} />
           {active && chatId && lane.status === 'finished' && lane.answer_id && <EarlyAnswer chat={chatId} lane={lane} />}
@@ -431,6 +433,16 @@ export function ReviewOffer({ job }: { job: string }) {
     <button type="button" className="btn btn-primary" disabled={acting} onClick={() => answer('run')}>Yes, verify it</button>
     <button type="button" className="btn" disabled={acting} onClick={() => answer('skip')}>No</button>
     {error && <ErrorNote>{error}</ErrorNote>}
+  </div>
+}
+
+/** The design of a talk asks whether to write its slides, under the Assistant's reply: Yes sends that answer as the
+ * user's message. Changes, or another design, are typed instead. */
+export function SlidesAnswer({ onYes }: { onYes: () => Promise<void> }) {
+  const [sending, setSending] = useState(false)
+  return <div className="review-offer">
+    <button type="button" className="btn btn-primary" disabled={sending}
+      onClick={() => { setSending(true); void onYes().finally(() => setSending(false)) }}>Yes, write the slides</button>
   </div>
 }
 

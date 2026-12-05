@@ -98,6 +98,10 @@ export type ModelChoice = {
   id: string
   name: string
   image_support: boolean
+  /** Who makes the model and where, and a short comment on how it does here. */
+  origin?: string
+  note?: string
+  caution?: boolean
   reasoning_efforts?: (ThinkingLevel | 'none')[]
   defaults?: Partial<Defaults>  // the limits the forms start from for this model
 }
@@ -256,6 +260,8 @@ export type Agent = {
   allowance: number | null; usage: { input_tokens?: number; output_tokens?: number; seconds?: number; requests?: number }
   error: { code: string; scope?: string; retryable?: boolean; message?: string } | null
   outcome: string; timeline: Activity[]
+  /** The skill working for this agent right now: a Proof's reference check. */
+  using?: { mode: string; role?: string | null } | null
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }
@@ -371,7 +377,7 @@ export type ProofDetail = {
   status: string
   stop_reason: string | null
   recovery_notice: string | null
-  evidence_request?: { question: string; role: string } | null
+  evidence_request?: { question: string; role: string; kind?: string } | null
   created_at: string
   updated_at: string
   revision: number
@@ -636,6 +642,8 @@ export type TranscriptItem = AgentOrigin & {
   missing?: string[]
   effort?: string
   orchestrated?: boolean
+  /** An Explore card whose reading designed a talk: the slides are written on the user's answer to that design. */
+  talk_design?: boolean
   outcome?: string
   // A sandbox run's files (role 'experiment'), served by /api/artifacts/<id>/<name>.
   experiment?: string

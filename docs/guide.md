@@ -1480,7 +1480,12 @@ none of them.
 
 Turns rough notes, a draft, a PDF or the results of a conversation into a LaTeX
 document in your own style: an article, cleaned-up notes, lecture notes, an
-exercise sheet, an exam, or one part of a paper (an introduction, a section). It
+exercise sheet, an exam, one part of a paper (an introduction, a section), or the
+slides of a talk (a Beamer presentation: attach the paper as a PDF or a `.tex`
+file and its figures as images; the Assistant has the paper read first, shows
+you the plan of the talk, and writes the slides once you agree: press **Yes,
+write the slides** under its reply, or answer in your own words, with the
+changes you want or to ask for another plan). It
 is exposition, not research: every statement, hypothesis and constant of the
 material is kept as it is, and nothing reviews the mathematics, so write up
 results you have checked. What the request asks for beyond the material (an
@@ -1590,7 +1595,7 @@ How it works:
    a paper's style rules for articles, notes and parts of papers; an
    introduction's required parts (motivation, literature, positioning, main
    result, method, organisation); an exam's header, points and recalled
-   notation; rules for exercise sheets and lecture notes. Your request comes
+   notation; rules for exercise sheets, lecture notes and slides. Your request comes
    before these rules, and your active style comes between them (see
    [Writing styles](#writing-styles)): when the request asks in so many words
    for what a rule forbids, the plan notes it with your words, and that rule is
@@ -1705,7 +1710,11 @@ How it works:
    document as it is. Until then its page says **Written, not reviewed**, and
    generated mathematics, which only the review checks, keeps it a draft. A
    summary, the terminal and `POST /api/writeup` without `ask_review` run the
-   review directly. A fresh check compares it with your material and request: a result,
+   review directly. Slides are not reviewed this way and the question is not
+   asked: each frame is fitted to its slide, and with poppler and a model that
+   reads images the compiled slides are looked at and the frames with a layout
+   defect rewritten; the reply says what this covered, and that the
+   mathematical content was not reviewed. A fresh check compares it with your material and request: a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
    wrong, a requirement not met. A style check reads it section by section
@@ -1981,7 +1990,13 @@ for; the rest of the file is kept as it is, with its encoding and each line's
 own ending. A file whose bytes cannot be read in its encoding is refused at
 once, with a request to save it as UTF-8. The worker cannot run code: for a
 bug it traces the behaviour you report by hand, and says so when it does not
-find the cause.
+find the cause. For a visual change to a LaTeX file (redraw a figure, fix the
+layout of a slide, rearrange a table), a model that reads images can look at
+the compiled page, and at the picture alone, before and after its change; this
+needs poppler on the machine (`pdftoppm`). In a Beamer presentation, a slide
+you name by its number ("slide 3") is page 3 of the PDF as you see it, also
+when a frame shown in steps takes several pages; when that page is not the
+third frame of the source, the reply says which frame was changed.
 When it finishes, the file is saved in place and the reply explains the
 changes in plain words, from the actual difference between the two versions:
 what the document now says (what a new exercise asks and how it is solved, what

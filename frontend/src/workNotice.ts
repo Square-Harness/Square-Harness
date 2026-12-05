@@ -8,6 +8,9 @@ const TOOLS: Record<string, string> = {
   read_file: 'Reading the source', search_text: 'Finding a passage', list_files: 'Finding source files',
   list_index: 'Looking through earlier work', read_index: 'Reading earlier findings',
   check_reference: 'Checking a reference', read_paper: 'Reading the paper',
+  open_paper: 'Opening a paper', search_paper: 'Finding a passage in the paper',
+  execute_python: 'Running a calculation', read_experiment: 'Reading a calculation',
+  read_proof_evidence: 'Rereading saved evidence',
   search_web: 'Searching the web', web_lookup: 'Looking up a public source',
   open_url: 'Opening the source page', read_page: 'Reading the source page', search_page: 'Finding a passage on the page',
   run_python: 'Running a calculation', sanity_check: 'Testing examples', run_experiment: 'Testing examples',
@@ -16,6 +19,8 @@ const TOOLS: Record<string, string> = {
 
 // Only for operational messages from the harness. Never filter a mathematical result or source passage.
 export function workNotice(text: string): string {
+  const asked = text.match(/^Proof [0-9a-f-]{36}: (solver|verifier) requested (check|literature) evidence\b/i)
+  if (asked) return `The ${asked[1].toLowerCase()} asked for a ${asked[2].toLowerCase() === 'check' ? 'literature check' : 'literature review'}`
   if (/^Proof [0-9a-f-]{36}:/i.test(text)) return 'Started work on the proof'
   if (/^Research [0-9a-f-]{36}:/i.test(text)) return 'Started the research task'
   if (/^Research phase: /.test(text)) return PHASES[text.slice(16)] || 'Continuing the research'

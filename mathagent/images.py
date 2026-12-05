@@ -313,6 +313,30 @@ def _snapshot(root, paths):
     return refs
 
 
+def snapshot_bytes(root, name, data):
+    """A frozen image the controller made itself (a rendered page): stored like a snapshot of a workspace file,
+    under a display name that need not exist in the workspace."""
+    with _snapshot_lock:
+        root = _root(root)
+        ref = describe(_name(root, name), data)
+        directory = _cache(root)
+        destination = directory / (ref['sha256'] + _EXTENSIONS[ref['mime']])
+        if not destination.exists():
+            fd, temporary = tempfile.mkstemp(prefix='.snapshot-', dir=directory)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                try:
+                    os.link(temporary, destination)
+                except FileExistsError:
+                    pass
+            finally:
+                os.unlink(temporary)
+        return validate(root, ref)
+
+
 def read(root, sha):
     root = _root(root)
     if not isinstance(sha, str) or not _SHA.fullmatch(sha):
@@ -392,6 +416,18 @@ def capture(agent, source_files):
             text.append(name)
     bind(agent, refs)
     return text
+
+
+def shown(agent, messages, refs, caption):
+    """The user message that shows a model images a tool of its run made (a rendered page), to append after the
+    tool results: a transport attaches images to user messages only. The images are bound to the agent beside the
+    task's own, which stay where they were sent, on the last user message before this one."""
+    own = copy.deepcopy(getattr(agent, 'image_refs', []))
+    users = [message for message in messages if message.get('role') == 'user']
+    if own and users and not any('images' in message for message in users):
+        users[-1]['images'] = copy.deepcopy(own)
+    bind(agent, own + [ref for ref in refs if ref not in own])
+    return {'role': 'user', 'content': caption, 'images': copy.deepcopy(refs)}
 
 
 def _label(ref, index, total):

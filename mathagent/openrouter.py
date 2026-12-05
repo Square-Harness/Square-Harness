@@ -44,6 +44,11 @@ class ModelChoice:
     reasoning_efforts: tuple[str, ...] = ('none', 'low', 'high', 'max')
     # Some first-party models control their own sampling.
     provider_sampling: bool = False
+    # Shown beside the model in the interface's menu: who makes it and where, and a short comment on how it
+    # does in Square Harness at present. `caution` marks a comment the user should read before choosing it.
+    origin: str = ''
+    note: str = ''
+    caution: bool = False
 
 
 # OpenRouter's ZDR and per-model endpoint catalogs, checked 2026-12-02. First-party Mistral and
@@ -54,14 +59,18 @@ _KIMI = 'moonshotai/kimi-k3.1-pro'
 _FIRST_PARTY_PRECISION = ('unknown', 'fp8', 'fp16', 'bf16', 'fp32')
 MODEL_CHOICES = {
     MODEL: ModelChoice('DeepSeek V4.1 Flash 1017', WIRE_MODEL, DEFAULT_PROVIDERS, ('fp8',),
-                       MAX_PRICE['prompt'], MAX_PRICE['completion']),
+                       MAX_PRICE['prompt'], MAX_PRICE['completion'],
+                       origin='DeepSeek, China', note='The cheapest and the fastest.'),
     _MISTRAL: ModelChoice('Mistral Large 4', _MISTRAL, ('mistral/zdr',), _FIRST_PARTY_PRECISION,
-                          '0.70', '2.10', output_tokens=262_144, reasoning_efforts=('low', 'high')),
+                          '0.70', '2.10', output_tokens=262_144, reasoning_efforts=('low', 'high'),
+                          origin='Mistral AI, France', note='Poor results at present: use with caution.', caution=True),
     _ERGO: ModelChoice('Amazon Ergo 1.0', _ERGO, ('amazon-bedrock/global', 'amazon-bedrock/us'),
                        _FIRST_PARTY_PRECISION, '1.10', '3.30', output_tokens=131_072, context_tokens=1_048_568,
-                       image_support=False, reasoning_efforts=('low', 'high', 'max'), provider_sampling=True),
+                       image_support=False, reasoning_efforts=('low', 'high', 'max'), provider_sampling=True,
+                       origin='Amazon, United States', note='The newest. Does not read images.'),
     _KIMI: ModelChoice('Kimi K3.1 Pro', _KIMI, ('morph/fp8', 'deepinfra/bf16'), ('fp8', 'bf16'),
-                       '1.90', '9.50', reasoning_efforts=('low', 'high', 'max')),
+                       '1.90', '9.50', reasoning_efforts=('low', 'high', 'max'),
+                       origin='Moonshot AI, China', note='The most capable, and the most expensive.'),
 }
 
 
@@ -73,7 +82,9 @@ _SAMPLING_FIELDS = ('temperature', 'top_p', 'seed', 'min_p', 'presence_penalty',
 
 def model_choices():
     return [{'id': key, 'name': choice.name, 'image_support': choice.image_support,
-             'reasoning_efforts': list(choice.reasoning_efforts)} for key, choice in MODEL_CHOICES.items()]
+             'reasoning_efforts': list(choice.reasoning_efforts), 'origin': choice.origin,
+             'note': choice.note, 'caution': choice.caution}
+            for key, choice in MODEL_CHOICES.items()]
 
 
 _SLUG = re.compile(r'^[a-z0-9][a-z0-9._-]*(/[a-z0-9._-]+)*$')
