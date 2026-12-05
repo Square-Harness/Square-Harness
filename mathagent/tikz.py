@@ -27,6 +27,14 @@ def instructions():
     return '\n\nFIGURE TO DRAW: the user selected @tikz.\n\n' + skill_catalog.load(SKILL).body.strip()
 
 
+def drawing_rules():
+    """The skill's rules on how a figure is drawn (its style and its construction), without those on the standalone
+    file: what a worker that draws pictures inside its own document (the slides of a talk) follows."""
+    body = skill_catalog.load(SKILL).body
+    start, end = body.find('## Paper style'), body.find('## The file')
+    return body[start:end if end > start else len(body)].strip() if start >= 0 else ''
+
+
 def take_figure(answer):
     """The standalone file in the worker's answer. A fenced block is taken out of the text around it (the largest
     one that holds LaTeX), text before the file's first comment or \\documentclass is dropped, and a bare

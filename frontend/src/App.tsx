@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useRef, useState } from 'react'
+import { Warmup } from './components/Warmup'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ApprovalDialog } from './components/Approval'
 import { DropZone } from './components/DropZone'
 import { FeedbackButton } from './components/Feedback'
@@ -10,9 +11,12 @@ import { Login } from './components/Login'
 import { JobNavigation } from './components/JobNavigation'
 import { BrandMark, SideSpine, Sidebar, TopBar, useHostedAccount } from './components/Shell'
 import { MODES } from './modes'
+import { chatViewKey } from './pageMotion'
 import { usePanelHidden } from './panels'
-import { useRoute, type Route } from './router'
-import { dismissFolderNotice, useApp } from './store'
+import { useListFolds } from './components/PanelResize'
+import { href, PAGE_MODES, useRoute, type Route } from './router'
+import { setPageSection } from './panels'
+import { dismissFolderNotice, getState, setProjectFilter, useApp } from './store'
 import { CloseIcon } from './components/Icons'
 import { AboutView } from './views/AboutView'
 import { FileView, FilePanel } from './views/FileView'
@@ -25,15 +29,16 @@ import { WriteupNew } from './views/WriteupNew'
 import { WriteupView } from './views/WriteupView'
 import { StyleNew, StyleView } from './views/Style'
 
-function View({ route }: { route: Route }) {
-  if (route.mode === 'about') return <AboutView />
+function View({ route, actions, onMenu }: { route: Route; actions?: ReactNode; onMenu: () => void }) {
+  if (route.mode === 'about') return <AboutView actions={actions} onMenu={onMenu} />
   if (route.mode === 'file') return <FileView key={route.viewer && route.viewer.kind + route.viewer.path} target={route.viewer} />
   const info = MODES[route.mode]
   if (info.kind === 'proof') return route.id ? <ProofView key={route.id} id={route.id} tab={route.tab} /> : <ProofNew />
   if (info.kind === 'chat' || info.kind === 'free') {
     // Older critique and exploration chats open as they were; new ones start in Default.
     const mode = route.id ? (route.mode as 'critic' | 'explore' | 'free') : 'free'
-    return <ChatView key={mode + (route.id || '')} mode={mode} id={route.id} />
+    // The start page keeps its view when its first message turns it into a conversation (pageMotion.ts).
+    return <ChatView key={chatViewKey(mode, route.id)} mode={mode} id={route.id} actions={actions} onMenu={onMenu} />
   }
   if (info.kind === 'writeup') return route.id ? <WriteupView key={route.id} id={route.id} tab={route.tab} /> : <WriteupNew />
   if (info.kind === 'style') return route.id ? <StyleView key={route.id} id={route.id} tab={route.tab} /> : <StyleNew />
@@ -48,10 +53,37 @@ export function App() {
   const account = useHostedAccount(app.auth === 'ok', app.status?.instance)
   const [drawer, setDrawer] = useState(false)
   const navigation = useRef<HTMLDivElement>(null)
-  const listHidden = usePanelHidden('sidebar')
+  const hiddenByChoice = usePanelHidden('sidebar')
+  // Between a phone's width and a wide window, an open notebook stands beside the conversation and the list folds to
+  // its spine meanwhile (the reader's own choice to show or hide it is kept for later); the spine then opens it over
+  // the page.
+  const folds = useListFolds()
+  const notebookOpen = ['free', 'critic', 'explore'].includes(route.mode) && !!route.id && !!(route.panel || route.viewer || route.result)
+  const foldedForNotebook = folds && notebookOpen && !hiddenByChoice
+  const listHidden = hiddenByChoice || foldedForNotebook
   const feedbackChatId = ['free', 'critic', 'explore'].includes(route.mode) ? route.id
     : app.chats?.some((chat) => chat.id === route.from) ? route.from : null
-  useEffect(() => setDrawer(false), [route.mode, route.id])
+  // Opening a project (its page is the new conversation's) closes the drawer too.
+  useEffect(() => setDrawer(false), [route.mode, route.id, app.projectFilter])
+  // On a start page the address says which project's page it is (#/free?project=<id>), so that reloading, Back and
+  // Forward keep it; the conversation list opens that project.
+  useEffect(() => {
+    if (route.mode !== 'free' || route.id) return
+    const project = route.project || 'all'
+    if (getState().projectFilter !== project) setProjectFilter(project)
+  }, [route.mode, route.id, route.project])
+  // A skill page opened from a conversation (#/prove/<id>?from=<chat>, as older links read) is a tab of that
+  // conversation's notebook: open the conversation with the page in front. Without a conversation the page stands alone.
+  const pageChat = route.id && route.from && (PAGE_MODES as readonly string[]).includes(route.mode) && !route.viewer
+    ? app.chats?.find((chat) => chat.id === route.from) : undefined
+  const awaitingChats = !!route.id && !!route.from && (PAGE_MODES as readonly string[]).includes(route.mode) && !route.viewer && app.chats === null
+  useEffect(() => {
+    if (!pageChat || !route.id) return
+    const key = route.mode + ':' + route.id
+    if (route.tab) setPageSection(key, route.tab)
+    window.history.replaceState(null, '', href(pageChat.kind, pageChat.id, null, null, { tab: 'page', selected: key }))
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  }, [pageChat, route.mode, route.id, route.tab])
   useEffect(() => {
     if (!drawer) return
     const previous = document.activeElement as HTMLElement | null
@@ -73,6 +105,14 @@ export function App() {
     return <div className="splash paper"><BrandMark size={56} /></div>
   }
   if (app.auth === 'needed') return <Login />
+  // A conversation (and About, laid out as one) carries Feedback (and Share) in its title bar; other pages keep them
+  // in the top right corner.
+  const conversation = ['free', 'critic', 'explore', 'about'].includes(route.mode)
+  const actions = <>
+    {account?.sharing_enabled && feedbackChatId && <ShareButton key={feedbackChatId} chatId={feedbackChatId} />}
+    <FeedbackButton chatId={feedbackChatId} chatTitle={app.chats?.find((chat) => chat.id === feedbackChatId)?.title} />
+  </>
+  const openMenu = () => setDrawer(true)
   return (
     <div className={'app' + (listHidden ? ' list-hidden' : '')}>
       <button type="button" className="skip-link" onClick={() => {
@@ -83,14 +123,12 @@ export function App() {
         role={drawer ? 'dialog' : undefined} aria-modal={drawer || undefined} aria-label={drawer ? 'Navigation' : undefined}>
         <Sidebar route={route} account={account} />
       </div>
-      {listHidden && <SideSpine route={route} />}
+      <Warmup />
+      {listHidden && <SideSpine route={route} onOpen={foldedForNotebook ? openMenu : undefined} />}
       {drawer && <div className="scrim" onClick={() => setDrawer(false)} />}
       <main className="main" tabIndex={-1}>
-        <TopBar route={route} onMenu={() => setDrawer(true)} />
-        <div className="page-actions">
-          {account?.sharing_enabled && feedbackChatId && <ShareButton key={feedbackChatId} chatId={feedbackChatId} />}
-          <FeedbackButton chatId={feedbackChatId} chatTitle={app.chats?.find((chat) => chat.id === feedbackChatId)?.title} />
-        </div>
+        {!conversation && <TopBar route={route} onMenu={openMenu} />}
+        {!conversation && <div className="page-actions">{actions}</div>}
         {app.connection === 'reconnecting' && (
           <div className="connection" role="status">Reconnecting to the harness. Saved work is safe; live updates resume when it answers.</div>
         )}
@@ -100,13 +138,13 @@ export function App() {
             <button type="button" className="icon-btn" aria-label="Dismiss" onClick={dismissFolderNotice}><CloseIcon size={14} /></button>
           </div>
         )}
-        <JobNavigation route={route} />
-        {route.id && ['prove', 'referee', 'literature', 'style', 'writeup'].includes(route.mode) ? (
+        {!pageChat && !awaitingChats && <JobNavigation route={route} />}
+        {pageChat || awaitingChats ? <div className="sheet paper" /> : route.id && ['prove', 'referee', 'literature', 'style', 'writeup'].includes(route.mode) ? (
           <div className="job-source-workspace">
-            <View route={route} />
+            <View route={route} onMenu={openMenu} />
             {route.viewer && <FilePanel key={route.viewer.kind + route.viewer.path} target={route.viewer} />}
           </div>
-        ) : <View route={route} />}
+        ) : <View route={route} actions={actions} onMenu={openMenu} />}
       </main>
       <ApprovalDialog />
       <DropZone />

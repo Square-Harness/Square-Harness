@@ -113,9 +113,10 @@ function inlineMath(body: string, display: boolean): string {
 
 type Span = { index: number; end: number; body: string; display: boolean }
 
-/** Mathematics delimited by $…$ or $$…$$. A single $ is only a delimiter when it pairs on the
-    same line and does not read as an amount ("$5 and $10"): the closing $ is not followed by a
-    digit, and a body that ends with a space also starts with one ("$ x $"). */
+/** Mathematics delimited by $…$ or $$…$$. A single $ is only a delimiter when it pairs within the
+    paragraph (a line break inside, as LaTeX allows, but not a blank line) and does not read as an amount
+    ("$5 and $10"): the closing $ is not followed by a digit, and a body that ends with a space also
+    starts with one ("$ x $"). */
 function mathSpans(text: string): Span[] {
   const spans: Span[] = []
   let i = 0
@@ -134,7 +135,7 @@ function mathSpans(text: string): Span[] {
     const close = text.indexOf('$', at + 1)
     const body = close < 0 ? '' : text.slice(at + 1, close)
     const amount = close >= 0 && (/\d/.test(text[close + 1] || '') || (/\s$/.test(body) && !/^\s/.test(body)))
-    if (close < 0 || !body.trim() || body.includes('\n') || amount || text[close - 1] === '\\') { i = at + 1; continue }
+    if (close < 0 || !body.trim() || /\n\s*\n/.test(body) || amount || text[close - 1] === '\\') { i = at + 1; continue }
     spans.push({ index: at, end: close + 1, body, display: false })
     i = close + 1
   }
@@ -144,8 +145,18 @@ function mathSpans(text: string): Span[] {
 /** A $ that delimits nothing is a literal dollar sign; escape it so Markdown math leaves it alone. */
 const literalDollars = (text: string) => text.replace(/(?<!\\)\$/g, '\\$')
 
+/** An underscore that reads as a subscript in prose (T_{A,A}, (X12)_{1,2}, x_1) is a letter, never the start or the end
+ * of Markdown emphasis: models write such notation without $, and pairs of them turned the text between into italics.
+ * Emphasis written as _word_ is kept (its underscores touch a space or punctuation outside). Links and the
+ * mathematics typesetSymbols has just delimited are left alone. */
+const SUBSCRIPT_UNDERSCORE = /(?<!\\)(?:(?<=[\p{L}\p{N})\]}])_(?=[\p{L}\p{N}{\\(])|_(?=\{))/gu
+export function subscriptUnderscores(text: string): string {
+  return text.split(/(https?:\/\/\S+|\]\([^\n)]*\)|\$[^$\n]*\$|\uE000[^\uE001]*\uE001)/g)
+    .map((part, index) => index % 2 ? part : part.replace(SUBSCRIPT_UNDERSCORE, '\\_')).join('')
+}
+
 function normalizeText(text: string, mathProse: boolean, state: Numbering): string {
-  const prepareProse = (part: string) => prose(mathProse ? typesetSymbols(literalDollars(part)) : literalDollars(part))
+  const prepareProse = (part: string) => subscriptUnderscores(prose(mathProse ? typesetSymbols(literalDollars(part)) : literalDollars(part)))
   text = text
     .replace(/\\\[([\s\S]+?)\\\]/g, (_m, body: string) => `$$${body}$$`)
     .replace(/\\\(([\s\S]+?)\\\)/g, (_m, body: string) => `$${body.trim()}$`)
@@ -173,7 +184,7 @@ function normalizeText(text: string, mathProse: boolean, state: Numbering): stri
         out += inlineMath(body.replace(/\s*\n\s*/g, ' '), true)
       }
     } else {
-      out += inlineMath(span.body, false)
+      out += inlineMath(span.body.replace(/\s*\n\s*/g, ' '), false)
     }
     last = span.end
   }
@@ -270,7 +281,7 @@ export const remarkPaperLinks = (papers: PaperLinks) => (tree: MdNode) => walk(t
 /** Split streaming text into stable blocks so only the growing tail re-renders. */
 /** A user's message as typed: underscores outside mathematics and code are letters (a_n, b_{n+1}), never Markdown emphasis. */
 export function literalUnderscores(text: string): string {
-  return text.split(/(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$[^$\n]*\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/)
+  return text.split(/(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$(?:[^$\n]|\n(?!\s*\n))*\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/)
     .map((part, index) => (index % 2 ? part : part.replace(/(?<!\\)_/g, '\\_'))).join('')
 }
 
@@ -292,6 +303,83 @@ export function splitBlocks(text: string): string[] {
   }
   if (current.length) blocks.push(current.join('\n'))
   return blocks
+}
+
+/** From this length a text is typeset in sections (components/Markdown). Short enough to cover a proof of a few
+ * thousand characters: with dozens of displayed formulas it is as heavy to draw as a much longer plain text. */
+export const LONG_TEXT = 3_000
+export type Section = { text: string; cont: boolean }
+const LIST_ITEM = /^(?:(\d{1,9})([.)])|([-*+]))[ \t]+\S/
+const INDENTED = /^(?: {2,}|\t)\s*\S/
+
+/** A long text cut into pieces that can be typeset one by one and put end to end with the same result as typesetting
+ * it whole. Cuts fall only where a top-level block ends: before a heading, at a blank line before a plain line, and
+ * between the items of a long tight list (`cont`: that piece continues the list of the piece before; an ordered
+ * piece is renumbered so that it starts where the list had got to). Returns null when the text cannot be cut safely
+ * (footnotes, link definitions and raw HTML tie distant parts together) or need not be. */
+export function splitSections(text: string, size = 1800): Section[] | null {
+  if (/\[\^|^ {0,3}\[[^\]\n]+\]:|^ {0,3}<[A-Za-z!/?]/m.test(text)) return null
+  const lines = text.split('\n')
+  // Lines inside (or delimiting) a code fence or a displayed formula are never a place to cut.
+  const closed: boolean[] = []
+  let fence = '', math = false
+  for (const line of lines) {
+    const trimmed = line.trim()
+    let inside = !!fence || math
+    if (fence) { if (new RegExp('^\\' + fence + '{3,}\\s*$').test(trimmed)) fence = '' }
+    else if (!math && /^(```|~~~)/.test(trimmed)) { fence = trimmed[0]; inside = true }
+    else if ((line.match(/\$\$/g) || []).length % 2) { math = !math; inside = true }
+    closed.push(inside)
+  }
+  const family = (line: string) => { const item = LIST_ITEM.exec(line); return item ? (item[1] ? 'o' + item[2] : item[3]) : '' }
+  const cuts = new Map<number, { cont: boolean; number?: string }>()
+  let grown = 0
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], kind = closed[i] ? '' : family(line)
+    if (i && !closed[i] && !kind && /^\S/.test(line)) {
+      // A heading always starts a top-level block; so does a plain line after a blank one.
+      if (/^#{1,6}[ \t]/.test(line) ? grown >= size / 3 : !lines[i - 1].trim() && grown >= size) { cuts.set(i, { cont: false }); grown = 0 }
+    }
+    if (kind && (!i || !lines[i - 1].trim())) {
+      // A list starting here: its run of items and indented lines, up to the next blank line.
+      let end = i, simple = true
+      for (; end < lines.length && lines[end].trim(); end++) {
+        if (!(INDENTED.test(lines[end]) || (!closed[end] && family(lines[end]) === kind))) simple = false
+      }
+      // Tight and alone: not the continuation of a list across a blank line, and not continued after one.
+      let before = i - 2, after = end
+      while (before >= 0 && !lines[before].trim()) before--
+      while (after < lines.length && !lines[after].trim()) after++
+      const joins = (index: number) => index >= 0 && index < lines.length && (INDENTED.test(lines[index]) || family(lines[index]) === kind)
+      if (simple && !joins(before) && !joins(after)) {
+        const first = Number(LIST_ITEM.exec(line)?.[1] ?? 0)
+        let items = 0
+        for (let at = i; at < end; at++) {
+          if (!closed[at] && family(lines[at]) === kind) {
+            if (items && grown >= size) { cuts.set(at, { cont: true, number: kind[0] === 'o' ? String(first + items) : undefined }); grown = 0 }
+            items++
+          }
+          grown += lines[at].length + 1
+        }
+      } else {
+        for (let at = i; at < end; at++) grown += lines[at].length + 1
+      }
+      i = end - 1
+      continue
+    }
+    grown += line.length + 1
+  }
+  if (!cuts.size) return null
+  const sections: Section[] = []
+  let from = 0, cont = false
+  const close = (to: number) => { sections.push({ text: lines.slice(from, to).join('\n'), cont }); from = to }
+  for (const [at, cut] of [...cuts].sort((a, b) => a[0] - b[0])) {
+    close(at)
+    cont = cut.cont
+    if (cut.number) lines[at] = lines[at].replace(/^\d+/, cut.number)
+  }
+  close(lines.length)
+  return sections
 }
 
 /** Shorten text for a one-line snippet without cutting inside inline math. */

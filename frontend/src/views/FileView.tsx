@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useCallback, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { api, fileDownloadUrl, fileRawUrl, PDF_FIT, REFRESH_CITATIONS, type CitedDocument, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
@@ -13,7 +13,9 @@ import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../compone
 import { ago, bytes, displayPath } from '../format'
 import { useTick } from '../store'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
-import { citationChat, citationTarget, closeFile, dropUnsavedFile, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRoute, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
+import { citationChat, citationTarget, closeFile, filesDeleted, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
+import { useInFront } from '../keptTabs'
+import { filePagesUrl } from '../api'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
 // brings them back while the file on disk is unchanged.
@@ -22,6 +24,8 @@ const drafts = new Map<string, { base: ViewedFile; text: string }>()
 window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
 /** A file was deleted: the unsaved edits kept for it go with it. */
 export function dropDraft(path: string) { drafts.delete(path) }
+/** Whether the file has unsaved edits, in a viewer or kept for its reopening. */
+export const hasDraft = (path: string) => drafts.has(path)
 // What the switch between a LaTeX source and its PDF has to say about the file it opens (unsaved changes left out of
 // the PDF, a compile that failed, a place that is only estimated), shown once there.
 type SwitchNote = { text: string; rebuild?: { tex: string; line: number } }
@@ -45,7 +49,15 @@ export function FilePanel({ target }: { target: ViewerTarget }) {
  * file, or a document an agent produced (ResultPanel). It is resized like the notebook, up to 75% of the window,
  * so that the reader can write a message while reading.
  */
+/** Inside a notebook tab, the viewer is the tab's content: the notebook gives it its frame, width and Escape. */
+export const InNotebookTab = createContext(false)
+
 export function ViewerPanel({ label, children }: { label: string; children: ReactNode }) {
+  if (useContext(InNotebookTab)) return <div className="file-tab" aria-label={label}>{children}</div>
+  return <SidePanel label={label}>{children}</SidePanel>
+}
+
+function SidePanel({ label, children }: { label: string; children: ReactNode }) {
   const wide = useWide()
   const [width, setWidth] = usePanelWidth(() => filePanelWidth() ?? Math.round(window.innerWidth * 0.45))
   const [dragging, setDragging] = useState(false)
@@ -75,6 +87,7 @@ export function ViewerHead({ name, title, meta, tools, download, downloadName, d
   name: string; title?: string; meta: ReactNode; tools?: ReactNode
   download?: string; downloadName?: string; downloadTitle?: string; onClose: () => void
 }) {
+  const inTab = useContext(InNotebookTab)
   return <header className="work-panel-head file-panel-head">
     <span className="notebook-header-mark" aria-hidden="true"><FileIcon size={17} /></span>
     <div className="notebook-heading">
@@ -84,7 +97,8 @@ export function ViewerHead({ name, title, meta, tools, download, downloadName, d
     {tools}
     {download && <a className="icon-btn" href={download} download={downloadName || true} aria-label={'Download ' + name}
       title={downloadTitle || 'Download'}><DownloadIcon size={18} /></a>}
-    <button type="button" className="icon-btn" aria-label="Close the viewer" title="Close the viewer" onClick={onClose}><CloseIcon size={18} /></button>
+    {/* In a notebook tab, the tab's own cross closes the file: one cross, not two. */}
+    {!inTab && <button type="button" className="icon-btn" aria-label="Close the viewer" title="Close the viewer" onClick={onClose}><CloseIcon size={18} /></button>}
   </header>
 }
 
@@ -109,7 +123,10 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const { kind, path: requestedPath } = target
   const docId = kind === 'document' ? requestedPath : target.citation?.id
   const cited = kind === 'document' ? target.lines : target.citation?.lines
-  const chat = citationChat(useRoute())
+  const chat = useRouteValue(citationChat)
+  // In a notebook tab not in front, the file keeps its state but answers no shortcut, link or reveal.
+  const inFront = useInFront()
+  const inTab = useContext(InNotebookTab)
   const filesChanged = useTick('files')
   const [lines, setLines] = useState<LineRange>()
   const dirty = !!original && original.text !== undefined && draft !== original.text
@@ -216,11 +233,11 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   }, [filesChanged])
 
   useEffect(() => {
-    if (!docId) return
+    if (!docId || !inFront) return
     const reveal = () => setRecheck((n) => n + 1)
     window.addEventListener(REVEAL_LINES, reveal)
     return () => window.removeEventListener(REVEAL_LINES, reveal)
-  }, [docId])
+  }, [docId, inFront])
 
   const save = useCallback(async () => {
     if (!file || !file.sha256 || !dirty || saving) return
@@ -238,12 +255,13 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   }, [file, path, draft, dirty, saving])
 
   useEffect(() => {
+    if (!inFront) return
     const keys = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && file?.editable) { event.preventDefault(); void save() }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [save, file?.editable])
+  }, [save, file?.editable, inFront])
   useEffect(() => { if (dirty) setSaved('') }, [dirty])
   // Unsaved changes: kept for a reopening, announced to whatever would replace the viewer.
   useEffect(() => {
@@ -253,22 +271,24 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   }, [path, original?.sha256, draft, dirty])
   useEffect(() => {
     if (!dirty) return
-    setUnsavedFile({ path, discard: () => { drafts.delete(path) } })
-    return () => setUnsavedFile(null)
+    setUnsavedFile(path, () => { drafts.delete(path) })
+    return () => setUnsavedFile(path, null)
   }, [dirty, path])
   // Links (Back to conversation, the sidebar, a job) replace the viewer in this window: unsaved changes ask first.
+  // In the notebook, a link that stays in the conversation keeps this file's tab, and so its changes.
   useEffect(() => {
     if (!dirty) return
     const guard = (event: MouseEvent) => {
       const link = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null
-      if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-      const next = parse(link.getAttribute('href') || '').viewer
-      const same = next?.kind === kind && next.path === requestedPath
-      if (!same && !leaveFile()) { event.preventDefault(); event.stopPropagation() }
+      if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+      const route = parse(link.getAttribute('href') || '')
+      const same = route.viewer?.kind === kind && route.viewer.path === requestedPath
+      if (same || inTab && route.id && route.id === parse(window.location.hash).id) return
+      if (!leaveFile()) { event.preventDefault(); event.stopPropagation() }
     }
     document.addEventListener('click', guard, true)
     return () => document.removeEventListener('click', guard, true)
-  }, [dirty, kind, requestedPath])
+  }, [dirty, kind, requestedPath, inTab])
 
   /** The line the reader is at in the source: the caret's, when it is on screen, else a third of the way down. */
   const currentLine = () => {
@@ -330,7 +350,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const switchButton = file?.pair && (file.kind === 'text'
     ? <button type="button" className="btn btn-quiet btn-small" disabled={!!switching} onClick={() => void toPdf(currentLine())}
         title={`Show the PDF at this place (or ${MOD_KEY}+click a line)${dirty ? '. Unsaved changes are not compiled' : '; the source is compiled first if needed'}`}>
-        {switching || 'View PDF'}</button>
+        {switching || 'View the PDF'}</button>
     : file.kind === 'pdf'
       ? <button type="button" className="btn btn-quiet btn-small" disabled={!!switching} onClick={() => void toSource(pdfHandle.current?.current())}
           title={`Show the LaTeX source at this place (or ${MOD_KEY}+click the page)`}>{switching || 'View source'}</button>
@@ -344,8 +364,8 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     try {
       const { files } = await api.deleteFiles([path])
       if (!files[0]?.deleted) throw new Error(files[0]?.error || 'The file was not deleted.')
-      // Its unsaved changes go with it, so closing asks nothing.
-      drafts.delete(path); dropUnsavedFile(path)
+      // Its unsaved changes and its notebook tab go with it, so closing asks nothing.
+      drafts.delete(path); filesDeleted([path])
       closeFile()
     } catch (reason) {
       leaving.current = false; setDeleteError((reason as Error).message); setDeleting('ask')
@@ -425,7 +445,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           : <iframe className="file-view-frame" title={file.name} src={fileRawUrl(path) + PDF_FIT} />)}
         {file?.kind === 'image' && <div className="file-view-image"><img src={fileRawUrl(path)} alt={file.name} /></div>}
         {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}
-          key={file.path + ':' + file.updated_at} preview={file.office} warnings={file.note ? [file.note] : undefined}
+          key={file.path + ':' + file.updated_at} preview={file.office} pagesUrl={filePagesUrl(path) + '&v=' + encodeURIComponent(file.updated_at)} warnings={file.note ? [file.note] : undefined}
           load={async (offset, sheet) => {
             const result = await api.viewFile(path, { sheet, offset })
             if (!result.office) throw new Error(result.note || 'This part of the file could not be opened.')

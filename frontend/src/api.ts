@@ -3,6 +3,7 @@
 
 // Typed client for the harness's local /api. Shapes mirror mathagent/gui/store.py.
 import type { EffortLevel } from './effort'
+import { chatTitle } from './format'
 
 export type Budget = { used: number; limit: number | null; reserved?: number; uncertain?: number }
 
@@ -97,6 +98,8 @@ export type ModelChoice = {
   id: string
   name: string
   image_support: boolean
+  /** Word and Excel files can be shown as pages (the server has LibreOffice). */
+  office_pages?: boolean
   /** Who makes the model and where, and a short comment on how it does here. */
   origin?: string
   note?: string
@@ -125,6 +128,8 @@ export type Status = {
   host: string
   backend: 'ollama' | 'openai' | 'llamacpp'
   image_support?: boolean
+  /** Word and Excel files can be shown as pages (the server has LibreOffice). */
+  office_pages?: boolean
   allow_python: boolean
   lan: boolean
   defaults: Defaults
@@ -359,6 +364,9 @@ export type ProofListItem = {
   sources: string[]
   rounds: Budget
   tokens: Budget
+  /** The job's working time when the list was read, across pauses and resumes; `received` (set by the store) dates it. */
+  seconds?: Budget
+  received?: number
   reviews: Partial<Record<ReviewStatus, number>>
 }
 
@@ -422,6 +430,8 @@ export type ResearchListItem = {
   running: boolean
   sources: string[]
   tokens: Budget
+  seconds?: Budget
+  received?: number
   variant?: ReviewVariant | null
   verdict?: string | null
   /** Literature jobs can have a readable draft that predates downloadable files. */
@@ -636,6 +646,8 @@ export type TranscriptItem = AgentOrigin & {
   missing?: string[]
   effort?: string
   orchestrated?: boolean
+  /** An Explore card whose reading designed a talk: the slides are written on the user's answer to that design. */
+  talk_design?: boolean
   outcome?: string
   // A sandbox run's files (role 'experiment'), served by /api/artifacts/<id>/<name>.
   experiment?: string
@@ -988,14 +1000,15 @@ export const api = {
     post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/start`, body),
   cancelRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/cancel`),
   dismissRoute: (id: string, index: number) => post<{ item: TranscriptItem }>(`/api/chats/${id}/routes/${index}/dismiss`),
-  chats: (query = '') => get<{ chats: ChatListItem[]; truncated?: boolean }>('/api/chats' + (query ? '?q=' + encodeURIComponent(query) : '')),
+  chats: (query = '') => get<{ chats: ChatListItem[]; truncated?: boolean }>('/api/chats' + (query ? '?q=' + encodeURIComponent(query) : ''))
+    .then((value) => ({ ...value, chats: value.chats.map((chat) => ({ ...chat, title: chatTitle(chat.title) })) })),
   projects: () => get<{ projects: Project[] }>('/api/projects'),
   project: (id: string) => get<{ project: Project }>(`/api/projects/${id}`),
   createProject: (name: string, notes = '') => post<{ project: Project }>('/api/projects', { name, notes }),
   saveProject: (id: string, value: { name?: string; notes?: string; revision: string }) => post<{ project: Project }>(`/api/projects/${id}`, value),
   projectFiles: (id: string) => get<{ files: ProjectFile[]; truncated?: boolean }>(`/api/projects/${id}/files`),
   deleteProject: (id: string) => request<{ ok: boolean; moved: number }>('DELETE', `/api/projects/${id}`),
-  chat: (id: string) => get<Chat>(`/api/chats/${id}`),
+  chat: (id: string) => get<Chat>(`/api/chats/${id}`).then((chat) => ({ ...chat, title: chatTitle(chat.title) })),
   chatTitle: (id: string, title: string) => post<Chat>(`/api/chats/${id}/title`, { title }),
   chatProject: (id: string, project_id: string | null) => post<Chat>(`/api/chats/${id}/project`, { project_id }),
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),
@@ -1017,5 +1030,7 @@ export const api = {
  * and navpanes, Firefox zoom and pagemode; each ignores the others. */
 export const PDF_FIT = '#view=FitH&navpanes=0&pagemode=none&zoom=page-width'
 export const fileRawUrl = (path: string) => '/api/files/raw?path=' + encodeURIComponent(path)
+/** A Word or Excel file of the folder as its printed pages (a PDF the server makes with LibreOffice). */
+export const filePagesUrl = (path: string) => '/api/files/pages?path=' + encodeURIComponent(path)
 /** The file as it is on disk, as a download. */
 export const fileDownloadUrl = (path: string) => fileRawUrl(path) + '&download=1'

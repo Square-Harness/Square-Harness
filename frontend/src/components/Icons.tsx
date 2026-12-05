@@ -37,6 +37,8 @@ export const PlayIcon = (p: IconProps) => <Icon {...p}><path d="M8 5.5v13l10-6.5
 export const CloseIcon = (p: IconProps) => <Icon {...p}><path d="M6 6l12 12M18 6L6 18" /></Icon>
 export const TrashIcon = (p: IconProps) => <Icon {...p}><path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14M10 11v6M14 11v6" /></Icon>
 export const ChevronIcon = (p: IconProps) => <Icon {...p}><path d="M9 6l6 6-6 6" /></Icon>
+/** The Enter key (↵): sends the message. */
+export const EnterIcon = (p: IconProps) => <Icon {...p}><path d="M19 6v6a2 2 0 0 1-2 2H6" /><path d="M10 10l-4 4 4 4" /></Icon>
 export const SendIcon = (p: IconProps) => <Icon {...p}><path d="M5 12h13M13 6l6 6-6 6" /></Icon>
 export const SunIcon = (p: IconProps) => <Icon {...p}><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" /></Icon>
 export const MoonIcon = (p: IconProps) => <Icon {...p}><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" /></Icon>
@@ -60,6 +62,10 @@ export const ExternalIcon = (p: IconProps) => <Icon {...p}><path d="M14 4h6v6M20
 // A panel with its edge: the side a panel slides to (left list, right overview).
 export const PanelLeftIcon = (p: IconProps) => <Icon {...p}><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M9.5 4.5v15" /><path d="M16 10l-2 2 2 2" /></Icon>
 export const PanelRightIcon = (p: IconProps) => <Icon {...p}><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M14.5 4.5v15" /><path d="M8 10l2 2-2 2" /></Icon>
+/** Two arrows pointing outwards, to the top right and the bottom left: expand a panel. */
+export const ExpandIcon = (p: IconProps) => <Icon {...p}><path d="M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6" /></Icon>
+/** The same arrows pointing inwards: bring an expanded panel back to its size. */
+export const RestoreIcon = (p: IconProps) => <Icon {...p}><path d="M20 4l-6 6M14 5v5h5M4 20l6-6M10 19v-5H5" /></Icon>
 /** A ring binder, spine and rings at the left: a project, as distinct from the workspace folder. */
 export const ProjectIcon = (p: IconProps) => <Icon {...p}><rect x="4" y="3.5" width="16" height="17" rx="2" /><path d="M8.5 3.5v17" /><path d="M12 8.5h4.5M12 12h4.5" /></Icon>
 export const FolderIcon = (p: IconProps) => <Icon {...p}><path d="M3.5 7.5v10.5a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5V9.5A1.5 1.5 0 0 0 19 8h-7L10 5.5H5A1.5 1.5 0 0 0 3.5 7z" /></Icon>

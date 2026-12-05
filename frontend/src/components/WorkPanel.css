@@ -2,7 +2,6 @@
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 .chat-workspace { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .chat-workspace > .chat { min-width: 0; }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; padding: 0; border: 0; }
 .notebook-rail {
   flex: 0 0 56px; align-self: stretch; background: var(--paper-2); border-inline-start: 1px solid var(--line);
   display: flex; flex-direction: column; align-items: stretch; padding: 10px 4px;
@@ -10,7 +9,7 @@
 .notebook-pull {
   appearance: none; border: 0; background: none; cursor: pointer; color: var(--text-2);
   display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0 8px; border-radius: 6px;
-  font: 600 11px/1.25 var(--font-ui);
+  font: 600 12px/16px var(--font-ui);
 }
 .notebook-pull:hover { background: var(--hover); color: var(--text); }
 .notebook-pull-cover, .notebook-header-mark { display: grid; place-items: center; flex: none; }
@@ -19,58 +18,109 @@
   border-inline-start: 3px solid color-mix(in srgb, var(--ink) 62%, black);
   transition: transform 150ms ease;
 }
-:root[data-theme='dark'] .notebook-pull-cover { color: var(--on-ink); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .notebook-pull-cover { color: var(--on-ink); } }
+:root:is([data-theme='blue'], [data-theme='black']) .notebook-pull-cover { color: var(--on-ink); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) .notebook-pull-cover { color: var(--on-ink); } }
 .notebook-pull:hover .notebook-pull-cover { transform: translateY(-2px); }
 .notebook-pull-agents .agent-squares { flex-direction: column; gap: 4px; padding-top: 4px; border-top: 1px solid var(--line); margin-top: 2px; }
 .work-panel {
   position: relative; display: flex; flex-direction: column; width: var(--work-panel-width);
-  min-width: 0; flex: none; min-height: 0; color: var(--text); background: var(--sheet);
-  border-inline-start: 1px solid var(--line-strong); font-family: var(--font-ui);
+  min-width: 0; flex: none; min-height: 0; color: var(--text); background: var(--paper-2);
+  border-inline-start: 1px solid var(--line); box-shadow: var(--notebook-shadow, none); font-family: var(--font-ui);
   animation: notebook-arrive 170ms ease-out;
 }
-@keyframes notebook-arrive { from { transform: translateX(10px); opacity: .65; } to { transform: translateX(0); opacity: 1; } }
-.work-panel-head {
-  display: flex; align-items: center; gap: 11px; min-height: 60px; padding: 12px 12px 10px 18px;
-  background: var(--sheet); border-top: 3px solid var(--ink);
+/* Blue and Black themes: the notebook is a lighter sheet lying on the conversation. Its surfaces sit about 7 L* above the
+   conversation's, behind a bright edge and a shadow, and everything inside (cards, lines, tabs, viewers) steps up
+   with it. The third text colour is lifted so that small labels keep 4.5:1 on the lighter sheet. */
+:root[data-theme='blue'] :is(.work-panel, .notebook-rail) {
+  --paper: #252e4a; --paper-2: #212a45; --paper-3: #1c243c; --sheet: #2d3757;
+  --line: #3a4568; --line-strong: #505c85; --text-3: #a0a7c0;
+  --notebook-shadow: -12px 0 28px -8px rgba(4, 7, 16, 0.5); border-inline-start-color: var(--line-strong);
 }
+:root[data-theme='black'] :is(.work-panel, .notebook-rail) {
+  --paper: #2a2a2a; --paper-2: #262626; --paper-3: #222222; --sheet: #323232;
+  --line: #3c3c3c; --line-strong: #4c4c4c; --text-3: #9c9c9c;
+  --notebook-shadow: -12px 0 28px -8px rgba(0, 0, 0, 0.55); border-inline-start-color: var(--line-strong);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) :is(.work-panel, .notebook-rail) {
+    --paper: #252e4a; --paper-2: #212a45; --paper-3: #1c243c; --sheet: #2d3757;
+    --line: #3a4568; --line-strong: #505c85; --text-3: #a0a7c0;
+    --notebook-shadow: -12px 0 28px -8px rgba(4, 7, 16, 0.5); border-inline-start-color: var(--line-strong);
+  }
+}
+/* The pane takes the focus as a whole when it opens over the conversation on load: no ring around it. */
+.work-panel:focus { outline: none; }
+.work-panel-steady, .work-panel-waiting { animation: none; }
+@keyframes notebook-arrive { from { transform: translateX(10px); opacity: .65; } to { transform: translateX(0); opacity: 1; } }
+.work-panel-head { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 8px 12px 8px 24px; }
 .notebook-header-mark {
   width: 28px; height: 32px; border-radius: 2px 4px 4px 2px; color: white; background: var(--ink); font-size: 17px;
   border-inline-start: 3px solid color-mix(in srgb, var(--ink) 62%, black);
 }
-:root[data-theme='dark'] .notebook-header-mark { color: var(--on-ink); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .notebook-header-mark { color: var(--on-ink); } }
+:root:is([data-theme='blue'], [data-theme='black']) .notebook-header-mark { color: var(--on-ink); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) .notebook-header-mark { color: var(--on-ink); } }
 .notebook-heading { flex: 1; min-width: 0; }
-.work-panel-head h2 { margin: 0; font: 700 19px/1.15 var(--font-text); color: var(--text); }
-.notebook-head-status { display: flex; gap: 6px; align-items: center; margin-top: 3px; color: var(--text-2); font-size: 12px; line-height: 1.3; }
-.work-panel-head .icon-btn { flex: none; width: 34px; height: 34px; }
-.work-panel-tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--sheet); }
-.work-panel-tabs button {
-  position: relative; flex: 0 1 auto; min-width: 0; border: 0; border-bottom: 2px solid transparent; background: none;
-  color: var(--text-2); padding: 9px 10px 8px; font: 600 13.5px/1.2 var(--font-ui); cursor: pointer;
+.work-panel-head h2 { flex: 1; margin: 0; font: var(--title); font-weight: 400; color: var(--text); }
+.notebook-head-status { display: flex; gap: 6px; align-items: center; margin-top: 3px; color: var(--text-2); font: var(--small); }
+.work-panel-head .icon-btn { flex: none; width: 32px; height: 32px; }
+.work-panel-tabs {
+  display: flex; align-items: flex-end; gap: 12px; padding: 0 12px 0 24px; box-shadow: inset 0 -1px 0 var(--line-strong);
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
 }
-.work-panel-tabs button:hover { color: var(--text); }
-.work-panel-tabs [aria-selected="true"] { color: var(--ink-strong); border-bottom-color: var(--ink); }
+.work-panel-tabs::-webkit-scrollbar { display: none; }
+.work-tab-fixed {
+  position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0;
+  border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-2); font: var(--ui); cursor: pointer;
+}
+.work-tab-fixed:hover { color: var(--text); }
+.work-tab-fixed[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--ink); }
+.work-tab-count { font-weight: 400; color: var(--text-3); }
 .work-tab-live { display: inline-block; width: 6px; height: 6px; margin-inline-start: 6px; vertical-align: 1px; background: var(--green); }
-.work-panel-scroll { min-width: 0; min-height: 0; flex: 1; padding: 18px 18px 28px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; }
+/* The tabs lie on one another in one cell; those not in front are only invisible, so that they keep their layout and
+   their scroll and come back with a repaint (see keptTabs.ts), never display: none, which drops the layout. Measured
+   on a 10,000-node write-up tab (2026-12-04): Chromium shows it again in about 90 ms with content-visibility: hidden
+   and about 140 ms with visibility: hidden (which restyles every node); Firefox the reverse, about 80 ms with
+   visibility: hidden and 300 ms with content-visibility: hidden (which lays the tab out again). */
+/* The notebook's width is what its contents ask about (the skill figures' one column on a phone, below). */
+.work-panel-body { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); container-type: inline-size; }
+.work-panel-body > .work-panel-scroll { grid-area: 1 / 1; position: relative; z-index: 1; }
+.work-panel-body > .work-panel-kept { z-index: 0; opacity: 0; content-visibility: hidden; }
+@supports (-moz-appearance: none) {
+  .work-panel-body > .work-panel-kept { opacity: 1; content-visibility: visible; visibility: hidden; }
+}
+.work-panel-scroll { min-width: 0; min-height: 0; flex: 1; padding: 20px 24px 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; background: var(--paper); }
 .work-panel-grip { position: absolute; z-index: 2; left: -5px; top: 0; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; }
 .work-panel-grip:is(:hover,:focus-visible)::after { content: ''; display: block; height: 100%; width: 2px; margin: auto; background: var(--ink); }
 .work-panel-scrim { position: fixed; inset: 0; z-index: 42; background: rgba(15, 20, 36, .35); }
-.composer-usage { font-size: 12px; color: var(--text-2); min-width: 0; }
-.composer-usage summary { cursor: pointer; }
-.composer-usage p { margin: 4px 0; overflow-wrap: anywhere; }
 @media(min-width:761px) {
   .main:has(.notebook-rail) > .page-actions { right: 70px; }
 }
 @media(min-width:1200px) {
   .main:has(.work-panel) > .page-actions { right: calc(var(--work-panel-width, 380px) + 16px); }
+}
+/* From a tablet's width the notebook is a column beside the conversation, never over its message box (WorkPanel). */
+@media(min-width:761px) {
   .chat-workspace:has(.work-panel) .composer { padding-right: 20px; }
 }
+/* The file viewer beside a job's page still covers it in a narrower window. */
 @media(max-width:1199px) {
-  .work-panel { position: fixed; inset: 0 0 0 auto; z-index: 48; width: min(480px, 87vw); box-shadow: var(--shadow-lg); }
+  .work-panel.file-panel { position: fixed; inset: 0 0 0 auto; z-index: 48; box-shadow: var(--shadow-lg); }
+}
+/* Expanded: the notebook covers the conversation, its title bar and the message box, up to the conversation list
+   (the whole window when the list is hidden). The conversation stays mounted underneath, at its own width. */
+.work-panel-space { flex: none; }
+@media(min-width:761px) {
+  .chat-workspace { position: relative; }
+  .work-panel.work-panel-expanded {
+    position: absolute; inset: 0; z-index: 48; width: auto; border-inline-start: 0; box-shadow: none;
+  }
+  .list-hidden .work-panel.work-panel-expanded { position: fixed; }
+  .chat-workspace:has(> .work-panel-expanded) > .chat { visibility: hidden; }
 }
 @media(max-width:760px) {
-  .work-panel { z-index: 58; inset: 0; width: 100%; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  /* A phone's notebook already fills the screen. */
+  .work-panel-expand { display: none; }
+  .work-panel { position: fixed; z-index: 58; inset: 0; width: 100%; box-shadow: var(--shadow-lg); padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
   .work-panel-scroll { padding: 16px; }
   .work-panel-head .icon-btn, .work-panel-tabs button { min-height: 44px; }
   .notebook-rail { position: absolute; top: calc(4px + env(safe-area-inset-top)); right: 56px; z-index: 10; display: block; padding: 0; border: 0; background: none; }
@@ -86,34 +136,197 @@
   .main:has(.share-open) .notebook-pull-label { display: none; }
   .main:has(.share-open):has(.notebook-rail) .topbar { padding-right: 176px; }
 }
-/* A wide notebook narrows the conversation column. Below 620px the column takes the phone layout's
-   tighter margins and compact composer, whatever the window size; below 420px the send button keeps
-   only its arrow, so the message box keeps the room. */
+/* A wide notebook narrows the conversation column: below 620px the column takes the phone's tighter spacing, but
+   keeps its controls. The chips wrap to a second row rather than losing the project, and the title shortens before
+   the status pill goes; only a phone (the 760px media query) drops them. */
 .chat-workspace > .chat { container: chat / inline-size; }
 @container chat (max-width: 620px) {
-  .chat-scroll, .composer { --margin-x: 34px; --gap-x: 14px; --content-x: calc(var(--margin-x) + var(--gap-x)); }
-  .chat-scroll .sheet-inner { padding: 20px 16px 64px var(--content-x); }
-  .chat-scroll .in-margin { padding-right: 7px; }
-  .chat-scroll .margin-glyph { font-size: 22px; }
-  .chat-scroll .speaker-model { width: 24px; height: 24px; margin-right: 8px; border-radius: 6px; font-size: 14px; }
-  .chat-scroll .page-title { font-size: 25px; overflow-wrap: anywhere; }
-  .chat-scroll .lede { font-size: 16px; }
-  .composer { padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
-  .composer .composer-top { flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-  .composer .composer-top > *, .composer-top .project-selector { flex: none; }
-  .composer-top .project-selector { display: flex; gap: 6px; align-items: center; }
-  .composer-chip-label, .composer-long-label { display: none; }
-  .composer-chip select { max-width: 132px; }
-  .composer-bar { flex-wrap: wrap; margin-top: 4px; }
-  .composer-hint { display: none; }
+  .chat-scroll .sheet-inner.chat-inner { padding: 16px 12px 24px; gap: 16px; }
+  .chat-scroll .chat-inner .turn { gap: 16px; }
+  .chat-titlebar { padding-left: 16px; padding-right: 12px; }
+  .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
+  .composer-top { flex-wrap: wrap; row-gap: 6px; }
+  .bubble { padding: 8px 12px; }
+  .skill-card-more { padding-left: 12px; }
+}
+/* A narrower conversation (a window below about 900px beside the list): the state chip, Feedback and Notebook keep
+   their marks and lose their words before the title loses its own. */
+@container chat (max-width: 640px) {
+  .chat-titlebar .status-pill { padding: 0 6px; }
+  .chat-titlebar .status-pill-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .chat-actions .chat-action-label, .chat-actions .feedback-open span { display: none; }
 }
 @container chat (max-width: 420px) {
-  .chat-scroll, .composer { --margin-x: 28px; --gap-x: 10px; }
-  .chat-scroll .sheet-inner { padding-right: 10px; }
-  .chat-scroll .prose { font-size: 16px; }
-  .composer-box { column-gap: 6px; }
-  .composer-send { padding-inline: 12px; }
+  .chat-titlebar .status-pill { display: none; }
   .composer-send-label { display: none; }
-  .chat-scroll .agent-results li { min-width: 0; max-width: 100%; }
-  .chat-scroll .agent-chip { max-width: 100%; flex-wrap: wrap; text-align: start; }
 }
+
+/* Contents: the agents, the files given, the files produced. */
+.contents { display: flex; flex-direction: column; gap: 24px; }
+.contents-section { display: flex; flex-direction: column; }
+.contents-head { display: flex; align-items: baseline; gap: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.contents-head h3 { flex: 1; margin: 0; font: 700 12px/16px var(--font-ui); color: var(--text-3); }
+.contents-head > span { font: var(--label); color: var(--text-3); }
+.contents-list { margin: 0; padding: 0; list-style: none; }
+.contents-row {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 6px 4px 6px 0; border: 0;
+  border-bottom: 1px solid var(--line); background: none; color: var(--text); font: var(--ui); text-align: left; cursor: pointer;
+}
+.contents-row:hover { background: var(--hover); }
+.contents-row > svg { flex: none; color: var(--text-2); }
+.contents-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.contents-name { font-weight: 600; overflow-wrap: anywhere; }
+.contents-name .prose-inline { font-family: var(--font-ui); }
+.contents-status { display: flex; align-items: center; gap: 8px; font: var(--small); color: var(--text-2); }
+.contents-status-text { min-width: 0; }
+.contents-status-text .prose-inline { font: inherit; }
+.contents-time { flex: none; font: var(--label); color: var(--text-3); white-space: nowrap; }
+.contents-empty { margin: 0; padding: 10px 0; font: var(--small); color: var(--text-2); }
+.contents-file { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.contents-file-icon { flex: none; display: flex; justify-content: center; width: 28px; color: var(--text-2); }
+.contents-link { flex: none; display: inline-flex; align-items: center; min-height: 24px; padding: 0 2px; font: var(--small); color: var(--ink); }
+.contents .waiting-for-results { margin-top: 12px; }
+
+/* The notebook's one bar: its tabs on the title row, the expand and close buttons at its end. */
+.work-panel-bar { align-items: flex-end; gap: 4px; min-height: 52px; padding: 8px 8px 0 24px; box-shadow: inset 0 -1px 0 var(--line-strong); }
+.work-panel-bar > .icon-btn { align-self: center; margin-top: -8px; }
+.work-panel-bar > .work-panel-tabs { flex: 1; min-width: 0; padding: 0; box-shadow: none; overflow: visible; }
+.work-page-strip { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; }
+.work-page-strip > .work-page-tabs { flex: 1; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.work-page-strip > .work-page-tabs::-webkit-scrollbar { display: none; }
+/* Tabs scrolled out of view: the strip fades at that edge, with a small arrow that brings them back. */
+.work-page-more-before > .work-page-tabs { mask-image: linear-gradient(to right, transparent 0, #000 36px); }
+.work-page-more-after > .work-page-tabs { mask-image: linear-gradient(to left, transparent 0, #000 36px); }
+.work-page-more-before.work-page-more-after > .work-page-tabs { mask-image: linear-gradient(to right, transparent 0, #000 36px, #000 calc(100% - 36px), transparent 100%); }
+.work-page-more {
+  position: absolute; bottom: 6px; z-index: 1; display: grid; place-items: center; width: 22px; height: 24px; padding: 0 0 2px;
+  border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper-2); color: var(--text-2);
+  font: 600 16px/1 var(--font-ui); cursor: pointer;
+}
+.work-page-more:hover { color: var(--text); background: var(--hover); }
+.work-panel-tabs .work-page-more { min-height: 0; }
+.work-page-more-left { left: 0; }
+.work-page-more-right { right: 0; }
+
+/* Open skill pages and files: closable tabs after the fixed ones. The others shorten first, down to a width that still
+   shows the start of their name (about eight letters); the tab in front keeps its full name up to a cap, so a long
+   file name never pushes the other tabs out of view. Past that the strip scrolls, and the tab in front is kept in view.
+   The width is only the floor a tab shrinks to (its size comes from its name, `flex-basis: content`): a short name
+   ("Proof") is never padded out to it. */
+.work-tab-sep { flex: none; align-self: center; width: 1px; height: 20px; background: var(--line-strong); }
+.work-page-tabs { flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; gap: 2px; }
+.work-page-tab {
+  flex: 0 1 content; width: 124px; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 2px 0 8px;
+  border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0;
+}
+.work-page-tab-on { flex: 0 0 content; max-width: min(260px, 55%); border-color: var(--line-strong); background: var(--paper); }
+/* A tab behind shrinks in proportion to its name: capped, a long file name no longer keeps its room while a short
+   skill name is cut to its first letter. */
+.work-page-tab:not(.work-page-tab-on) { max-width: 200px; }
+.work-page-tab:not(.work-page-tab-on):hover { background: var(--hover); }
+.work-page-name {
+  flex: 0 1 auto; min-width: 0; padding: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  border: 0; background: transparent; color: var(--text-2); font: var(--ui); cursor: pointer;
+}
+.work-page-tab-on .work-page-name { color: var(--text); font-weight: 600; }
+/* A file's name shortens in its middle: the extension (".pdf") stays readable, and the name keeps its first letters. */
+.work-page-name:has(.work-page-ext) { display: flex; }
+.work-page-name:has(.work-page-ext) .work-page-stem { min-width: 3ch; }
+.work-page-stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.work-page-ext { flex: none; }
+.work-page-close { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); cursor: pointer; }
+.work-page-close:hover { background: var(--hover); color: var(--text); }
+
+/* A skill page inside the notebook: one column, its sections as a small switch, attempt numbers in a narrow margin. */
+.work-panel-page { padding-top: 16px; }
+.notebook-page { --margin-x: 24px; --gap-x: 12px; --content-x: 36px; min-width: 0; }
+.notebook-page .entry { margin-left: 0; grid-template-columns: 24px minmax(0, 1fr); column-gap: 12px; }
+.notebook-page .in-margin { padding-right: 0; justify-self: center; }
+.notebook-page .job-head { margin-bottom: 12px; }
+.notebook-page .job-goal .prose { font: var(--writing); }
+.notebook-page .tabs {
+  display: inline-flex; gap: 4px; max-width: 100%; margin: 4px 0 16px; padding: 3px; border: 1px solid var(--line); border-radius: 8px;
+}
+.notebook-page .tab { height: 28px; margin: 0; padding: 0 10px; border: 0; border-radius: var(--r-control); color: var(--text-2); font: var(--ui); }
+.notebook-page .tab-active { background: var(--sheet); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
+.notebook-page .tab-badge { padding: 0; background: none; color: var(--text-3); font: var(--ui); font-weight: 400; }
+.notebook-page .round-number { font: var(--writing); color: var(--text-3); }
+.notebook-page .round-pending .round-number { color: var(--ink); }
+.notebook-page .round-head h2, .notebook-page .candidate-title { font: var(--title); font-weight: 400; }
+.notebook-page .calls { font: var(--label); }
+.notebook-page .ledger-tab { max-width: none; }
+
+.notebook-count, .phone-only { display: none; color: var(--text-2); }
+.phone-only { color: inherit; }
+
+/* Phone: one pane at a time (the list and the notebook cover the page), every control 44px tall. */
+@media (max-width: 760px) {
+  .chat-menu { display: grid; width: 44px; height: 44px; margin-left: -8px; }
+  .chat-titlebar { gap: 4px; min-height: 52px; padding: calc(4px + env(safe-area-inset-top)) 4px 4px 12px; }
+  .chat-title { font: var(--writing); }
+  .chat-titlebar .status-pill { display: none; }
+  .chat-actions > button, .chat-action { height: 44px; min-width: 44px; justify-content: center; padding: 0 10px; }
+  .chat-actions .chat-action-label, .chat-actions .feedback-open span { display: none; }
+  .notebook-count { display: inline; }
+  .phone-hidden { display: none; }
+  .phone-only { display: inline; }
+  .chat-scroll .sheet-inner.chat-inner { padding: 12px 12px 24px; gap: 16px; }
+  .chat-scroll .chat-inner .turn { gap: 16px; }
+  .chat-inner .entry { gap: 10px; }
+  .chat-inner .speaker-model { width: 18px; height: 18px; }
+  .message-user { padding-left: 16px; }
+  .bubble { padding: 8px 12px; }
+  .skill-card-row { gap: 12px; padding: 10px 10px 10px 12px; }
+  .skill-card-open { height: 44px; min-height: 44px; padding: 0 14px; }
+  .skill-advanced-toggle { height: 44px; }
+  .skill-card-more { padding-left: 12px; }
+  .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
+  .composer-top > .project-selector, .composer .composer-long-label, .composer-top .reasoning-label { display: none; }
+  .composer-top .workspace-open, .composer-top .composer-chip, .composer-top .attach-menu > .btn, .composer-top .reasoning-button { height: 44px; min-height: 44px; }
+  .composer-top .attach-menu > .btn { width: 44px; padding: 0; justify-content: center; }
+  .composer-top .attach-menu > .btn .attach-chevron { display: none; }
+  .composer textarea { min-height: 92px; padding: 10px 14px; }
+  .composer-send { height: 44px; min-height: 44px; }
+  .composer-send-tall { min-height: 92px; }
+  .work-panel-head .icon-btn, .work-tab-fixed, .work-page-tab, .work-page-close { min-height: 44px; }
+  .work-page-close { width: 44px; }
+  .work-page-tab { width: 144px; }
+  .contents-row, .contents-file { min-height: 52px; }
+  .contents-link { padding: 12px 4px; }
+  .work-panel-tabs { padding-left: 16px; }
+  .work-panel-scroll { padding: 16px; }
+  .side-item, .side-menu-item, .side-new, .side-search, .model-trigger { min-height: 44px; }
+}
+
+/* A file in a notebook tab: the viewer as it is, filling the tab (it scrolls itself). */
+.work-panel-file { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.file-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.file-tab > .file-panel-head { min-height: 48px; padding: 6px 12px 6px 24px; border-bottom: 1px solid var(--line); }
+.file-tab .notebook-header-mark { display: none; }
+.file-tab .file-panel-head h2 { font: 600 14px/20px var(--font-ui); }
+.file-tab .notebook-head-status { margin-top: 0; font: var(--small); }
+.work-file-mark { flex: none; display: grid; place-items: center; width: 18px; height: 18px; color: var(--text-2); }
+
+/* A skill's tab opens on its figures: the status line and working time, attempts in squares, tokens and time as bars,
+   then the model, the speed and the model calls. The page's own status line is not repeated under them. */
+.skill-stats-wrap { padding: 0 0 16px; }
+.skill-stats { display: flex; flex-direction: column; gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--sheet); }
+.skill-stats-status { display: flex; align-items: center; gap: 8px; margin: 0; font: 13px/18px var(--font-ui); color: var(--text); }
+.skill-stats-status > span { flex: 1; min-width: 0; }
+.skill-stats-status > time { flex: none; font: var(--label); color: var(--text-3); }
+.skill-stats .figures { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.3fr) minmax(0, 1.1fr); gap: 14px; }
+.skill-stats .figure { white-space: normal; }
+.skill-stats .figure-line { color: var(--text-3); }
+.skill-stats-wrap + .notebook-page .job-status { display: none; }
+.agent-details > .skill-stats { margin-bottom: 4px; }
+@container (max-width: 380px) { .skill-stats .figures { grid-template-columns: minmax(0, 1fr); } }
+.work-results > .skill-stats { margin: 4px 0 18px; }
+
+/* The notebook's prose: 16px in its column, 17px expanded (as the conversation), where its text keeps a readable
+   line length instead of running across the window. Headings keep their size. */
+.work-panel { --nb-prose: 16px; --nb-line: 26px; --writing: 16px/26px var(--font-text); }
+.work-panel.work-panel-expanded { --nb-prose: 17px; --nb-line: 28px; --writing: 17px/28px var(--font-text); }
+.work-panel .work-panel-body :is(.prose, .lede, .empty-note, .summary, .route-summary, .outline-list, .literature-text, .work-excerpt,
+  .agent-choice-objective, .agent-single-question, .work-output-title > .prose-inline, .work-record-list summary > .prose-inline,
+  .sk-text, .sk-request > .prose, .sk-request > div, .email-draft-body) { font-size: var(--nb-prose); line-height: var(--nb-line); }
+.work-panel-expanded .work-panel-scroll:not(.work-panel-file) > :not(.scroll-rail) { max-width: calc(var(--measure) + 48px); margin-inline: auto; }

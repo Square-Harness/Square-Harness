@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from 
 import { colour, languageOf, numberedLines, type Language } from '../highlight'
 import { REVEAL_LINES, type LineRange } from '../router'
 import { ErrorNote } from './common'
+import { useInFront } from '../keptTabs'
 import './CodeEditor.css'
 
 /** Large uncited files fall back to plain text so that typing stays immediate. */
@@ -35,6 +36,9 @@ function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Lan
 function useRevealLines(lines?: LineRange) {
   const box = useRef<HTMLDivElement>(null)
   const start = lines?.start, end = lines?.end
+  // A notebook tab kept behind the one in front keeps its caret and scroll when a citation is clicked again.
+  const inFront = useRef(true)
+  inFront.current = useInFront()
   useLayoutEffect(() => {
     const scroller = box.current
     if (!start || !end || !scroller) return
@@ -67,11 +71,12 @@ function useRevealLines(lines?: LineRange) {
     observer.observe(scroller)
     const inputs = ['pointerdown', 'wheel', 'keydown']
     inputs.forEach(type => scroller.addEventListener(type, stopFollowing, { passive: true }))
-    window.addEventListener(REVEAL_LINES, reveal)
+    const revealAgain = () => { if (inFront.current) reveal() }
+    window.addEventListener(REVEAL_LINES, revealAgain)
     return () => {
       stopFollowing(); observer.disconnect()
       inputs.forEach(type => scroller.removeEventListener(type, stopFollowing))
-      window.removeEventListener(REVEAL_LINES, reveal)
+      window.removeEventListener(REVEAL_LINES, revealAgain)
     }
   }, [start, end])
   return box

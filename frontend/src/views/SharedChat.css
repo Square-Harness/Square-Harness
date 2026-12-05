@@ -7,16 +7,12 @@
 .shared-brand, .shared-sheet { max-width: 900px; margin-inline: auto; }
 .shared-brand {
   display: flex; align-items: center; gap: 10px; padding: 22px 0;
-  font: 700 19px/1.15 var(--font-text); color: var(--text);
+  font: 700 20px/28px var(--font-text); color: var(--text);
 }
 .shared-sheet {
   position: relative; padding: clamp(24px, 5vw, 56px) clamp(18px, 6vw, 80px);
   min-height: 45vh; background: var(--sheet); border: 1px solid var(--line);
   box-shadow: var(--shadow-sm);
-}
-.shared-sheet::before {
-  position: absolute; content: ''; inset: 0 auto 0 clamp(6px, 2vw, 27px);
-  border-left: 1px solid var(--margin); pointer-events: none;
 }
 .shared-heading p {
   margin: 0 0 8px; color: var(--text-2); font-size: 14px;
@@ -43,16 +39,16 @@
 .shared-message.shared-user .prose > :first-child { margin-top: 0; }
 .shared-message + .shared-review { border-top: 1px solid var(--line); }
 .shared-message > header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 10px; }
-.shared-message time { color: var(--text-3); font-size: 13px; }
-.shared-message h2 { margin: 0; color: var(--ink-strong); font: 700 15px/1.4 var(--font-ui); }
-.shared-group h2, .shared-file-section aside h2 { margin: 0 0 12px; font: 700 22px/1.25 var(--font-text); }
+.shared-message time { color: var(--text-3); font-size: 12px; }
+.shared-message h2 { margin: 0; color: var(--ink-strong); font: 700 14px/20px var(--font-ui); }
+.shared-group h2, .shared-file-section aside h2 { margin: 0 0 12px; font: 700 20px/28px var(--font-text); }
 .shared-group + .shared-group { padding-top: 0; }
 .shared-result { border: 1px solid var(--line); border-radius: 6px; }
 .shared-result + .shared-result { margin-top: 7px; }
 .shared-result > summary {
   display: grid; grid-template-columns: 25px minmax(0, 1fr) 16px; align-items: center; gap: 10px;
   padding: 10px 12px; cursor: pointer; border-radius: inherit;
-  font: 700 16px/1.35 var(--font-text); overflow-wrap: anywhere; list-style: none;
+  font: 700 17px/28px var(--font-text); overflow-wrap: anywhere; list-style: none;
 }
 .shared-result > summary::-webkit-details-marker { display: none; }
 .shared-result > summary:hover, .shared-result > summary:focus-visible { background: var(--hover); }
@@ -63,7 +59,7 @@
 .shared-result-body pre { max-width: 100%; overflow: auto; }
 .shared-run-output, .shared-code pre {
   margin: 10px 0; padding: 12px; background: var(--paper); border: 1px solid var(--line);
-  border-radius: 4px; font: 14px/1.5 var(--font-mono); tab-size: 4; max-height: 60vh;
+  border-radius: 4px; font: 14px/20px var(--font-mono); tab-size: 4; max-height: 60vh;
 }
 .shared-run-status { color: var(--text-2); }
 .shared-code > summary { padding: 8px 0; color: var(--ink-strong); cursor: pointer; font-weight: 600; }
@@ -86,7 +82,7 @@ button.shared-filename:hover span, a.shared-filename:hover span { text-decoratio
 .shared-text-preview pre {
   overflow: auto; max-height: 64vh; padding: 12px; margin: 0; white-space: pre-wrap;
   overflow-wrap: anywhere; tab-size: 4; background: var(--paper); border: 1px solid var(--line);
-  font: 14px/1.55 var(--font-mono);
+  font: 14px/20px var(--font-mono);
 }
 .shared-text-preview p { font-size: 14px; color: var(--text-2); }
 .shared-sheet .prose img, .shared-files img { display: block; max-width: 100%; max-height: 65vh; object-fit: contain; }

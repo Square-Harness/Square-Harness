@@ -125,7 +125,7 @@ PART_LINES = 110
 READ_FOCUS_LINES, READ_FOCUS_BYTES = 220, 40_000  # one proofreading call per part, the whole paper in view
 TYPO_BATCH = 40  # remarks checked against the paper per call
 TYPOS_NOT_CHECKED = ('*Typos and presentation were not checked by this review. For those, run a typo check on the same '
-                     'file: `@typo_check`.*')
+                     'file: `@typo`.*')
 MINOR_BATCH = 20  # minor findings without a second opinion checked against the paper per call
 
 
@@ -3742,7 +3742,7 @@ class PaperReviewRunner(ReviewBase):
                      f'sentences are kept{f" ({dropped} on symbols or formulas were left out)" if dropped else ""}. '
                      'Review the TeX source for typos in formulas and notation.', '']
         body += ['## What was checked', '', 'A typo check reads the paper for typos and presentation only: '
-                 'its proofs were not checked, and it gives no recommendation. Ask for a review (`@referee`) for a '
+                 'its proofs were not checked, and it gives no recommendation. Ask for a review (`@review`) for a '
                  'referee report that checks every proof.']
         total = sum(b - a + 1 for a, b in self._reads())
         appendix = ['## Scope of this review', '', f'Read for presentation: {sum(b - a + 1 for a, b in read)} of {total} lines '

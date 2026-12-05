@@ -11,6 +11,257 @@
   not. API: `POST /api/chats/<id>/aside` with `content` or `preset: "status"`.
   The Assistant also answers questions about Square Harness itself from the
   user guide, which it now reads section by section.
+- A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,
+  fonts, layout) instead of only its paragraphs and tables, for attached files and for the files the assistant
+  writes. **Text** brings the earlier view back; an Excel workbook still opens as its table, with **Pages** one click
+  away. Without LibreOffice nothing changes.
+## 1.1.0 — 2026-12-05
+
+- Backgrounds: Odd numbers and Quarters turn slowly as a whole while the assistant or its agents work, as the
+  plain square does, and swing back to their own tilt by the shorter way when the work stops.
+- A proof full of formulas opens without the half-second freeze: any text over 3,000 characters now arrives in
+  small sections, what is on screen first and the rest over the next frames at a pace set by the machine, while what
+  you are reading stays in place. In Firefox, on a proof with 78 formulas: the longest freeze on reopening went from
+  about 0.19 s to about 0.08 s.
+- A browser where no theme was ever chosen opens in Black (it used to follow the system: Blue when dark, Paper when
+  light). Follow the system is still in Personalization, and a browser that chose it keeps it. Opening the app no
+  longer saves the theme it shows, only choosing one does.
+- Backgrounds: the figures behind the conversation are replaced by one picture, a square tilted by 18 degrees in the
+  page's colour, in front of a soft light in the ink (1.3 times stronger on Paper and White than on Blue and Black).
+  Personalization offers **Square** (the default), **Odd numbers**, **Quarters** and **Archimedes** (a small theorem
+  on the square), **Squared paper** and **None**. **Place**: Off the edge (most of the square beyond the
+  conversation's right edge, fading towards the text; smaller in a narrow pane or on a phone) or Under the text
+  (whole and faint); the start page and a project's page show it large on the right, and it glides between the two in
+  0.75 s. **Movement**: While thinking (the figure develops with the number of agents at work in the open conversation,
+  one for the assistant alone, and returns to rest when they stop or the turn pauses; the light flares once when an
+  agent or the turn finishes) or Never. Pythagoras,
+  (a + b)², the four quarter circles and "A different one for each conversation" are gone: a saved Quarters stays,
+  the disc in the square becomes Archimedes, the others become the square. The animation runs only while something
+  moves and never in a hidden tab; with reduced motion nothing moves, with more contrast nothing is drawn.
+- A very long message no longer freezes the page when its conversation opens. It is typeset section by section
+  (and a long list in pieces) with the same result as before, the sections are prepared ahead in idle moments, and
+  they are put on the page a few per frame from the end, while the view stays at the bottom. In Firefox, on a
+  98,000-character literature review: the longest freeze went from about 0.39 s to about 0.16 s on a first opening.
+- Movements start at the click: going between the start page and a conversation, every part used to wait 80 to
+  340 ms before moving; now nothing waits more than 60 ms and the glide takes 450 ms instead of 550 (in Firefox the
+  whole change settles in about 0.5 s instead of 1.1 s).
+- Conversations are made ready before you open them: the five most recent are read and typeset in idle moments once
+  the page has loaded, a row is as soon as the pointer rests on it, and the fonts not yet needed are fetched ahead.
+  This work never runs within 0.8 s of a click, a key or a scroll, and skips texts over 16,000 characters.
+- Personalization is two columns: how the interface looks on the left, the instructions and LaTeX macros on the
+  right. There is no Save button: the look applies when chosen, and the text is saved when you leave a field or
+  close the dialog (if saving fails the dialog stays open and says why).
+- A notebook tab opens wherever you click it, its skill mark included (only its name did).
+- Your messages sit in a tighter box: 8 px above and below the text and 16 px beside it (14 and 24 before).
+- Changing conversation is immediate: the row you clicked and the conversation you leave answer in the click's
+  frame (about 8 ms, against 25 ms before), and nothing is held back any more (the old 120 ms step back is gone). A
+  conversation opened before or read ahead (the pointer resting on its row) is drawn at once from memory and
+  brought up to date right after; a long one draws its last turns first and the rest after that first paint;
+  typeset mathematics is kept from one opening to the next. The messages rise into place in 200 ms (420 ms before).
+  Measured in headless Chromium at 1440x900: a short conversation is drawn in about 30 ms instead of 180, the 32,000
+  px literature review in about 30 ms instead of 550, a mathematics-heavy one with the notebook open in 130 ms
+  (250 ms the first time) instead of 370. With reduced motion nothing moves. A notebook kept open comes with the
+  conversation: it used to be reopened only after the conversation had loaded, so the conversation was drawn across
+  the whole window first, then squeezed beside it.
+- The queued message's note wraps as a sentence beside the notebook ("Queued" no longer breaks inside the word).
+  Parallel work says which skills are working in each conversation, as its notebook does.
+- A skill's page has no "more" button: Pause, Stop and the extra downloads close its Details view. While work
+  runs, the message box draws no Enter symbol (it used to lie over the Stop button) and has no Queue button; Enter
+  still sends a message, which waits its turn.
+- The @ skill list stays inside the window: on the start page it opens below the field when there is no room above,
+  and the highlighted skill is always in view.
+- Sources: a paper's kind ("Abstract", "Paper passages") no longer breaks inside the word.
+- Sidebar: the open conversation's title and the line under it end with an ellipsis before the "…" button.
+- Between 761 and 1199 px wide the notebook is a column beside the conversation, no longer a drawer over its
+  message box and Pause/Stop. The conversation list folds to its spine while the notebook is open (the spine opens
+  it over the page) and the notebook narrows so that the conversation keeps 480 px where it can.
+- Model text: an underscore that reads as a subscript (`T_{A,A}`, `(X12)_{1,2}`) is shown as written and no longer
+  turns the text between two of them italic. The gaps, needs and gates a skill reports are typeset as messages are.
+- A skill's `@` handle is its name: `@proof_check` (Proof Check), `@review`, `@typo`, `@literature_check`; the
+  others were already their names. The earlier handles (`@quick_review`, `@referee`, `@typo_check`, `@check`) still
+  call the same skills. The `@` list, About, the start page and the guide show the new ones.
+- A generated conversation title no longer starts with "Conversation title:"; titles saved that way are shown
+  without it.
+- The start page's skills read as a legend, not as disabled buttons: all twelve in the secondary colour with their
+  marks at full strength, the lit one in the ink and in bold, four columns of three where no name wraps. Pointing at
+  one also shows its `@` handle.
+- A skill's tab says each state once. A running proof's Result says only what there is to read (one line, with the
+  way to its steps); the solver's question of a proof waiting for evidence is shown once, in Result, two lines of it
+  until asked for the whole; "Running for the Assistant in …" is not said inside that conversation; reviews and
+  attempts are named by attempt ("Review of the answer of attempt 1", "repair of the answer of attempt 3"), not by
+  internal ids; same-named files in Contents show the request that made each and when.
+- In a conversation's notebook, a paused skill's button reads **Resume this proof** (this review, this write-up): it
+  continues that work alone, while Resume under the message box continues the Assistant's turn with it. A paused
+  conversation says when it paused and what can be done in one line.
+- A literature review's Result opens on one line ("6 gaps in this partial result: see Checks"), its downloads, then
+  the review; the gaps are listed in Checks, the coverage counts are in Details, the note on how it was made follows
+  the review. A write-up's Result shows its PDF, with its `.tex` one click away. File actions have one name each
+  everywhere (View the PDF, Download PDF, .tex, Download all (.zip)) and appear once in a skill's tab; what a skill
+  used is shown only in Details, once ("of 44 h 59 min allowed").
+- Parallel work names a conversation's turn by the conversation's title and a skill with the conversation it works
+  for, and counts conversations and skills apart, as the notebook does.
+- A stop or a pause the person asked for is drawn in the secondary colour with a pause mark: "Not added to the
+  conversation: you stopped this turn" and stopped workers are no longer red. Red is for failures.
+- Secondary sentences (status lines, the conversation list's excerpts, file kinds, "New in version", notes under a
+  title) are 13 px instead of 12; labels, counters, times and keyboard hints stay 12. The notebook's prose is 16 px
+  in its column and 17 px expanded, where it keeps a readable line length.
+- Personalization opens on the standing instructions, the LaTeX macros and the writing style; the appearance comes
+  after. With "Follow the system" on, no theme is shown as chosen: the one the system gives is marked "From the
+  system, now", and choosing a theme turns it off. Every dialog has its icon on the title line (no margin column),
+  and on White and Paper the page behind a dialog is dimmed less.
+- The conversation's title starts where its column starts. In a narrower conversation the state chip, Feedback and
+  Notebook show their marks only, before the title loses its words.
+- About has a conversation's title bar and centred column. The conversation list fades where it meets the model
+  card. "Open", "see the steps" and the links under "New in version" have click targets 24 px high.
+- The notebook has one bar: its tabs are on the title row. Contents and Findings stay in place while the open
+  pages and files scroll; an edge that hides tabs fades and shows an arrow. A file's tab has one close cross.
+- The step in progress shows its **Prompt** beside its thinking: what the model was sent, message by message.
+  A written answer of a proof shows it too.
+
+- The start page's examples no longer say "The assistant would call …": the lit
+  skill shows it. A skill pointed at still shows its example and what it does.
+- The start page's headline stands alone, the message box close beneath it (the
+  two lines under "What are you working on?" are gone); a project's page keeps
+  its notes under its name.
+- Backgrounds: a sixth figure, the four quarter circles, in the chooser and among
+  those a conversation draws by chance (so a conversation may now show another
+  figure than before).
+- Backgrounds: **Squared paper** brings back the first look as an option: small
+  squares of 20px in the ink over the whole middle pane (5% of the ink on the
+  light themes, 5.5% on the dark ones, so the faintest text keeps 4.5:1 over a
+  line) and a red margin rule left of the text column, starting under the title
+  bar. It is drawn only when chosen, never by chance.
+- Details: Proof, Literature, Review, Write-Up and Writing Style show **Average
+  speed** (≈ N tokens/s) beside their figures, from the provider-reported output
+  tokens over the working time (no longer folded into the line under them). Skills
+  without a record of their own show none, since their count includes tokens
+  charged without a report.
+- The start page shows the version (1.1) and what is new in it under the skills:
+  projects, one notebook layout for every skill, Black and the backgrounds
+  (`frontend/src/whatsNew.ts`, updated at each release). A project's page has its
+  own address (`#/free?project=<id>`), kept by a reload and by Back and Forward.
+  A conversation keeps at most 40 notebook tabs (the one longest out of sight
+  closes first, never one with unsaved text), and a reload brings all of them back.
+- Fixes from the interface review of 2026-12-04: a first message whose start page
+  was left before the answer no longer pulls the reader back or takes over a new
+  start page, and a failure brings the message, its attachments and the error
+  back; text typed while sending stays; a deleted file's or proof's tab closes;
+  opening a project keeps a conversation's draft; reviews show no round count; a
+  write-up waiting for material and a proof waiting for evidence say so in their
+  head; Escape closes the ⋯ menu before the notebook; the proof's report is
+  reachable again; error toasts, marks on the ink, the toggle knob, the model
+  picker's letters and the thin scrollbar are readable on Blue and Black; the
+  theme is there from the first paint and follows other tabs; the background
+  cross-fades every time; the focus stays in the notebook under 1200 px; the thin
+  scrollbar pages on a click and its drag reaches the end; a long start page gets
+  its own thin bar; smaller fixes to the start page, the notebook and the cards.
+
+- The notebook: every skill's tab has one layout. A head of one line (the state,
+  one action for it, **⋯** for the others) and one quiet line (progress in
+  squares, working time), then the same views in the same order, each shown
+  only when it has something: **Result**, **Steps**, **Checks**, **Sources**,
+  **Details**. The figures, the model, the request and the files moved to
+  Details. A proof's Steps show one line per attempt. Older links to a page's
+  sections open the view that now holds them.
+
+- Backgrounds: every figure is drawn tilted, its square with it, so that no
+  line behind the text runs along it; the chooser keeps five (Pythagoras, the
+  disc in the square, (a + b)², the odd numbers, the quarters; a saved choice
+  of a removed one becomes "A different one for each conversation"); on Blue
+  and Black the lines are stronger.
+- Inks: Plum and Sepia replace Violet and Rust (a saved Violet becomes Plum, a
+  saved Rust Sepia). Attempts and review rounds show one square for each that
+  has started, none for those to come. A worker's own count of output tokens
+  is named for what it is, the allowance used, and no speed is drawn from it.
+  Text in a notebook tab no longer runs wider than the tab, and the table of
+  model calls keeps its words whole.
+
+- The Black theme takes VS Code's dark greys: a lighter side pane (#181818),
+  the page #1f1f1f and cards #262626, with the notebook a step lighter; every
+  text colour keeps 4.5:1 on its surface.
+
+- On the start page, pointing at a skill (or reaching it with the keyboard)
+  shows an example request for it and what it does, and the examples stop
+  following one another while the pointer is on the skills. Every skill has
+  its own example. The skills still cannot be clicked: the assistant chooses.
+
+- The conversation, the conversation list and the notebook show a thin
+  scrollbar in the theme's colours whenever they hold more than fits, and
+  none when everything fits, also in Firefox on Linux, whose own bars stay
+  hidden until you scroll. The bar can be dragged.
+
+- In a conversation the message box has no Send button: the Enter symbol at
+  the end of the field sends (it turns to the ink when there is something to
+  send); Enter sends and Shift+Enter starts a new line, as before. Pause, Stop
+  and Resume keep their place; the start page keeps its Send button.
+
+- Changing tab in the notebook is immediate: every tab, a file's too, stays as
+  it was behind the one in front, so coming back to it loads nothing again, a
+  PDF keeps its pages, zoom and place, and the editor keeps unsaved text, caret
+  and scroll (changing tab no longer asks about unsaved changes; closing the
+  file's tab or the conversation still does). Files open at the notebook's
+  width, so the conversation no longer moves when you change tab.
+
+- The start page and projects. A new conversation opens on "What are you
+  working on?" with the message box and, beneath it, example requests that
+  follow one another, each lighting the skills the assistant would call for it
+  (nothing there is a button: the assistant chooses the skills). The first
+  message glides the box to its place and the page becomes the conversation;
+  opening a conversation from the list, changing conversation and opening a
+  project move the same way. Projects come first in the
+  sidebar, the open one holding its conversations; opening one shows its page
+  with the first lines of its notes, its conversations and its files (**Add
+  files**). The assistant's messages carry the Square Harness logo, whose small
+  square walks round its corners while the assistant thinks. Skill cards keep
+  their icon, name, status and **Open in notebook**, which opens the skill's tab
+  on its figures (attempts in squares, tokens, time, model, speed), then its
+  work. **Personalization** adds a **Background**: one of eight small theorems
+  that fit in a square, drawn faintly behind the conversation.
+
+- A new look for the interface. Choose the theme (Blue, Black, White or Paper) and one
+  of eight inks in Personalization; the squared paper and the red margin are
+  gone. A conversation has a title bar with how long its work has run, your
+  messages are bubbles, and each delegated skill is one card. The notebook's **Contents** replaces
+  Agents and Results; a proof, review, literature review, write-up or file
+  opens as a closable notebook tab beside the conversation (older page links
+  open the conversation with that tab); a button in its header expands it over
+  the conversation, and again brings it back to its width. A write-up's card
+  has three actions: **View** (the PDF), **.tex** and **Download all (.zip)**.
+  **Esc** no longer pauses: use
+  **Pause**. Unknown LaTeX commands show their name instead of raw source, and
+  inline mathematics may span a line break.
+- Write-Up makes the slides of a talk: asked for slides, it writes a Beamer
+  presentation (16:9, one frame per idea, a title frame, results called by
+  name rather than numbered, no outline frame, frames shown whole, links
+  between frames left to the speaker, the main theorem in a block early on,
+  and a conclusion with one message and the paper's reference) instead of an
+  article. Frame titles name the subject of a setup frame and state the
+  finding of a result frame; slide text is plain, and arrows or em dashes
+  used between words are removed before the first compile. The talk is one
+  story built around the paper's main result, with its main concepts under
+  the paper's own names and nothing the paper does not contain; references
+  are short and numbered in the order the talk cites them. A paper attached as a complete
+  `.tex` file is then the material to present, not a template, and a paper's
+  style file gives its macros and theorem environments only. For slides about
+  an attached paper, the Assistant first has the paper read and shows the
+  design of the talk (its message, its story, its frames); the slides are
+  written once you agree (a button under the reply answers yes), with the
+  changes you ask for, or after another design if you ask for one. A deck
+  takes its look from 24 pairs of colours and 6 templates. Slides are verified in their own way (each frame
+  fitted to its slide, the compiled slides looked at for layout) and do not
+  offer the review of the mathematical content.
+
+- Revise can look at what it changes in a LaTeX file. With a model that reads
+  images, the worker sees the compiled page that holds a line, and the picture
+  alone when the line is in a TikZ picture or an included graphic, before and
+  after a visual change (up to three looks in a run). This needs poppler; a
+  change of words or formulas works as before.
+
+- In a Beamer presentation, "slide 3" now means page 3 of the PDF. Revise is
+  given the list of the file's frames with their pages, source lines and
+  titles, so a frame shown in steps (`\pause`) no longer shifts the count,
+  and the reply says which frame was changed when its number in the source
+  and its page differ.
 
 - A proof searches a topic in one step: up to eight short queries at once,
   with duplicates merged. A query written as a formula (TeX markup, = or ≤)
@@ -1564,7 +1815,6 @@
   leaves out an unreadable article with a warning naming it; when no article,
   or a template file, can be read, the error lists every such file.
 
-## 1.1.0 — 2026-11-09
 
 - License the current project distribution under the PolyForm Noncommercial
   License 1.0.0 (`LICENSE.md`, also served by the interface at `/LICENSE.txt`),

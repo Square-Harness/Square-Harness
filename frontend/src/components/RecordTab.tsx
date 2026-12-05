@@ -41,12 +41,14 @@ const qualifierLabels: Record<string, string> = {
 /** Qualifiers a reader can use; internal ones (identifiers, storage notes without a wording) are left out. */
 const qualifiers = (entry: RecordEntry) => entry.qualifiers.map(item => qualifierLabels[item] || '').filter(Boolean)
 
-export function RecordTab({ chat, onOutput }: { chat: Chat; onOutput: (id: string) => void }) {
+/** `index`: the saved index the notebook already loaded (Contents shares it); without it the tab loads its own. */
+export function RecordTab({ chat, onOutput, index }: { chat: Chat; onOutput: (id: string) => void; index?: { data: { entries: RecordEntry[] } | null; error: string; reload: () => void } }) {
   const { projects, chats } = useApp()
   const tick = useTick(chat.id)
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState('')
-  const { data, error, reload } = useLoad(() => api.index({ chat: chat.id }), [chat.id, chat.project_id], tick)
+  const own = useLoad(() => index ? Promise.resolve(null) : api.index({ chat: chat.id }), [chat.id, chat.project_id, !!index], index ? 0 : tick)
+  const { data, error, reload } = index || own
   const project = projects?.find(item => item.id === chat.project_id)
   const entries = data?.entries || []
   const needle = query.toLocaleLowerCase().trim()

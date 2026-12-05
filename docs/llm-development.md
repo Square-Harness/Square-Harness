@@ -174,7 +174,11 @@ simpler or equally simple, explicit about what it guarantees, and consistent
 with its surroundings. When a feature would make the code hard to reason about,
 propose a simpler version first.
 
-Version 1.1.0. The source of truth for the machine-readable version is
+Version 1.1.0. At each release, also update `frontend/src/whatsNew.ts`: what is
+new in that version (major.minor), at most three items, shown under the skills on
+the start page; a version without an entry shows only its number, and an item's
+link may open a part of the interface but never call a skill.
+The source of truth for the machine-readable version is
 `mathagent/__init__.py` (`__version__`). `frontend/package.json` and
 `CITATION.cff` carry the same number.
 
@@ -254,14 +258,65 @@ Version 1.1.0. The source of truth for the machine-readable version is
   (`components/PdfView.tsx`, for the switch with its source); it is loaded on
   first use as its own chunk, with its worker served from this origin (`.mjs`)
   and `useWasm: false`, since the policy allows neither eval nor WebAssembly.
-- Keep the visual identity, "cahier à petits carreaux":
-  - grid paper with a red margin rule;
-  - statuses drawn as squares (the ∎ family);
-  - each skill drawn as a coloured notebook cover (Explain has its own, a
-    lightbulb; the other review kinds share the Review cover);
-  - every dialog is the shared `Modal`: a small page with its mark in the
-    margin, the red rule, a serif title and its actions (`.modal-actions`) on
-    the bottom edge. Pass an `icon`; do not style a dialog on its own;
+- Keep the visual identity (`theme.css`):
+  - four themes (Blue, Black, White, Paper) and eight inks, set by `store.ts`
+    (`applyTheme`: `data-theme`, `data-ink`; without them the system decides).
+    `public/theme.js` sets the same two from browser storage before the first
+    paint (the policy allows no inline script): keep it in step with `applyTheme`.
+    Use the tokens: surfaces `--paper-2` (side panes), `--paper` (page),
+    `--sheet` (cards), and everything the ink derives (`--ink`, `--on-ink`,
+    `--you` for the reader's messages, `--halo`, `--brand`). Status colours
+    (red, ochre, green) and skill icons never follow the ink;
+  - four sizes only (`--small` 12/16, `--ui` 14/20, `--writing` 17/28 serif,
+    `--title` 20/28 serif) and two radii (`--r-control` 6px, `--r-card` 10px);
+    labels in sentence case; one filled ink button per screen;
+  - working is a round dot with a soft halo (`Square` variant `running`); the
+    other statuses are squares (the ∎ family);
+  - each skill keeps its coloured icon (`Glyph`, `.mode-*`); the assistant's
+    own mark is the logo's small square;
+  - the conversation is a title bar, a centred column (`--measure`, 760px) and
+    the message box; the notebook beside it has the fixed tabs Contents and
+    Findings, then closable tabs for skill pages (`views/*View.tsx` with
+    `embedded`) and files (the viewer, mounted unchanged). Every tab stays
+    mounted once shown and is only made invisible behind the one in front
+    (`WorkPanel.css`), so that coming back is a repaint: no request again, no
+    PDF drawn again, an editor's unsaved text, caret and scroll kept. Inside a
+    tab, read the app's state, the address and the clock through `useApp`,
+    `useRoute`/`useRouteValue`, `useTick` and `useNow` (they hold still while
+    the tab is hidden, `keptTabs.ts`), and gate window-wide shortcuts on
+    `useInFront`. Do not hide a tab with `display: none` or React's `Activity`:
+    both drop its layout, and `Activity` runs its effects again on return.
+    At most 40 closable tabs (`MAX_NOTEBOOK_TABS`, `panels.ts`) are open, and as
+    many come back after a reload: a 41st closes the tab longest out of the
+    front, never the one in front nor a file with unsaved changes.
+    A skill's page, in a tab or on its own page, is laid out by
+    `components/SkillTab.tsx`: a head (state, one main action, the others
+    under ⋯; progress and working time) and the views Result, Steps, Checks,
+    Sources and Details, each given only when it has something; each view
+    maps the sections of its earlier page (`LEGACY`) so that old `tab=` links
+    keep working;
+  - a new conversation's start page (`views/StartPage.tsx`) and the conversation
+    its first message creates are one `ChatView`: `pageMotion.ts` keeps its key
+    across that message so the message box is never remounted (draft, focus and
+    attachments survive) and plays the glide; keep the column's children keyed.
+    A project's page is the start page with a project chosen; its address is
+    `#/free?project=<id>` (`router.ts`: `projectHref`, `goStart`), and on a start
+    page App opens the address's project in the list (`projectFilter`), so the
+    address, not the list, decides which page it is. The background behind
+    the middle pane (the backlit square, its figures, its two places and whether
+    it moves; `ChatView` passes it the number of things at work and a count of
+    finished work for the flare), the squared paper (`.pane-paper` in
+    `views/StartPage.css`, its strengths in `theme.css`, with the square's
+    `--wash` and `--glow`) and the Background, Place and Movement choices live
+    in `components/Figures.tsx`. Its animation loop runs only while something
+    moves, never in a hidden tab, and reads no layout per frame;
+    the thinking logo is `ModelMark` (`components/ModelMark.tsx`). The
+    conversation, its list and the notebook's tabs draw their own thin
+    scrollbar (`components/ScrollThumb.tsx`, first child of the scroller),
+    since overlay scrollbars (Firefox on GNOME) hide the system's;
+  - every dialog is the shared `Modal`: its mark beside a serif title and its
+    actions (`.modal-actions`) on the bottom edge. Pass an `icon`; do not style
+    a dialog on its own;
   - form controls come from `shell.css` (`.field`, `.text-input`, `select`,
     `Toggle`), icons from `Icons.tsx`;
   - Square Concrete (CMU Concrete, OFL) with KaTeX for prose, Atkinson
@@ -795,6 +850,38 @@ Version 1.1.0. The source of truth for the machine-readable version is
     revision or in `texsync.forward`. A file with mixed line endings keeps each
     line's own ending (`revisions.mixed_endings`), and a legacy-encoded LaTeX
     file is saved in the encoding its new text declares (`saved_codec`).
+    For a standalone LaTeX file, with poppler installed and a model whose
+    catalog entry reads images, the Draft also offers `look_document(line)`
+    (`revisions.LOOKS` per run). `Checker.look` compiles the working copy,
+    finds the line's page in the SyncTeX data (`revisions.page_of`: Beamer
+    records a frame at its `\end{frame}`) and renders it
+    (`pdf_figures.page_image`). When the line is in a `tikzpicture` or holds
+    an `\includegraphics`, a second compile hides that picture in a box of
+    the same size (`revisions.picture_at`) and the page is cut to what
+    changed (`pdf_figures.changed_box`): the picture alone, enlarged. The
+    images reach the model as a user message after the round's tool results
+    (`Agent._run` asks `workspace.take_images`, `images.shown` binds them),
+    and are unbound before the call that lists the changes. Without one of
+    the three conditions the tool is not offered and Revise is unchanged.
+    For a Beamer file the worker's instructions start with the table of its
+    frames (`revisions.frame_table`): number in the source, pages of the PDF,
+    source lines, title. `revisions.frames` reads the frames from the source
+    (environments, `\frame{...}`, a bare `\maketitle`; commented-out ones
+    are skipped) and `revisions.shipped` reads from the SyncTeX data the line
+    at which each page was shipped, which for Beamer is the end of its frame.
+    The file is compiled once before the work for this. A page no frame of
+    the source makes (a section page, `\againframe`, a frame of an `\input`
+    file) has a row without a frame number. A slide the user names by its
+    number is the frame with that PDF page. The Draft gives the table again
+    after an edit that adds, removes or renames a frame and after a check
+    that changes the pages. When a changed frame's number and page differ,
+    `revisions.slide_note` tells the call that lists the changes which frame
+    was taken. The Assistant gets the same table without pages with its first
+    `read_file` of a Beamer source (`Orchestrator._presentation_frames`) and
+    is told to pass the user's slide number on as written. The routing step
+    gets it with each of its own reads (`ModeOrchestrator._routing_inspect`):
+    it writes the revise objective before the Assistant reads anything, and
+    without the table it counted the frames itself and named the wrong one.
     `documents.requested_name` and `proof_routing.writer_needs_proof` are
     wording heuristics: check a change to them against requests that name a
     file as an input or a model, and against a proof the message supplies or
@@ -1881,7 +1968,7 @@ statements and equations it cites (`P.AUDIT_PARTS_NOTE`). `_reads()` is what a j
 reads for typos and presentation: everything for a typo check, the parts of a
 small-context review (whose overview is written from the reading notes), nothing for
 a review with the whole paper in view, including the parts a saved review had planned.
-Such a review's report ends with `TYPOS_NOT_CHECKED`, which names `@typo_check`.
+Such a review's report ends with `TYPOS_NOT_CHECKED`, which names `@typo`.
 
 The attack (`_attack_job`, role `attack`, `state['attacks']` by unit id; whole-paper
 mode only) runs as soon as the scope is known, at the pool's highest priority: one
@@ -2070,6 +2157,41 @@ from a conversation; the body alone is exported too, as `-body.tex` and
 with the conversation as material (`store.conversation_record`). With no other
 material, notes pasted under the request are pinned as `request-notes.md`
 (`state['inline_material']`) and printed once in the writing call.
+
+Slides (the outline's kind `slides`) are a write-up with a talk design before
+it and their own verification after it. For a request for slides
+(`format_request.SLIDES_REQUEST`) with an attached PDF or `.tex` document and
+no selected skill, `Orchestrator._slides_steps` starts an Explore worker with
+`SLIDES_BRIEF` and the user's request; no slide is written in that turn
+(`_slides_wait` refuses a write-up, `SLIDES_DESIGNED` tells the Assistant to
+show the design and ask). The design awaits the user's answer for as long as
+no write-up follows it: `_slides_design` finds it in the saved history (the
+delegate whose request opens with the brief, with an answer, and no later
+write-up), and `SLIDES_AWAITED` tells the Assistant how to carry the answer
+out. The Assistant only chooses between a write-up and another design (an
+explore request that opens with `SLIDES_AGAIN`); `_slides_answer` completes
+the delegate itself: the request is the user's own words (the first request,
+then `SLIDES_ANSWER` and each answer), the files are those of the first
+request (the ones the reading did not read travel in the design call's
+`slides_files`), and `_child` gives the write-up that request in place of the
+turn's message. A write-up started later counts as the slides only when the
+message, its request or its files speak of the slides or of the presented
+documents. The paper review never runs on slides and is never offered
+(`WriteupRunner._review_held`): after `tidy` has fitted the frames that run
+off their slide, the `look` phase renders the compiled deck, asks the model
+for layout defects and rewrites those frames (`LOOK_ROUNDS`,
+`LOOK_REWRITES`; it needs poppler and a model that reads images), and
+`_slides_verified` says in the result what this covered. The result's
+`kind` is `slides`: `Orchestrator._slides_delivered` then has the Assistant
+word the short reply (`SLIDES_DELIVERED`), without a question. In the
+interface, the card of a reading that designed a talk carries `talk_design`
+(`hub.start_card`), and the last reply of that turn shows the button **Yes,
+write the slides** (`SlidesAnswer` in `ChatView.tsx`), which sends that
+sentence as the user's message; it is shown for the last turn only, while no
+turn runs. The look of a deck written without a theme of the user's is drawn
+from the job's id: `writeup.BEAMER_PALETTES`, `BEAMER_TEMPLATES` and a tint
+(`beamer_look`). Every template's foot ends its last line of text with
+"n / total", which the `look` phase reads (`pdf_figures.frame_numbers`).
 
 Literature review screens candidates in batches and keeps half of its screening
 allowance, in equal parts, for the papers each citation round discovers. A

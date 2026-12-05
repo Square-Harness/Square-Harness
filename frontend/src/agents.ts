@@ -4,7 +4,7 @@
 import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, TranscriptItem } from './api'
 import { proofLook, researchLook, type Variant } from './components/Square'
 import { conversationAnswers, literatureReviewLink, literatureReviewState, researchModeName } from './outputs'
-import { href } from './router'
+import { href, PAGE_MODES, type NotebookPage, type PageMode } from './router'
 import { VERDICTS } from './review'
 import { PHASES, workProgressText } from './workProgress'
 import { activityCaption, taskNotice, workNotice } from './workNotice'
@@ -12,8 +12,10 @@ import { activityCaption, taskNotice, workNotice } from './workNotice'
 export const agentLabels: Record<AgentStatus, string> = {
   waiting: 'Waiting', running: 'Working', finished: 'Done', failed: 'Interrupted', stopped: 'Stopped',
 }
+// A worker stopped because the person paused or stopped the work is drawn as a pause, in the neutral colour: red is
+// for failures only.
 export const agentSquares: Record<AgentStatus, Variant> = {
-  waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'halted',
+  waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'paused',
 }
 export const skillName = researchModeName
 const summaryStages: Record<string, string> = {
@@ -27,6 +29,8 @@ export type AgentLane = Agent & {
   stateLabel: string
   hasPreliminary: boolean
   notebook: { url: string; label: string } | null
+  /** The skill's own page (proof, literature review, manuscript review, write-up), opened as a notebook tab. */
+  page: NotebookPage | null
   result: { label: string; variant: Variant; outputId: string | null }
   /** The document a write-up, summary or literature review produced (its card's downloads), once saved. */
   documents: { job: string | null; outputs: NonNullable<TranscriptItem['outputs']> } | null
@@ -83,7 +87,8 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const outputs = review?.outputs || job?.outputs || item?.outputs
     // A write-up's or a review's downloads belong to its job; a Document's file has none (outputs.document).
     const documents = outputs && (documentJob || outputs.document) ? { job: documentJob || null, outputs } : null
-    return { ...agent, step, notebook, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
+    const page = agent.job_id && book && (PAGE_MODES as readonly string[]).includes(book) ? { mode: book as PageMode, id: agent.job_id } : null
+    return { ...agent, step, notebook, page, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
       result: { ...look, outputId }, documents }
   })
 }

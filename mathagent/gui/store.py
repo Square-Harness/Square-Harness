@@ -26,6 +26,7 @@ import threading
 import time
 import unicodedata
 import uuid
+import zipfile
 from urllib.parse import unquote, urlsplit
 
 from ..reporting import one_line
@@ -350,6 +351,7 @@ def list_proofs(root, active=None):
                      'sources': [s['path'] for s in state['sources']],
                      'rounds': _budget(state['rounds_started'], state['settings']['max_rounds']),
                      'tokens': job_output_budget(state, running),
+                     'seconds': _working_time(state, running),
                      'reviews': _review_counts(state)})
     return sorted(jobs, key=lambda job: job['updated_at'], reverse=True)
 
@@ -511,7 +513,7 @@ def list_research(root, active=None):
                'updated_at': state['updated_at'], 'created_at': state['created_at'],
                'running': running, 'sources': [s['path'] for s in state['sources']],
                'variant': _variant(state), 'verdict': state.get('verdict') or None,
-               'tokens': job_output_budget(state, running)}
+               'tokens': job_output_budget(state, running), 'seconds': _working_time(state, running)}
         if state['kind'] == 'literature':
             outputs = state.get('outputs') or {}
             # Older reading lists saved the review in the draft without publishing separate files.
@@ -620,6 +622,16 @@ def research_source(root, job_id):
         data = stream.read(SOURCE_BUNDLE_BYTES + 1)
     if len(data) > SOURCE_BUNDLE_BYTES:
         raise ValueError('Source bundle exceeds the download limit')
+    # The compiled PDF goes in beside document.tex, as document.pdf, when there is one: added on download, so the
+    # archive always carries the latest compile, even for a write-up whose bundle was made before this.
+    pdf = _job_directory(root, job_id) / 'artifacts' / 'compiled.pdf'
+    if (state.get('outputs') or {}).get('pdf') and pdf.is_file():
+        compiled = research_pdf(root, job_id)
+        archive = io.BytesIO(data)
+        with zipfile.ZipFile(archive, 'a', compression=zipfile.ZIP_DEFLATED) as bundle:
+            if 'document.pdf' not in bundle.namelist():
+                bundle.writestr('document.pdf', compiled)
+        data = archive.getvalue()
     return name, data
 
 
@@ -942,6 +954,18 @@ def set_chat_project(root, chat_id, project_id):
     chat['project_id'] = project_id
     _save_chat(root, chat)
     return chat
+
+
+# A generated title sometimes starts with the label the model was asked for ("Conversation title: Energy inequality").
+_TITLE_LABEL = re.compile(r'^\W*?(?:(?:conversation|chat)\s+)?(?:title|titre(?:\s+de\s+la\s+conversation)?)\s*[*_]*\s*[:：]\s*',
+                          re.IGNORECASE)
+
+
+def clean_generated_title(text):
+    """A model's title on one line, without quotes, Markdown marks or a leading "Conversation title:" label."""
+    title = ' '.join(str(text).split()).strip('"\'`*#_ ')
+    title = _TITLE_LABEL.sub('', title, count=1).strip('"\'`*_ ')
+    return ' '.join(title.split())
 
 
 @_locked_chat

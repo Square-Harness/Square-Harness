@@ -311,18 +311,31 @@ function OfficeSources({ sources }: { sources: OfficeSource[] }) {
  * A Word, Excel or PDF file read for the viewer. `preview` is its first page; `load` reads the following ones
  * (more rows, another sheet, the rest of a document) from the file. A PDF is shown by the browser's viewer.
  */
-export function OfficeFilePreview({ format, name, preview, pdfUrl, warnings = [], load, sources }: {
+export function OfficeFilePreview({ format, name, preview, pdfUrl, pagesUrl, warnings = [], load, sources }: {
   format: OfficeFormat; name: string; preview?: OfficePreview; pdfUrl?: string; warnings?: string[]; load?: LoadOfficePage; sources?: OfficeSource[]
+  /** Where the server gives this Word or Excel file as its printed pages (a PDF made by LibreOffice). */
+  pagesUrl?: string
 }) {
+  // A Word file opens as its pages when the server can make them: the document as it looks, not only its text.
+  // A workbook opens as its table, which reads better than a printed sheet; its pages are one click away.
+  const canPage = !!pagesUrl && (format === 'docx' || format === 'xlsx') && !!useApp().status?.office_pages
+  const [chosen, setChosen] = useState<'pages' | 'text' | null>(null)
+  const mode = !canPage ? 'text' : chosen || (format === 'docx' ? 'pages' : 'text')
+  const pages = mode === 'pages'
   // A workbook's warnings belong to the rows shown, and change with the sheet and the page.
   const notices = [...new Set([...warnings, ...(format === 'xlsx' ? [] : preview?.warnings || [])])]
   const fields = preview?.fields || []
   const pdfInformation = format === 'pdf' && (fields.length > 0 || (!pdfUrl && !!preview?.pages?.length))
+  const frame = pages ? pagesUrl : pdfUrl
   return <>
-    {(preview || notices.length > 0 || !!sources?.length) && <div className={'office-preview' + (pdfUrl ? ' office-preview-pdf' : '')}>
+    {canPage && <div className="sk-views office-modes" role="group" aria-label="How the file is shown">
+      <button type="button" className="sk-view" aria-pressed={pages} onClick={() => setChosen('pages')}>Pages</button>
+      <button type="button" className="sk-view" aria-pressed={!pages} onClick={() => setChosen('text')}>{format === 'xlsx' ? 'Table' : 'Text'}</button>
+    </div>}
+    {(preview || notices.length > 0 || !!sources?.length) && <div className={'office-preview' + (frame ? ' office-preview-pdf' : '')}>
       {notices.length > 0 && <ul className="warning-note office-warnings">{notices.map(notice => <li key={notice}>{notice}</li>)}</ul>}
-      {format === 'xlsx' && preview && <WorkbookPreview preview={preview} load={load} />}
-      {format === 'docx' && preview && <WordPreview preview={preview} load={load} />}
+      {!pages && format === 'xlsx' && preview && <WorkbookPreview preview={preview} load={load} />}
+      {!pages && format === 'docx' && preview && <WordPreview preview={preview} load={load} />}
       {pdfInformation && <>
         {fields.length > 0 && <details className="work-fold" open={!pdfUrl}>
           <summary>Filled form fields</summary><FormValues fields={fields} />
@@ -334,7 +347,7 @@ export function OfficeFilePreview({ format, name, preview, pdfUrl, warnings = []
       </>}
       {!!sources?.length && <OfficeSources sources={sources} />}
     </div>}
-    {pdfUrl && <iframe className="file-view-frame" title={name} src={pdfUrl + PDF_FIT} />}
-    {!pdfUrl && (!preview || (format === 'pdf' && !pdfInformation)) && <p className="muted file-view-note">Preview unavailable. Download the file to open it.</p>}
+    {frame && <iframe key={frame} className="file-view-frame" title={name} src={frame + PDF_FIT} />}
+    {!frame && (!preview || (format === 'pdf' && !pdfInformation)) && <p className="muted file-view-note">Preview unavailable. Download the file to open it.</p>}
   </>
 }

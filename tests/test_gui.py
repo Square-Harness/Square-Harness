@@ -4,6 +4,7 @@
 """GUI smoke tests and shared fixtures for scripted HTTP model servers."""
 import http.client
 import json
+import re
 import os
 from pathlib import Path
 import tempfile
@@ -280,3 +281,27 @@ class DeepInfraWorkflowTests(GuiCase):
                          ['Solver reasoning.', 'Reviewer reasoning.'])
         self.assertEqual([stream['stats']['eval_count'] for stream in streams], [37, 23])
         self.assertNotIn(self.fake.key, json.dumps([status, detail, streams]))
+
+
+class TitleAndHandleTests(unittest.TestCase):
+    def test_generated_title_loses_a_leading_label(self):
+        from mathagent.gui.store import clean_generated_title
+        self.assertEqual(clean_generated_title('Conversation title: Energy inequality for hermitian block matrices'),
+                         'Energy inequality for hermitian block matrices')
+        self.assertEqual(clean_generated_title('"**Title:** Mean exit time"'), 'Mean exit time')
+        self.assertEqual(clean_generated_title('Title of the paper, reviewed'), 'Title of the paper, reviewed')
+
+    def test_skill_handles_match_their_names_and_old_handles_still_call_them(self):
+        from mathagent.mode_calls import validated_mode_call
+        from mathagent.router import CALL_HANDLES
+        calls = {'quick_review': ('@proof_check', '@quick_review'), 'referee': ('@review', '@referee'),
+                 'typo_check': ('@typo', '@typo_check'), 'check': ('@literature_check', '@check')}
+        for mode, handles in calls.items():
+            for handle in handles:
+                self.assertEqual(validated_mode_call(handle + ' the lemma', {'mode': mode, 'start': 0}), ('the lemma', mode))
+        with self.assertRaises(ValueError):
+            validated_mode_call('@literature_check the lemma', {'mode': 'literature', 'start': 0})
+        # The interface shows the same handles (frontend/src/modeCalls.ts).
+        source = (Path(__file__).resolve().parents[1] / 'frontend/src/modeCalls.ts').read_text(encoding='utf-8')
+        shown = dict(re.findall(r"(\w+): '(\w+)'", re.search(r'const HANDLES[^=]*= \{([^}]*)\}', source).group(1)))
+        self.assertEqual(shown, CALL_HANDLES)

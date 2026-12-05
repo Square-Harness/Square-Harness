@@ -66,6 +66,27 @@ export function JobAside({ label, children }: { label: string; children: ReactNo
   )
 }
 
+/** A skill page shown as a notebook tab beside its conversation: its own tabs switch in place, it has no overview
+ * column (the skill card's Advanced section shows those figures) and no Back bar. */
+export type Embedded = { onTab: (tab: string | null) => void }
+
+/** The frame of a skill page: the full page with its overview column, or the notebook tab's single column. A page laid
+ * out as a skill's tab (SkillTab, `aside` null) is one column on its own page too. */
+export function JobFrame({ embedded, jobClass, aside, children, after }: {
+  embedded?: Embedded; jobClass: string; aside: ReactNode; children: ReactNode; after?: ReactNode
+}) {
+  if (embedded) return <div className="notebook-page">{children}{after}</div>
+  if (!aside) return <div className="job job-single">
+    <div className="job-main sheet paper"><div className="sheet-inner">{children}</div></div>
+    {after}
+  </div>
+  return <div className={jobClass}>
+    <div className="job-main sheet paper"><div className="sheet-inner">{children}</div></div>
+    {aside}
+    {after}
+  </div>
+}
+
 /** Class for a job page, so its grid gives the overview column its full width or a spine. */
 export function useJobClass() {
   return 'job' + (usePanelHidden('aside') ? ' job-aside-hidden' : '')
@@ -258,6 +279,48 @@ export function Thinking({ text, live }: { text: string; live?: boolean }) {
     <Collapse className="thinking" summary={<>{live ? 'Thinking' : 'Thought'} <span className="muted">{count(text.length)} characters</span></>}>
       <Markdown className="thinking-text">{text}</Markdown>
     </Collapse>
+  )
+}
+
+/** What the model was sent for a call (its request, as saved with the job): read when the entry is opened. A saved
+ * request is the provider's payload; its messages are shown one after the other, each under its role, as plain text. */
+type PromptPart = { role: string; text: string }
+function promptParts(artifact: Artifact): PromptPart[] {
+  let payload: unknown = artifact.json
+  if (payload === undefined) { try { payload = JSON.parse(artifact.text) } catch { payload = null } }
+  const messages = payload && typeof payload === 'object' ? (payload as { messages?: unknown }).messages : null
+  if (!Array.isArray(messages)) return [{ role: '', text: artifact.text }]
+  const text = (content: unknown): string => typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map((part) => typeof part === 'string' ? part
+      : part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text
+        : JSON.stringify(part)).join('\n')
+      : JSON.stringify(content, null, 2)
+  return messages.map((message) => {
+    const item = (message || {}) as { role?: unknown; content?: unknown }
+    return { role: typeof item.role === 'string' ? item.role : 'message', text: text(item.content) }
+  })
+}
+
+export function Prompt({ job, id, name }: { job: 'proof' | 'research'; id: string; name?: string }) {
+  const [parts, setParts] = useState<PromptPart[] | null>(null)
+  const [error, setError] = useState('')
+  if (!name) return null
+  const load = (open: boolean) => {
+    if (!open || parts !== null) return
+    const request = job === 'proof' ? api.proofArtifact(id, name) : api.researchArtifact(id, name)
+    request.then((artifact) => setParts(promptParts(artifact)), (reason: Error) => setError(reason.message))
+  }
+  return (
+    <details className="collapse thinking" onToggle={(event) => load((event.currentTarget as HTMLDetailsElement).open)}>
+      <summary>Prompt <span className="muted">what the model was sent</span></summary>
+      <div className="collapse-body">
+        {error ? <p className="error-note">{error}</p> : parts === null ? <p className="muted small">Loading…</p>
+          : parts.map((part, index) => <div key={index} className="prompt-part">
+            {part.role && <p className="detail-label">{part.role}</p>}
+            <pre className="json-live prompt-text">{part.text}</pre>
+          </div>)}
+      </div>
+    </details>
   )
 }
 

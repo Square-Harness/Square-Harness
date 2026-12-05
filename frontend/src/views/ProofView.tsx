@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { api, type Call, type Candidate, type Pending, type ProofDetail, type Review } from '../api'
-import { Collapse, ErrorNote, Loading, Meter, SourceLines, Tabs, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
-import { PauseIcon, PlayIcon } from '../components/Icons'
+import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
+import { Collapse, ErrorNote, Loading, SourceLines, useLoad } from '../components/common'
 import { DeleteProof, ResumeMore, StopTurn } from '../components/JobActions'
+import { Piece, SkillTab, StepRow, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
 import { Inline, Markdown } from '../components/Markdown'
 import { candidateLook, proofLook, proofResumable, Square, type Variant } from '../components/Square'
 import { ago, bytes, count, duration, plural } from '../format'
 import { researchModeName } from '../outputs'
-import { go, href, useRoute } from '../router'
+import { go, href, useRouteValue } from '../router'
 import { activeTasks, capacityFull, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
-import { ActivityLog, ArtifactViewer, BusyNote, JobAside, ReviewBody, ROLES, StreamBody, useJobClass, useLiveStream } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobFrame, Prompt, ReviewBody, ROLES, StreamBody, useJobClass, useLiveStream, type Embedded } from './shared'
 
 const KINDS: Record<string, string> = {
   initial: 'initial solve', repair: 'repair', continue: 'continuation', retry: 'fresh solve',
@@ -48,10 +49,15 @@ function attempts(data: ProofDetail): Attempt[] {
   })
 }
 
-export function ProofView({ id, tab }: { id: string; tab: string | null }) {
+// The sections of the earlier proof page, as the views that now hold them (old links keep working).
+const LEGACY: Record<string, ViewId> = { work: 'steps', report: 'result', overview: 'details', files: 'details', sources: 'sources' }
+
+export function ProofView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
   const app = useApp()
-  const route = useRoute()
+  const from = useRouteValue((route) => route.from)
+  // The conversation the page is shown in, as a notebook tab: it need not name itself.
+  const shownIn = useRouteValue((route) => embedded ? route.id : null)
   const { data, error, reload } = useLoad(() => api.proof(id), [id, tick])
   // The job that serves an evidence request saves its own state, not this proof's: while it runs,
   // read the page again so that its output tokens and working time keep growing here.
@@ -62,145 +68,187 @@ export function ProofView({ id, tab }: { id: string; tab: string | null }) {
     return () => window.clearInterval(timer)
   }, [serving, reload])
   const [artifact, setArtifact] = useState<string | null>(null)
-  const active = tab || 'work'
+  const [actionError, setActionError] = useState('')
+  const seconds = useLiveSeconds(data)
   const jobClass = useJobClass()
-  const task = taskForJob(app.snapshot, 'proof', id)?.task || data?.owner_task || (data?.running && route.from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === route.from)?.task : undefined)
+  const task = taskForJob(app.snapshot, 'proof', id)?.task || data?.owner_task || (data?.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
   const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
-
-  const focusAttempt = (index: number) => {
-    if (active !== 'work') go('prove', id, null)
-    window.setTimeout(() => document.getElementById('attempt-' + index)?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 60)
-  }
+  const onView = (next: ViewId) => { const value = next === 'result' ? null : next; if (embedded) embedded.onTab(value); else go('prove', id, value) }
 
   if (!data) {
     return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
   }
-  return (
-    <div className={jobClass}>
-      <div className="job-main sheet paper">
-        <div className="sheet-inner">
-          <ProofHeader data={data} ours={ours} pausing={task?.state === 'pausing'} />
-          <Tabs active={active} onChange={(next) => go('prove', id, next === 'work' ? null : next)} tabs={[
-            { id: 'work', label: 'Work', badge: data.legacy ? undefined : data.budget.rounds.used || undefined },
-            { id: 'overview', label: 'Overview', narrowOnly: true },
-            { id: 'report', label: 'Report' },
-            { id: 'sources', label: 'Sources', badge: data.sources.length || undefined },
-            { id: 'files', label: 'Files', badge: data.artifacts.length || undefined },
-          ]} />
-          {active === 'work' && (data.legacy ? <LegacyWork data={data} /> : <Work data={data} ours={ours} onArtifact={setArtifact} />)}
-          {active === 'overview' && <div className="ledger-tab"><Overview data={data} onAttempt={focusAttempt} /></div>}
-          {active === 'report' && <ProofReport id={id} tick={tick} />}
-          {active === 'sources' && <ProofSources id={id} goal={data.goal} reference={data.settings.reference_context} />}
-          {active === 'files' && <Files names={data.artifacts} onOpen={setArtifact} />}
-        </div>
-      </div>
-      <JobAside label="Overview">
-        <Overview data={data} onAttempt={focusAttempt} />
-      </JobAside>
-      {artifact && <ArtifactViewer job="proof" id={id} name={artifact} onClose={() => setArtifact(null)} />}
-    </div>
-  )
-}
-
-function ProofHeader({ data, ours, pausing }: { data: ProofDetail; ours: boolean; pausing: boolean }) {
   const look = proofLook(data.status, data.running, data.version)
-  const [error, setError] = useState('')
-  const [expanded, setExpanded] = useState(false)
-  const app = useApp()
   const busy = capacityFull(app.snapshot, app.status)
-  const route = useRoute()
-  const ownTask = taskForJob(app.snapshot, 'proof', data.id)?.task || data.owner_task || (data.running && route.from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === route.from)?.task : undefined)
   const queued = app.snapshot.queue.some((item) => item.target === data.id)
-  const long = data.goal.length > 420
   const resumable = proofResumable(data.status, data.version)
-  const settings = data.settings
-  const act = (action: Promise<unknown>) => { setError(''); action.catch((reason: Error) => setError(reason.message)) }
-  // Saved work that stopped on a limit can continue with an explicit, recorded extra allowance.
   const extendable = !ours && !data.running && !data.legacy && (data.can_add_allowance ?? (resumable || EXTENDABLE.includes(data.status)))
+  const settings = data.settings
   const step = outputCap(settings, settings.max_predict ?? 0) + outputCap(settings, settings.verify_tokens ?? 0)
-  const lastSolve = [...data.calls].reverse().find((call) => call.role === 'solver')
-  const ceiling = !data.running && lastSolve?.status === 'truncated' && !data.candidates.some((c) => c.transport_complete && c.attempt === lastSolve.round)
-    ? lastSolve.reserved_tokens : 0
+  const selected = data.candidates.find((candidate) => candidate.id === data.selected_candidate)
+  const act = (action: Promise<unknown>) => { setActionError(''); action.catch((reason: Error) => setActionError(reason.message)) }
+  const pausing = task?.state === 'pausing'
+  const owner = task?.kind === 'chat' ? task.target : from
+  // Waiting for evidence, the proof says so and asks its question in the head: Resume looks for the evidence.
+  const asking = !data.running && data.status === 'waiting_for_evidence' ? data.evidence_request : null
+  const sentence = ours ? (pausing ? 'Pausing at the next checkpoint' : 'Working on attempt ' + Math.max(1, data.budget.rounds.used))
+    : asking ? 'Waiting for evidence'
+    : resumable && look.variant === 'paused' ? 'Paused. The work is saved.'
+    : selected && data.answer !== null && !data.running ? (selected.review_status === 'no_issue_found' ? 'Finished: the review found no blocking issue'
+      : selected.review_status === 'issues_found' ? 'Finished, with open objections' : look.label)
+    : look.label
+  // In a conversation's notebook this Resume continues the proof by itself; the Resume under the message box continues
+  // the Assistant's paused turn, with its proof. They are named apart.
+  const alone = !!shownIn
+  const action = ours ? null
+    : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeProof(data.id, true))}
+        title={alone ? "Continue this proof by itself. A paused Assistant turn stays paused: the Resume under the message box continues it, with this proof." : undefined}>
+        {queued ? 'Waiting in the queue' : (busy ? 'Queue resume' : 'Resume') + (alone ? ' this proof' : '')}</button>
+    : selected && data.answer ? <DownloadAnswer text={data.answer} /> : null
+  const more = <>
+    {ours && <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>}
+    {ours && <StopTurn task={task} onError={setActionError} />}
+  </>
+  const list = attempts(data).reverse()
+  // Checks: the last review of each answer that raised objections, the selected answer's first.
+  const reviewed = data.candidates.map((candidate) => [...data.reviews].reverse().find((review) => review.candidate === candidate.id && review.response))
+    .filter((review): review is Review => !!review?.response?.issues.length).reverse()
+  reviewed.sort((a, b) => Number(b.candidate === data.selected_candidate) - Number(a.candidate === data.selected_candidate))
+  const objections = reviewed[0]?.response?.issues.length || 0
+  const views: SkillViews = {
+    // The harness's report is under Result, opened when an old link asked for the Report tab (tab=report).
+    result: { content: <>
+      {/* The solver's question, once: here, two lines of it until asked for the whole. */}
+      {asking && <Request goal={asking.question} label={`The ${asking.role} asks`} more="Read all of it" />}
+      {data.legacy ? <LegacyWork data={data} /> : <ProofResult data={data} ours={ours} onArtifact={setArtifact} onSteps={() => onView('steps')} />}
+      {(data.legacy || data.calls.length > 0) && <ReportCollapse id={data.id} tick={tick} open={tab === 'report'} />}
+    </> },
+    steps: data.legacy || !list.length ? null : { count: list.length, content: <div className="sk-steps">
+      {list.map((attempt, i) => <AttemptStep key={attempt.index} attempt={attempt} data={data} ours={ours} open={i === 0} onArtifact={setArtifact} />)}
+      {data.selection_history.length > 1 && <p className="muted small">
+        Selection: {data.selection_history.map((entry) => `${answerOf(data, entry.selected)} (${SELECTIONS[entry.reason] || entry.reason})`).join(' → ')}.
+        The first answer is always kept.</p>}
+    </div> },
+    checks: reviewed.length ? { count: objections || undefined, content: <>{reviewed.map((review) => <ReviewEntry key={review.id} review={review} data={data} />)}</> } : null,
+    sources: data.sources.length ? { count: data.sources.length, content: <ProofSources id={id} goal={data.goal} reference={settings.reference_context} /> } : null,
+    details: { content: <ProofDetails data={data} queued={queued} extendable={extendable} step={step} onArtifact={setArtifact} /> },
+  }
   return (
-    <header className="job-head">
-      <div className="job-status">
-        <Square variant={look.variant} size={18} label={look.label} />
-        <span className="job-status-label">{look.label}</span>
-        {data.stop_reason && !data.running && <span className="job-stop">{data.stop_reason}</span>}
-      </div>
-      <div className={'job-goal' + (long && !expanded ? ' job-goal-clamped' : '')}>
-        <Markdown mathProse>{data.goal}</Markdown>
-      </div>
-      {long && <button type="button" className="link-btn" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'Show the whole request'}</button>}
-      <details className="job-settings-note">
-        <summary>Run details</summary>
-        <div className="job-facts">
-          {data.sources.map((source) => <span key={source.path} className="fact-file">{source.path}</span>)}
-          <span>{String(settings.model)}</span>
-          <span>Context {count(settings.ctx)}</span>
-          {!data.legacy && settings.max_predict !== undefined && <span>Solve up to {count(outputCap(settings, settings.max_predict))} tokens</span>}
-          {!data.legacy && settings.verify_tokens !== undefined && <span>Review up to {count(outputCap(settings, settings.verify_tokens))} tokens</span>}
-          {data.legacy && <span>v0.4 engine</span>}
-          <span>Started {ago(data.created_at)}</span>
-        </div>
-      </details>
-      <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={ownTask?.id} />
-      {data.legacy && (
-        <p className="warning-note">
-          This proof was made by the earlier v0.4 engine. Its report, sources and files stay readable here, but v0.5 cannot
-          resume it: start a new proof to continue the work.
-        </p>
-      )}
-      {data.evidence_request && <EvidenceNote request={data.evidence_request} running={data.running} />}
-      {data.recovery_notice && <p className="warning-note">{data.recovery_notice}</p>}
-      {ceiling && <p className="muted small">The last solve stopped at its {count(ceiling)}-token ceiling before finishing its answer. Resume with more budget to continue it from where it stopped.</p>}
-      <div className="job-actions">
-        {ours ? (
-          <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(ownTask!.id))}>
-            {pausing ? <PlayIcon size={16} /> : <PauseIcon size={16} />} {pausing ? 'Pausing…' : 'Pause'}
-          </button>
-        ) : resumable ? (
-          <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeProof(data.id, true))}>
-            <PlayIcon size={16} /> {queued ? 'Waiting in the queue' : busy ? 'Queue resume' : 'Resume saved work'}
-          </button>
-        ) : null}
-        {ours && <StopTurn task={ownTask} onError={setError} />}
-        {extendable && <ResumeMore kind="proof" id={data.id} disabled={queued} tokenStep={step}
-          usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds, rounds: data.budget.rounds }} />}
-        {!data.legacy && !data.running && !queued && <DeleteProof id={data.id} />}
-        {data.running && (ownTask?.kind === 'chat' || route.from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : route.from)}>{app.chats?.find((chat) => chat.id === (ownTask?.target || route.from))?.title || 'the conversation'}</a>.</span>}
-        {data.running && !ours && !route.from && ownTask?.kind !== 'chat' && <span className="muted">Running in another process, such as a terminal.</span>}
-      </div>
-      {!ours && busy && resumable && !queued && <BusyNote queue />}
-      <ErrorNote>{error}</ErrorNote>
-    </header>
+    <JobFrame embedded={embedded} jobClass={jobClass} aside={null} after={artifact && <ArtifactViewer job="proof" id={id} name={artifact} onClose={() => setArtifact(null)} />}>
+      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={more}
+        progress={data.legacy ? undefined : { label: 'Attempt', used: data.budget.rounds.used, limit: data.budget.rounds.limit, running: data.running }}
+        seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
+        notes={<>
+          {data.recovery_notice && <p className="warning-note">{data.recovery_notice}</p>}
+          {/* While another skill serves the proof's request, say which: its usage is counted here. */}
+          {data.running && data.evidence_request && <EvidenceNote request={data.evidence_request} running />}
+          {data.running && owner && owner !== shownIn && <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>}
+          {data.running && !ours && !owner && <p className="muted small">Running in another process, such as a terminal.</p>}
+          {!ours && busy && resumable && !queued && <BusyNote queue />}
+          <ErrorNote>{actionError}</ErrorNote>
+          {/* A failed refresh keeps the page as it was: say that it may be out of date. */}
+          {error && <ErrorNote>{'Not brought up to date: ' + error}</ErrorNote>}
+        </>} />
+    </JobFrame>
   )
 }
 
-function Work({ data, ours, onArtifact }: { data: ProofDetail; ours: boolean; onArtifact: (name: string) => void }) {
-  useEffect(() => {
-    if (data.running) document.getElementById('live')?.scrollIntoView({ block: 'center' })
-    // Only when the page opens on a running job.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-  const list = attempts(data)
+/** The selected answer, saved as proof.md: built here from the text the page already has. */
+function DownloadAnswer({ text }: { text: string }) {
+  const url = useMemo(() => URL.createObjectURL(new Blob([text], { type: 'text/markdown' })), [text])
+  useEffect(() => () => URL.revokeObjectURL(url), [url])
+  return <a className="btn" href={url} download="proof.md" title="The selected answer, as proof.md">Download</a>
+}
+
+/** Result: the selected answer and its verdict; before one exists, where the work stands and the unfinished piece. */
+function ProofResult({ data, ours, onArtifact, onSteps }: { data: ProofDetail; ours: boolean; onArtifact: (name: string) => void; onSteps: () => void }) {
   const selected = data.candidates.find((candidate) => candidate.id === data.selected_candidate)
-  return (
-    <div className="work">
-      {selected && data.answer !== null && <SelectedAnswer data={data} candidate={selected} />}
-      {selected && data.answer === null && (
-        <p className="warning-note">The saved file of the selected answer {selected.id} no longer matches its recorded digest, so it is not shown.</p>
-      )}
-      {!list.length && <p className="empty-note">No attempt has started yet. Resume the job to begin.</p>}
-      {list.map((attempt) => <AttemptEntry key={attempt.index} attempt={attempt} data={data} ours={ours} onArtifact={onArtifact} />)}
-      {data.selection_history.length > 1 && (
-        <p className="muted small">
-          Selection: {data.selection_history.map((step) => `${step.selected} (${SELECTIONS[step.reason] || step.reason})`).join(' → ')}.
-          The initial answer {data.initial_candidate} is always kept.
-        </p>
-      )}
+  if (selected && data.answer !== null) return <>
+    <SelectedAnswer data={data} candidate={selected} />
+  </>
+  if (selected) return <p className="warning-note">The saved file of the selected answer {selected.id} no longer matches its recorded digest, so it is not shown.</p>
+  const last = [...data.candidates].sort((a, b) => b.attempt - a.attempt)[0]
+  // The head already says how the work stands (working on attempt N, paused): Result says only what there is to read.
+  const live = ours || data.running
+  if (live || proofResumable(data.status, data.version)) return <>
+    <p className="result-state">{last
+      ? <>No finished proof yet; attempt {last.attempt} left an unfinished answer: <button type="button" className="link-btn" onClick={() => onArtifact(last.artifact)}>read it</button>.</>
+      : <>No answer written yet{data.calls.length ? <>: <button type="button" className="link-btn" onClick={onSteps}>see the steps</button>.</> : '.'}</>}</p>
+    <Request goal={data.goal} label="What was asked" more="Show the whole request" />
+  </>
+  return <>
+    <h2 className="sk-title">No finished proof yet</h2>
+    <p className="sk-text">{data.stop_reason || 'The work stopped before a written answer.'}</p>
+    {last && <Piece variant={candidateLook(last).variant} name="Unfinished answer" line={'From attempt ' + last.attempt}>
+      <button type="button" className="link-btn" onClick={() => onArtifact(last.artifact)}>Read what is written</button></Piece>}
+    <Request goal={data.goal} label="What was asked" more="Show the whole request" />
+  </>
+}
+
+/** The request, two lines of it until asked for the whole. */
+export function Request({ goal, label, more }: { goal: string; label: string; more: string }) {
+  const [open, setOpen] = useState(false)
+  return <section>
+    <p className="sk-label"><span>{label}</span>{goal.length > 160 && <button type="button" className="link-btn" onClick={() => setOpen(!open)}>{open ? 'Show less' : more}</button>}</p>
+    <div className={'sk-request' + (open ? ' sk-request-open' : '')}><Markdown mathProse>{goal}</Markdown></div>
+  </section>
+}
+
+/** A line of Steps: the attempt, what came of it, its time; opened, its answer, its review and its model calls. */
+function AttemptStep({ attempt, data, ours, open, onArtifact }: { attempt: Attempt; data: ProofDetail; ours: boolean; open: boolean; onArtifact: (name: string) => void }) {
+  const { index, candidate, reviews, calls, pending } = attempt
+  const kind = candidate?.kind || pending?.kind || 'initial'
+  const parent = kind === 'retry' ? null : candidate?.parent || pending?.parent
+  // A finished job keeps its last pending step on record; only live or resumable work is current.
+  const current = !!pending && (pending.phase === 'solve' || pending.phase === 'review') && (data.running || proofResumable(data.status, data.version))
+  const review = [...reviews].reverse().find((item) => item.response)
+  const issues = review?.response?.issues.length || 0
+  const variant: Variant = current ? (data.running ? 'running' : 'paused') : candidate ? candidateLook(candidate).variant : 'ready'
+  const line = current ? (data.running ? (pending!.phase === 'review' ? 'Being reviewed' : 'Writing its answer') : `Stopped in the ${(PHASES[pending!.phase] || pending!.phase).toLowerCase()} phase`)
+    : review ? (review.response!.verdict === 'no_issue_found' ? 'The reviewer found no blocking issue' : plural(issues, 'objection') + ' from the reviewer')
+    : candidate ? candidateLook(candidate).label : ''
+  const seconds = calls.reduce((sum, call) => sum + (call.seconds || 0), 0)
+  return <StepRow variant={variant} open={open} time={seconds >= 1 ? duration(seconds) : undefined} line={line}
+    title={<><strong>Attempt {index}</strong>, {KINDS[kind] || kind}{parent ? ` of ${answerOf(data, parent)}` : ''}</>}>
+    {kind === 'retry' && <p className="muted small">The saved work did not fit a useful continuation, so the original problem was solved afresh.</p>}
+    {kind === 'continue' && pending?.notes_chars_total !== undefined && pending.index === index && (
+      <p className="muted small">Continues from the written text and {count(pending.notes_chars_kept || 0)} of {count(pending.notes_chars_total)} characters of saved notes.</p>
+    )}
+    {candidate && <CandidateEntry id={data.id} candidate={candidate} calls={calls} selected={candidate.id === data.selected_candidate} onArtifact={onArtifact} />}
+    {reviews.map((item) => <ReviewEntry key={item.id} review={item} data={data} />)}
+    {current && data.running && data.live && data.live.round === index && <LiveCall id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} />}
+    {current && !data.running && <p className="muted small">Resuming continues from its last saved checkpoint; saved calls are not repeated.</p>}
+    {calls.length > 0 && <Collapse summary={plural(calls.length, 'model call')}><CallList calls={calls} onArtifact={onArtifact} /></Collapse>}
+  </StepRow>
+}
+
+/** Details: what it cost (figures), how it ran, what was asked, and every file of the run. */
+function ProofDetails({ data, queued, extendable, step, onArtifact }: { data: ProofDetail; queued: boolean; extendable: boolean; step: number; onArtifact: (name: string) => void }) {
+  const [files, setFiles] = useState(false)
+  const settings = data.settings
+  // What was asked, as written; and, when the harness prepared it into another statement, the task it worked on.
+  const reference = settings.reference_context
+  const original = reference && typeof reference === 'object' && 'query' in reference && typeof reference.query === 'string' ? reference.query : data.goal
+  return <>
+    <div className="sk-figures"><SkillStats job={data.id} mode="prove" bare /></div>
+    <dl className="sk-kv">
+      {!data.legacy && <><dt>Effort</dt><dd>Up to {plural(data.budget.rounds.limit ?? 0, 'attempt')}, each reviewed</dd></>}
+      <dt>Context</dt><dd>{count(settings.ctx)} tokens</dd>
+      {!data.legacy && settings.max_predict !== undefined && <><dt>Each solve</dt><dd>up to {count(outputCap(settings, settings.max_predict))} tokens</dd></>}
+      {!data.legacy && settings.verify_tokens !== undefined && <><dt>Each review</dt><dd>up to {count(outputCap(settings, settings.verify_tokens))} tokens</dd></>}
+      <dt>Started</dt><dd>{ago(data.created_at)}</dd>
+    </dl>
+    {data.legacy && <p className="warning-note">This proof was made by the earlier v0.4 engine. Its report, sources and files stay readable here, but v0.5 cannot resume it: start a new proof to continue the work.</p>}
+    <Request goal={original} label="The request" more="Show all of it" />
+    {original !== data.goal && <Request goal={data.goal} label="The prepared task" more="Show all of it" />}
+    <div className="sk-acts">
+      {extendable && <ResumeMore kind="proof" id={data.id} disabled={queued} tokenStep={step}
+        usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds, rounds: data.budget.rounds }} />}
+      {data.artifacts.length > 0 && <button type="button" className="btn" aria-expanded={files} onClick={() => setFiles(!files)}>All files of this run ({data.artifacts.length})</button>}
+      {!data.legacy && !data.running && !queued && <DeleteProof id={data.id} />}
     </div>
-  )
+    {files && <Files names={data.artifacts} onOpen={onArtifact} />}
+  </>
 }
 
 // The model often closes its proof with its own end mark; the page then adds none.
@@ -225,55 +273,13 @@ export function SelectedAnswer({ data, candidate }: { data: ProofDetail; candida
             ? 'A fresh review by the same model found no blocking mathematical issue. Nonblocking notes may remain in the review. This is a model judgement, not a proof certificate.'
             : candidate.review_status === 'unreviewed'
               ? 'This is the answer the harness exports as proof.md. It has not been reviewed yet.'
-              : 'This is the answer the harness exports as proof.md. It has not passed a review; the attempts below show what the reviewer said.'}
-          {' '}Candidate {candidate.id}, from the {KINDS[candidate.kind] || candidate.kind} in attempt {candidate.attempt}.
+              : 'This is the answer the harness exports as proof.md. It has not passed a review: Steps and Checks show what the reviewer said.'}
+          {' '}It comes from the {KINDS[candidate.kind] || candidate.kind} in attempt {candidate.attempt}.
         </p>
         <Markdown className="candidate-text">{data.answer || ''}</Markdown>
         {clean && !ENDS_WITH_QED.test(data.answer || '') && <p className="tombstone" aria-hidden="true">∎</p>}
         {clean && review?.response?.explanation && (
           <Collapse summary="Why the reviewer accepted it"><Markdown>{review.response.explanation}</Markdown></Collapse>
-        )}
-      </div>
-    </section>
-  )
-}
-
-function AttemptEntry({ attempt, data, ours, onArtifact }: { attempt: Attempt; data: ProofDetail; ours: boolean; onArtifact: (name: string) => void }) {
-  const { index, candidate, reviews, calls, pending } = attempt
-  const kind = candidate?.kind || pending?.kind || 'initial'
-  const parent = kind === 'retry' ? null : candidate?.parent || pending?.parent
-  // A finished job keeps its last pending step on record; only live or resumable work is current.
-  const current = !!pending && (pending.phase === 'solve' || pending.phase === 'review')
-    && (data.running || proofResumable(data.status, data.version))
-  const live = current && data.running && data.live && data.live.round === index ? data.live : null
-  const stopped = current && !data.running
-  const phase = (name: 'solve' | 'review'): Variant =>
-    (name === 'solve' ? !!candidate : reviews.length > 0 && !(current && pending?.phase === 'review')) ? 'complete'
-      : current && pending?.phase === name ? (data.running ? 'running' : 'paused') : 'ready'
-  const reviewed = !!candidate?.transport_complete || reviews.length > 0 || pending?.phase === 'review'
-  return (
-    <section id={'attempt-' + index} className={'entry round' + (current ? ' round-pending' : '')}>
-      <span className="in-margin round-number">{index}</span>
-      <div className="round-body">
-        <div className="round-head">
-          <h2>Attempt {index}<span className="round-kind">, {KINDS[kind] || kind}{parent ? ` of ${parent}` : ''}</span></h2>
-          <ol className="phases" aria-label="Phases">
-            <li className={'phase phase-' + phase('solve')}><Square variant={phase('solve')} size={10} />Solve</li>
-            {reviewed && <li className={'phase phase-' + phase('review')}><Square variant={phase('review')} size={10} />Review</li>}
-          </ol>
-        </div>
-        {kind === 'retry' && <p className="muted small">The saved work did not fit a useful continuation, so the original problem was solved afresh.</p>}
-        {kind === 'continue' && pending?.notes_chars_total !== undefined && pending.index === index && (
-          <p className="muted small">Continues from the written text and {count(pending.notes_chars_kept || 0)} of {count(pending.notes_chars_total)} characters of saved notes.</p>
-        )}
-        {candidate && <CandidateEntry id={data.id} candidate={candidate} calls={calls} selected={candidate.id === data.selected_candidate} onArtifact={onArtifact} />}
-        {reviews.map((review) => <ReviewEntry key={review.id} review={review} />)}
-        {live && <LiveCall id={data.id} role={live.role} file={live.file} ours={ours} />}
-        {stopped && <p className="muted small">This attempt stopped in the {(PHASES[pending!.phase] || pending!.phase).toLowerCase()} phase. Resuming continues from its last saved checkpoint; saved calls are not repeated.</p>}
-        {calls.length > 0 && (
-          <Collapse summary={<>Model calls <span className="muted">{calls.length}</span></>}>
-            <CallList calls={calls} onArtifact={onArtifact} />
-          </Collapse>
         )}
       </div>
     </section>
@@ -290,13 +296,14 @@ function CandidateEntry({ id, candidate, calls, selected, onArtifact }: {
   return (
     <details className="collapse attempt" onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}>
       <summary>
-        <Square variant={look.variant} size={12} /> Written answer {candidate.id}
+        <Square variant={look.variant} size={12} /> Written answer
         <span className="muted"> · {look.label}{selected ? ' · selected' : ''}</span>
       </summary>
       <div className="collapse-body">
         {!candidate.transport_complete && (
           <p className="muted small">The response stopped before a finished written answer, so it was kept as partial work and continued rather than reviewed.</p>
         )}
+        {open && call && <Prompt job="proof" id={id} name={call.request} />}
         {open && call && <StreamBody stream={stream} role="solver" />}
         <p className="small">
           <button type="button" className="link-btn" onClick={() => onArtifact(candidate.artifact)}>Open the saved answer</button>
@@ -307,11 +314,20 @@ function CandidateEntry({ id, candidate, calls, selected, onArtifact }: {
   )
 }
 
-function ReviewEntry({ review }: { review: Review }) {
+/** An answer named as the reader knows it: by the attempt that wrote it ("the answer of attempt 3"), not by its id. */
+function answerOf(data: ProofDetail, candidate: string) {
+  const attempt = data.candidates.find((item) => item.id === candidate)?.attempt
+  return attempt ? `the answer of attempt ${attempt}` : 'an earlier answer'
+}
+
+function ReviewEntry({ review, data }: { review: Review; data: ProofDetail }) {
   const clean = review.response?.verdict === 'no_issue_found'
+  const earlier = data.reviews.filter((item) => item.candidate === review.candidate)
+  const nth = earlier.length > 1 ? ['First', 'Second', 'Third', 'Fourth'][earlier.indexOf(review)] : ''
+  const name = answerOf(data, review.candidate)
   return (
     <div className={'audit' + (clean ? ' audit-complete' : '')}>
-      <p className="detail-label">Review {review.id} of {review.candidate}</p>
+      <p className="detail-label">{nth ? `${nth} review of ${name}` : `Review of ${name}`}</p>
       {review.response ? <ReviewBody response={review.response} /> : (
         <p className="muted small">No usable review: {review.protocol_error}. A format failure is not a mathematical objection.</p>
       )}
@@ -328,13 +344,14 @@ function EvidenceNote({ request, running }: { request: NonNullable<ProofDetail['
     : `The ${role} asked for a ${skill}.`} Question: {request.question}</p>
 }
 
-function LiveCall({ id, role, file, ours }: { id: string; role: string; file: string; ours: boolean }) {
+function LiveCall({ id, role, file, request, ours }: { id: string; role: string; file: string; request?: string; ours: boolean }) {
   const stream = useLiveStream('proof', id, file)
   const app = useApp()
   return (
     <div className="live" id="live" aria-live="off">
       <p className="live-head"><Square variant="running" size={14} /> {ROLES[role]?.active || role}</p>
       {ours && <ActivityLog items={taskForJob(app.snapshot, 'proof', id)?.activity || []} />}
+      <Prompt job="proof" id={id} name={request} />
       <StreamBody stream={stream} role={role} live />
     </div>
   )
@@ -381,51 +398,18 @@ function LegacyWork({ data }: { data: ProofDetail }) {
       ) : (
         <p className="empty-note">This v0.4 job has no audited candidate.</p>
       )}
-      <p className="muted small">Its rounds, claims and objections are in the Report tab, and every saved request and answer is under Files.</p>
+      <p className="muted small">Its rounds, claims and objections are in the harness's report below, and every saved request and answer is under Details.</p>
     </div>
   )
 }
 
-function Overview({ data, onAttempt }: { data: ProofDetail; onAttempt: (index: number) => void }) {
-  const b = data.budget
-  const settings = data.settings
-  return (
-    <div className="ledger">
-      <section className="aside-section">
-        <h3 className="aside-title">Usage</h3>
-        <Meter label={data.legacy ? 'Rounds' : 'Attempts'} used={b.rounds.used} limit={b.rounds.limit} calm={data.status !== 'attempts_exhausted'} />
-        <UsageMeters budget={b} />
-        {!data.legacy && settings.max_predict !== undefined && (
-          <p className="muted small">
-            Each solve reserves up to {count(outputCap(settings, settings.max_predict))} tokens{settings.repair_tokens !== undefined && settings.repair_tokens !== settings.max_predict ? `, each repair up to ${count(outputCap(settings, settings.repair_tokens))}` : ''}
-            {settings.verify_tokens !== undefined ? ` and each review up to ${count(outputCap(settings, settings.verify_tokens))}` : ''}. Unused capacity is released when final usage is known; interrupted calls retain unknown usage.
-          </p>
-        )}
-      </section>
-      {!data.legacy && (
-        <section className="aside-section">
-          <h3 className="aside-title">Candidates {data.candidates.length > 0 && <span className="aside-count">{plural(data.candidates.length, 'answer')}, all kept</span>}</h3>
-          {!data.candidates.length && <p className="muted small">No written answer yet. Each attempt saves its answer before it is reviewed.</p>}
-          {data.candidates.map((candidate) => {
-            const look = candidateLook(candidate)
-            const review = [...data.reviews].reverse().find((item) => item.candidate === candidate.id && item.response)
-            const issue = review?.response?.issues[0]
-            return (
-              <article key={candidate.id} className="claim">
-                <button type="button" className="claim-head" onClick={() => onAttempt(candidate.attempt)}>
-                  <Square variant={look.variant} size={14} label={look.label} />
-                  <span className="claim-id">{candidate.id}</span>
-                  <span className="claim-status">{look.label}</span>
-                  <span className="claim-round">{candidate.id === data.selected_candidate ? 'selected' : `attempt ${candidate.attempt}`}</span>
-                </button>
-                {issue && <p className="claim-snippet"><Inline limit={150}>{(issue.location ? issue.location + ': ' : '') + issue.evidence}</Inline></p>}
-              </article>
-            )
-          })}
-        </section>
-      )}
-    </div>
-  )
+/** The harness's report, read when opened and again as the proof changes while it stays open. */
+function ReportCollapse({ id, tick, open: initial }: { id: string; tick: number; open: boolean }) {
+  const [open, setOpen] = useState(initial)
+  return <details className="collapse" open={initial} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>The harness's report: what each attempt found</summary>
+    <div className="collapse-body">{open && <ProofReport id={id} tick={tick} />}</div>
+  </details>
 }
 
 function ProofReport({ id, tick }: { id: string; tick: number }) {

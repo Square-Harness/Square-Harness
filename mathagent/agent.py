@@ -415,6 +415,12 @@ class Agent:
                         tool_message['tool_call_id'] = call['id']
                     messages.append(tool_message)
                     emit('result', result[:200])
+                # Images a tool of this round rendered for the model (Revise's look_document) follow the results.
+                shown = getattr(self.workspace, 'take_images', None)
+                shown = shown() if shown else None
+                if shown:
+                    from . import images
+                    messages.append(images.shown(self, messages, *shown))
                 stalled_rounds = 0 if progress else stalled_rounds + 1
                 if open_ended and stalled_rounds >= 3:
                     emit('notice', 'The last three tool rounds repeated earlier work or failed. Requesting the findings.')

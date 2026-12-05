@@ -5,15 +5,15 @@
    each line before and after, removed lines struck in red, added lines in green, changed words marked. */
 .changes-view { display: flex; flex-direction: column; gap: 14px; }
 .changes-state { margin: 0; padding: 8px 12px; border-radius: 6px; background: var(--ochre-soft); color: var(--text); font-size: 14px; }
-.changes-summary { padding: 4px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); }
+.changes-summary { padding: 4px 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); }
 .changes-summary ul { padding-inline-start: 20px; }
 .changes-added { color: var(--green-text); font-weight: 600; }
 .changes-removed { color: var(--red); font-weight: 600; }
 
-.diff-scroll { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); }
+.diff-scroll { overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); }
 .diff-table {
   width: 100%; border-collapse: collapse; color: var(--text);
-  font: 13px/1.55 var(--font-mono); font-variant-ligatures: none; tab-size: 4;
+  font: 12px/16px var(--font-mono); font-variant-ligatures: none; tab-size: 4;
 }
 .diff-number {
   width: 1%; min-width: 3.4em; padding: 0 8px; vertical-align: top; text-align: right; white-space: nowrap;
@@ -38,7 +38,7 @@
   --tok-math: #1f677c; --tok-math-command: #0000ff;
   --diff-word-fill: 16%;
 }
-:root[data-theme='dark'] .diff-table {
+:root:is([data-theme='blue'], [data-theme='black']) .diff-table {
   --tok-comment: #9ebd90; --tok-keyword: #d4a5d0; --tok-storage: #87b9e2; --tok-constant: #87b9e2;
   --tok-string: #d9a996; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #53cbb2;
   --tok-variable: #9cdcfe; --tok-reference: #51c2ff; --tok-heading: #87b9e2;
@@ -46,7 +46,7 @@
   --diff-word-fill: 12%;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .diff-table {
+  :root:not([data-theme]) .diff-table {
     --tok-comment: #9ebd90; --tok-keyword: #d4a5d0; --tok-storage: #87b9e2; --tok-constant: #87b9e2;
     --tok-string: #d9a996; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #53cbb2;
     --tok-variable: #9cdcfe; --tok-reference: #51c2ff; --tok-heading: #87b9e2;
@@ -59,12 +59,12 @@
   box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--green) 70%, transparent); }
 .diff-del .diff-word { background: color-mix(in srgb, var(--red) var(--diff-word-fill), transparent);
   box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--red) 70%, transparent); }
-.diff-fold td { padding: 3px 12px; background: var(--ink-soft); font: 12.5px/1.5 var(--font-ui); }
+.diff-fold td { padding: 3px 12px; background: var(--ink-soft); font: 12px/16px var(--font-ui); }
 .diff-fold .link-btn { font: inherit; }
 
 /* The header's status line: the arrows from one change to the next, then the place among the changes. */
 .file-panel-head .changes-nav { display: inline-flex; gap: 2px; vertical-align: middle; }
-.file-panel-head .changes-nav .icon-btn { width: 24px; height: 22px; min-height: 0; border-radius: 5px; }
+.file-panel-head .changes-nav .icon-btn { width: 24px; height: 22px; min-height: 0; border-radius: 6px; }
 .changes-nav .icon-btn:disabled { opacity: 0.4; cursor: default; }
 /* The status line clips what leaves it: the focus ring is drawn inside the button. */
 .changes-nav .icon-btn:focus-visible { outline-offset: -2px; }
@@ -81,7 +81,7 @@
 /* A changed block: its Revert appears at the top right of its first line on hover (or keyboard focus). */
 .diff-text { position: relative; }
 .diff-block-action { float: right; display: flex; align-items: center; gap: 4px; margin: 0 0 2px 6px; text-decoration: none; opacity: 0;
-  font: 12.5px/1.4 var(--font-ui); box-shadow: var(--shadow-sm); }
+  font: 12px/16px var(--font-ui); box-shadow: var(--shadow-sm); }
 .diff-block:hover .diff-block-action, .diff-block:focus-within .diff-block-action { opacity: 1; }
 @media (hover: none) { .diff-block-action { opacity: 1; } }
 .diff-block-tag:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
@@ -94,7 +94,7 @@
   .diff-sign { width: 1.3em; }
   .file-panel-head .changes-nav .icon-btn { width: 34px; height: 30px; }
 }
-.diff-block-tag { padding: 1px 8px; border-radius: 5px; background: var(--sheet); color: var(--text-3); box-shadow: none; border: 1px solid var(--line); }
+.diff-block-tag { padding: 1px 8px; border-radius: 6px; background: var(--sheet); color: var(--text-3); box-shadow: none; border: 1px solid var(--line); }
 /* A block already put back: greyed, with its "Reverted" tag always shown. */
 .diff-block-reverted .diff-line { filter: grayscale(1); color: var(--text-3); }
 .diff-block-reverted .diff-block-tag { opacity: 1; }

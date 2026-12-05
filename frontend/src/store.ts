@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // Application state fed by one Server-Sent Events connection.
-import { useSyncExternalStore } from 'react'
+import { useKeptStore } from './keptTabs'
+import { forgetChat as forgetKeptChat } from './chatAhead'
 import {
   api, ApiError, onUnauthorized,
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
@@ -74,7 +75,7 @@ function subscribe(listener: () => void) {
 }
 
 export function useApp(): AppState {
-  return useSyncExternalStore(subscribe, () => state)
+  return useKeptStore(subscribe, () => state)
 }
 
 export function getState() {
@@ -86,9 +87,25 @@ export function setProjectFilter(projectFilter: string) {
   set({ projectFilter })
 }
 
+/** The current time, refreshed every five seconds: for how long running work has run. */
+let clockNow = Date.now()
+const clockListeners = new Set<() => void>()
+let clockTimer: number | undefined
+function subscribeClock(listener: () => void) {
+  clockListeners.add(listener)
+  if (clockTimer === undefined) clockTimer = window.setInterval(() => { clockNow = Date.now(); clockListeners.forEach((l) => l()) }, 1000)
+  return () => {
+    clockListeners.delete(listener)
+    if (!clockListeners.size) { window.clearInterval(clockTimer); clockTimer = undefined }
+  }
+}
+export function useNow(): number {
+  return useKeptStore(subscribeClock, () => clockNow)
+}
+
 /** Changes whenever the server reports a change to this job or chat, or the connection returns. */
 export function useTick(id: string | null | undefined): number {
-  return useSyncExternalStore(subscribe, () => (id ? state.ticks[id] || 0 : 0) + state.resync * 1_000_000)
+  return useKeptStore(subscribe, () => (id ? state.ticks[id] || 0 : 0) + state.resync * 1_000_000)
 }
 
 function bump(id: string | null | undefined) {
@@ -122,6 +139,9 @@ function resetChatDeletionCache() {
   deletedChats.clear()
   ++listGeneration
 }
+/** A running job's working time goes on from the moment its list arrived. */
+const dated = <T extends { received?: number }>(jobs: T[]) => { const now = Date.now(); return jobs.map((job) => ({ ...job, received: now })) }
+
 export function refreshLists(delay = 0, scope: 'all' | 'chats' = 'all') {
   if (pendingLists !== 'all') pendingLists = scope
   if (listTimer !== undefined || loadingLists) return
@@ -138,8 +158,8 @@ export function refreshLists(delay = 0, scope: 'all' | 'chats' = 'all') {
       const [proofs, research, chats, projects] = results
       const errors = results.flatMap(result => result.status === 'rejected' ? [String(result.reason?.message || 'Could not load saved work.')] : [])
       set({
-        ...(proofs.status === 'fulfilled' && proofs.value ? { proofs: proofs.value.jobs } : {}),
-        ...(research.status === 'fulfilled' && research.value ? { research: research.value.jobs } : {}),
+        ...(proofs.status === 'fulfilled' && proofs.value ? { proofs: dated(proofs.value.jobs) } : {}),
+        ...(research.status === 'fulfilled' && research.value ? { research: dated(research.value.jobs) } : {}),
         ...(chats.status === 'fulfilled' ? { chats: chats.value.chats.filter(chat => !deletedChats.has(chat.id)) } : {}),
         ...(projects.status === 'fulfilled' && projects.value ? { projects: projects.value.projects } : {}),
         listError: errors.join(' '),
@@ -153,6 +173,8 @@ export function refreshLists(delay = 0, scope: 'all' | 'chats' = 'all') {
 
 function forgetChat(id: string, seq?: number) {
   deletedChats.add(id)
+  forgetKeptChat(id)
+  const project = state.chats?.find((chat) => chat.id === id)?.project_id
   // The open composer keeps its unsent message before the view leaves the deleted conversation.
   window.dispatchEvent(new CustomEvent('square-chat-deleted', { detail: id }))
   set((s) => {
@@ -164,7 +186,7 @@ function forgetChat(id: string, seq?: number) {
       snapshot: { ...withoutDeletedChat(s.snapshot, id), seq: Math.max(s.snapshot.seq, seq || 0) },
     }
   })
-  const destination = deletedChatDestination(window.location.hash, id)
+  const destination = deletedChatDestination(window.location.hash, id, project)
   if (destination) window.location.hash = destination
   refreshLists()
 }
@@ -467,22 +489,82 @@ export async function login(token: string) {
 
 // -- theme ---------------------------------------------------------------------------
 
-export type Theme = 'system' | 'light' | 'dark'
+/** Blue (dark navy), Black (dark greys), White (cool white) and Paper (neutral white); "system" follows the system's
+ * light or dark setting: Blue when it is dark, Paper when it is light. Remembered per browser, as the ink is; a browser
+ * where no theme was ever chosen opens in Black (public/theme.js does the same before the first paint). */
+export type Theme = 'system' | 'blue' | 'black' | 'white' | 'paper'
+export const INKS = [
+  { id: 'blue-black', name: 'Blue-black', light: '#22306e', dark: '#a3b1ee' },
+  { id: 'indigo', name: 'Indigo', light: '#2f3eb5', dark: '#97a4ff' },
+  { id: 'petrol', name: 'Petrol', light: '#0e6170', dark: '#6cc7d8' },
+  { id: 'forest', name: 'Forest', light: '#1f6b45', dark: '#6fcf9d' },
+  { id: 'plum', name: 'Plum', light: '#5c4a82', dark: '#b6a9d9' },
+  { id: 'burgundy', name: 'Burgundy', light: '#8a2433', dark: '#f191a0' },
+  { id: 'sepia', name: 'Sepia', light: '#6a4a34', dark: '#d0b39a' },
+  { id: 'graphite', name: 'Graphite', light: '#26272c', dark: '#e6e8f2' },
+] as const
+export type Ink = typeof INKS[number]['id']
+const DARK = '(prefers-color-scheme: dark)'
 
 export function readTheme(): Theme {
   try {
     const value = localStorage.getItem('square-theme')
-    return value === 'light' || value === 'dark' ? value : 'system'
+    // Earlier versions saved 'light' (today's White) and 'dark' (Blue).
+    return value === 'light' ? 'white' : value === 'dark' ? 'blue'
+      : value === 'system' || value === 'blue' || value === 'black' || value === 'white' || value === 'paper' ? value : 'black'
   } catch {
-    return 'system'
+    return 'black'
   }
 }
 
-export function applyTheme(theme: Theme) {
-  if (theme === 'system') delete document.documentElement.dataset.theme
-  else document.documentElement.dataset.theme = theme
+export function readInk(): Ink {
   try {
+    const value = localStorage.getItem('square-ink')
+    // Violet and Rust were replaced (2026-12-04): too vivid, and too close to another product's orange.
+    const kept = value === 'violet' ? 'plum' : value === 'rust' ? 'sepia' : value
+    return INKS.find((ink) => ink.id === kept)?.id || 'blue-black'
+  } catch {
+    return 'blue-black'
+  }
+}
+
+/** The theme shown: a choice, or the system's setting. */
+export const resolvedTheme = (theme: Theme): Exclude<Theme, 'system'> =>
+  theme !== 'system' ? theme : window.matchMedia?.(DARK).matches ? 'blue' : 'paper'
+
+let followSystem: (() => void) | null = null
+/** The browser's own bar (theme-color) takes the side pane's colour of the theme shown, not the system's. */
+function paintBar() {
+  const color = getComputedStyle(document.documentElement).getPropertyValue('--paper-2').trim()
+  // As the page opens, the style sheets may not have arrived yet.
+  if (!color && document.readyState !== 'complete') window.addEventListener('load', paintBar, { once: true })
+  if (color) document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute('content', color))
+}
+
+/** Another tab of this browser changed the theme or the ink: this one follows, as it does for the background, without
+ * writing them back (the two changes may arrive one at a time). */
+function followOtherTabs(event: StorageEvent) {
+  if (event.key === 'square-theme' || event.key === 'square-ink') applyTheme(readTheme(), readInk(), false)
+}
+
+export function applyTheme(theme: Theme, ink: Ink = readInk(), save = true) {
+  window.removeEventListener('storage', followOtherTabs)
+  window.addEventListener('storage', followOtherTabs)
+  const root = document.documentElement
+  root.dataset.theme = resolvedTheme(theme)
+  if (ink === 'blue-black') delete root.dataset.ink
+  else root.dataset.ink = ink
+  paintBar()
+  const query = window.matchMedia?.(DARK)
+  if (followSystem) query?.removeEventListener('change', followSystem)
+  followSystem = null
+  if (theme === 'system' && query) {
+    followSystem = () => { root.dataset.theme = resolvedTheme('system'); paintBar() }
+    query.addEventListener('change', followSystem)
+  }
+  if (save) try {
     localStorage.setItem('square-theme', theme)
+    localStorage.setItem('square-ink', ink)
   } catch {
     /* private mode: the choice lasts for this page */
   }

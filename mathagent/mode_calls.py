@@ -17,7 +17,7 @@ from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
                               bounded_json, copied_phrases, literature_goal, manuscript_head, missing_position, own_marks,
                               position_prompt, render_position)
-from .router import EXPLICIT_MODES, JOB_MODES, EFFORTS, LEGACY_EFFORTS, effort_for
+from .router import EXPLICIT_MODES, JOB_MODES, EFFORTS, LEGACY_EFFORTS, call_handle, call_tokens, effort_for
 from .source_tasks import (access_check_source, automatic_source_action, declines_lookup, excludes_external_sources, _instruction_text,
                            requests_literature_position, simple_manuscript_review, _source_text)
 from .refcheck import standalone_reference_request
@@ -333,13 +333,10 @@ def validated_mode_call(content, selection, files=()):
         raise ValueError('Unknown selected mode call')
     if mode in RETIRED_CALLS:
         raise ValueError(RETIRED_CALLS[mode])
-    token = '@' + mode
-    if mode == 'referee' and content.startswith('@review', start):
-        token = '@review'
-    end = start + len(token)
-    if (start < 0 or content[start:end] != token
-            or (start and _word(content[start - 1]))
-            or (end < len(content) and _word(content[end]))):
+    # The handle as shown (@proof_check) or the mode's own name (@quick_review), which stays accepted.
+    end = next((start + len(token) for token in call_tokens(mode) if start >= 0 and content.startswith(token, start)
+                and not (start + len(token) < len(content) and _word(content[start + len(token)]))), None)
+    if end is None or start < 0 or (start and _word(content[start - 1])):
         raise ValueError('The selected mode call no longer matches the message')
     query = (content[:start] + content[end:]).strip()
     if not query and mode == 'writeup' and files:
@@ -689,7 +686,9 @@ class ModeOrchestrator(Orchestrator):
         if workspace is None or tool not in ('search_text', 'read_file'):
             return 'Tool error: file inspection is unavailable here'
         self.emit('progress', 'Looking at the workspace files…')
-        return self._workspace_excerpt(workspace, tool, arguments)
+        excerpt = self._workspace_excerpt(workspace, tool, arguments)
+        frames = self._presentation_frames(workspace, tool, arguments, excerpt, remember=False)
+        return excerpt + ('\n\n' + frames if frames else '')
 
     def _mode_payload(self, tools):
         if not self._proof_pending():
@@ -907,7 +906,7 @@ class ModeOrchestrator(Orchestrator):
         if self.required_mode is not None:
             action = {'mode': self.required_mode, 'request': query, 'files': list(files),
                       'effort': effort_for(self.required_mode, self.required_effort or 'high'),
-                      'reason': 'User explicitly selected @' + self.required_mode + '.'}
+                      'reason': 'User explicitly selected @' + call_handle(self.required_mode) + '.'}
             if self.required_mode in ('document', 'revise'):
                 # Never seeded: the main agent prepares it (WRITE_PREPARE), as the routing step plans a routed one.
                 from .revisions import named_target
@@ -1009,6 +1008,8 @@ class ModeOrchestrator(Orchestrator):
             # Proof. Its saved budget still governs the controller handoff.
             allow_tools = True
         super()._complete_pending(allow_tools=allow_tools)
+        if self._slides_steps(allow_tools):
+            return
         state = self.state
         if (getattr(self.agent.client, 'profile', 'default') not in HOSTED_DS4
                 or self.required_mode is not None or state.get('required_mode')
@@ -1083,6 +1084,10 @@ class ModeOrchestrator(Orchestrator):
             if not actions:
                 state['force_final'] = True
                 self._save()
+                return
+            if decision['route'] == 'workers' and self._slides_documents():
+                # Slides about an attached document are not routed to a worker here: the controller starts their
+                # reading (_slides_steps), and a design that awaits the user's answer is carried out by the Assistant.
                 return
             # A plan chosen before the Assistant's first call can name a worker that cannot run as planned (a
             # source it does not read, a file that is not there). That is never the end of the turn: the

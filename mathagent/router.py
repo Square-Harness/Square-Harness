@@ -19,6 +19,22 @@ JOB_MODES = ('prove', 'explore', 'check', 'literature', 'referee', 'detailed_rev
 EXPLICIT_MODES = ('tikz',)
 # detailed_review is the former name of the review: still accepted (saved chats, explicit calls), never offered.
 OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review' and mode not in EXPLICIT_MODES)
+# The handle a person types to call a skill (@proof_check) where it differs from the engine's mode name. The mode
+# name stays accepted as a silent alias (@quick_review, @referee, @typo_check, @check): scripts and saved
+# conversations use it. The interface's list of skills (frontend/src/modeCalls.ts) shows the same handles.
+CALL_HANDLES = {'quick_review': 'proof_check', 'referee': 'review', 'typo_check': 'typo', 'check': 'literature_check'}
+
+
+def call_handle(mode):
+    """The handle shown and typed for a mode: @proof_check for quick_review."""
+    return CALL_HANDLES.get(mode, mode)
+
+
+def call_tokens(mode):
+    """Every way a message can name the mode, the shown handle first: ('@proof_check', '@quick_review')."""
+    return tuple(dict.fromkeys(('@' + call_handle(mode), '@' + mode)))
+
+
 # Old clients and saved jobs can still name the previous levels. New work uses High.
 EFFORTS = ('low', 'medium', 'high')
 LEGACY_EFFORTS = ('xhigh', 'poincare')
@@ -201,7 +217,8 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
   page, a section) for a mathematician from another field, e.g. "explain this lemma", "walk me through the
   proof of Theorem 2 in notes.md".
 - writeup: turn notes, a draft or a PDF the user names or attaches, or results obtained earlier in the
-  conversation, into a clean LaTeX document in the user's saved style.
+  conversation, into a clean LaTeX document in the user's saved style (an article, notes, an exercise sheet,
+  an exam, or the Beamer slides of a talk).
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.
 - document: any other document the user asks to have written as a file, when it is not a mathematical text (a
   report of many points, remarks, a plan, long code, data), in the format that suits it; a .tex file is compiled. A

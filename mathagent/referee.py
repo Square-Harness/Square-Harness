@@ -2538,7 +2538,7 @@ def render(runner):
         out.append('')
     else:
         out += ['None confirmed.', '']
-    out += ['Language and typography were not checked: run `@typo_check` on the same file.', '']
+    out += ['Language and typography were not checked: run `@typo` on the same file.', '']
 
     # 7. Compilation and bibliography
     out += ['## Compilation and bibliography', '']

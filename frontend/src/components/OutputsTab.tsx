@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, PDF_FIT, type Chat, type ProofDetail, type ResearchDetail } from '../api'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { api, PDF_FIT, type Chat, type ProofDetail, type RecordEntry, type ResearchDetail } from '../api'
 import { displayOf } from '../artifacts'
 import { ago, plural } from '../format'
 import type { PaperLinks } from '../mathtext'
@@ -51,10 +51,14 @@ export const isDocument = (output: WorkOutput) =>
   ['pdf', 'tex', 'body', 'bib', 'file', 'changes', 'office'].includes(output.kind) || (output.kind === 'report' && output.mode !== 'prove')
 
 /** Everything the agents of a conversation produced; `loaded` once the saved index has answered (or failed). */
-export function useChatOutputs(chat: Chat, selected: string | null) {
+export type SavedIndex = { data: { entries: RecordEntry[] } | null; error: string }
+
+export function useChatOutputs(chat: Chat, selected: string | null, shared?: SavedIndex) {
   const { proofs, research } = useApp()
   const tick = useTick(chat.id)
-  const index = useLoad(() => api.index({ chat: chat.id }), [chat.id, chat.project_id], tick)
+  // The notebook loads the index once for Contents and Findings; other callers load it here.
+  const own = useLoad(() => shared ? Promise.resolve(null) : api.index({ chat: chat.id }), [chat.id, chat.project_id, !!shared], shared ? 0 : tick)
+  const index = shared || own
   const [formats, setFormats] = useState<JobFormats>({})
   const legacy = [...new Set(chat.transcript.filter(item => item.role === 'route' && !item.outputs && item.job_id &&
     ['writeup', 'summarize'].includes(item.mode || '')).map(item => item.job_id!))].join(',')
@@ -86,7 +90,8 @@ export function PendingReview({ url }: { url: string }) {
   return <p role="status">This worker has not saved a review yet. <a href={url}>View review progress</a></p>
 }
 
-export function OutputsTab({ chat, selected, onSelect }: Props) {
+/** `header`: what leads one result once it is chosen (the figures of the skill that produced it). */
+export function OutputsTab({ chat, selected, onSelect, header }: Props & { header?: ReactNode }) {
   const workspacePath = useApp().status?.workspace_path
   const folder = workspacePath ? workspacePath + '/' : ''  // Document paths are relative to the open folder
   const { outputs, pendingReview, loaded, error } = useChatOutputs(chat, selected)
@@ -115,7 +120,7 @@ export function OutputsTab({ chat, selected, onSelect }: Props) {
     onSelect(id)
   }
   if (!chosen && pendingReview) return <div className="work-tab-content work-results" ref={panel}>
-    <button type="button" className="work-back" onClick={() => choose(null)}><BackIcon size={15} /> All results</button>
+    <button type="button" className="work-back" onClick={() => choose(null)}><BackIcon size={15} /> Contents</button>
     <PendingReview url={pendingReview} />
   </div>
   if (!outputs.length && !loaded) return <p role="status">Loading results…</p>
@@ -123,7 +128,8 @@ export function OutputsTab({ chat, selected, onSelect }: Props) {
   return <div className="work-tab-content work-results" ref={panel}>
     <MathMacrosProvider definitions={chat.math_macros}>
       {chosen ? <>
-        <button type="button" className="work-back" onClick={() => choose(null)}><BackIcon size={15} /> All results</button>
+        <button type="button" className="work-back" onClick={() => choose(null)}><BackIcon size={15} /> Contents</button>
+        {header}
         <OutputPreview key={chat.id + ':' + chosen.id} output={chosen} chat={chat.id} />
       </> : <>
         <div className="work-section-head"><h3>Results</h3><small>{plural(outputs.length, 'item')}</small></div>
@@ -338,6 +344,7 @@ function ResultText({ output, chat }: { output: WorkOutput; chat: string }) {
   if (output.office) {
     const { format, name, preview, preview_url, warnings, sources, url } = output.office
     return <OfficeFilePreview format={format} name={name} preview={preview} pdfUrl={preview_url} warnings={warnings} sources={sources}
+      pagesUrl={format === 'pdf' ? undefined : url + '/pages?v=' + (output.office.version ?? 0)}
       load={format === 'pdf' ? undefined : async (offset, sheet) => (await api.officeView(url, { sheet, offset })).office} />
   }
   if (output.kind === 'pdf' || display === 'document')

@@ -309,6 +309,8 @@ class AskNowTests(GuiCase):
 
 
 class ReadGuideTests(GuiCase):
+    extra_args = ('--ctx', '32768')  # the policy plus one guide part does not fit the suite's 16k context
+
     def test_the_assistant_reads_a_guide_section_on_request(self):
         chat = self.ok('POST', '/api/chats', {'mode': 'free'})['id']
         call = [{'message': {'content': '', 'tool_calls': [{'function': {'name': 'read_guide', 'arguments': {'section': 'The skills'}}}]},
