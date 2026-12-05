@@ -288,6 +288,11 @@ def _defaults(args):
             'research_chars': args.research_chars}
 
 
+def _office_pages():
+    from . import office
+    return bool(office.page_converter())
+
+
 @route('GET', '/api/status')
 def status(h, body):
     hub, args = h.server.hub, h.server.hub.args
@@ -296,6 +301,8 @@ def status(h, body):
            'workspace': str(hub.root), 'model': args.model, 'host': args.host, 'backend': args.backend,
            'model_default': bool(getattr(args, 'model_default', False)),
            'image_support': hub.image_support(),
+           # Whether Word and Excel files can be shown as pages (LibreOffice installed here).
+           'office_pages': _office_pages(),
            # Each model carries the limits its forms start from: a job is then created with that model's figures.
            'model_choices': ([{**choice, 'defaults': _defaults(hub.model_args(choice['id']))} for choice in model_choices()]
                              if api_profile == 'openrouter' else []),
@@ -734,6 +741,18 @@ def chat_office(h, body, id, artifact):
     return Streamed
 
 
+@route('GET', '/api/chats/' + UUID + r'/office/(?P<artifact>[0-9a-f]{32})/pages')
+def chat_office_pages(h, body, id, artifact):
+    """A Word or Excel deliverable as its printed pages (a PDF made by LibreOffice), for the viewer."""
+    from . import office
+    root = h.server.hub.root
+    store.load_chat(root, id)
+    name, data = office.output_pages(root, id, artifact)
+    h.send_bytes(200, data, 'application/pdf', [('Content-Disposition', f"inline; filename*=UTF-8''{quote(name)}.pdf"),
+                                                 ('Cache-Control', 'private, no-store')], csp=False, frame=True)
+    return Streamed
+
+
 @route('GET', '/api/chats/' + UUID + r'/office/(?P<artifact>[0-9a-f]{32})/view')
 def chat_office_view(h, body, id, artifact):
     """A page of a Word or Excel deliverable for the viewer: the rows after `offset` of one sheet."""
@@ -1036,6 +1055,19 @@ def document_view(h, body, id):
             raise ValueError('Give a valid citation line range')
     return store.view_document(hub.base, hub.root, id, content=h.query.get('content') == ['1'],
                                chat_id=(h.query.get('chat') or [None])[0], start=start, end=end)
+
+
+@route('GET', '/api/files/pages')
+def files_pages(h, body):
+    """A Word or Excel file of the folder as its printed pages (a PDF made by LibreOffice), for the viewer."""
+    from . import office
+    hub = h.server.hub
+    with hub.uploads.publication:
+        path = store.root_file(hub.base, (h.query.get('path') or [''])[0])
+        data = office.pages(hub.root, path)
+    h.send_bytes(200, data, 'application/pdf', [('Content-Disposition', f"inline; filename*=UTF-8''{quote(path.name)}.pdf"),
+                                                 ('Cache-Control', 'private, no-store')], csp=False, frame=True)
+    return Streamed
 
 
 @route('GET', '/api/files/raw')

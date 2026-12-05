@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The start page's examples keep following one another while the pointer rests over the list of skills; only a
+  skill actually pointed at holds its own example, and they go on from that skill when the pointer leaves it.
+- A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,
+  fonts, layout) instead of only its paragraphs and tables, for attached files and for the files the assistant
+  writes. **Text** brings the earlier view back; an Excel workbook still opens as its table, with **Pages** one click
+  away. Without LibreOffice nothing changes.
 - Slides: a request for the slides of a talk about an attached document is recognised whatever its words and its
   language ("a talk", "a presentation", "un exposé", "unas diapositivas"). The model is asked, once, when a PDF or a
   .tex file is attached. The list of words that used to decide it is gone: it missed all of these, and took

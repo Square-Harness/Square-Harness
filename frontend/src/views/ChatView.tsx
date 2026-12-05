@@ -12,7 +12,7 @@ import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
 import { ModelMark, ThinkingLine } from '../components/ModelMark'
-import { PaneFigure, useFlare } from '../components/Figures'
+import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
@@ -137,10 +137,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const work = chatWork(app.snapshot, id)
   const task = work.active?.task
   const ours = !!task
-  // The background (Figures.tsx) works with this conversation: as many as its agents at work, 1 for the assistant
-  // alone, nothing while the turn pauses or is paused; its halo flares when an agent or the turn finishes.
+  // The background (Figures.tsx) works with this conversation when Thinking animations are on: as many as its agents
+  // at work, 1 for the assistant alone, nothing while the turn pauses or is paused.
   const atWork = task && task.state !== 'pausing' ? Math.max(1, agentLanes.filter(activeAgent).length) : 0
-  const flare = useFlare(atWork, agentLanes.filter((lane) => lane.status === 'finished').length, ours)
   const current = work.active?.live?.chat === id ? work.active.live : null
   // Keep a finished turn on screen until the saved transcript replaces it.
   const [lingering, setLingering] = useState<LiveTurn | null>(null)
@@ -623,7 +622,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     <div className={'chat' + (start ? ' chat-start' : '')} ref={column}>
       {/* The start page scrolls as a whole column: its thin bar is the column's, not the inner sheet's. */}
       {start && <ScrollThumb key="start-thumb" />}
-      <PaneFigure key="figure" chat={id} work={atWork} flare={flare} />
+      <PaneFigure key="figure" chat={id} work={atWork} />
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
@@ -920,6 +919,7 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   return (
     <section className={'message message-user' + (item.discarded ? ' message-discarded' : '')} aria-label="Your message"
       title={item.time ? 'Sent ' + ago(item.time) : undefined}>
+      {item.content && <CopyButton className="message-user-copy" label="Copy" title="Copy your message" text={item.content} />}
       <div className="message-body bubble">
         {picked && <p className="message-call" title="You selected this skill for the message">
           {cover && <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>}
