@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, documents, images, revisions, texcheck, tikz
+from . import bibcheck, briefs, documents, images, revisions, summary, texcheck, tikz
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -960,6 +960,9 @@ def run_worker(host, parent, budget, action, child, save):
                 result['source_excerpt'] = legacy_packet
             outcome = ('Worker finished.' if complete else 'Numerical results saved.' if result['status'] == 'partial'
                        else result['warnings'][-1])
+            if (kind == 'explore' and whole and complete and result['status'] == 'complete'
+                    and summary.wanted(host.args, mode, result['answer'])):
+                _summarize(child, agent, mode, context['query'], result['answer'], state_lock, save)
         if result['status'] == 'paused' and not host.cancel.is_set():
             result.setdefault('error', {'code': 'worker_operation_failed', 'message': outcome,
                                         'retryable': True, 'scope': 'operation', 'details': {'mode': mode}})
@@ -999,6 +1002,21 @@ def run_worker(host, parent, budget, action, child, save):
         return {'status': 'failed', 'answer': ('The saved Write-Up could not be compiled. ' + str(exc)
                 if parent.state.get('compile_job') else ''), 'warnings': [str(exc)], 'error': error,
                 'job_id': child.get('job_id')}
+
+
+def _summarize(child, agent, mode, request, answer, state_lock, save):
+    """The summary shown above this worker's answer when that answer is the reply (see summary.py).
+
+    One call, charged to the worker's budget, made once per answer: a resumed worker keeps the saved record. The
+    record stays on the child, out of the result the Assistant model reads, and a reply shows it only when its
+    hash matches the answer shown. A failure only leaves the reason."""
+    saved = child.get('summary')
+    if isinstance(saved, dict) and saved.get('reply_sha256') == summary.digest(answer):
+        return
+    entry = summary.record(agent, mode, request, answer)
+    with state_lock:
+        child['summary'] = entry
+        save()
 
 
 def _write_document(host, agent, action, goal, emit, child, state_lock, save, root):

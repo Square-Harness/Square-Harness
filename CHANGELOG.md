@@ -27,6 +27,13 @@
   the interface shows as it is.
 - Skill pages: "counted under Usage" and "Saved model requests in Files" named places that no longer exist; they now
   point to Details.
+- A long explanation (Explain, 300 words or more) opens with a short summary:
+  the idea in one sentence and the one thing to keep in mind. One more model
+  call writes it after the explanation, counted in the allowance; if it fails,
+  the explanation is shown alone, unchanged. The summary sits in a box marked
+  with a light bulb, like the proof sketch. The format of each summary is a
+  text file in `mathagent/skills/summary/`; empty it to turn that summary off,
+  or start with `--no-summary` to turn every summary off.
 - A proof that passes its review is shown with a short sketch above it: the
   idea, the named results it uses and its main steps, or the counterexample for
   a refutation. The sketch is written by one more model call after the review,

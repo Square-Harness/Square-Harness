@@ -33,7 +33,7 @@ from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBL
                      effort_for, previous_web_context, previous_web_objective)
 from .prompts import NOTEBOOK_DISPLAY_RECEIPT, PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
-from . import charts, texcheck
+from . import charts, summary, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .refcheck import standalone_reference_request
 from .proof import saved_sketch
@@ -2575,7 +2575,7 @@ class Orchestrator:
                 or not isinstance(answer, str) or not answer.strip()
                 or child['action']['request'].split() != self.state['query'].split()):
             return None
-        return self._worker_reply(child, answer)
+        return self._worker_reply(child, summary.above(child.get('summary'), answer))
 
     def _proof_answer(self):
         """A requested Proof whose selected candidate passed its review: that text is the reply, verbatim.

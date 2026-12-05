@@ -1161,6 +1161,14 @@ line above it says the verifier read the full text below it. The proof itself
 is unchanged, and `proof.md` holds only the proof. The sketch is kept in the
 job's report.
 
+**Summaries above long replies.** Some skills open a long reply with a few
+labelled lines that say what it concludes; today Explain does (more skills
+will follow). The format of each summary is a plain text file in
+`mathagent/skills/summary/` (for example `explain.md`): edit it to change what
+the summary says, empty it to turn that summary off. Start the harness with
+`--no-summary` to show no summary at all. A reply shorter than 300 words gets
+none.
+
 Every version is kept, and the first answer is never lost. The default is five solver attempts. You can change the attempt and time limits. “Response reviewed” means the verifier found
 no blocking mathematical issue in the selected response; any nonblocking notes
 remain visible in its review and report. The response can prove the statement or
@@ -1475,6 +1483,12 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   conversation; there is no saved report, no effort to choose and no second pass
   that checks the explanation. Explanations saved by the earlier Explain remain
   readable on the Review page; they cannot be resumed.
+  A long explanation (300 words or more) opens with a short summary: the idea in
+  one sentence, then the one thing to keep in mind. One more model call writes
+  it after the explanation, from its exact text, and it counts toward the
+  allowance; if it fails, the explanation is shown alone. The summary sits in
+  a box marked with a light bulb, and the explanation below it is unchanged.
+  See "Summaries above long replies".
 
 You can read earlier reports and resume unfinished reviews with their saved
 pipeline and allowance. The earlier Detailed Review name still opens Review.

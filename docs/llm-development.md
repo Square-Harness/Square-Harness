@@ -432,6 +432,19 @@ The source of truth for the machine-readable version is
   quotation as a box with the bulb on its corner (`rehypeSummaryBox` in
   `frontend/src/mathtext.ts`, `.summary-box` in `content.css`), a terminal or the
   report shows the plain quotation. Do not touch `proof_policy.py` for it.
+- **Summary above a long reply.** A skill listed in `summary.FILES` (today
+  Explain) gets one more call after its worker finishes a complete answer that
+  is the reply (an Explore-kind worker with the whole request, see
+  `workers._summarize`). The instructions are `skills/summary/<skill>.md`, one
+  file per skill, without frontmatter (so it is not a catalog skill); a missing
+  or empty file, `--no-summary`, or a reply under `summary.MIN_WORDS` words means
+  no call. The call goes through the worker's budgeted client, is made once per
+  answer, and its record (`child['summary']`: status, `reply_sha256`, value or
+  reason) stays on the child, out of the result the Assistant model reads. The
+  reply shows it only through `summary.above`, when the hash matches the answer
+  shown, in the same light-bulb box as the proof sketch (`sketch.BULB`). A failure only saves the reason; the answer is
+  never changed. To add a skill, add its file and its entry in `FILES`, and
+  place the summary where that skill's reply is built.
 - **Saved jobs stay readable.**
   - Old proof jobs (v0.4) remain inspectable but cannot resume.
   - Old Critique chats continue as ordinary mathematical chats. Saved Critique
@@ -1269,6 +1282,7 @@ documented together when releasing these features.
 | | `jsonutil.py` | Decode model JSON (fences, prose, TeX escapes) without relying on server grammars |
 | Proof | `proof.py`, `proof_policy.py`, `ledger.py` | Solve → verify → repair, immutable candidates, `ProofStore` |
 | | `sketch.py` | The optional sketch above a reviewed proof: output schema, instruction text, checks and rendering |
+| | `summary.py` | The optional summary above a long reply (instructions in `skills/summary/<skill>.md`, `--no-summary`): the call, checks, rendering and hash guard |
 | Research base | `research.py` | `ResearchRunner`: job directory, pinned sources, skill text, budgets, `_call`, provenance and citation checks, report |
 | Skills | `litreview.py`, `refcheck.py`, `reading_review.py` + `explore_samples.py` (whole-paper Review), `review.py` + `review_policy.py` + `manuscript.py`, `referee.py` (saved Review v4 jobs), `writeup.py`, `style.py` | One controller per skill (see the diagram); `style.py` also extracts macros and packages, checks the model's quotations against the articles and renders a style digest for write-ups |
 | | `texcheck.py` | Write-up source checker: deterministic findings (BLOCKER, MATH, PROSE, LAYOUT, FIDELITY) on the body and the compile log, and the gate each rule belongs to |
