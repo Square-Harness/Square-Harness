@@ -302,9 +302,14 @@ The source of truth for the machine-readable version is
     A project's page is the start page with a project chosen; its address is
     `#/free?project=<id>` (`router.ts`: `projectHref`, `goStart`), and on a start
     page App opens the address's project in the list (`projectFilter`), so the
-    address, not the list, decides which page it is. The figure behind
-    the middle pane, the squared paper (`.pane-paper` in `views/StartPage.css`,
-    its strengths in `theme.css`) and the Background choice live in `components/Figures.tsx`;
+    address, not the list, decides which page it is. The background behind
+    the middle pane (the backlit square, its figures, its two places and two
+    movements; `ChatView` passes it the number of things at work and a count of
+    finished work for the flare), the squared paper (`.pane-paper` in
+    `views/StartPage.css`, its strengths in `theme.css`, with the square's
+    `--wash` and `--glow`) and the Background, Place and Movement choices live
+    in `components/Figures.tsx`. Its animation loop runs only while something
+    moves, never in a hidden tab, and reads no layout per frame;
     the thinking logo is `ModelMark` (`components/ModelMark.tsx`). The
     conversation, its list and the notebook's tabs draw their own thin
     scrollbar (`components/ScrollThumb.tsx`, first child of the scroller),

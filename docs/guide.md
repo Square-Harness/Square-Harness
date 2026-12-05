@@ -685,16 +685,26 @@ one with a message.
     pauses the turn, which keeps its work.
   - **Personalization** chooses the theme (Blue, Black, White or Paper, or following the
     system: Blue when it is dark, Paper when it is light) and one of eight inks
-    for buttons, links, your messages and the logo, and the **Background**: one
-    of six small theorems that fit in a square (Pythagoras, the disc in the
-    square, (a + b)², the odd numbers, the quarters, the four quarter circles), drawn faintly in the ink behind the conversation and
-    tilted, so that no line runs along the text. Black uses VS Code's dark
-    greys. By default each
-    conversation keeps its own among the six and the start page shows
-    Pythagoras; **Squared paper** draws instead a school notebook's small
-    squares over the whole pane, in the ink, with a red margin rule left of the
-    text (the interface's first look; only when chosen); **None** removes it, and
-    no background is drawn when the system asks for more contrast. All three are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
+    for buttons, links, your messages and the logo, and the **Background**: a
+    square tilted in the page's colour, in front of a soft light in the ink
+    (**Square**, the default); the same square with a small theorem on it
+    (**Odd numbers**, 1 + 3 + 5 + … = n²; **Quarters**, ¼ + 1⁄16 + … = ⅓;
+    **Archimedes**, the disc in the square); **Squared paper**, a school
+    notebook's small squares over the whole pane, in the ink, with a red margin
+    rule left of the text (the interface's first look); or **None**. Black uses
+    VS Code's dark greys. For the square, **Place** puts it **Off the edge**
+    (most of it beyond the conversation's right edge, fading towards the text)
+    or **Under the text** (whole and fainter behind the conversation); the start
+    page and a project's page show it large on the right, and it glides from
+    one place to the other. **Movement** says what it does while the assistant
+    or its agents work in the open conversation: **At work**, the figure
+    develops with the number of agents at work (the square turns and copies peel
+    off it; one more band, one more quarter, one more side to the polygon in the
+    disc) and comes back to rest when they stop; **Backlight**, the figure stays
+    at rest and the light moves behind the square. When a piece of work
+    finishes, the light flares once. Nothing moves when the system asks for
+    reduced motion, and no background is drawn when it asks for more contrast.
+    All of these are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
     instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply
     these preferences alongside the current request and any project notes.
   - **About** lists the skills with their `@` commands, explains which ones the

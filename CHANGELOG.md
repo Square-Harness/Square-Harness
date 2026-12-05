@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Backgrounds: the figures behind the conversation are replaced by one picture, a square tilted by 18 degrees in the
+  page's colour, in front of a soft light in the ink (1.3 times stronger on Paper and White than on Blue and Black).
+  Personalization offers **Square** (the default), **Odd numbers**, **Quarters** and **Archimedes** (a small theorem
+  on the square), **Squared paper** and **None**. **Place**: Off the edge (most of the square beyond the
+  conversation's right edge, fading towards the text; smaller in a narrow pane or on a phone) or Under the text
+  (whole, at 55%); the start page and a project's page show it large on the right, and it glides between the two in
+  0.75 s. **Movement**: At work (the figure develops with the number of agents at work in the open conversation, one
+  for the assistant alone, and returns to rest when they stop or the turn pauses) or Backlight (the figure stays at
+  rest and the light moves behind the square). The light flares once when an agent or the turn finishes. Pythagoras,
+  (a + b)², the four quarter circles and "A different one for each conversation" are gone: a saved Quarters stays,
+  the disc in the square becomes Archimedes, the others become the square. The animation runs only while something
+  moves and never in a hidden tab; with reduced motion nothing moves, with more contrast nothing is drawn.
 - Movements start at the click: going between the start page and a conversation, every part used to wait 80 to
   340 ms before moving; now nothing waits more than 60 ms and the glide takes 450 ms instead of 550 (in Firefox the
   whole change settles in about 0.5 s instead of 1.1 s).

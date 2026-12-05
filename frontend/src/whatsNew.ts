@@ -13,7 +13,7 @@ export const WHATS_NEW: Record<string, NewsItem[]> = {
     { title: 'Projects', text: 'Group the conversations about one problem, with its notes and files: every new conversation in a project reads them.',
       action: { label: 'New project', opens: 'new-project' } },
     { title: 'One notebook for every skill', text: 'Each skill’s page reads the same way: Result, Steps, Checks, Sources and Details.' },
-    { title: 'Black, and the backgrounds', text: 'A Black theme and faint figures behind the conversation, chosen in Personalization.',
+    { title: 'Black, and the backgrounds', text: 'A Black theme, and a square in front of a light behind the conversation that moves while the work runs, chosen in Personalization.',
       action: { label: 'Personalization', opens: 'personalization' } },
   ],
 }
