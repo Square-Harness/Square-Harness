@@ -1394,7 +1394,10 @@ Turns rough notes, a draft, a PDF or the results of a conversation into a LaTeX
 document in your own style: an article, cleaned-up notes, lecture notes, an
 exercise sheet, an exam, one part of a paper (an introduction, a section), or the
 slides of a talk (a Beamer presentation: attach the paper as a PDF or a `.tex`
-file and its figures as images; the Assistant has the paper read first). It
+file and its figures as images; the Assistant has the paper read first, shows
+you the plan of the talk, and writes the slides once you agree: press **Yes,
+write the slides** under its reply, or answer in your own words, with the
+changes you want or to ask for another plan). It
 is exposition, not research: every statement, hypothesis and constant of the
 material is kept as it is, and nothing reviews the mathematics, so write up
 results you have checked. What the request asks for beyond the material (an
@@ -1619,7 +1622,11 @@ How it works:
    document as it is. Until then its page says **Written, not reviewed**, and
    generated mathematics, which only the review checks, keeps it a draft. A
    summary, the terminal and `POST /api/writeup` without `ask_review` run the
-   review directly. A fresh check compares it with your material and request: a result,
+   review directly. Slides are not reviewed this way and the question is not
+   asked: each frame is fitted to its slide, and with poppler and a model that
+   reads images the compiled slides are looked at and the frames with a layout
+   defect rewritten; the reply says what this covered, and that the
+   mathematical content was not reviewed. A fresh check compares it with your material and request: a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
    wrong, a requirement not met. A style check reads it section by section

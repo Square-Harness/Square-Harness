@@ -1397,47 +1397,76 @@ SLIDES_CITATIONS = ('Do not use \\cite. Cite a work on the frame that uses it, b
                     'number. At most two references on a frame, none on the opening frames. Never cite a work the '
                     'material does not give, and never invent a bibliographic detail.')
 # The look of a presentation written without a theme of the user's: an accent colour for titles, key terms and blocks,
-# an alert colour for the point of a frame, a frame title, plain blocks, a discreet foot. Decks do not all look alike:
-# each takes one pair of colours and one style of frame title, drawn from its job (beamer_look). The pairs are chosen
-# to match and to read when projected: on white, a contrast of at least 7 for the accent and 4.9 for the alert colour
-# (the WCAG ratio), the two of clearly different hues.
+# an alert colour for the point of a frame, and a template (how the frame title, the blocks and the foot are set).
+# Decks do not all look alike: each takes one pair of colours, one template and one tint for its blocks, drawn from
+# its job (beamer_look). The pairs are chosen to match and to read when projected: on white, a contrast of at least 7
+# for the accent and 4.9 for the alert colour (the WCAG ratio), the two of clearly different hues.
 BEAMER_PALETTES = (  # (name, accent, alert), as RGB
     ('teal', (0, 98, 112), (196, 70, 16)), ('navy', (22, 72, 140), (190, 60, 24)),
     ('burgundy', (130, 28, 52), (16, 100, 164)), ('forest', (22, 100, 62), (178, 36, 84)),
-    ('indigo', (72, 56, 150), (186, 82, 0)), ('slate', (48, 72, 96), (198, 60, 26)),
-    ('plum', (112, 44, 116), (0, 116, 122)), ('umber', (112, 66, 20), (20, 92, 168)))
-BEAMER_TITLES = (  # the frame title: (its colour, what is set under or beside it)
-    # in the accent colour over a thin rule across the slide
-    ('accent', r'\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par\vspace{0.5ex}{\color{accent}\hrule height 0.7pt}'),
-    # in black over a short thick stroke of the accent colour
-    ('black', r'\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par\vspace{0.3ex}{\color{accent}\rule{2.4cm}{1.6pt}}'),
-    # in black after a vertical stroke of the accent colour
-    ('black', r'{\color{accent}\rule[-0.55ex]{3pt}{2.7ex}}\hspace{0.6em}\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par'))
-BEAMER_LOOK = r"""%% The look of the slides (%(name)s). Two colours: change them on the next two lines.
+    ('indigo', (72, 56, 150), (184, 80, 0)), ('slate', (48, 72, 96), (198, 60, 26)),
+    ('plum', (112, 44, 116), (0, 116, 122)), ('umber', (112, 66, 20), (20, 92, 168)),
+    ('petrol', (0, 84, 100), (200, 64, 48)), ('cobalt', (0, 71, 171), (196, 62, 0)),
+    ('midnight', (20, 40, 90), (190, 64, 10)), ('crimson', (150, 20, 40), (0, 104, 140)),
+    ('wine', (100, 20, 60), (0, 112, 110)), ('pine', (10, 84, 70), (188, 56, 40)),
+    ('olive', (84, 92, 20), (150, 40, 110)), ('moss', (60, 90, 40), (176, 46, 70)),
+    ('violet', (92, 40, 150), (176, 88, 0)), ('aubergine', (70, 30, 80), (0, 118, 100)),
+    ('graphite', (50, 50, 56), (200, 50, 40)), ('steel', (40, 84, 120), (190, 70, 20)),
+    ('rust', (140, 56, 16), (14, 96, 150)), ('chestnut', (120, 50, 36), (0, 106, 128)),
+    ('ocean', (0, 90, 140), (192, 66, 30)), ('magenta', (140, 20, 100), (0, 110, 90)))
+# The foot of a slide. Every foot ends its last line of text with "n / total": the look at the compiled slides reads
+# the number of a page's frame there (pdf_figures.frame_numbers).
+_FOOT_NUMBER = r'\insertframenumber\,/\,\inserttotalframenumber'
+_FOOT_LINE = r'\hbox to\paperwidth{\hspace{1.2em}\scriptsize\color{black!55}\insertshorttitle\hfill' + _FOOT_NUMBER + r'\hspace{1.2em}}'
+_TITLE = r'\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle'
+BEAMER_TEMPLATES = (  # (name, the colour of the frame title, the frame title (its template, or the options of
+    # Beamer's own in square brackets), the foot, further lines)
+    # the title in the accent colour over a thin rule across the slide
+    ('rule', 'fg=accent', r'\vspace{0.9ex}' + _TITLE + r'\par\vspace{0.5ex}{\color{accent}\hrule height 0.7pt}', _FOOT_LINE + r'\vspace{1ex}', ''),
+    # the title in black over a short thick stroke of the accent colour
+    ('stroke', 'fg=black', r'\vspace{0.9ex}' + _TITLE + r'\par\vspace{0.3ex}{\color{accent}\rule{2.4cm}{1.6pt}}', _FOOT_LINE + r'\vspace{1ex}', ''),
+    # the title in black after a vertical stroke of the accent colour
+    ('bar', 'fg=black', r'\vspace{0.9ex}{\color{accent}\rule[-0.55ex]{3pt}{2.7ex}}\hspace{0.6em}' + _TITLE + r'\par', _FOOT_LINE + r'\vspace{1ex}', ''),
+    # the title in white on a band of the accent colour across the top; the foot is the frame number alone
+    ('band', 'fg=white,bg=accent', '[default][left]',  # Beamer's own frame title, which fills the width with its colour
+     r'\hbox to\paperwidth{\hfill\scriptsize\bfseries\color{accent}' + _FOOT_NUMBER + r'\hspace{1.2em}}\vspace{1ex}', ''),
+    # the title in the accent colour, rounded blocks, and at the foot a bar that grows with the talk
+    ('progress', 'fg=accent', r'\vspace{0.9ex}' + _TITLE + r'\par',
+     r'\vbox{' + _FOOT_LINE + r'\vspace{0.7ex}\hbox{\color{accent}\rule{\dimexpr\paperwidth*\insertframenumber/\inserttotalframenumber\relax}{2pt}}}',
+     r'\setbeamertemplate{blocks}[rounded][shadow=false]'),
+    # a stripe of the accent colour down the left edge of every slide; blocks without a title bar
+    ('margin', 'fg=black', r'\vspace{1.1ex}' + _TITLE + r'\par', _FOOT_LINE + r'\vspace{1ex}',
+     r'\setbeamertemplate{background canvas}{{\color{accent}\vrule width 5pt height\paperheight}}' '\n'
+     r'\setbeamercolor{block title}{bg=%(tint)s,fg=accent}' '\n' r'\setbeamerfont{block title}{series=\bfseries}'))
+BEAMER_LOOK = r"""%% The look of the slides (%(name)s, %(template)s). Two colours: change them on the next two lines.
 \definecolor{accent}{RGB}{%(accent)s}
 \definecolor{alertcolour}{RGB}{%(alert)s}
 \usecolortheme[named=accent]{structure}
 \setbeamerfont{frametitle}{size=\large,series=\bfseries}
-\setbeamercolor{frametitle}{fg=%(title_colour)s}
-\setbeamertemplate{frametitle}{\vspace{0.9ex}%(title)s}
+\setbeamercolor{frametitle}{%(title_colour)s}
+\setbeamertemplate{frametitle}%(title)s
 \setbeamerfont{title}{size=\LARGE,series=\bfseries}
 \setbeamercolor{title}{fg=accent}
 \setbeamercolor{block title}{bg=accent,fg=white}
 \setbeamercolor{block body}{bg=%(tint)s,fg=black}
 \setbeamercolor{alerted text}{fg=alertcolour}
 \setbeamertemplate{itemize items}[square]
-\setbeamertemplate{footline}{\hbox to\paperwidth{\hspace{1.2em}\scriptsize\color{black!55}\insertshorttitle\hfill\insertframenumber\,/\,\inserttotalframenumber\hspace{1.2em}}\vspace{1ex}}"""
+\setbeamertemplate{footline}{%(foot)s}"""
 
 
-def beamer_look(key=''):
-    """The look of one presentation: a pair of colours, a style of frame title and a tint for the blocks, drawn from
-    `key` (the job's id), so that a job keeps its look each time it is assembled and two jobs seldom share one."""
+def beamer_look(key='', palette=None, template=None, tint=None):
+    """The look of one presentation: a pair of colours, a template and a tint for the blocks, drawn from `key` (the
+    job's id), so that a job keeps its look each time it is assembled and two jobs seldom share one. An index given
+    for the palette, the template or the tint takes that one."""
     draw = zlib.crc32(str(key).encode())
-    name, accent, alert = BEAMER_PALETTES[draw % len(BEAMER_PALETTES)]
-    colour, title = BEAMER_TITLES[draw // len(BEAMER_PALETTES) % len(BEAMER_TITLES)]
-    tint = ('black!5', 'accent!8')[draw // (len(BEAMER_PALETTES) * len(BEAMER_TITLES)) % 2]
-    return BEAMER_LOOK % {'name': name, 'accent': '%d,%d,%d' % accent, 'alert': '%d,%d,%d' % alert,
-                          'title_colour': colour, 'title': title, 'tint': tint}
+    name, accent, alert = BEAMER_PALETTES[(draw if palette is None else palette) % len(BEAMER_PALETTES)]
+    drawn = draw // len(BEAMER_PALETTES)
+    style, colour, title, foot, more = BEAMER_TEMPLATES[(drawn if template is None else template) % len(BEAMER_TEMPLATES)]
+    tints = ('black!5', 'accent!8')
+    tint = tints[(drawn // len(BEAMER_TEMPLATES) if tint is None else tint) % len(tints)]
+    look = BEAMER_LOOK % {'name': name, 'template': style, 'accent': '%d,%d,%d' % accent, 'alert': '%d,%d,%d' % alert,
+                          'title_colour': colour, 'title': title if title.startswith('[') else '{' + title + '}', 'tint': tint, 'foot': foot}
+    return look + ('\n' + more % {'tint': tint} if more else '')
 
 
 BEAMER_COMMANDS = r"""% \key{...}: a key term, in the accent colour. \logoplaceholder[whose]: where a logo goes (replace by \includegraphics).
@@ -6978,8 +7007,27 @@ class WriteupRunner(ResearchRunner):
 
     def _review_held(self):
         """The review waits for the author's answer (or was declined): the document is delivered with the source
-        checker's findings alone, and no review or revision call is made."""
-        return self.state.get('review_offer') in ('pending', 'offered', 'declined')
+        checker's findings alone, and no review or revision call is made. The review reads a paper: it never runs
+        on slides, which are verified in their own way (_slides_verified)."""
+        return self.state.get('review_offer') in ('pending', 'offered', 'declined') or self._slides()
+
+    def _slides_verified(self):
+        """What the verification of a presentation covered, for its messages. Slides are verified in their own way,
+        without a question to the author: each frame is fitted to its slide from the compile log (_tidy), then the
+        compiled slides are looked at by the model and the frames with a defect of layout are rewritten (_look).
+        Neither reads the mathematics."""
+        look = self.state.get('look') or {}
+        if look.get('rounds'):
+            fixed, left = len(look.get('fixed') or []), len(look.get('left') or [])
+            seen = f'The compiled slides were looked at for their layout: {fixed} repaired, {left} still with a defect.'
+        else:
+            try:
+                able = self._can_look()
+            except AttributeError:  # a saved job read without its model
+                able = True
+            seen = ('The compiled slides were not looked at' + ('' if able else ' (this needs poppler and a model that '
+                    'reads images)') + ': only the compile log was checked for frames that run off their slide.')
+        return seen + ' Their mathematical content was not reviewed.'
 
     def _review_due(self, digest):
         """A review is due once per round on a text that compiles: round r looks at what its focus covers, and the
@@ -8597,6 +8645,10 @@ class WriteupRunner(ResearchRunner):
         ready = self.state.get('readiness') == 'ready'
         self.state['status'] = 'complete' if ready else 'partial'
         gates = self.state.get('gates') or []
+        if self.state.get('review_offer') == 'pending' and self._slides():
+            # Slides offer no review (_review_held). Recorded as declined: the page then says that the content was
+            # not reviewed, and shows no question.
+            self.state['review_offer'] = 'declined'
         if self.state.get('review_offer') == 'pending':
             # Offered only for a document a review could read: compiled, with text, and with a round allowed.
             offered = bool((self.state.get('compile') or {}).get('ok') and not self.state.get('conversion_source')
@@ -8613,7 +8665,10 @@ class WriteupRunner(ResearchRunner):
         self.state['stop_reason'] = ('Ready: written, compiled and checked; read it before using it.' if ready else
                                      'Draft: ' + '; '.join(g['message'] for g in gates) + '.' if gates else
                                      'Draft: see the checks for what still needs you.')
-        if self.state.get('review_offer') in ('pending', 'offered', 'declined'):
+        if self._slides():
+            self.state['stop_reason'] = (('Written and compiled' if ready else self.state['stop_reason'].rstrip('.'))
+                                         + '. ' + self._slides_verified())
+        elif self.state.get('review_offer') in ('pending', 'offered', 'declined'):
             self.state['stop_reason'] = (('Written and compiled' if ready else self.state['stop_reason'].rstrip('.'))
                                          + '; its mathematical content was not reviewed.')
 
@@ -8752,6 +8807,8 @@ class WriteupRunner(ResearchRunner):
         if (s.get('readiness') or ('ready' if s['status'] == 'complete' else 'draft')) == 'ready':
             parts = [f"Ready: the {noun} compiles and passed the controller's checks; read it before using it."
                      + (' ' + caveat if caveat else ''), files]
+            if self._slides():
+                parts.append(self._slides_verified())
             if review := self._review_summary():
                 parts.append(review)
         else:
@@ -8759,7 +8816,9 @@ class WriteupRunner(ResearchRunner):
             draft = (f'Draft: no PDF was produced for this {noun}' if not outputs.get('pdf') else f'Draft: the {noun} has points to settle')
             parts = [draft + (': ' + '; '.join(g['message'] for g in gates) + '.' if gates else '.')
                      + (' ' + caveat if caveat else ''), files]
-            if not outputs.get('pdf') and not s.get('reviews'):
+            if self._slides():
+                parts.append(self._slides_verified())
+            elif not outputs.get('pdf') and not s.get('reviews'):
                 parts.append('The Write-Up content review did not run.')
             if review := self._review_summary():
                 parts.append(review)

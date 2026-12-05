@@ -87,13 +87,13 @@ a .tex file; summarize recaps the important results obtained so far. Delegate a
 write-up only when the user asks for one, with the user's own words as its request
 (do not restate or correct the mathematics). Slides for a talk are a write-up: it
 writes a Beamer presentation. For slides about a paper or another long document the
-user attaches (a PDF or a .tex file), the controller itself starts the two steps, in
-this order: an explore worker that reads the document in full and designs the talk
-(its main result, the concepts it needs, how it is obtained, the story built around
-it, the storyboard frame by frame), then the write-up, which receives that design
-with the conversation's results, follows it, and cuts the paper's numbered figures
-out of a PDF itself. Do not start either step again; report the result of the
-write-up. A write-up that returns status
+user attaches (a PDF or a .tex file), the controller itself starts the first step: an
+explore worker that reads the document in full and designs the talk (its main result,
+the concepts it needs, how it is obtained, the story built around it, the storyboard
+frame by frame). No slide is written in that turn: you show the design to the user and
+ask whether to write the slides, and the write-up starts on their answer. It receives
+the design with the conversation's results, follows it, and cuts the paper's numbered
+figures out of a PDF itself. Do not start the reading again. A write-up that returns status
 needs_input has written nothing. Its needs are its planner's reading, not checked
 facts: first look for each one in the conversation and the files (read the place);
 a need they already meet needs nothing. Obtain only what is really missing (check
@@ -365,7 +365,37 @@ Most links between frames are said by the speaker, not written on the slides. On
 
 THE USER'S REQUEST:
 """
-
+# The user reads the design before any slide is written. What they answer follows their first request, word for word,
+# in the request of the next step: the write-up, or another design.
+SLIDES_ANSWER = '\n\nThe user was shown the design of the talk and answered:\n'
+# The opening words of the request by which the Assistant asks for another design (the controller then gives the
+# worker the brief, the first request and the files itself).
+SLIDES_AGAIN = 'DESIGN THE TALK AGAIN'
+# What the Assistant is told after a reading that designed a talk, and while a design awaits the user's answer.
+SLIDES_DESIGNED = (
+    '\nTHE TALK IS DESIGNED AND NO SLIDE IS WRITTEN YET: the design is in the result above and on its card. Reply in '
+    'the language of the user\'s message, from the design alone and adding nothing to it: the message of the talk in '
+    'one sentence, its story in a few short sentences, then the frames in their order, each by its headline and a few '
+    'words on what it shows (the backup frames in one line). End by asking whether to write the slides from this '
+    'design (a button under your reply answers yes), and say that changes can be asked for first. Write no slide and '
+    'no LaTeX, and do not start the write-up: it starts on the user\'s answer.\n')
+SLIDES_AWAITED = (
+    '\nA TALK DESIGN AWAITS THE USER\'S ANSWER: an earlier reply showed the design of a talk about %(files)s and asked '
+    'whether to write the slides; no slide is written yet. When this message accepts the design, with or without '
+    'changes, call delegate once with mode writeup, files %(list)s and the user\'s message as the request: the '
+    'controller adds the first request, and the writer finds the design in the conversation. When it asks for another '
+    'design before any slide is written (another message, story or choice of what to show), call delegate with mode '
+    'explore, the same files, and a request that starts with the words "' + SLIDES_AGAIN + '" followed by the user\'s '
+    'message; the new design is then shown and the question asked again. When the message is about something else, '
+    'answer it as usual.\n')
+SLIDES_DELIVERED = (
+    '\nTHE SLIDES ARE WRITTEN: their files are on the card, and the result above says what was verified and what is '
+    'left. Reply in the language the user wrote their request for the slides in (an answer given with the button '
+    'under the design is in English whatever their language), in at most four short sentences of plain prose and '
+    'nothing else: the reported readiness; what the verification covered (the layout of the compiled slides, not their '
+    'mathematics); and in a few words each what is left to settle (TODOs, placeholders, slides that still show a '
+    'defect). Ask no question about a verification. Do not reproduce, rewrite or describe the slides, and write no '
+    'LaTeX source, heading or list.\n')
 
 
 _PROMISE = re.compile(r"(?:(?:now|next|then|first|so)\s*,?\s+)?(?:let me|let's|i will|i'll|i am going to|i'm going to|"
@@ -756,7 +786,7 @@ class Orchestrator:
 
     def _from_user(self, filename):
         """A file the user attached to this turn or named in their own messages."""
-        if filename in self.state['files']:
+        if filename in self.state['files'] or filename in (self._slides_design() or {}).get('files', ()):
             return True
         from .source_tasks import named_attachments
         known = [*self.state.get('workspace_paths', ()), *self.state['files'], filename]
@@ -1031,10 +1061,11 @@ class Orchestrator:
                 'to settle are; then ask whether the user wants to run a verification of the mathematical content of '
                 'the write-up (buttons under your reply answer that question). Do not reproduce, rewrite or describe '
                 'the document, and write no LaTeX source, heading or list.\n' if self._review_offer() is not None else
+                SLIDES_DELIVERED if self._slides_delivered() is not None else
                 '\nReport the Write-Up result from its saved status. For a draft, give the reason, whether a PDF '
                 'exists and any unresolved references the worker reports. The card carries the files. '
                 'Do not restate the mathematics or imply that the document received a mathematical review.\n'
-                if self._document_delivered() else '')}]
+                if self._document_delivered() else '') + self._slides_note(tools)}]
                 + [{'role': 'user', 'content': value} for value in
                    (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
                     WORKSPACE_FILES + self.state['workspace_overview'] if self.state.get('workspace_overview') else '')
@@ -1405,6 +1436,8 @@ class Orchestrator:
         keys = set(args) - {'format', 'target'}
         if args.get('mode') == 'web_research' and type(args.get('continues_web_topic')) is bool:
             keys.discard('continues_web_topic')
+        if self._talk_design(args):
+            keys.discard('slides_files')  # the other files of a request for slides, kept for its write-up
         if keys != {'mode', 'request', 'files', 'effort', 'reason'}:
             raise ValueError('delegate requires exactly mode, request, files, effort and reason (and format for '
                              'document, target for revise)')
@@ -1436,9 +1469,10 @@ class Orchestrator:
         for key in ('request', 'reason'):
             if not isinstance(args[key], str) or not args[key].strip():
                 raise ValueError(f'{key} must be nonempty text')
-        files = args['files']
-        if not isinstance(files, list):
+        if not isinstance(args['files'], list):
             raise ValueError('files must be a list of workspace references')
+        self._slides_answer(args)
+        files = args['files']
         workspace = getattr(self.agent, 'workspace', None)
         sandbox_files = set()
         experiments = None
@@ -1490,9 +1524,8 @@ class Orchestrator:
                                          'turn with search_text or read_file: ' + filename)
         if sandbox_files:
             args['files'] = [f for f in files if f not in sandbox_files]
-        if self._slides_unread(args):
-            raise ValueError('Slides about an attached document are written after a reading that designs the talk; the '
-                             'controller starts both. Do not start the write-up yourself.')
+        if wait := self._slides_wait(args):
+            raise ValueError(wait)
         if target is not None:
             args['files'] = list(dict.fromkeys([target, *args['files']]))  # the worker reads the file it changes
         if args['mode'] in ('document', 'revise'):
@@ -1560,50 +1593,124 @@ class Orchestrator:
         args['target'] = relative
         return relative
 
-    def _slides_unread(self, args):
-        """Whether this write-up would make slides about a document attached to the request (a PDF or a .tex file)
-        that no Explore worker has read yet. Slides select from a document: a reading of it comes first, and the
-        write-up receives it with the conversation's results. An explicit @writeup starts at once."""
+    def _talk_design(self, args):
+        """Whether these arguments of a delegate start a reading that designs a talk (SLIDES_BRIEF)."""
+        return (isinstance(args, dict) and args.get('mode') == 'explore' and isinstance(args.get('request'), str)
+                and args['request'].startswith(SLIDES_BRIEF))
+
+    def _slides_design(self):
+        """The design of a talk that awaits the user's answer, from the earlier turns of the conversation: the last
+        reading that designed a talk, when it gave a design and no write-up was started after it. As {'request': the
+        user's words so far (their first request, then each answer to a design), 'files': the files of that request,
+        'documents': those the reading read, 'fresh': whether the user has not written since}. None otherwise."""
+        found, answered = None, set()
+        for message in self.state['history']:
+            if message.get('role') == 'user' and found:
+                found['fresh'] = False
+            if message.get('role') == 'tool' and found and message.get('tool_call_id') == found['call']:
+                try:
+                    result = loads(message.get('content') or '').get('result')
+                except (ValueError, TypeError, AttributeError):
+                    result = None
+                if isinstance(result, dict) and isinstance(result.get('answer'), str) and result['answer'].strip():
+                    answered.add(found['call'])
+            for call in message.get('tool_calls') or []:
+                function = call.get('function') if isinstance(call, dict) else None
+                args = function.get('arguments') if isinstance(function, dict) else None
+                if isinstance(args, str):
+                    try:
+                        args = loads(args)
+                    except (ValueError, TypeError):
+                        continue
+                if not isinstance(function, dict) or function.get('name') != 'delegate' or not isinstance(args, dict):
+                    continue
+                if args.get('mode') == 'writeup':
+                    found = None
+                elif self._talk_design(args):
+                    documents = [f for f in args.get('files') or [] if isinstance(f, str)]
+                    found = {'call': call.get('id'), 'request': args['request'][len(SLIDES_BRIEF):], 'documents': documents,
+                             'files': list(dict.fromkeys(documents + [f for f in args.get('slides_files') or []
+                                                                      if isinstance(f, str)])), 'fresh': True}
+        return found if found and found['call'] in answered else None
+
+    def _slides_designed_now(self):
+        """The reading of this turn that designed a talk, if any: its design is shown before any slide is written."""
+        return next((c for c in reversed(self.state['children']) if self._talk_design(c['action'])), None)
+
+    def _slides_answer(self, args):
+        """Complete the delegate by which the user's answer to a design is carried out. A write-up of the slides gets
+        the user's own words (their first request, then this message) and the files of that request; another design
+        (a request that opens with SLIDES_AGAIN) gets the brief, the same words and the same documents. The main
+        model only decides which of the two the message asks for: it reworded the request, or named the wrong
+        files, too often. A write-up is the slides when the message answers the design directly, or when the
+        message, the worker's request or its files speak of the slides or of the presented documents; one that
+        names other files only is another document. A skill the user selected (@writeup) keeps their words."""
+        design = self._slides_design()
+        if not design or self._slides_designed_now() is not None or self.state.get('required_mode'):
+            return
+        from .format_request import SLIDES_REQUEST
+        named = [f for f in args['files'] if isinstance(f, str)]
+        if args.get('mode') == 'explore' and args['request'].lstrip().upper().startswith(SLIDES_AGAIN):
+            args['request'] = SLIDES_BRIEF + design['request'] + SLIDES_ANSWER + self.state['query']
+            args['files'] = list(design['documents'])
+            args['slides_files'] = [f for f in design['files'] if f not in design['documents']]
+        elif args.get('mode') == 'writeup' and (
+                set(named) & set(design['files']) or SLIDES_REQUEST.search(args['request'])
+                or SLIDES_REQUEST.search(self.state['query']) or (design['fresh'] and not named)):
+            args['request'] = design['request'] + SLIDES_ANSWER + self.state['query']
+            args['files'] = list(design['files'])
+
+    def _slides_wait(self, args):
+        """Why a write-up cannot start now, or '': the design of a talk made in this turn is shown to the user
+        first, and slides about an attached document that no design covers are written after its reading (which the
+        controller starts). An explicit @writeup starts at once."""
         if args.get('mode') != 'writeup':
-            return False
-        documents = self._slides_documents()
-        readings = [c for c in self.state['children'] if c['action']['mode'] == 'explore'
-                    and any(f in c['action']['files'] or f.rsplit('/', 1)[-1] in c['action']['request'] for f in documents)]
-        return bool(documents) and not any(c['status'] not in ('pending', 'running') for c in readings)
+            return ''
+        if self._slides_designed_now() is not None:
+            return ('The design of the talk is shown to the user before any slide is written: present it and ask '
+                    'whether to write the slides. The write-up starts on their answer.')
+        documents, design = self._slides_documents(), self._slides_design()
+        if documents and not (design and set(documents) <= set(design['files'])):
+            return ('Slides about an attached document are written after a reading that designs the talk, which the '
+                    'controller starts. Do not start the write-up yourself.')
+        return ''
+
+    def _slides_note(self, tools):
+        """What the Assistant is told about a talk in the making: after this turn's reading, to show the design and
+        ask; while a design awaits the user's answer, how that answer is carried out."""
+        designed = self._slides_designed_now()
+        if designed is not None:
+            answer = (designed.get('result') or {}).get('answer')
+            return SLIDES_DESIGNED if designed['status'] == 'complete' and isinstance(answer, str) and answer.strip() else ''
+        design = self._slides_design()
+        if (not design or not any(tool['function']['name'] == 'delegate' for tool in tools)
+                or any(c['action']['mode'] == 'writeup' for c in self.state['children'])):
+            return ''
+        return SLIDES_AWAITED % {'files': ', '.join(design['documents']), 'list': json.dumps(design['files'], ensure_ascii=False)}
 
     def _slides_steps(self, allow_tools):
-        """Slides about an attached document take two steps, which the controller starts itself: an Explore worker
-        that reads the document and designs the talk (SLIDES_BRIEF), then the write-up, with the user's own request
-        and files. The main model is not asked to arrange them: it skipped the reading, or asked it to write slides,
-        too often. Returns whether a step was started."""
+        """Slides about an attached document take two steps, with the user's word between them. The controller
+        starts the first itself: an Explore worker that reads the document and designs the talk (SLIDES_BRIEF).
+        The main model is not asked to arrange it: it skipped the reading, or asked it to write slides, too
+        often. The Assistant then shows the design and asks; the write-up starts in a later turn, on the user's
+        answer (_slides_answer). Nothing is started while a design of these documents awaits its answer. Returns
+        whether the reading was started."""
         documents, state = self._slides_documents(), self.state
-        if not documents or not allow_tools or state.get('pending_calls'):
+        call_id = state['id'] + '_slides_explore'
+        design = self._slides_design()
+        if (not documents or not allow_tools or state.get('pending_calls') or state['children']
+                or (design and set(documents) <= set(design['files']))
+                or any(call.get('id') == call_id for message in state['messages'] for call in message.get('tool_calls', []))
+                or not self._action_room()):
             return False
-        started = False
-        for step in ('explore', 'writeup'):
-            call_id = f"{state['id']}_slides_{step}"
-            if (any(call.get('id') == call_id for message in state['messages'] for call in message.get('tool_calls', []))
-                    or not self._action_room()):
-                continue
-            reading = [c for c in state['children'] if c['action']['mode'] == 'explore'
-                       and any(f in c['action']['files'] for f in documents)]
-            if step == 'explore':
-                if state['children']:
-                    continue
-                action = {'mode': 'explore', 'request': SLIDES_BRIEF + state['query'], 'files': list(documents),
-                          'effort': 'high', 'reason': 'A talk is designed from a reading of its document.'}
-            else:
-                if (not reading or reading[-1]['status'] != 'complete'
-                        or any(c['action']['mode'] == 'writeup' for c in state['children'])):
-                    continue
-                action = {'mode': 'writeup', 'request': state['query'], 'files': list(state['files']),
-                          'effort': 'high', 'reason': 'The slides are written from that design.'}
-            self._validate_delegate(action)
-            self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': [
-                {'id': call_id, 'type': 'function', 'function': {'name': 'delegate', 'arguments': action}}]})
-            started = True
-            self._complete_pending_base(allow_tools)
-        return started
+        action = {'mode': 'explore', 'request': SLIDES_BRIEF + state['query'], 'files': list(documents),
+                  'effort': 'high', 'reason': 'A talk is designed from a reading of its document.',
+                  'slides_files': [f for f in state['files'] if f not in documents]}
+        self._validate_delegate(action)
+        self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': [
+            {'id': call_id, 'type': 'function', 'function': {'name': 'delegate', 'arguments': action}}]})
+        self._complete_pending_base(allow_tools)
+        return True
 
     def _complete_pending_base(self, allow_tools):
         Orchestrator._complete_pending(self, allow_tools=allow_tools)
@@ -1674,6 +1781,10 @@ class Orchestrator:
                         'messages_scope': 'current_turn',
                         'images': copy.deepcopy(self.state.get('images', []))},
         }
+        if args['mode'] == 'writeup' and SLIDES_ANSWER in args['request']:
+            # The slides written on the user's answer to a design: the write-up starts from the user's words on this
+            # talk (their first request, then their answers), not from the answer alone.
+            child['context']['query'] = args['request']
         if args['mode'] == 'web_research':
             child['context'] = {'query': args['request'], 'messages': [], 'history': [], 'files': [], 'images': []}
             if args.get('continues_web_topic'):
@@ -2245,8 +2356,8 @@ class Orchestrator:
                     return self._saved_reply({'kind': 'web_lookup'}, value['answer'])
         if decision.get('route') == 'workers':
             return None  # The parent must account for every branch, including a request for clarification.
-        if self._review_offer() is not None:
-            return None  # The Assistant words the short reply and its question itself, in the user's language.
+        if self._review_offer() is not None or self._slides_delivered() is not None:
+            return None  # The Assistant words the short reply (and the question) itself, in the user's language.
         reviews = self._reviews()
         if reviews and len(reviews) == len(self.state['children']):
             return self._worker_reply(reviews[-1][0], '\n\n---\n\n'.join(review for _, review in reviews))
@@ -2299,11 +2410,24 @@ class Orchestrator:
         """The turn's last worker when it is a write-up that delivered its document and asks whether to review it,
         started alone after the turn's other workers (their results were its material; a worker started beside it
         is another branch, which the reply still has to report). None otherwise."""
+        last = self._last_writeup()
+        return last if last is not None and last['result'].get('review_offer') == 'offered' else None
+
+    def _slides_delivered(self):
+        """The turn's last worker when it is a write-up that delivered the slides of a talk, started alone as for
+        _review_offer. Slides are verified in their own way and offer no review: the Assistant words the short
+        reply from the result, without a question. None otherwise."""
+        last = self._last_writeup()
+        value = last['result'] if last is not None else {}
+        return last if (value.get('kind') == 'slides' and value.get('status') in ('complete', 'partial')
+                        and isinstance(value.get('answer'), str) and value['answer'].strip()) else None
+
+    def _last_writeup(self):
         decision = self.state.get('proof_routing') or {}
         children = self.state['children']
         last = children[-1] if children else None
         if (last is not None and last['action']['mode'] == 'writeup' and last['status'] == 'complete'
-                and (last.get('result') or {}).get('review_offer') == 'offered'
+                and isinstance(last.get('result'), dict)
                 and not any(c is not last and c.get('batch_id') == last.get('batch_id') for c in children)
                 and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery'))):
             return last
@@ -2312,7 +2436,7 @@ class Orchestrator:
     def _offer_reply(self, content):
         """The Assistant's reply after such a write-up, or the write-up's own message when the model wrote none or
         printed a document instead of the short reply (LaTeX source, or far more than a few sentences)."""
-        child = self._review_offer()
+        child = self._review_offer() or self._slides_delivered()
         if child is None:
             return content
         if content.strip() and len(content) <= 1500 and not re.search(r'\\documentclass|\\begin\{document\}|```', content):

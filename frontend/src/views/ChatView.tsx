@@ -38,7 +38,7 @@ import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useT
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
-import { AgentGroup, FirstReading, ReviewOffer, WaitingForResults } from '../components/AgentGroup'
+import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
 import { DocumentActions, JobDownloads } from '../components/JobDownloads'
 import { RevisionActions } from '../components/Changes'
 import { AttachMenu } from '../components/FileExplorer'
@@ -412,7 +412,8 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
           {id && !data && !error && <Loading />}
           {data && !transcript.length && !live && !routing && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
-            waiting={data?.waiting_for_results} paused={paused && !ours} office={data?.office_outputs} />}
+            waiting={data?.waiting_for_results} paused={paused && !ours} office={data?.office_outputs}
+            onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text) => send(text) : undefined} />}
           {routing && !live && (
             <div className="entry message message-model">
               <span className="in-margin speaker speaker-model mode-free">∀</span>
@@ -578,9 +579,11 @@ function group(items: TranscriptItem[]): Turn[] {
   return turns
 }
 
-function Transcript({ items, mode, chatId, lanes, plan, waiting, paused, office }: {
+function Transcript({ items, mode, chatId, lanes, plan, waiting, paused, office, onAnswer }: {
   items: TranscriptItem[]; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   waiting?: Chat['waiting_for_results']; paused: boolean; office?: OfficeOutput[]
+  /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
+  onAnswer?: (text: string) => Promise<void>
 }) {
   const turns = group(items)
   const officeByTurn = new Map<number, OfficeOutput[]>()
@@ -629,7 +632,8 @@ function Transcript({ items, mode, chatId, lanes, plan, waiting, paused, office 
           {turn.user && <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} prompt={turn.user?.content}
-            paused={paused && index === turns.length - 1} office={officeByTurn.get(turn.start)} />
+            paused={paused && index === turns.length - 1} office={officeByTurn.get(turn.start)}
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} prompt={turn.user?.content} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -691,9 +695,14 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-function ModelSteps({ steps, mode, chatId, groups, prompt, paused, office }: {
+function ModelSteps({ steps, mode, chatId, groups, prompt, paused, office, onAnswer }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; prompt?: string; paused: boolean; office?: OfficeOutput[]
+  onAnswer?: (text: string) => Promise<void>
 }) {
+  // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
+  const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
+  const designed = routes.some(item => item.talk_design && item.status === 'done') && !routes.some(item => item.mode === 'writeup')
+  const lastReply = steps.filter(({ item }) => item.role === 'assistant' && !item.tool_calls?.length && !!item.content && !item.discarded).at(-1)?.index
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
   const placed = placedArtifacts(steps.map(({ item }) => item.role === 'assistant' ? item.content || '' : '').join('\n'))
@@ -742,6 +751,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused, office }: {
           {index === officeIndex && officeCard}
           {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
             .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
+          {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={() => onAnswer('Yes, write the slides.')} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
           </div>}

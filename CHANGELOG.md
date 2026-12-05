@@ -15,8 +15,13 @@
   are short and numbered in the order the talk cites them. A paper attached as a complete
   `.tex` file is then the material to present, not a template, and a paper's
   style file gives its macros and theorem environments only. For slides about
-  an attached paper, the Assistant first has the paper read, then starts the
-  write-up.
+  an attached paper, the Assistant first has the paper read and shows the
+  design of the talk (its message, its story, its frames); the slides are
+  written once you agree (a button under the reply answers yes), with the
+  changes you ask for, or after another design if you ask for one. A deck
+  takes its look from 24 pairs of colours and 6 templates. Slides are verified in their own way (each frame
+  fitted to its slide, the compiled slides looked at for layout) and do not
+  offer the review of the mathematical content.
 
 - Revise can look at what it changes in a LaTeX file. With a model that reads
   images, the worker sees the compiled page that holds a line, and the picture

@@ -2103,6 +2103,41 @@ with the conversation as material (`store.conversation_record`). With no other
 material, notes pasted under the request are pinned as `request-notes.md`
 (`state['inline_material']`) and printed once in the writing call.
 
+Slides (the outline's kind `slides`) are a write-up with a talk design before
+it and their own verification after it. For a request for slides
+(`format_request.SLIDES_REQUEST`) with an attached PDF or `.tex` document and
+no selected skill, `Orchestrator._slides_steps` starts an Explore worker with
+`SLIDES_BRIEF` and the user's request; no slide is written in that turn
+(`_slides_wait` refuses a write-up, `SLIDES_DESIGNED` tells the Assistant to
+show the design and ask). The design awaits the user's answer for as long as
+no write-up follows it: `_slides_design` finds it in the saved history (the
+delegate whose request opens with the brief, with an answer, and no later
+write-up), and `SLIDES_AWAITED` tells the Assistant how to carry the answer
+out. The Assistant only chooses between a write-up and another design (an
+explore request that opens with `SLIDES_AGAIN`); `_slides_answer` completes
+the delegate itself: the request is the user's own words (the first request,
+then `SLIDES_ANSWER` and each answer), the files are those of the first
+request (the ones the reading did not read travel in the design call's
+`slides_files`), and `_child` gives the write-up that request in place of the
+turn's message. A write-up started later counts as the slides only when the
+message, its request or its files speak of the slides or of the presented
+documents. The paper review never runs on slides and is never offered
+(`WriteupRunner._review_held`): after `tidy` has fitted the frames that run
+off their slide, the `look` phase renders the compiled deck, asks the model
+for layout defects and rewrites those frames (`LOOK_ROUNDS`,
+`LOOK_REWRITES`; it needs poppler and a model that reads images), and
+`_slides_verified` says in the result what this covered. The result's
+`kind` is `slides`: `Orchestrator._slides_delivered` then has the Assistant
+word the short reply (`SLIDES_DELIVERED`), without a question. In the
+interface, the card of a reading that designed a talk carries `talk_design`
+(`hub.start_card`), and the last reply of that turn shows the button **Yes,
+write the slides** (`SlidesAnswer` in `ChatView.tsx`), which sends that
+sentence as the user's message; it is shown for the last turn only, while no
+turn runs. The look of a deck written without a theme of the user's is drawn
+from the job's id: `writeup.BEAMER_PALETTES`, `BEAMER_TEMPLATES` and a tint
+(`beamer_look`). Every template's foot ends its last line of text with
+"n / total", which the `look` phase reads (`pdf_figures.frame_numbers`).
+
 Literature review screens candidates in batches and keeps half of its screening
 allowance, in equal parts, for the papers each citation round discovers. A
 candidate that cites a paper on the topic itself, or that such a paper cites,

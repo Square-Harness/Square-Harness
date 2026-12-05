@@ -1089,8 +1089,8 @@ class ModeOrchestrator(Orchestrator):
                 self._save()
                 return
             if decision['route'] == 'workers' and self._slides_documents():
-                # Slides about an attached document take two steps, which the Assistant runs itself: an Explore
-                # reading of the document, then the write-up, which receives that reading.
+                # Slides about an attached document are not routed to a worker here: the controller starts their
+                # reading (_slides_steps), and a design that awaits the user's answer is carried out by the Assistant.
                 return
             # A plan chosen before the Assistant's first call can name a worker that cannot run as planned (a
             # source it does not read, a file that is not there). That is never the end of the turn: the

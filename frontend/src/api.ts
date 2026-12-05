@@ -636,6 +636,8 @@ export type TranscriptItem = AgentOrigin & {
   missing?: string[]
   effort?: string
   orchestrated?: boolean
+  /** An Explore card whose reading designed a talk: the slides are written on the user's answer to that design. */
+  talk_design?: boolean
   outcome?: string
   // A sandbox run's files (role 'experiment'), served by /api/artifacts/<id>/<name>.
   experiment?: string

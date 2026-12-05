@@ -234,6 +234,16 @@ export function ReviewOffer({ job }: { job: string }) {
   </div>
 }
 
+/** The design of a talk asks whether to write its slides, under the Assistant's reply: Yes sends that answer as the
+ * user's message. Changes, or another design, are typed instead. */
+export function SlidesAnswer({ onYes }: { onYes: () => Promise<void> }) {
+  const [sending, setSending] = useState(false)
+  return <div className="review-offer">
+    <button type="button" className="btn btn-primary" disabled={sending}
+      onClick={() => { setSending(true); void onYes().finally(() => setSending(false)) }}>Yes, write the slides</button>
+  </div>
+}
+
 function NotebookAction({ lane, primary = false }: { lane: AgentLane; primary?: boolean }) {
   if (!lane.notebook) return null
   return <a className={'agent-native-link' + (primary ? ' btn btn-primary btn-small' : '')} href={lane.notebook.url}>

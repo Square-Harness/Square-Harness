@@ -50,7 +50,8 @@ from ..source_tasks import excludes_external_sources, explore_sources, named_exp
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
 from ..router import JOB_MODES
-from ..orchestrator import DEFAULT_ACTIONS, MAIN_PREDICT, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport, check_assistant_transport
+from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, SLIDES_BRIEF, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
+                            check_assistant_transport)
 from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
@@ -145,6 +146,8 @@ class _ChatWorkerHost:
                     child_id=child['id'], turn_id=child.get('turn_id'), batch_id=child.get('batch_id'),
                     started_at=stamp, status_time=stamp, files=files, images=image_refs,
                     effort=action['effort'], reason=action['reason'], orchestrated=True, task=self.task.id, time=stamp)
+        if action['mode'] == 'explore' and action['request'].startswith(SLIDES_BRIEF):
+            item['talk_design'] = True  # the reply that shows this design gets a button that answers yes
         index, job = store.start_worker_card(self.root, self.chat_id, item, child.get('card_index'))
         child['card_index'] = index
         if job and not child.get('job_id'):
