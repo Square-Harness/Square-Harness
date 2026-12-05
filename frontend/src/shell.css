@@ -883,19 +883,21 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
    it end with their ellipsis before it instead of running beneath it. */
 .side-chat-row.side-item-active > .side-item, .side-chat-row:hover > .side-item, .side-chat-row:focus-within > .side-item { padding-right: 38px; }
 .project-row:focus-within .project-count { visibility: hidden; }
-/* Personalization: the background as small figures in the ink, None and "a different one" first. */
+/* Personalization: the background as small figures at rest in the ink, then its place and its movement. */
 .figure-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.figure-choices-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .figure-choice {
   display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 44px; padding: 6px 10px 6px 6px;
   border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet); font: var(--label); cursor: pointer;
 }
+.figure-choices-two .figure-choice { padding-left: 12px; }
 .figure-choice:hover { border-color: var(--line-strong); }
 .figure-choice-on { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); font-weight: 700; }
 .figure-choice:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .figure-choice-mark { flex: none; display: grid; place-items: center; width: 30px; height: 30px; color: var(--ink); }
-.figure-choice-mark .square-figure { width: 28px; height: 28px; }
-.figure-choice-mark .square-figure > g { stroke-width: 1.2px; }
-.figure-choice:first-child .figure-choice-mark { border: 1px dashed var(--line-strong); border-radius: 3px; width: 26px; height: 26px; }
+.figure-choice-mark .backlit { position: static; width: 30px; height: 30px; overflow: hidden; border-radius: 3px; }
+.figure-choice-mark .backlit-base { fill: var(--sheet); }
+.figure-choice-none { border: 1px dashed var(--line-strong); border-radius: 3px; width: 26px; height: 26px; }
 /* Squared paper, small: squares of 5px in the ink and the red margin rule, as the page draws them larger. */
 .paper-preview {
   position: relative; width: 26px; height: 26px; border: 1px solid var(--line-strong); border-radius: 3px; overflow: hidden;

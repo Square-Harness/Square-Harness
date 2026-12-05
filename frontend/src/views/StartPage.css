@@ -111,18 +111,37 @@
 .chat-start .project-selector > .btn { display: none; }
 @container chat (max-width: 600px) { .chat-start .composer-top { flex-wrap: wrap; row-gap: 8px; } }
 
-/* The figure behind the middle pane: a square as tall as the pane, centred, in the ink, never taking clicks; full
-   strength on the start and project pages, 60% in a conversation, fading between. None for more contrast. */
+/* The background behind the middle pane (components/Figures.tsx): a square tilted by 18 degrees in the page's own
+   colour, a fine edge in the ink and a halo of the ink behind it, never taking clicks. It fades towards the text: the
+   pane's right edge keeps all of it, its left part --fade of it. One 800px box, moved and scaled as a whole (its lines
+   keep their width at every size), glides between its places. None for more contrast. */
 .chat { isolation: isolate; }
 .pane-figure-anchor { position: sticky; top: 0; z-index: -1; flex: none; height: 0; pointer-events: none; }
+@property --fade { syntax: '<number>'; inherits: false; initial-value: 1; }
 .pane-figure {
-  position: absolute; top: 0; left: 0; right: 0; overflow: hidden; color: var(--ink);
-  opacity: var(--figure-strength); transition: opacity 0.5s ease;
+  position: absolute; top: 0; left: 0; right: 0; overflow: hidden; --fade: 1; transition: --fade 0.6s ease;
+  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, var(--fade)) 0%, rgba(0, 0, 0, var(--fade)) 42%, #000 82%);
+  mask-image: linear-gradient(90deg, rgba(0, 0, 0, var(--fade)) 0%, rgba(0, 0, 0, var(--fade)) 42%, #000 82%);
 }
-.pane-figure-quiet { opacity: calc(var(--figure-strength) * 0.6); }
-.pane-figure .square-figure { position: absolute; top: 0; left: 50%; height: 100%; width: auto; aspect-ratio: 1; transform: translateX(-50%); }
-.pane-figure .square-figure > g { stroke-width: 1px; }
-.square-figure * { vector-effect: non-scaling-stroke; }
+.pane-sig {
+  position: absolute; left: 0; top: 0; width: 800px; height: 800px; color: var(--ink); transform-origin: 0 0;
+  transition: transform 0.75s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.45s ease; will-change: transform;
+}
+.pane-sig.pane-sig-swap { opacity: 0 !important; transition: opacity 0.2s ease; }
+.pane-sig-jump { transition: none !important; }
+.backlit { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.backlit * { vector-effect: non-scaling-stroke; }
+/* The halo's strength is the theme's (theme.css: --wash, --glow); the copies are edges only. */
+.backlit-glow { opacity: var(--wash); }
+.backlit-glow-a { stop-opacity: calc(0.3 * var(--glow)); }
+.backlit-glow-b { stop-opacity: calc(0.1 * var(--glow)); }
+.backlit-base { fill: var(--paper); stroke: none; transition: fill 0.5s ease; }
+.backlit-tint { fill: currentColor; stroke: none; }
+.backlit-copy { fill: none; stroke: currentColor; stroke-width: 1.3px; stroke-linejoin: round; }
+/* A piece of work has finished: the halo flares once. */
+.backlit-pulse .backlit-glow { animation: glow-pulse 1.6s ease-out; }
+@keyframes glow-pulse { 0% { opacity: var(--wash); } 20% { opacity: 1; filter: brightness(1.6); } 100% { opacity: var(--wash); } }
+@media (prefers-reduced-motion: reduce) { .pane-sig, .pane-figure { transition: none; } }
 /* Squared paper (the Background "Squared paper"): the interface's first look, a school notebook. Squares of 20px with
    1px lines in the ink and a 2px red margin rule, as theme.css and content.css drew them before the redesign. Over the
    whole pane, not tilted and not scrolling with the text; a vertical line falls on the column's text edge. The rule
