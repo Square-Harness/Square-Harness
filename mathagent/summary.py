@@ -16,8 +16,10 @@ import re
 from .sketch import BULB
 
 # The instruction file of each skill that has a summary. A skill whose file is missing or empty has none.
-FILES = {'explain': 'explain.md'}
-# Output allowance of the call: a reasoning model may think at length before its few lines.
+FILES = {'explain': 'explain.md', 'explore': 'explore.md'}
+# Output allowance of the call (reasoning included), not a length: what is not generated is not charged. On 60
+# measured summary calls (DeepSeek V4.1 Flash) the output was 26 to 3341 tokens, median about 550; the margin
+# is for models that reason longer. A low cap would cut the call, and the reply would have no summary.
 CALL_TOKENS = 12288
 # A reply shorter than this reads in a few seconds already: it gets no summary.
 MIN_WORDS = 300

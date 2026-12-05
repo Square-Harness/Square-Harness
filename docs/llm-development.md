@@ -433,7 +433,7 @@ The source of truth for the machine-readable version is
   `frontend/src/mathtext.ts`, `.summary-box` in `content.css`), a terminal or the
   report shows the plain quotation. Do not touch `proof_policy.py` for it.
 - **Summary above a long reply.** A skill listed in `summary.FILES` (today
-  Explain) gets one more call after its worker finishes a complete answer that
+  Explain and Explore) gets one more call after its worker finishes a complete answer that
   is the reply (an Explore-kind worker with the whole request, see
   `workers._summarize`). The instructions are `skills/summary/<skill>.md`, one
   file per skill, without frontmatter (so it is not a catalog skill); a missing

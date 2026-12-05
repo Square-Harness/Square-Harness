@@ -27,6 +27,10 @@
   the interface shows as it is.
 - Skill pages: "counted under Usage" and "Saved model requests in Files" named places that no longer exist; they now
   point to Details.
+- A long answer of Explore opens with a short summary in the same light-bulb
+  box: the answer in one sentence (true, false, conditional or open), the most
+  promising approach and its obstacle, and what is established and how. Its
+  format is `mathagent/skills/summary/explore.md`.
 - A long explanation (Explain, 300 words or more) opens with a short summary:
   the idea in one sentence and the one thing to keep in mind. One more model
   call writes it after the explanation, counted in the allowance; if it fails,

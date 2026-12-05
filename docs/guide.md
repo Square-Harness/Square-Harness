@@ -1162,8 +1162,8 @@ is unchanged, and `proof.md` holds only the proof. The sketch is kept in the
 job's report.
 
 **Summaries above long replies.** Some skills open a long reply with a few
-labelled lines that say what it concludes; today Explain does (more skills
-will follow). The format of each summary is a plain text file in
+labelled lines that say what it concludes; today Explain and Explore do (more
+skills will follow). The format of each summary is a plain text file in
 `mathagent/skills/summary/` (for example `explain.md`): edit it to change what
 the summary says, empty it to turn that summary off. Start the harness with
 `--no-summary` to show no summary at all. A reply shorter than 300 words gets
@@ -1238,6 +1238,12 @@ If you ask where the original proves the result, the passage check is part of
 the requested answer. The checker can follow citations when it cannot find
 the passage directly. Explore waits for the result and reports the level
 of evidence it obtained.
+
+A long answer of Explore (300 words or more) opens with a short summary in a
+box marked with a light bulb: the answer in one sentence (true, false,
+conditional or open), the most promising approach and its obstacle, and what
+is established and how (proved, checked numerically only, or sketched). See
+"Summaries above long replies".
 
 When hosted DeepSeek uses a tool, Explore returns the reasoning that led to
 that call alongside the tool result on its next tool-enabled request in the
