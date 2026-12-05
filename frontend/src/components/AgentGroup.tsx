@@ -64,8 +64,8 @@ export function laneSeconds(lane: AgentLane, now: number) {
 
 type TimedJob = { id: string; running: boolean; seconds?: { used: number }; received?: number }
 
-/** How long a worker's work has run: its job's own working time when it has one (what Advanced and the skill's page
- * show, pauses and resumes included), otherwise the worker's own span. */
+/** How long a worker's work has run: its job's own working time when it has one (what the skill's page shows, pauses
+ * and resumes included), otherwise the worker's own span. */
 export function workSeconds(lane: AgentLane, now: number, jobs: TimedJob[]) {
   const job = lane.job_id ? jobs.find((item) => item.id === lane.job_id) : undefined
   if (!job?.seconds) return laneSeconds(lane, now)
@@ -266,8 +266,8 @@ export function notebookShowing(route: Route, lane: AgentLane) {
   return lane.page ? route.panel.tab === 'page' && route.panel.selected === pageKey(lane.page) : route.panel.selected === lane.id
 }
 
-/** `prompt` (the person's message) is accepted for the callers; the card names the skill, not the request. */
-export function AgentGroup({ lanes, chatId }: { lanes: AgentLane[]; prompt?: string; chatId?: string }) {
+/** The card of one delegated skill, or of a batch of them: it names the skill, not the request. */
+export function AgentGroup({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) {
   return <>
     {lanes.length === 1 ? <SkillCard lane={lanes[0]} chatId={chatId} /> : <AgentBatch lanes={lanes} chatId={chatId} />}
     {lanes.map(lane => lane.hasPreliminary && lane.job_id && <FirstReading key={lane.job_id} job={lane.job_id} />)}
@@ -436,13 +436,15 @@ export function ReviewOffer({ job }: { job: string }) {
   </div>
 }
 
-/** The design of a talk asks whether to write its slides, under the Assistant's reply: Yes sends that answer as the
- * user's message. Changes, or another design, are typed instead. */
-export function SlidesAnswer({ onYes }: { onYes: () => Promise<void> }) {
+/** The design of a talk asks whether to write its slides, under the Assistant's reply. Yes sends the button's own
+ * label as the user's message, with the button itself as data (api's TurnButton): the server starts the write-up on
+ * that, not on the words. Changes, or another design, are typed instead. */
+const WRITE_SLIDES = 'Yes, write the slides'
+export function SlidesAnswer({ onYes }: { onYes: (label: string) => Promise<void> }) {
   const [sending, setSending] = useState(false)
   return <div className="review-offer">
     <button type="button" className="btn btn-primary" disabled={sending}
-      onClick={() => { setSending(true); void onYes().finally(() => setSending(false)) }}>Yes, write the slides</button>
+      onClick={() => { setSending(true); void onYes(WRITE_SLIDES).finally(() => setSending(false)) }}>{WRITE_SLIDES}</button>
   </div>
 }
 

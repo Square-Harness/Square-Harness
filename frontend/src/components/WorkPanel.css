@@ -2,10 +2,6 @@
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 .chat-workspace { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .chat-workspace > .chat { min-width: 0; }
-.notebook-rail {
-  flex: 0 0 56px; align-self: stretch; background: var(--paper-2); border-inline-start: 1px solid var(--line);
-  display: flex; flex-direction: column; align-items: stretch; padding: 10px 4px;
-}
 .notebook-pull {
   appearance: none; border: 0; background: none; cursor: pointer; color: var(--text-2);
   display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0 8px; border-radius: 6px;
@@ -31,18 +27,18 @@
 /* Blue and Black themes: the notebook is a lighter sheet lying on the conversation. Its surfaces sit about 7 L* above the
    conversation's, behind a bright edge and a shadow, and everything inside (cards, lines, tabs, viewers) steps up
    with it. The third text colour is lifted so that small labels keep 4.5:1 on the lighter sheet. */
-:root[data-theme='blue'] :is(.work-panel, .notebook-rail) {
+:root[data-theme='blue'] .work-panel {
   --paper: #252e4a; --paper-2: #212a45; --paper-3: #1c243c; --sheet: #2d3757;
   --line: #3a4568; --line-strong: #505c85; --text-3: #a0a7c0;
   --notebook-shadow: -12px 0 28px -8px rgba(4, 7, 16, 0.5); border-inline-start-color: var(--line-strong);
 }
-:root[data-theme='black'] :is(.work-panel, .notebook-rail) {
+:root[data-theme='black'] .work-panel {
   --paper: #2a2a2a; --paper-2: #262626; --paper-3: #222222; --sheet: #323232;
   --line: #3c3c3c; --line-strong: #4c4c4c; --text-3: #9c9c9c;
   --notebook-shadow: -12px 0 28px -8px rgba(0, 0, 0, 0.55); border-inline-start-color: var(--line-strong);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) :is(.work-panel, .notebook-rail) {
+  :root:not([data-theme]) .work-panel {
     --paper: #252e4a; --paper-2: #212a45; --paper-3: #1c243c; --sheet: #2d3757;
     --line: #3a4568; --line-strong: #505c85; --text-3: #a0a7c0;
     --notebook-shadow: -12px 0 28px -8px rgba(4, 7, 16, 0.5); border-inline-start-color: var(--line-strong);
@@ -92,9 +88,6 @@
 .work-panel-grip { position: absolute; z-index: 2; left: -5px; top: 0; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; }
 .work-panel-grip:is(:hover,:focus-visible)::after { content: ''; display: block; height: 100%; width: 2px; margin: auto; background: var(--ink); }
 .work-panel-scrim { position: fixed; inset: 0; z-index: 42; background: rgba(15, 20, 36, .35); }
-@media(min-width:761px) {
-  .main:has(.notebook-rail) > .page-actions { right: 70px; }
-}
 @media(min-width:1200px) {
   .main:has(.work-panel) > .page-actions { right: calc(var(--work-panel-width, 380px) + 16px); }
 }
@@ -123,7 +116,6 @@
   .work-panel { position: fixed; z-index: 58; inset: 0; width: 100%; box-shadow: var(--shadow-lg); padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
   .work-panel-scroll { padding: 16px; }
   .work-panel-head .icon-btn, .work-panel-tabs button { min-height: 44px; }
-  .notebook-rail { position: absolute; top: calc(4px + env(safe-area-inset-top)); right: 56px; z-index: 10; display: block; padding: 0; border: 0; background: none; }
   .notebook-pull-agents, .main:has(.chat-workspace) .feedback-open span { display: none; }
   .notebook-pull { flex-direction: row; gap: 6px; min-height: 40px; padding: 1px 5px; font-size: 13px; }
   .notebook-pull-cover { width: 26px; height: 29px; }
@@ -132,9 +124,7 @@
   .main:has(.chat-workspace) .page-actions { top: calc(4px + env(safe-area-inset-top)); }
   .main:has(.chat-workspace) .feedback-open { padding: 0; width: 40px; height: 40px; min-height: 40px; justify-content: center; }
   .main:has(.chat-workspace) .topbar { padding-right: 148px; }
-  .main:has(.share-open) .notebook-rail { right: 130px; }
   .main:has(.share-open) .notebook-pull-label { display: none; }
-  .main:has(.share-open):has(.notebook-rail) .topbar { padding-right: 176px; }
 }
 /* A wide notebook narrows the conversation column: below 620px the column takes the phone's tighter spacing, but
    keeps its controls. The chips wrap to a second row rather than losing the project, and the title shortens before
@@ -278,7 +268,6 @@
   .bubble { padding: 8px 12px; }
   .skill-card-row { gap: 12px; padding: 10px 10px 10px 12px; }
   .skill-card-open { height: 44px; min-height: 44px; padding: 0 14px; }
-  .skill-advanced-toggle { height: 44px; }
   .skill-card-more { padding-left: 12px; }
   .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
   .composer-top > .project-selector, .composer .composer-long-label, .composer-top .reasoning-label { display: none; }

@@ -3,7 +3,8 @@
 
 """The figures of a PDF, cut out of its pages as images.
 
-A figure is found by its caption ("Figure 3: ..." or "Fig. 3." at the start of a line): the picture is what the page
+A figure is found by its caption ("Figure 3: ...", "Fig. 2.1." or "Figure A1 - ..." at the start of a line; its
+number is kept as the paper prints it, so "2.1" and "2.2" are two figures): the picture is what the page
 shows between the text above the caption and the caption itself, whatever it is made of (a bitmap, vector graphics, a
 TikZ drawing, several panels). The page is read with poppler's `pdftotext -bbox-layout` (the positions of the text)
 and cut with `pdftoppm`; without poppler nothing is extracted. Used by the write-up of slides, which shows the
@@ -17,7 +18,21 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-CAPTION = re.compile(r'^(?:Figure|FIGURE|Fig\.?|FIG\.?)\s*(\d{1,3})\s*[.:]')
+# The word a paper's language gives a figure (English and French, German, Spanish, Italian and Portuguese, Dutch),
+# its number as printed (3, 2.1, A1, A.2, 4a), then the mark that ends the label.
+CAPTION = re.compile(r'^(?:Figure|FIGURE|Fig\.?|FIG\.?|Figura|FIGURA|Abbildung|Abb\.|Figuur)\s*'
+                     r'((?:[A-Z]\.?)?\d{1,3}(?:\.\d{1,3}){0,2}[a-z]?)\s*(?:[.:](?!\d)|[\u2013\u2014|]|-\s)')
+
+
+def _number(label):
+    """A figure's number as one spelling: "A.1" and "A1" are the same figure."""
+    return re.sub(r'^([A-Z])\.', r'\1', label)
+
+
+def _order(label):
+    """Figures in the order of their numbers: 2, 2.1, 2.2, 10, then those of the appendices (A1, B2)."""
+    letter = label[0] if label[:1].isalpha() else ''
+    return (bool(letter), letter, [int(part) for part in re.findall(r'\d+', label)], label)
 MAX_FIGURES, MAX_BYTES, MAX_PAGES = 30, 24_000_000, 400
 _PROBE_DPI, _DPI, _PAD = 36, 200, 4.0
 
@@ -77,7 +92,7 @@ def _regions(width, height, blocks):
             match = CAPTION.match(text.strip())
             if match:
                 caption = ' '.join(' '.join(t for _, t in block['lines'][index:]).split())
-                captions.append((int(match.group(1)), caption[:500], y, block))
+                captions.append((_number(match.group(1)), caption[:500], y, block))
                 break
     # A paragraph: wide and long enough not to be a label inside a picture.
     # (a long label under an axis is one centred line; a one-line paragraph starts at the margin).
@@ -131,8 +146,9 @@ def _ink(pdf, folder, page, region, timeout):
 
 def extract(pdf_bytes, stem='paper', timeout=60):
     """[{number, page, caption, name, data}]: the numbered figures of the PDF as PNG images, in their order, each once
-    (the first caption with that number). `name` is `<stem>-figure-<number>.png`. Empty without poppler, on a
-    damaged file, or when no caption is found."""
+    (the first caption with that number). `number` is the number as the paper prints it, as text ("3", "2.1",
+    "A1"); `name` is `<stem>-figure-<number>.png`, with a hyphen for each dot of the number (a file name with
+    several dots confuses \\includegraphics). Empty without poppler, on a damaged file, or when no caption is found."""
     if not available() or b'%PDF-' not in pdf_bytes[:1024]:
         return []
     stem = re.sub(r'[^A-Za-z0-9]+', '-', stem).strip('-')[:40] or 'paper'
@@ -151,7 +167,7 @@ def extract(pdf_bytes, stem='paper', timeout=60):
                         continue
                     x0, y0, x1, y1 = max(0.0, box[0]), max(0.0, box[1]), min(width, box[2]), min(height, box[3])
                     scale = _DPI / 72
-                    prefix = folder / f'figure-{number}'
+                    prefix = folder / f'figure-{len(figures)}'
                     command = [shutil.which('pdftoppm'), '-f', str(index), '-l', str(index), '-r', str(_DPI), '-png',
                                '-singlefile', '-x', str(int(x0 * scale)), '-y', str(int(y0 * scale)),
                                '-W', str(int((x1 - x0) * scale)), '-H', str(int((y1 - y0) * scale)), str(pdf), str(prefix)]
@@ -164,10 +180,10 @@ def extract(pdf_bytes, stem='paper', timeout=60):
                     total += len(data)
                     seen.add(number)
                     figures.append({'number': number, 'page': index, 'caption': caption,
-                                    'name': f'{stem}-figure-{number}.png', 'data': data})
+                                    'name': f'{stem}-figure-{number.replace(".", "-")}.png', 'data': data})
         except (subprocess.TimeoutExpired, OSError):
             return figures
-    return sorted(figures, key=lambda figure: figure['number'])
+    return sorted(figures, key=lambda figure: _order(figure['number']))
 
 
 # -- the pages of a compiled presentation, as images a model can look at ------------------------------------------

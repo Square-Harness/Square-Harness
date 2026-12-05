@@ -5,16 +5,16 @@ import { useCallback, useMemo, useState, type ReactElement } from 'react'
 import { api, LIST_PIPELINE, REVIEW_PIPELINE, type Evidence, type ResearchDetail, type ReviewCoverage } from '../api'
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { Collapse, ErrorNote, Loading, SourceLines, WorkProgressNote, useLoad } from '../components/common'
-import { ResumeMore, StopTurn } from '../components/JobActions'
+import { ResumeMore } from '../components/JobActions'
 import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
 import { Inline, Markdown } from '../components/Markdown'
 import { researchLook, researchResumable, Square, type Variant } from '../components/Square'
 import { ago, count, firstLine } from '../format'
-import { go, href, useRouteValue } from '../router'
-import { activeTasks, capacityFull, taskForJob } from '../concurrency'
+import { go, useRouteValue } from '../router'
+import { activeTasks, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobFrame, Prompt, StreamBody, roleInfo, useJobClass, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, RunningFor, StreamBody, roleInfo, useJobControl, useLiveStream, type Embedded } from './shared'
 import { FIXED_VARIANTS, READINGS_PIPELINE, PIPELINE_STEPS, VARIANT_CAVEATS, VARIANT_NAMES, VARIANT_STEP_NAMES, VARIANT_STEPS, VERDICTS, resumeAdditionalSeconds } from '../review'
 
 const STEPS = ['plan', 'investigate', 'draft', 'review', 'revise', 'done']
@@ -39,19 +39,15 @@ const LEGACY: Record<string, ViewId> = { report: 'result', notes: 'steps', check
 
 export function ResearchView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
-  const app = useApp()
-  const from = useRouteValue((route) => route.from)
   // The conversation the page is shown in, as a notebook tab: it need not name itself.
   const shownIn = useRouteValue((route) => embedded ? route.id : null)
   const { data, error } = useLoad(() => api.research(id), [id, tick])
   const sources = useLoad(() => api.researchSources(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
   const [cite, setCite] = useState<string | null>(null)
-  const [actionError, setActionError] = useState('')
   const seconds = useLiveSeconds(data)
-  const jobClass = useJobClass()
-  const task = taskForJob(app.snapshot, 'research', id)?.task || data?.owner_task || (data?.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
-  const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
+  const control = useJobControl('research', id, data)
+  const { task, ours, owner, busy, queued, act } = control
   const onView = useCallback((next: ViewId) => {
     const value = next === 'result' ? null : next
     if (embedded) embedded.onTab(value); else go(data?.kind || 'literature', id, value)
@@ -61,36 +57,23 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
   // for a long review is a third of a second on every render of this page.
   const flagged = useMemo(() => data ? flaggedCitations(data) : new Set<string>(), [data])
 
-  if (!data) {
-    return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
-  }
+  if (!data) return <JobLoading error={error} />
   const issues = [...new Set([...data.citation_issues, ...data.review_context_issues, ...data.warnings])]
   const look = researchLook(data.status, data.running, data.kind)
-  const busy = capacityFull(app.snapshot, app.status)
-  const queued = app.snapshot.queue.some((item) => item.target === data.id)
   const additionalSeconds = resumeAdditionalSeconds(data.budget.seconds)
   const additionalMinutes = additionalSeconds / 60
   const extensionLabel = Number.isInteger(additionalMinutes) ? additionalMinutes : additionalMinutes.toFixed(1)
   const resumable = (data.progress?.resumable ?? researchResumable(data.status)) || (data.status === 'budget_exhausted' && additionalSeconds > 0)
   const extendable = !ours && !data.running && (resumable || data.status === 'budget_exhausted') && data.kind !== 'style'
-  const act = (action: Promise<unknown>) => { setActionError(''); action.catch((reason: Error) => setActionError(reason.message)) }
-  const pausing = task?.state === 'pausing'
-  const owner = task?.kind === 'chat' ? task.target : from
   const kindName = data.variant ? VARIANT_NAMES[data.variant] : data.kind === 'referee' ? 'Review' : data.pipeline === REVIEW_PIPELINE ? 'Literature review' : data.pipeline ? 'Reading list' : 'Literature report'
-  const sentence = ours ? (pausing ? 'Pausing at the next checkpoint' : 'Working')
-    : resumable && look.variant === 'paused' ? 'Paused. The work is saved.' : look.label
+  const sentence = jobSentence(control, 'Working', resumable && look.variant === 'paused', look.label)
   const partialReview = !['complete', 'reviewed'].includes(data.status)
   const download = data.outputs?.review ? <a className="btn" href={api.reviewMarkdownUrl(data.id)} download>{partialReview ? 'Download partial review (.md)' : 'Download review (.md)'}</a>
     : data.outputs?.bib ? <a className="btn" href={api.researchBibDownloadUrl(data.id)} download>BibTeX (.bib)</a> : null
   const action = ours ? null
-    : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true, additionalSeconds))}
-        title={shownIn ? 'Continue this work by itself. A paused Assistant turn stays paused: the Resume under the message box continues it, with this work.' : undefined}>
-        {queued ? 'Waiting in the queue' : (busy ? 'Queue resume' : 'Resume') + (shownIn ? ' this ' + kindName.toLowerCase() : '') + (additionalSeconds ? ` (+${extensionLabel} min)` : '')}</button>
+    : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true, additionalSeconds))}
+        alone={!!shownIn} what="work" name={kindName.toLowerCase()} extra={additionalSeconds ? ` (+${extensionLabel} min)` : ''} />
     : download
-  const more = <>
-    {ours && <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>}
-    {ours && <StopTurn task={task} onError={setActionError} />}
-  </>
   const evidence = data.review_evidence_count ?? data.evidence.length
   const views: SkillViews = {
     result: { content: <Report data={data} flagged={flagged} issues={issues} onCite={openCite} onChecks={() => onView('checks')} headDownload={!ours && !resumable && !!download} /> },
@@ -108,20 +91,18 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
     details: { content: <ResearchDetails data={data} kindName={kindName} queued={queued} extendable={extendable} onArtifact={setArtifact} /> },
   }
   return (
-    <JobFrame embedded={embedded} jobClass={jobClass} aside={null}
+    <JobFrame embedded={embedded}
       after={artifact && <ArtifactViewer job="research" id={id} name={artifact} pipeline={data.pipeline} onClose={() => setArtifact(null)} />}>
-      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={more}
+      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={<PauseStop control={control} />}
         // A review counts no rounds (its count is of model calls); a pipeline's are model calls, as Details names them.
         progress={!data.variant && data.budget.rounds.limit ? { label: data.pipeline ? 'Model call' : 'Round', used: data.budget.rounds.used, limit: data.budget.rounds.limit, running: data.running } : undefined}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
           {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} pipeline={data.pipeline} taskId={task?.id} />}
-          {data.running && owner && owner !== shownIn && <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>}
+          {data.running && <RunningFor owner={owner} shownIn={shownIn} />}
           {data.running && !ours && !owner && <p className="muted small">Running in another process, such as a terminal.</p>}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
-          <ErrorNote>{actionError}</ErrorNote>
-          {/* A failed refresh keeps the page as it was: say that it may be out of date. */}
-          {error && <ErrorNote>{'Not brought up to date: ' + error}</ErrorNote>}
+          <JobErrors action={control.actionError} refresh={error} />
         </>} />
     </JobFrame>
   )
@@ -167,7 +148,7 @@ function ResearchDetails({ data, kindName, queued, extendable, onArtifact }: { d
     </dl>
     <Request goal={data.goal} label="The request" more="Show all of it" />
     <div className="sk-acts">
-      {extendable && <ResumeMore kind="research" id={data.id} disabled={queued} tokenStep={100_000} usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds }} />}
+      {extendable && <ResumeMore kind="research" id={data.id} disabled={queued} usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds }} />}
       {data.artifacts.length > 0 && <button type="button" className="btn" aria-expanded={files} onClick={() => setFiles(!files)}>All files of this run ({data.artifacts.length})</button>}
     </div>
     {files && <Files names={data.artifacts} onOpen={onArtifact} />}

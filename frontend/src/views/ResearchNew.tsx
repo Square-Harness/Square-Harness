@@ -108,8 +108,8 @@ export function ResearchNew({ kind }: { kind: Kind }) {
   useEffect(() => {
     if (!d) return
     applyLimits(variant)
-    // Only when the launch defaults arrive.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Only when the launch defaults arrive: `variant` and `applyLimits` are left out on purpose (choosing a variant
+    // applies its limits itself, and applyLimits is new at every render).
   }, [d])
   const chooseVariant = (next: ReviewVariant) => {
     setVariant(next)

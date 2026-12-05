@@ -20,7 +20,7 @@ import { WriteupView } from '../views/WriteupView'
 import { SkillCover } from './AgentGroup'
 import { api } from '../api'
 import { useTick } from '../store'
-import { useLoad } from './common'
+import { modalOpen, useLoad } from './common'
 import { ContentsTab } from './ContentsTab'
 import { ScrollThumb } from './ScrollThumb'
 import { PlanTab } from './PlanTab'
@@ -315,7 +315,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     if (!open) return
     const keys = (event: globalThis.KeyboardEvent) => {
       const el = pane.current
-      if (!el || document.querySelector('.modal-scrim')) return
+      if (!el || modalOpen()) return
       if (event.key === 'Escape' && (!wide || el.contains(document.activeElement))) {
         // A file keeps the viewer's Escape: on a narrow screen it closes the file, beside a conversation nothing.
         if (fileKey) { if (!wide) { event.preventDefault(); closeFile() } return }

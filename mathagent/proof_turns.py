@@ -79,9 +79,6 @@ class _Deadline:
         return self.is_set()
 
 
-SEARCH_LOG_CHARS = 20_000  # about 5,000 tokens: the most recent part of the search log given to a new call
-
-
 def _short(text, limit):
     text = ' '.join(str(text).split())
     return text if len(text) <= limit else text[:limit - 1] + '…'
@@ -190,11 +187,13 @@ class ProofTurns:
                 blocks.append(self._checked(entry, where))
         if not blocks:
             return ''
+        # The log takes at most the room of one tool reply, which follows the model's context (tools.result_budget).
         # The most recent searches matter most; older ones are dropped whole, and the drop is said.
+        room = getattr(self.desk.literature, 'result_chars', None) or result_budget(None)
         kept, size = [], 0
         for block in reversed(blocks):
             size += sum(len(line) + 1 for line in block)
-            if kept and size > SEARCH_LOG_CHARS:
+            if kept and size > room:
                 break
             kept.insert(0, block)
         head = ('Searches already made in this proof (earlier attempts, the other role, and the reference checks '

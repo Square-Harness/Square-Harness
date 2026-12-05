@@ -307,40 +307,69 @@ def tall_frames(log, body_line=1):
     return [(points, line) for line, points in sorted(found.items())]
 
 
+# -- Beamer: what every module that reads a presentation's source shares ---------------------------------------------
+
+_BEAMER = re.compile(r'^[^%\n]*\\documentclass\s*(?:\[[^\]]*\]\s*)?\{\s*beamer\s*\}', re.M)
+BEGIN_FRAME, END_FRAME = re.compile(r'\\begin\{frame\}'), re.compile(r'\\end\{frame\}')
+GRAPHIC = re.compile(r'\\includegraphics\s*(?:\[([^\]]*)\])?\s*\{([^{}]*)\}')
+# The height an included figure may take on a slide, as a share of the text height: when the slides are first
+# assembled, and when a frame that is still too tall is made to fit.
+GRAPHIC_HEIGHT, FITTED_GRAPHIC_HEIGHT = 0.6, 0.55
+
+
+def is_beamer(text):
+    """Whether a LaTeX source is a Beamer presentation: its \\documentclass, outside a comment."""
+    return bool(_BEAMER.search(text))
+
+
+def frame_count(text):
+    """How many frame environments a text opens."""
+    return len(BEGIN_FRAME.findall(text))
+
+
 def frame_span(body, line):
     """(first, last): the indices of the lines of the frame that ends on this line of the body, or None."""
     lines = body.split('\n')
-    start = next((i for i in range(min(line, len(lines)) - 1, -1, -1) if re.search(r'\\begin\{frame\}', lines[i])), None)
+    start = next((i for i in range(min(line, len(lines)) - 1, -1, -1) if BEGIN_FRAME.search(lines[i])), None)
     if start is None:
         return None
-    return start, next((i for i in range(start, len(lines)) if re.search(r'\\end\{frame\}', lines[i])), len(lines) - 1)
+    return start, next((i for i in range(start, len(lines)) if END_FRAME.search(lines[i])), len(lines) - 1)
+
+
+def limit_graphics(text, height, *, replace=False):
+    """Every \\includegraphics of `text` limited to `height` of the text height, its aspect ratio kept. A graphic that
+    sets its own height, total height or scale is left alone, and one without a size gets the line width. With
+    `replace`, only a height already within the limit is left alone: any other size gives way to the limit, and the
+    width stays as it is."""
+    def one(match):
+        options = [o.strip() for o in (match.group(1) or '').split(',') if o.strip()]
+        sized = [o for o in options if re.match(r'(?:height|totalheight|scale)\b', o)]
+        own = re.search(r'height\s*=\s*([\d.]+)\s*\\textheight', match.group(1) or '')
+        if (sized and not replace) or (replace and own and float(own.group(1)) <= height + 0.01):
+            return match.group(0)
+        kept = [o for o in options if o not in sized and not re.match(r'keepaspectratio\b', o)]
+        if not kept and not replace:
+            kept = ['width=\\linewidth']
+        return '\\includegraphics[' + ','.join(kept + [f'height={height:g}\\textheight', 'keepaspectratio']) + ']{' + match.group(2) + '}'
+    return GRAPHIC.sub(one, text)
 
 
 def fit_frame(body, line, points=None):
     """The frame that ends on this line of the body, made to fit its slide by a change the audience does not see,
     and never by adding a frame. Too tall by at most 25pt (`points`): set a few per cent smaller (Beamer's shrink).
-    Otherwise its graphics are limited once to 0.55 of the text height, keeping their width and aspect ratio. A
-    frame that neither step settles is returned unchanged: the report lists it."""
+    Otherwise its graphics are limited once to FITTED_GRAPHIC_HEIGHT of the text height, keeping their width and
+    aspect ratio. A frame that neither step settles is returned unchanged: the report lists it."""
     span = frame_span(body, line)
     if span is None:
         return body
     lines = body.split('\n')
     start, end = span
     chunk = '\n'.join(lines[start:end + 1])
-    graphic = r'\\includegraphics\s*(?:\[([^\]]*)\])?\s*\{([^{}]*)\}'
-
-    def limit(match):
-        options = [o.strip() for o in (match.group(1) or '').split(',') if o.strip()]
-        height = re.search(r'height\s*=\s*([\d.]+)\s*\\textheight', match.group(1) or '')
-        if height and float(height.group(1)) <= 0.56:
-            return match.group(0)
-        kept = [o for o in options if not re.match(r'(?:height|totalheight|keepaspectratio|scale)\b', o)]  # the width stays
-        return '\\includegraphics[' + ','.join(kept + ['height=0.55\\textheight', 'keepaspectratio']) + ']{' + match.group(2) + '}'
     if points is not None and points <= 25 and 'shrink' not in chunk:
         fitted = re.sub(r'\\begin\{frame\}(?:\[([^\]]*)\])?', lambda m: '\\begin{frame}[' + (m.group(1) + ',' if m.group(1) else '')
                         + f'shrink={min(12, int(points / 2.5) + 3)}]', chunk, count=1)
     else:
-        fitted = re.sub(graphic, limit, chunk)
+        fitted = limit_graphics(chunk, FITTED_GRAPHIC_HEIGHT, replace=True)
     lines[start:end + 1] = fitted.split('\n')
     return '\n'.join(lines)
 

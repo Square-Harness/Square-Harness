@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem } from '../api'
+import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
@@ -12,7 +12,7 @@ import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
 import { ModelMark, ThinkingLine } from '../components/ModelMark'
-import { PaneFigure, useFlare } from '../components/Figures'
+import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
@@ -139,10 +139,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const work = chatWork(app.snapshot, id)
   const task = work.active?.task
   const ours = !!task
-  // The background (Figures.tsx) works with this conversation: as many as its agents at work, 1 for the assistant
-  // alone, nothing while the turn pauses or is paused; its halo flares when an agent or the turn finishes.
+  // The background (Figures.tsx) works with this conversation when Thinking animations are on: as many as its agents
+  // at work, 1 for the assistant alone, nothing while the turn pauses or is paused.
   const atWork = task && task.state !== 'pausing' ? Math.max(1, agentLanes.filter(activeAgent).length) : 0
-  const flare = useFlare(atWork, agentLanes.filter((lane) => lane.status === 'finished').length, ours)
   const current = work.active?.live?.chat === id ? work.active.live : null
   // Keep a finished turn on screen until the saved transcript replaces it.
   const [lingering, setLingering] = useState<LiveTurn | null>(null)
@@ -259,6 +258,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const scroller = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLFormElement>(null)
   const column = useRef<HTMLDivElement>(null)
+  // The parts this view draws itself and moves when a view arrives or leaves: the conversation's sheet, the field with
+  // its buttons, the chips. The parts other components draw (the text box, the start page's) are found by their class.
+  const sheet = useRef<HTMLDivElement>(null)
+  const fieldBox = useRef<HTMLDivElement>(null)
+  const sideButtons = useRef<HTMLDivElement>(null)
+  const chipsRow = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   // When the conversation was last drawn anew, and when the reader last scrolled by hand (wheel, touch, key, pointer).
   const settling = useRef(0)
@@ -294,7 +299,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     arrived.current = true
     const form = composer.current
     if (!form) return
-    const field = form.querySelector('.composer-field')
+    const field = fieldBox.current
     const text = form.querySelector('.composer-field > :first-child')
     if (id && first) {
       // A conversation opened from the list, from another conversation or from a project's page: it fades in, and
@@ -303,7 +308,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       // From another conversation (pageMotion): the messages rise in when they arrive.
       if (takeRise()) fadeWhenShown.current = true
       if (reducedMotion()) return
-      const thread = column.current?.querySelector('.chat-scroll')
+      const thread = scroller.current
       // Nothing to glide: the conversation fades in when its messages arrive (below), not while the pane is empty.
       if (!from || !field || !text) { fadeWhenShown.current = true; return }
       const now = text.getBoundingClientRect()
@@ -319,8 +324,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       glide(field, [{ transform: `translateY(${from.bottom - now.bottom}px)` }, { transform: 'none' }])
       glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }])
       if (from.start) glide(form.querySelector('textarea'), [{ minHeight: '92px' }, { minHeight: '72px' }])
-      glide(form.querySelector('.composer-actions'), [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 40 })
-      glide(form.querySelector('.composer-top'), [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 60 })
+      glide(sideButtons.current, [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 40 })
+      glide(chipsRow.current, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 60 })
       glide(thread, [{ opacity: 0, transform: 'translateY(60px)' }, { opacity: 1, transform: 'none' }])
       return
     }
@@ -333,9 +338,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       glide(field, [{ transform: `translateY(${leave.field - now.bottom}px)` }, { transform: 'none' }])
       glide(text, [{ marginRight: `${now.width - leave.width}px` }, { marginRight: '0px' }])
       glide(form.querySelector('textarea'), [{ minHeight: '92px' }, { minHeight: '72px' }])
-      glide(form.querySelector('.composer-actions'), [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 40 })
-      glide(form.querySelector('.composer-top'), [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 60 })
-      glide(column.current?.querySelector('.chat-scroll'), [{ opacity: 0, transform: 'translateY(160px)' }, { opacity: 1, transform: 'none' }])
+      glide(sideButtons.current, [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 40 })
+      glide(chipsRow.current, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 60 })
+      glide(scroller.current, [{ opacity: 0, transform: 'translateY(160px)' }, { opacity: 1, transform: 'none' }])
       if (leave.focused) form.querySelector('textarea')?.focus({ preventScroll: true })
       return
     }
@@ -347,7 +352,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       glide(field, [{ transform: `translateY(${from.top - now.top}px)` }, { transform: 'none' }])
       glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }])
       glide(form.querySelector('textarea'), [{ minHeight: '72px' }, { minHeight: '92px' }])
-      glide(form.querySelector('.composer-top'), [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 60 })
+      glide(chipsRow.current, [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 60 })
       glide(column.current?.querySelector('.start-hero'), [{ opacity: 0, transform: 'translateY(-28px)' }, { opacity: 1, transform: 'none' }])
       glide(column.current?.querySelector('.start-below'), [{ opacity: 0, transform: 'translateY(40px)' }, { opacity: 1, transform: 'none' }])
     }
@@ -357,7 +362,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   useLayoutEffect(() => {
     if (!drawn || !fadeWhenShown.current) return
     fadeWhenShown.current = false
-    if (!reducedMotion()) glide(column.current?.querySelector('.chat-scroll .chat-inner'), RISE, { duration: RISE_TIME })
+    if (!reducedMotion()) glide(sheet.current, RISE, { duration: RISE_TIME })
   }, [drawn])
   // A long conversation is drawn from its end: the last turns first (what the reader sees, at the bottom), the
   // earlier ones right after that first paint, without a jump (the column is held at the bottom meanwhile).
@@ -430,7 +435,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // And while what is already there settles: a long message put on the page section by section from its end
   // (Markdown) grows upwards, and the reader at the bottom must stay there.
   useEffect(() => {
-    const element = scroller.current, inner = element?.querySelector('.chat-inner')
+    const element = scroller.current, inner = sheet.current
     if (!element || !inner || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => { if (pinned.current) element.scrollTop = element.scrollHeight })
     observer.observe(inner)
@@ -452,7 +457,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const thinking = currentThinking(app)
   const canQueue = free && !!id && (!!work.active || work.routing) && !work.queued
   const queuedText = work.queued ? data?.queued_followup?.content || work.queued.title || '' : ''
-  const send = async (text?: string) => {
+  const send = async (text?: string, button?: TurnButton) => {
     const model = app.selectedModel?.id
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
@@ -488,7 +493,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     try {
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
-      const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: thinking ?? undefined, model }
+      const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button }
       if (free) await api.route(chatId, message, modeCall, queue)
       else await api.send(chatId, message)
       if (text === undefined) rememberMessage(typed)
@@ -592,16 +597,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const blocked = work.blocked
   // Only an Assistant turn is closed by Stop; a job started from a card pauses and resumes from its own page.
   const stoppable = free && task?.kind === 'chat'
-  // Pause and Stop keep their words: nothing stands beside them any more (a message sent while work runs waits its
-  // turn, by the Enter key, with no symbol drawn for it).
-  const crowded = false
   // Nothing running, paused or queued: no Send button, only the Enter key at the end of the field.
   const keyed = !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
   const ready = !((blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support))
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
   // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
-  const chips = <div key="chips" className="composer-top">
+  const chips = <div key="chips" className="composer-top" ref={chipsRow}>
     <WorkspaceSwitch />
     <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
     <AttachMenu label="Attach files" disabled={sending || projectSaving || (work.blocked && !canQueue)}
@@ -623,7 +625,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     <div className={'chat' + (start ? ' chat-start' : '')} ref={column}>
       {/* The start page scrolls as a whole column: its thin bar is the column's, not the inner sheet's. */}
       {start && <ScrollThumb key="start-thumb" />}
-      <PaneFigure key="figure" chat={id} work={atWork} flare={flare} />
+      <PaneFigure key="figure" chat={id} work={atWork} />
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
@@ -643,7 +645,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           if (near || now - settling.current > 1500 || now - lastMove.current < 400) pinned.current = near
         }}>
         <ScrollThumb key="thumb" />
-        {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <div className={'sheet-inner chat-inner' + (from ? ' chat-inner-tail' : '')}>
+        {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <div className={'sheet-inner chat-inner' + (from ? ' chat-inner-tail' : '')} ref={sheet}>
           {error && <ErrorNote>{error}</ErrorNote>}
           {!data && !error && !firstMessage && <Loading />}
           {firstMessage && !transcript.some((item) => item.role === 'user') && !live?.user &&
@@ -651,7 +653,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
-            onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text) => send(text) : undefined} />}
+            onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text, button) => send(text, button) : undefined} />}
           {routing && !live && (
             <div className="entry message message-model">
               <ModelMark thinking />
@@ -698,7 +700,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
         {/* While work runs, Enter still queues a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
-        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')}>
+        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')} ref={fieldBox}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
@@ -708,13 +710,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {!start && keyed && <button type="submit" className={'composer-enter' + (ready ? ' composer-enter-ready' : '')} disabled={!ready}
             aria-label={uploading ? 'Uploading…' : 'Send (Enter)'} title={uploading ? 'Uploading…' : 'Send (Enter)'}>
             <EnterIcon size={18} /></button>}
-          {!start && !keyed && <div className={'composer-actions' + (crowded ? ' composer-actions-crowded' : '')}>
+          {!start && !keyed && <div className="composer-actions" ref={sideButtons}>
           {ours ? <div className="composer-actions-pair">
             <button type="button" className="btn composer-send" disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).catch((reason: Error) => setSendError(reason.message))}
               aria-label={free ? 'Pause' : 'Stop'} title={free ? 'Pause at the next checkpoint: the work is saved and can be resumed' : undefined}>
-              {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span className={crowded ? 'composer-long-label' : undefined}>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : free ? 'Pause' : 'Stop'}</span>
+              {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : free ? 'Pause' : 'Stop'}</span>
             </button>
-            {stoppable && <StopButton disabled={!!task?.killed} investigation={!!data?.investigation?.current} compact={crowded} onClick={stop} />}
+            {stoppable && <StopButton disabled={!!task?.killed} investigation={!!data?.investigation?.current} onClick={stop} />}
           </div> : paused && (pausedInvestigation || (!draft.trim() && !hasImages)) ? <>
             <button type="button" className="btn btn-primary composer-send" disabled={work.blocked || resuming || sending || !!uploading} onClick={resume}>
               <PlayIcon size={16} /> {resuming ? 'Resuming…' : 'Resume'}
@@ -758,11 +760,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
 }
 
 /** Ends the turn for good, beside Pause or Resume. The square is the notebook's end mark. */
-function StopButton({ disabled, investigation, compact, onClick }: { disabled: boolean; investigation: boolean; compact?: boolean; onClick: () => void }) {
+function StopButton({ disabled, investigation, onClick }: { disabled: boolean; investigation: boolean; onClick: () => void }) {
   return <button type="button" className="btn btn-delete composer-send" disabled={disabled} onClick={onClick} aria-label="Stop for good"
     title={investigation ? 'Stop the investigation for good and report on the evidence collected so far'
       : 'Stop this turn for good: it cannot be resumed. Jobs it started keep their saved work.'}>
-    <StopIcon size={16} /> <span className={compact ? 'composer-long-label' : undefined}>Stop</span>
+    <StopIcon size={16} /> <span>Stop</span>
   </button>
 }
 
@@ -834,7 +836,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hidde
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
-  onAnswer?: (text: string) => Promise<void>
+  onAnswer?: (text: string, button: TurnButton) => Promise<void>
 }) {
   const turns = group(items)
   const officeByTurn = new Map<number, OfficeOutput[]>()
@@ -882,10 +884,10 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hidde
         <div key={index} className="turn">
           {turn.user && <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
-          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} prompt={turn.user?.content}
+          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
             onAnswer={index === turns.length - 1 ? onAnswer : undefined} />
-          {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} prompt={turn.user?.content} chatId={chatId} />)}
+          {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
         </div>
@@ -921,6 +923,7 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   return (
     <section className={'message message-user' + (item.discarded ? ' message-discarded' : '')} aria-label="Your message"
       title={item.time ? 'Sent ' + ago(item.time) : undefined}>
+      {item.content && <CopyButton className="message-user-copy" label="Copy" title="Copy your message" text={item.content} />}
       <div className="message-body bubble">
         {picked && <p className="message-call" title="You selected this skill for the message">
           {cover && <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>}
@@ -945,9 +948,9 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-function ModelSteps({ steps, mode, chatId, groups, prompt, hiddenPause, running, office, onAnswer }: {
-  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; prompt?: string; hiddenPause: number; running: boolean; office?: OfficeOutput[]
-  onAnswer?: (text: string) => Promise<void>
+function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office, onAnswer }: {
+  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; hiddenPause: number; running: boolean; office?: OfficeOutput[]
+  onAnswer?: (text: string, button: TurnButton) => Promise<void>
 }) {
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
@@ -980,7 +983,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, hiddenPause, running,
       flush(index)
       const batch = mode === 'free' && item.orchestrated ? groups.get(index) : undefined
       if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
-      else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} prompt={prompt} chatId={chatId} />)
+      else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {
       if (markFor(item) !== mark) { flush(index); mark = markFor(item) }
       const calls = item.tool_calls || []
@@ -1001,7 +1004,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, hiddenPause, running,
           {index === officeIndex && officeCard}
           {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
             .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
-          {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={() => onAnswer('Yes, write the slides.')} />}
+          {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
           </div>}

@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type DomainStyle, type ResearchDetail, type StyleChoice, type StyleDescription, type StyleEdit, type StyleProfile } from '../api'
-import { Collapse, ErrorNote, FilePicker, Loading, Modal, NumberField, OptionalNumberField, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
+import { Collapse, ErrorNote, FilePicker, Modal, NumberField, OptionalNumberField, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
 import { AverageSpeed, useLiveSeconds } from '../components/AgentGroup'
 import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
 import { effortLimits } from '../effort'
@@ -17,7 +17,7 @@ import { ago } from '../format'
 import { go, href } from '../router'
 import { useApp, useTick } from '../store'
 import { Files } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, StreamBody, queuedMessage, useLiveStream } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobLoading, jobSentence, PauseButton, ResumeButton, StreamBody, queuedMessage, useAct, useLiveStream } from './shared'
 
 const NAME = /^[\w][\w .-]{0,59}$/u
 const DEFAULT_NAME = 'My papers'
@@ -398,7 +398,8 @@ function StyleEditor({ profile, onClose, onSaved }: { profile: StyleProfile; onC
   const [draft, setDraft] = useState<StyleEdit>(() => domain ? initial(domain) : {})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  // Only when another domain is opened: `domain` and `initial` are new at every render, and following them would
+  // wipe the draft being edited.
   useEffect(() => { if (domain) setDraft(initial(domain)) }, [domainName])
   if (!domain) return null
   const set = (patch: StyleEdit) => setDraft((value) => ({ ...value, ...patch }))
@@ -642,13 +643,13 @@ export function StyleView({ id, tab }: { id: string; tab: string | null }) {
   const { data, error } = useLoad(() => api.research(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
   const [files, setFiles] = useState(false)
-  const [actionError, setActionError] = useState('')
+  const { act, actionError } = useAct()
   const seconds = useLiveSeconds(data)
+  // Unlike the other skill pages (useJobControl), this page follows the job's own task only, and as soon as that task
+  // is active, whether or not the job's record already says it runs.
   const task = taskForJob(app.snapshot, 'research', id)?.task
   const ours = !!task && task.kind === 'research' && task.target === id && ['starting', 'running', 'pausing'].includes(task.state)
-  if (!data) {
-    return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
-  }
+  if (!data) return <JobLoading error={error} />
   const dropped = data.warnings.reduce((sum, warning) => sum + Number(DROPPED.exec(warning)?.[1] || 0), 0)
   const warnings = data.warnings.filter((warning) => !DROPPED.test(warning))
   const look = researchLook(data.status, data.running)
@@ -656,7 +657,6 @@ export function StyleView({ id, tab }: { id: string; tab: string | null }) {
   const queued = app.snapshot.queue.some((item) => item.target === data.id)
   const resumable = data.progress?.resumable ?? researchResumable(data.status)
   const pausing = task?.state === 'pausing'
-  const act = (action: Promise<unknown>) => { setActionError(''); action.catch((reason: Error) => setActionError(reason.message)) }
   const name = data.style_name || ''
   const current = STEPS.indexOf(data.phase as typeof STEPS[number])
   const views: SkillViews = {
@@ -696,17 +696,14 @@ export function StyleView({ id, tab }: { id: string; tab: string | null }) {
     <div className="job job-single">
       <div className="job-main sheet paper">
         <div className="sheet-inner">
-          <SkillTab variant={ours ? 'running' : look.variant} sentence={ours ? (pausing ? 'Pausing at the next checkpoint' : 'Working') : resumable && look.variant === 'paused' ? 'Paused. The work is saved.' : look.label}
-            action={ours ? null : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true))}>
-              {queued ? 'Waiting in the queue' : busy ? 'Queue resume' : 'Resume'}</button> : null}
-            more={ours ? <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button> : undefined}
+          <SkillTab variant={ours ? 'running' : look.variant} sentence={jobSentence({ ours, pausing }, 'Working', resumable && look.variant === 'paused', look.label)}
+            action={ours ? null : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true))} /> : null}
+            more={ours ? <PauseButton task={task} pausing={pausing} act={act} /> : undefined}
             seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={(next) => go('style', id, next === 'result' ? null : next)}
             notes={<>
               {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={task?.id} />}
               {!ours && busy && resumable && !queued && <BusyNote queue />}
-              <ErrorNote>{actionError}</ErrorNote>
-              {/* A failed refresh keeps the page as it was: say that it may be out of date. */}
-              {error && <ErrorNote>{'Not brought up to date: ' + error}</ErrorNote>}
+              <JobErrors action={actionError} refresh={error} />
             </>} />
         </div>
       </div>

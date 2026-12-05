@@ -30,6 +30,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import texcheck
 from .ledger import _ID, _atomic_write, _directory, _read, _regular
 from .tools import (FALLBACK, SKIP, TEXT, _WRITE_LOCK, _declared_encoding, decode_text, is_source_archive, schema,
                     source_suffix, unicode_source)
@@ -455,7 +456,6 @@ def picture_at(text, line):
 
 # -- the frames of a presentation -----------------------------------------------------------------------------------
 
-_BEAMER = re.compile(r'\\documentclass\s*(?:\[[^\]]*\])?\s*\{beamer\}')
 _FRAME = re.compile(r'\\begin\{frame\}|\\frame(?![A-Za-z@])|\\maketitle(?![A-Za-z@])')
 _FRAME_TITLE = re.compile(r'\\frametitle(?![A-Za-z@])')
 FRAME_ROWS = 150  # the frames listed for a model
@@ -505,7 +505,7 @@ def frames(text):
     frame. None when the file is not a Beamer document. Frames another file holds (\\input) are not seen here."""
     bare = '\n'.join(re.sub(r'(?<!\\)%.*', '', row) for row in text.split('\n'))
     start = bare.find('\\begin{document}')
-    if start < 0 or not _BEAMER.search(bare[:start]):
+    if start < 0 or not texcheck.is_beamer(bare[:start]):
         return None
     line = lambda index: bare.count('\n', 0, index) + 1
     found, at = [], start

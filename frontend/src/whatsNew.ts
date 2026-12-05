@@ -10,7 +10,7 @@ export type NewsItem = { title: string; text: string; action?: { label: string; 
 
 export const WHATS_NEW: Record<string, NewsItem[]> = {
   '1.1': [
-    { title: 'New look', text: 'A new interface: four themes, eight inks, a background that moves while the work runs, and a start page that shows what the skills do.',
+    { title: 'New look', text: 'A new interface: four themes, eight inks, a choice of backgrounds behind the text or off its edge, and a start page that shows what the skills do.',
       action: { label: 'Personalization', opens: 'personalization' } },
     { title: 'No more windows', text: 'Everything now opens in the notebook beside the conversation: each skill\u2019s page, the proofs, the PDFs and the .tex files, as tabs.' },
     { title: 'Slides', text: 'Square Harness can now write the slides of a talk: ask for slides from a paper and Write-Up shows the plan of the talk, then writes a Beamer presentation.' },

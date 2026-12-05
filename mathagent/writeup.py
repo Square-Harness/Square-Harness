@@ -39,7 +39,7 @@ import zipfile
 
 from .call_policy import CONTEXT_MARGIN, count_input
 from .jsonutil import loads as json_loads
-from .format_request import SLIDES_REQUEST, can_recover_previous_markdown, conversion_source, manuscript_append_request, package_removal_target
+from .format_request import can_recover_previous_markdown, conversion_source, manuscript_append_request, package_removal_target
 from .ledger import _atomic_write, _bytes, _directory, _now, _regular
 from . import texcheck
 from .texcheck import POSITIONAL as _POSITIONAL
@@ -1519,16 +1519,9 @@ def logo_row(body):
 def fit_slide_pictures(body):
     """The body of a presentation with its pictures bounded, so that the first compilation already fits: every
     TikZ drawing inside \\fitpicture (no wider than its column, no taller than half the slide), and every included
-    figure without a height limited to 0.6 of the text height, its width and aspect ratio kept."""
+    figure without a height limited to texcheck.GRAPHIC_HEIGHT of the text height, its width and aspect ratio kept."""
     body = re.sub(r'(?<!\\fitpicture\{)(\\begin\{tikzpicture\}.*?\\end\{tikzpicture\})', r'\\fitpicture{\1}', body, flags=re.S)
-
-    def limit(match):
-        options = [o.strip() for o in (match.group(1) or '').split(',') if o.strip()]
-        if any(re.match(r'(?:height|totalheight|scale)\b', o) for o in options):
-            return match.group(0)
-        kept = [o for o in options if o != 'keepaspectratio']
-        return '\\includegraphics[' + ','.join((kept or ['width=\\linewidth']) + ['height=0.6\\textheight', 'keepaspectratio']) + ']{' + match.group(2) + '}'
-    return re.sub(r'\\includegraphics\s*(?:\[([^\]]*)\])?\s*\{([^{}]*)\}', limit, body)
+    return texcheck.limit_graphics(body, texcheck.GRAPHIC_HEIGHT)
 
 
 # An arrow or implication sign used as a word, alone in its mathematics or as a character.
@@ -3373,8 +3366,11 @@ class WriteupRunner(ResearchRunner):
     def start(self, goal, *, template_files=(), template_texts=(), notes='', output='', source_files=(),
               conversation='', variant=None, scoped=False, deliver='folder', style_choice=None, attached_files=None,
               explain_templates=False, experiment_ids=(), reference_records=(), previous_markdown=None, waive_needs=False, ask_review=False,
-              append_requested=None, **budgets):
+              append_requested=None, slides_requested=None, **budgets):
         self._append_requested = variant is None and (manuscript_append_request(goal) if append_requested is None else append_requested)
+        # slides_requested: the caller knows the request is for the slides of a talk about the attached documents (or
+        # is not). Unknown (None), the plan of the document decides, as for every other kind.
+        self._slides_requested = slides_requested if variant is None else False
         self._waive_needs = bool(waive_needs)
         # ask_review: deliver the compiled document first and let the author decide whether the review runs.
         self._ask_review = bool(ask_review) and variant is None
@@ -3639,6 +3635,7 @@ class WriteupRunner(ResearchRunner):
         return {'personal': personal_preferences(getattr(self.agent, 'personal_context', '') or ''),
                 'phase': 'style', 'output_name': self._output, 'variant': self._variant, 'scoped': self._scoped,
                 'attached_files': self._attached_files, 'append_requested': self._append_requested,
+                'slides_requested': self._slides_requested,
                 'inline_material': bool(self._inline_material),
                 'deliver': self._deliver, 'request_macros': self._request_macros,
                 'request_environments': self._request_environments, 'style_choice': self._style_choice,
@@ -3732,12 +3729,12 @@ class WriteupRunner(ResearchRunner):
     def _pdf_figures(self):
         """For slides about a PDF: its figures, cut out of its pages (pdf_figures), become files the presentation can
         include, and the material lists them with their captions. A talk shows the pictures of its paper; from a PDF
-        they are otherwise out of reach. Once per job."""
+        they are otherwise out of reach. Once per job: while the material is gathered when the caller said that the
+        request is for slides (slides_requested), otherwise once the plan says that the document is a presentation
+        (the list then joins the material already gathered)."""
         if self.state.get('pdf_figures') is not None:
             return
         found = self.state['pdf_figures'] = []
-        if not SLIDES_REQUEST.search(self.state.get('goal') or ''):
-            return
         from . import pdf_figures
         for source in self._notes_in():
             if not source['path'].lower().endswith('.pdf'):
@@ -3761,6 +3758,11 @@ class WriteupRunner(ResearchRunner):
                                for f in found))
         self.state['sources'].append({'id': 'F1', 'path': 'pdf-figures.md', 'content': content,
                                       'sha256': hashlib.sha256(content.encode()).hexdigest()})
+        if self.state.get('material') is not None and self.state.get('parts'):
+            block = '=== SOURCE FILE pdf-figures.md ===\n' + content
+            self.state['material'] = (self.state['material'] + '\n\n' + block).strip()
+            last = self.state['parts'][-1]  # nothing is written yet: the writer of the last part reads the list
+            last['text'] = (last['text'] + '\n\n' + block).strip()
         self.emit('notice', f'{len(found)} figure{"s" if len(found) > 1 else ""} cut out of the PDF for the slides.')
 
     def _slides(self):
@@ -4196,7 +4198,8 @@ class WriteupRunner(ResearchRunner):
         self.state['macros'], self.state['theorems'], self.state['definitions'] = template_vocabulary(self._templates_in())
         if self.state.get('variant') == 'summary':
             self._pin_experiment_code()  # no outline for a summary
-        self._pdf_figures()
+        if self.state.get('slides_requested'):
+            self._pdf_figures()
         labels = {('M0', 'conversation.md'): 'CONVERSATION (as the user saw it: messages, answers and job results)',
                   ('M0', 'typed-notes.md'): 'NOTES TYPED BY THE USER'}
         blocks = [s['content'].strip() if self.state.get('inline_material') else  # the request itself: _draft labels it
@@ -4360,6 +4363,7 @@ class WriteupRunner(ResearchRunner):
                     f'{rule} (your {why["by"]})' for rule, why in outline['set_aside'].items()))
             self._artifact('outline', json.dumps(outline, ensure_ascii=False, indent=1))
             if self._slides():
+                self._pdf_figures()
                 self._slides_whole()
             self._plan_parts()
             if (any(n['blocking'] for n in outline['needs']) and self.state.get('scoped')
@@ -8371,10 +8375,10 @@ class WriteupRunner(ResearchRunner):
         data = pdf.read_bytes()
         pages = pdf_figures.page_pixels(data, dpi=190)
         rows = body.split('\n')
-        opens = [i for i, row in enumerate(rows) if re.search(r'\\begin\{frame\}', _uncommented(row))]
+        opens = [i for i, row in enumerate(rows) if texcheck.BEGIN_FRAME.search(_uncommented(row))]
         spans = [span for span in (texcheck.frame_span(body, i + 1) for i in opens) if span]
         first = self.state.get('body_line', 1)
-        head = len(re.findall(r'\\begin\{frame\}', _uncommented('\n'.join(self.state['document'].split('\n')[:first - 1]))))
+        head = texcheck.frame_count(_uncommented('\n'.join(self.state['document'].split('\n')[:first - 1])))
         numbers = pdf_figures.frame_numbers(data)
         if len(numbers) != len(pages) or not any(numbers):
             numbers = list(range(1, len(pages) + 1)) if len(pages) == head + len(spans) else []
@@ -8476,6 +8480,26 @@ class WriteupRunner(ResearchRunner):
                        + ' Do not add, drop or merge a frame: the talk keeps its frames. Keep its headline, its closing line, the same use of \\key and \\alert, the labels and '
                        'the figure files; change no formula or statement that you keep. Output the frame, or the frames, '
                        'only: no commentary.\n\n' + self._notation() + '\n\nFRAME:\n' + frame)
+        return self._frame_call(instruction, frame, ref, starts=('\\begin{frame}', '%', '\\section'))
+
+    def _refit_frame(self, frame, points):
+        """One call that makes a frame fit its slide: the frame rewritten shorter, or None when the answer is not
+        usable (_frame_call). Raises ResearchBudget when no call fits."""
+        instruction = (f'This frame of a Beamer presentation is {points:g}pt too tall for its slide (a slide is about '
+                       '250pt high): its content runs off the bottom. Rewrite it so that it fits and still makes its '
+                       'point: say the same in fewer words, drop the least important line, make a drawing smaller; the '
+                       'picture stays beside the text it illustrates. Do not add a frame: the talk keeps its number of '
+                       'frames. Change no formula or '
+                       'statement that you keep, keep the headline, the labels and the figure files, and the same use '
+                       'of \\key and \\alert. Output the frame only: no commentary.\n\n' + self._notation()
+                       + '\n\nFRAME:\n' + frame)
+        return self._frame_call(instruction, frame)
+
+    def _frame_call(self, instruction, frame, ref=None, starts=('\\begin{frame}', '%')):
+        """One repair call on a frame of a presentation, its slide attached when `ref` is given: the frame as
+        rewritten, or None when the answer is not usable (unfinished, unchanged, not starting as a frame does, another
+        number of frames, a lost label or a figure file the frame did not have). Raises ResearchBudget when no call
+        fits."""
         remaining = remaining_limit(self.state['settings'], 'max_tokens', self.state['tokens_charged'])
         cap = int(min(output_limit(self.agent, 'writeup', self.WRITE_TOKENS), remaining, max(2048, len(frame) + 1024)))
         self._repairing = True
@@ -8486,38 +8510,9 @@ class WriteupRunner(ResearchRunner):
             self._repairing = False
         fixed = re.sub(r'^\s*```[a-zA-Z]*[ \t]*\n|\n```\s*$', '', result['text'].strip())
         labels = lambda text: {label.strip() for label in _LABEL.findall(_uncommented(text))}
-        frames = len(re.findall(r'\\begin\{frame\}', fixed))
-        given = len(re.findall(r'\\begin\{frame\}', frame))
-        if (not result['complete'] or frames != given or frames != len(re.findall(r'\\end\{frame\}', fixed))
-                or not fixed.lstrip().startswith(('\\begin{frame}', '%', '\\section')) or fixed.strip() == frame.strip()
-                or labels(frame) - labels(fixed) or set(_GRAPHIC.findall(fixed)) - set(_GRAPHIC.findall(frame))):
-            return None
-        return fixed
-
-    def _refit_frame(self, frame, points):
-        """One call that makes a frame fit its slide: the frame rewritten shorter, or cut into two frames, or None
-        when the answer is not usable (no frame, a lost label or figure). Raises ResearchBudget when no call fits."""
-        instruction = (f'This frame of a Beamer presentation is {points:g}pt too tall for its slide (a slide is about '
-                       '250pt high): its content runs off the bottom. Rewrite it so that it fits and still makes its '
-                       'point: say the same in fewer words, drop the least important line, make a drawing smaller; the '
-                       'picture stays beside the text it illustrates. Do not add a frame: the talk keeps its number of '
-                       'frames. Change no formula or '
-                       'statement that you keep, keep the headline, the labels and the figure files, and the same use '
-                       'of \\key and \\alert. Output the frame only: no commentary.\n\n' + self._notation()
-                       + '\n\nFRAME:\n' + frame)
-        remaining = remaining_limit(self.state['settings'], 'max_tokens', self.state['tokens_charged'])
-        cap = int(min(output_limit(self.agent, 'writeup', self.WRITE_TOKENS), remaining, max(2048, len(frame) + 1024)))
-        self._repairing = True
-        try:
-            result = self._call('repair', instruction, cap=cap, think=False, minimum_output=min(cap, 1024),
-                                top_p=self.WRITING_TOP_P, trailer='Output the frame now.')
-        finally:
-            self._repairing = False
-        fixed = re.sub(r'^\s*```[a-zA-Z]*[ \t]*\n|\n```\s*$', '', result['text'].strip())
-        labels = lambda text: {label.strip() for label in _LABEL.findall(_uncommented(text))}
-        frames = len(re.findall(r'\\begin\{frame\}', fixed))
-        if (not result['complete'] or frames != 1 or len(re.findall(r'\\end\{frame\}', fixed)) != 1
-                or not fixed.lstrip().startswith(('\\begin{frame}', '%')) or fixed.strip() == frame.strip()
+        frames = texcheck.frame_count(fixed)
+        if (not result['complete'] or frames != texcheck.frame_count(frame) or frames != len(texcheck.END_FRAME.findall(fixed))
+                or not fixed.lstrip().startswith(starts) or fixed.strip() == frame.strip()
                 or labels(frame) - labels(fixed) or set(_GRAPHIC.findall(fixed)) - set(_GRAPHIC.findall(frame))):
             return None
         return fixed
