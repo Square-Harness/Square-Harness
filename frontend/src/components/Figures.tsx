@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // The background behind the middle pane, in one of two places (Louis's design of 2026-12-05, after people found the
-// 1.1.0 square too visible and too distracting: ui-revamp/quieter-backgrounds-2026-12-05/DESIGN-BRIEF.md).
+// 1.1.0 square too visible and too distracting).
 //
 // Off the edge: one square tilted by 18 degrees, its face in the page's own colour and only its edge drawn, faint
 // (--whisper in theme.css), with no light behind it, at one strength everywhere: no fade towards the text, the same on
