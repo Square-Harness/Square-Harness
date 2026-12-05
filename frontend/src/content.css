@@ -68,6 +68,10 @@
 .prose p, .prose ul, .prose ol, .prose dl { margin: 0 0 0.75em; }
 .prose ul, .prose ol { padding-left: 1.4em; }
 .prose li + li { margin-top: 0.2em; }
+/* A long list typeset in pieces (Markdown's sections) reads as one list: no gap between the pieces. */
+.prose > :has(+ .md-cont) { margin-bottom: 0; }
+.prose > .md-cont { margin-top: 0; }
+.prose > .md-cont > li:first-child { margin-top: 0.2em; }
 .prose li > p { margin-bottom: 0.3em; }
 .prose h1, .prose h2, .prose h3, .prose h4, .prose h5 { margin: 1.3em 0 0.45em; font-weight: 700; line-height: 1.25; }
 .prose h1 { font-size: 20px; }
