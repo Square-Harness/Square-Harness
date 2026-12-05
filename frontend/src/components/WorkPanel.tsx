@@ -69,10 +69,12 @@ function usePageInfo(page: NotebookPage) {
 function PageTab({ page, front, onClose, onKey }: { page: NotebookPage; front: boolean; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {
   const info = usePageInfo(page)
   const key = pageKey(page)
-  return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}>
+  // The whole tab opens the page (its skill mark and its padding too), except the close cross.
+  return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}
+    onClick={(event) => { if (!(event.target as Element).closest('.work-page-close')) openNotebookPage(page) }}>
     <SkillCover mode={info.mode} size="small" />
     <button type="button" role="tab" id={'work-tab-' + key} aria-selected={front} tabIndex={front ? 0 : -1} aria-controls="work-panel-content"
-      className="work-page-name" title={info.name} onKeyDown={onKey} onClick={() => openNotebookPage(page)}>{info.name}</button>
+      className="work-page-name" title={info.name} onKeyDown={onKey}>{info.name}</button>
     <button type="button" className="work-page-close" aria-label={`Close the ${info.name} tab`} title={`Close the ${info.name} tab`} onClick={onClose}>
       <CloseIcon size={13} /></button>
   </div>
@@ -96,10 +98,11 @@ function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; 
     const output = chatOutputs(chat, proofs || [], research || []).find((item) => item.id === path || item.aliases.includes(path))
     return output?.fileName || output?.name || 'Document'
   }, [kind, path, chat, proofs, research])
-  return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}>
+  return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}
+    onClick={(event) => { if (!(event.target as Element).closest('.work-page-close')) onOpen() }}>
     <span className="work-file-mark" aria-hidden="true"><FileIcon size={15} /></span>
     <button type="button" role="tab" id={'work-tab-' + tabKey} aria-selected={front} tabIndex={front ? 0 : -1} aria-controls="work-panel-content"
-      className="work-page-name" title={kind === 'file' ? path : name} onKeyDown={onKey} onClick={onOpen}><FileName name={name} /></button>
+      className="work-page-name" title={kind === 'file' ? path : name} onKeyDown={onKey}><FileName name={name} /></button>
     <button type="button" className="work-page-close" aria-label={`Close the ${name} tab`} title={`Close the ${name} tab`} onClick={onClose}>
       <CloseIcon size={13} /></button>
   </div>
