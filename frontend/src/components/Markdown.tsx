@@ -175,6 +175,23 @@ type Props = {
 
 const FIRST_CHARS = 1200
 
+/** The macros as text, for the typesetting cache's key. A definition KaTeX has read is its parsed tokens, which
+ * refer back to the macros themselves: JSON.stringify of them throws (a circular structure), so only their text and
+ * number of arguments are taken. Kept per macros object while it has the same names. */
+const macroKeys = new WeakMap<object, { names: number; key: string }>()
+function macroKey(macros: Record<string, string | object>) {
+  const names = Object.keys(macros).length
+  const kept = macroKeys.get(macros)
+  if (kept && kept.names === names) return kept.key
+  const key = Object.entries(macros).map(([name, value]) => {
+    if (typeof value === 'string') return name + '=' + value
+    const parsed = value as { tokens?: { text?: string }[]; numArgs?: number }
+    return name + '=' + (parsed.tokens || []).map((token) => token.text ?? '').join('\u0001') + '#' + (parsed.numArgs ?? '')
+  }).join('\u0000')
+  macroKeys.set(macros, { names, key })
+  return key
+}
+
 export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
@@ -257,7 +274,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
       rehypePlugins: [rehypeNumericColumns, [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
     })
     if (onCite || flagged || papers?.size || live) return only === undefined ? make(source) : null
-    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', JSON.stringify(macros), text].join('\u0000')
+    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', macroKey(macros), text].join('\u0000')
     if (!sections) return only === undefined || only === 0 ? typesetOnce(key(source), source.length, () => make(source)) : null
     const one = (section: Section) => typesetOnce(key(section.text, section.cont), section.text.length,
       () => (section.cont ? continuedList(make(section.text)) : make(section.text)))

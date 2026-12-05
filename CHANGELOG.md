@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The interface no longer fails with "This page could not be displayed" when your Personalization or a conversation
+  defines LaTeX macros: the cache of typeset sections took the macros as its key, and those KaTeX has read cannot be
+  written as JSON.
 - A conversation keeps one pair of versions per file it writes (before and after its latest change) instead of one
   pair per change: a new change to the file deletes the earlier pair and its PDFs, and the version a Document worker
   created counts as the first. Revising a file many times no longer piles up hidden copies until the conversation is
