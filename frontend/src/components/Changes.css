@@ -116,6 +116,4 @@
 .diff-ruler-both { background: linear-gradient(90deg, var(--red) 50%, var(--green) 50%); }
 .diff-ruler-reverted { opacity: 0.35; }
 
-.revision-reverted, .revision-later { align-self: center; }
-/* What the diff compares, always said: a line of text, not a warning. */
-.changes-scope { padding: 0; background: none; color: var(--text-2); }
+.revision-reverted { align-self: center; }

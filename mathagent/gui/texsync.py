@@ -239,8 +239,7 @@ def forward(base, root, tex, line, unsaved=False, rebuild=False):
             elif not result.get('available'):
                 note = 'LaTeX is not installed here, so the PDF was not recompiled: it is the last compiled version.'
             else:
-                note = (f'The saved source does not compile ({_first_error(result)}): its changes are invalid LaTeX. '
-                        'They were kept; correct them and recompile. The PDF is the last compiled version.')
+                note = f'The PDF could not be recompiled ({_first_error(result)}): it is the last compiled version.'
     count = decode_text(text, source.name)[0].count('\n') + 1
     place = _place(data, min(line, count), count) if known else None
     if known and place is None and not note:

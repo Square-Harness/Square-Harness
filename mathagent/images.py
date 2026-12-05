@@ -337,51 +337,6 @@ def snapshot_bytes(root, name, data):
         return validate(root, ref)
 
 
-_held = {}  # sha256 -> the number of running workers that use the image (hold)
-
-
-def hold(refs):
-    """Mark images a running worker looks at: identical images share one cached file, and another worker's cleanup
-    (forget) must leave it while this one may still send it."""
-    with _snapshot_lock:
-        for ref in refs:
-            _held[ref['sha256']] = _held.get(ref['sha256'], 0) + 1
-
-
-def release(refs):
-    """The worker that held these images has finished with them."""
-    with _snapshot_lock:
-        for ref in refs:
-            count = _held.get(ref['sha256'], 0) - 1
-            if count > 0:
-                _held[ref['sha256']] = count
-            else:
-                _held.pop(ref['sha256'], None)
-
-
-def forget(root, refs, *, force=False):
-    """Delete cached images that served a single run (the pages a Revise worker looked at: nothing shows or sends them
-    afterwards), except those a running worker holds. `refs` give sha256 and mime. Kept while the debugging switch
-    keeps intermediate files (intermediate.keep), unless `force` (their conversation is deleted)."""
-    from .agent import AgentError
-    from .intermediate import keep
-    if keep() and not force:
-        return
-    with _snapshot_lock:
-        try:
-            directory = _root(root) / '.mathagent' / 'images'
-        except (OSError, ValueError, AgentError):
-            return
-        for ref in refs:
-            sha, extension = ref.get('sha256'), _EXTENSIONS.get(ref.get('mime'))
-            if not isinstance(sha, str) or not _SHA.fullmatch(sha) or not extension or sha in _held:
-                continue
-            try:
-                (directory / (sha + extension)).unlink(missing_ok=True)
-            except OSError:
-                continue
-
-
 def read(root, sha):
     root = _root(root)
     if not isinstance(sha, str) or not _SHA.fullmatch(sha):

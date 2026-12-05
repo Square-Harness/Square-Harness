@@ -713,9 +713,6 @@ def discard_download(root, job_id):
         return False
     if state['kind'] != 'writeup' or state.get('deliver') != 'download' or locked(directory):
         return False
-    if state.get('look_images'):  # slide images of a job that never finished
-        from .. import images
-        images.forget(root, state['look_images'])
     shutil.rmtree(directory)
     _forget_cached_file(directory / 'state.json')
     return True
@@ -1161,13 +1158,7 @@ def delete_chat(root, chat_id):
     from ..investigation import delete_records
     delete_records(root, chat_id)
     from ..revisions import delete_chat as delete_versions
-    delete_versions(root, chat_id)  # the files keep their latest version; the kept pairs go with the chat
-    state = chat.get('assistant_state') or {}
-    looked = [ref for child in state.get('children') or [] if isinstance(child, dict)
-              for ref in child.get('look_images') or [] if isinstance(ref, dict)]
-    if looked:  # pages a Revise worker of a paused turn looked at
-        from .. import images
-        images.forget(root, looked, force=True)
+    delete_versions(root, chat_id)  # the files keep their latest version; the earlier ones go with the chat
     path.unlink()
     _sync_directory(base)
     _forget_cached_file(path)
@@ -1415,7 +1406,6 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None):
     chat = load_chat(root, chat_id)
     if images is not None:
         chat['images'] = [dict(ref) for ref in images]
-    closed = _closing(chat, assistant_state) if assistant_state is not None else None
     if assistant_state is not None:
         _set_assistant(chat, assistant_state)
     index = len(chat['transcript'])
@@ -1424,7 +1414,6 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None):
         first = next((item['content'] for item in items if item.get('role') == 'user'), '')
         chat['title'] = one_line(first, 80) if first else ''
     _save_chat(root, chat)
-    _drop_closed(root, chat_id, closed)
     return index
 
 
@@ -1525,54 +1514,8 @@ def usage_total(chat, budget):
 def save_assistant(root, chat_id, state):
     """Checkpoint the parent and its child identities in the same atomic chat file."""
     chat = load_chat(root, chat_id)
-    closed = _closing(chat, state)
     _set_assistant(chat, state)
     _save_chat(root, chat)
-    _drop_closed(root, chat_id, closed)
-
-
-RESUMABLE = ('interrupted', 'running', 'incomplete')  # the turns Resume continues (Hub._assistant_turn)
-
-
-def _closing(chat, state, answered=None):
-    """What the workers of a turn that can no longer be resumed leave behind, taken out of its children: the saves
-    they did not finish (only that turn's Resume could finish them) and the pages a Revise worker looked at (used by
-    its run alone). The turn is the one `state` replaces, or `state` itself once it ended: a complete turn once its
-    answer is in the conversation (`answered`, by default an assistant message after the last user message). Returns
-    (revision ids, image refs), for _drop_closed once the conversation is saved."""
-    previous = chat.get('assistant_state') or {}
-    if answered is None:
-        items = chat.get('transcript') or []
-        last = max((i for i, item in enumerate(items) if item.get('role') == 'user'), default=-1)
-        answered = any(item.get('role') == 'assistant' and not item.get('discarded') for item in items[last + 1:])
-    ended = bool(state) and state.get('status') not in RESUMABLE and (state.get('status') != 'complete' or answered)
-    turns = [state] if ended else []
-    if previous.get('id') and previous.get('id') != (state or {}).get('id'):
-        turns.append(previous)
-    pending, refs = [], []
-    for turn in turns:
-        for child in turn.get('children') or []:
-            if not isinstance(child, dict):
-                continue
-            saving = child.get('revision')
-            for ident in ((saving or {}).get('id') if isinstance(saving, dict) else None, child.get('creating_document')):
-                if isinstance(ident, str) and _ID.fullmatch(ident):
-                    pending.append(ident)
-            looked = child.pop('look_images', None)
-            refs += [ref for ref in looked if isinstance(ref, dict)] if isinstance(looked, list) else []
-    return pending, refs
-
-
-def _drop_closed(root, chat_id, closed):
-    """Delete what _closing took out: unpublished saves (a published version stays) and the looked-at pages."""
-    pending, refs = closed or ((), ())
-    if pending:
-        from ..revisions import discard_pending
-        for ident in pending:
-            discard_pending(root, chat_id, ident)
-    if refs:
-        from .. import images
-        images.forget(root, refs)
 
 
 def _set_assistant(chat, state):
@@ -1586,7 +1529,6 @@ def _set_assistant(chat, state):
 def checkpoint_investigation(root, chat_id, state):
     """Commit the final report and checkpoint together, including after a crash or a repeated stop."""
     chat = load_chat(root, chat_id)
-    closed = _closing(chat, state, answered=True)  # a complete investigation's answer is added below, in this save
     _archive_experiments(chat, state)
     _archive_turn_record(chat, state)
     agent_views.archive_turn(chat, state)
@@ -1606,7 +1548,6 @@ def checkpoint_investigation(root, chat_id, state):
         if not chat['title']:
             chat['title'] = one_line(state['query'], 80)
     _save_chat(root, chat)
-    _drop_closed(root, chat_id, closed)
 
 
 def assistant_accounting(root, state, transcript=()):
@@ -2906,252 +2847,6 @@ def _chat_evidence(chat):
     for task in ((parent.get('investigation') or {}).get('tasks') or {}).values():
         link(task.get('mode'), task.get('job_id'))
     return jobs
-
-
-# -- the jobs a conversation started, deleted with it ---------------------------------------------------------------
-
-_JOB_FOLDERS = ('proofs', 'research', 'checks')
-# State keys that copy other jobs' findings (frozen project views, briefs): never a job's own children.
-_COPIED_KEYS = frozenset({'index_view', 'dependency_entries', 'peer_source_entries', 'brief', 'evidence_jobs', 'entries'})
-
-
-def _job_folder(root, job_id, mode=None):
-    """The folder below .mathagent of a saved job: from its mode, else wherever it is; None when it is gone."""
-    if not isinstance(job_id, str) or not _ID.fullmatch(job_id):
-        return None
-    base = Path(root) / '.mathagent'
-    guess = {'prove': 'proofs', 'check': 'checks'}.get(mode)
-    for folder in ([guess] if guess else []) + list(_JOB_FOLDERS):
-        directory = base / folder / job_id
-        if directory.is_dir() and not directory.is_symlink():
-            return folder
-    return None
-
-
-def _owned_links(value, found, depth=0, *, jobs=True):
-    """The jobs a saved record names as its own (check_id, experiment ids, and with `jobs` the job_id and linked jobs
-    of a conversation's own records), skipping copied views. A job's state names other jobs by job_id as material (a
-    write-up of a proof started on its page): only its checks and runs are its own."""
-    if depth > 40:
-        return
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key in _COPIED_KEYS:
-                continue
-            if (key == 'check_id' or key == 'job_id' and jobs) and isinstance(item, str) and _ID.fullmatch(item):
-                found.add((None, item) if key == 'job_id' else ('checks', item))
-            elif key in ('experiment_id', 'experiment') and isinstance(item, str) and _EXPERIMENT.fullmatch(item):
-                found.add(('experiments', item))
-            elif key in ('experiments', 'experiment_ids', 'linked_job_ids', 'checks') and isinstance(item, list):
-                for entry in item:
-                    if isinstance(entry, str) and _EXPERIMENT.fullmatch(entry):
-                        found.add(('experiments', entry))
-                    elif isinstance(entry, str) and _ID.fullmatch(entry):
-                        if key == 'checks':
-                            found.add(('checks', entry))
-                        elif jobs:
-                            found.add((None, entry))
-                    else:
-                        _owned_links(entry, found, depth + 1, jobs=jobs)
-            else:
-                _owned_links(item, found, depth + 1, jobs=jobs)
-    elif isinstance(value, list):
-        for item in value:
-            _owned_links(item, found, depth + 1, jobs=jobs)
-    elif isinstance(value, str) and ('"check_id"' in value or '"job_id"' in value) and len(value) < 2_000_000:
-        try:
-            _owned_links(json.loads(value), found, depth + 1, jobs=jobs)  # a reading's checks, saved as JSON text
-        except ValueError:
-            pass
-
-
-def _nested_jobs(root, folder, job_id):
-    """The jobs a job started itself: a Proof's evidence (its links, and the IDs derived from the Proof), the
-    reference checks and runs a review, a write-up or a check made."""
-    found = set()
-    directory = Path(root) / '.mathagent' / folder / job_id
-    try:
-        state = json.loads(_read(directory / 'state.json'))
-    except (OSError, ValueError):
-        return found
-    if folder == 'proofs':
-        from ..proof_support import evidence_job
-        for entry in state.get('evidence') or []:
-            if not isinstance(entry, dict):
-                continue
-            link = entry.get('job_link')
-            if isinstance(link, list) and len(link) == 2 and link[0] in ('checks', 'research'):
-                found.add((link[0], link[1]))
-            if isinstance(entry.get('request'), dict) and isinstance(entry['request'].get('id'), str):
-                try:
-                    native, sub = evidence_job(job_id, entry['request'])
-                    found.add((sub, native))
-                except (KeyError, TypeError, ValueError):
-                    pass
-    links = set()
-    _owned_links({k: v for k, v in state.items() if k not in ('id', 'sources', 'calls')}, links, jobs=False)
-    artifacts = directory / 'artifacts'
-    for pages in (sorted(artifacts.glob('*-pages.json')) if artifacts.is_dir() else []):
-        try:
-            _owned_links(json.loads(_read(pages)), links, jobs=False)
-        except (OSError, ValueError):
-            continue
-    for kind, ident in links:
-        if ident == job_id:
-            continue
-        if kind == 'checks':
-            # Only a check this job's tools started (check.asker): never one started on its own page.
-            try:
-                nested = (json.loads(_read(Path(root) / '.mathagent' / 'checks' / ident / 'state.json')).get('check') or {}).get('asker')
-            except (OSError, ValueError, AttributeError):
-                nested = None
-            if not nested:
-                continue
-        found.add((kind, ident))
-    return found
-
-
-def _resolved(root, jobs):
-    """Jobs as (folder, id) that exist, the folder found for links that did not say it."""
-    out = set()
-    for folder, ident in jobs:
-        if folder == 'experiments':
-            if _EXPERIMENT.fullmatch(ident) and ((Path(root) / '.mathagent' / 'experiments' / ident).exists()
-                                                 or (Path(root) / '.mathagent' / 'index' / 'experiments' / (ident + '.json')).exists()):
-                out.add(('experiments', ident))
-            continue
-        if folder == 'answers':
-            continue
-        found = folder if folder in _JOB_FOLDERS and (Path(root) / '.mathagent' / folder / ident).is_dir() else _job_folder(root, ident)
-        if found:
-            out.add((found, ident))
-    return out
-
-
-def chat_jobs(root, chat):
-    """Every job a conversation started, and the jobs those started, as (folder, id) pairs that exist: from its cards
-    (current and earlier runs), its workers, its answers, its investigations, then each job's own children. Jobs
-    another conversation, or a deleted project conversation's kept findings, also name are left out (with what they
-    started). Only links that mean "started by" count; copies of findings in frozen views never do."""
-    root = Path(root)
-    direct = {(folder, job) for folder, job in _chat_evidence(chat) if folder != 'answers'}
-    for item in chat.get('transcript') or []:
-        if not isinstance(item, dict):
-            continue
-        if item.get('role') == 'route':
-            direct |= {('research', job) for job in item.get('previous_downloads') or [] if isinstance(job, str)}
-            direct |= {tuple(job) for job in item.get('previous_jobs') or [] if isinstance(job, list) and len(job) == 2}
-        elif item.get('role') == 'tool' and item.get('tool_name') in ('check_reference', 'await_background_check'):
-            try:
-                _owned_links(json.loads(item.get('content') or ''), direct)
-            except (ValueError, TypeError):
-                pass
-    state = chat.get('assistant_state') or {}
-    for child in [*(state.get('children') or []), *(chat.get('archived_agent_lanes') or [])]:
-        if isinstance(child, dict):
-            mode = (child.get('action') or {}).get('mode') or child.get('mode')
-            for ident in (child.get('native_id'), child.get('job_id')):
-                folder = _job_folder(root, ident, mode)
-                if folder:
-                    direct.add((folder, ident))
-    answers = root / '.mathagent' / 'answers' / chat['id']
-    for record in (sorted(answers.glob('*.json')) if answers.is_dir() and not answers.is_symlink() else []):
-        try:
-            data = json.loads(_read(record))
-        except (OSError, ValueError):
-            continue
-        direct |= {('checks', c) for c in data.get('checks') or [] if isinstance(c, str)}
-        direct |= {('experiments', e) for e in data.get('experiments') or [] if isinstance(e, str)}
-    from ..investigation import list_records
-    others = set()
-    for record in list_records(root):
-        links = set()
-        _owned_links(record, links)
-        (direct if record.get('chat_id') == chat['id'] else others).update(links)
-    # Jobs someone else names stay, with everything below them.
-    owners, _ = evidence_links(root)
-    shared = {job for job, who in owners.items() if who - {chat['id']}} | _resolved(root, others)
-    jobs, queue = set(), [job for job in _resolved(root, direct) if job not in shared]
-    while queue:
-        job = queue.pop()
-        if job in jobs or job in shared:
-            continue
-        jobs.add(job)
-        if job[0] in _JOB_FOLDERS:
-            queue.extend(_resolved(root, _nested_jobs(root, *job)))
-    return jobs
-
-
-def jobs_in_use(root, jobs):
-    """The jobs of `jobs` a process is running now (their run lock, or a Proof's evidence lock, is held)."""
-    busy = []
-    for folder, ident in jobs:
-        directory = Path(root) / '.mathagent' / folder / ident
-        if folder in _JOB_FOLDERS and directory.is_dir() and (
-                locked(directory) or (folder == 'proofs' and locked(directory, 'evidence-service.lock'))):
-            busy.append((folder, ident))
-    return busy
-
-
-def delete_jobs(root, jobs):
-    """Delete saved jobs entirely (their outputs too: only files in the user's folder remain), with the slide images a
-    write-up noted and the kept copy of an experiment. A job already gone is skipped."""
-    from .. import images
-    base = Path(root) / '.mathagent'
-    deleted = []
-    for folder, ident in sorted(jobs):
-        if folder == 'experiments':
-            if not _EXPERIMENT.fullmatch(ident):
-                continue
-            run, copy = base / 'experiments' / ident, base / 'index' / 'experiments' / (ident + '.json')
-            if run.is_dir() and not run.is_symlink():
-                shutil.rmtree(run)
-            if copy.is_file() and not copy.is_symlink():
-                copy.unlink()
-            deleted.append((folder, ident))
-            continue
-        if folder not in _JOB_FOLDERS or not _ID.fullmatch(ident):
-            continue
-        directory = base / folder / ident
-        if directory.is_symlink() or not directory.is_dir():
-            continue
-        try:
-            looked = json.loads(_read(directory / 'state.json')).get('look_images') or []
-        except (OSError, ValueError, AttributeError):
-            looked = []
-        if looked:
-            images.forget(root, looked, force=True)
-        shutil.rmtree(directory)
-        _forget_cached_file(directory / 'state.json')
-        deleted.append((folder, ident))
-    return deleted
-
-
-def drop_project_findings(root, project_id):
-    """Deleting a project: delete the jobs kept for its deleted conversations (_keep_project_findings), except those
-    another conversation or project still names, and forget the record. Returns the jobs deleted."""
-    path = Path(root) / '.mathagent' / _KEPT
-    with _kept_lock:
-        kept = _private_json(path) or {}
-        mine = {chat: record for chat, record in kept.items() if isinstance(record, dict) and record.get('project') == project_id}
-        if not mine:
-            return []
-        for chat in mine:
-            kept.pop(chat)
-        _atomic_write(path, json.dumps(kept, indent=1).encode())
-    owners, _ = evidence_links(root)
-    shared = {job for job, who in owners.items() if who}
-    direct = {tuple(job) for record in mine.values() for job in record.get('jobs') or []
-              if isinstance(job, list) and len(job) == 2}
-    jobs, queue = set(), [job for job in _resolved(root, direct) if job not in shared]
-    while queue:
-        job = queue.pop()
-        if job in jobs or job in shared:
-            continue
-        jobs.add(job)
-        if job[0] in _JOB_FOLDERS:
-            queue.extend(_resolved(root, _nested_jobs(root, *job)))
-    return delete_jobs(root, jobs - set(jobs_in_use(root, jobs)))  # a job running from its page stays
 
 
 _KEPT = 'kept-project-findings.json'
