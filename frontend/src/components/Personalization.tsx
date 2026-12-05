@@ -29,17 +29,24 @@ const BACKGROUND_INFO: Record<BackgroundChoice, { name: string; title: string }>
   none: { name: 'None', title: 'Nothing behind the text' },
 }
 const PLACES: { id: Place; name: string }[] = [{ id: 'edge', name: 'Off the edge' }, { id: 'under', name: 'Under the text' }]
-const THINKING: { id: Thinking; name: string }[] = [{ id: 'on', name: 'On' }, { id: 'off', name: 'Off' }]
+const THINKING: { id: Thinking; name: string }[] = [{ id: 'on', name: 'Yes' }, { id: 'off', name: 'Not while thinking' }, { id: 'none', name: 'No' }]
 /** What a background is, in the place it is shown. */
 function backgroundHint(place: Place, background: BackgroundChoice) {
   if (background === 'paper') return 'A school notebook’s small squares and red margin, the interface’s first look. It does not move.'
   if (background === 'none') return 'Nothing is drawn behind the text.'
   if (place === 'edge') return (background === 'disc' ? 'A faint square with the disc in it' : 'A faint square, only its edge drawn')
     + ', large on the start page, then in the right margin of a conversation, clear of the text.'
-    + (background === 'disc' ? ' Between the start page and a conversation, polygons run once through the disc, from the triangle to the circle.' : '')
   return (background === 'square' ? 'A small theorem in its square, a different one for each conversation (Pythagoras on the start page),'
-    : 'A small theorem in its square,') + ' faint and centred behind the text. It never moves with the work.'
-    + (background === 'disc' ? ' Between the start page and a conversation, polygons run once through the disc, from the triangle to the circle.' : '')
+    : 'A small theorem in its square,') + ' faint and centred behind the text.'
+}
+const RUN = ' Between the start page and a conversation, polygons run once through the disc, from the triangle to the circle.'
+/** What each choice of Thinking animations does to the figure shown. */
+function thinkingHint(place: Place, background: BackgroundChoice, thinking: Thinking) {
+  const run = background === 'disc' ? RUN : ''
+  if (thinking === 'none') return 'Nothing moves inside the figure' + (place === 'edge' ? ': between the start page and a conversation it only glides to its place.' : '.')
+  if (thinking === 'off') return 'The default. The figure stays at rest while the work runs.' + run
+  if (place === 'under') return 'Under the text the figure stays at rest while the work runs.' + run
+  return `While the assistant or one of its agents thinks, ${background === 'disc' ? 'a polygon closes in on the circle: a triangle for the assistant alone, one side more for each other agent at work' : 'the square turns slowly, and each agent at work after the first adds a turned copy that peels off it'}. The figure comes back to rest when the work stops.` + run
 }
 
 type Look = { theme: Theme; ink: Ink } & Backdrop
@@ -102,17 +109,15 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
       </div>
       <p className="field-hint">{backgroundHint(place, background)}</p>
     </fieldset>
-    {place === 'edge' && isFigure(background) && <fieldset className="appearance-group">
+    {isFigure(background) && <fieldset className="appearance-group">
       <legend className="field-label">Thinking animations</legend>
-      <div className="figure-choices figure-choices-two">
+      <div className="figure-choices figure-choices-three">
         {THINKING.map((item) => <label key={item.id} className={'figure-choice' + (thinking === item.id ? ' figure-choice-on' : '')}>
           <input type="radio" name="background-thinking" className="sr-only" value={item.id} checked={thinking === item.id} onChange={() => onChoose({ ...look, thinking: item.id })} />
           <span>{item.name}</span>
         </label>)}
       </div>
-      <p className="field-hint">{thinking === 'on'
-        ? `While the assistant or one of its agents thinks, ${background === 'disc' ? 'a polygon closes in on the circle: a triangle for the assistant alone, one side more for each other agent at work' : 'the square turns slowly, and each agent at work after the first adds a turned copy that peels off it'}. The figure comes back to rest when the work stops.`
-        : 'Off by default: the figure stays as it is at rest while the work runs.'}</p>
+      <p className="field-hint">{thinkingHint(place, background, thinking)}</p>
     </fieldset>}
   </div>
 }

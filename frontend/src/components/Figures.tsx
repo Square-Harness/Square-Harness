@@ -9,16 +9,17 @@
 // the start page and in a conversation. Archimedes draws the disc in it. On the start page and a project's page it
 // stands large and further in (it may pass behind their content); in a conversation it lies in the right margin, clear
 // of the text column; between the two it glides (0.75 s), across a change of view too (the place is carried, as
-// pageMotion.ts carries the message box). With Thinking animations on (off by default), it follows this conversation's
-// work, never with reduced motion: the square adds a turned copy for each agent at work and turns slowly, Archimedes
-// adds a side to the polygon in the disc; both come back to rest when the work stops.
+// pageMotion.ts carries the message box). Thinking animations: Yes, Not while thinking (the default) or No. With Yes it
+// follows this conversation's work, never with reduced motion: the square adds a turned copy for each agent at work and
+// turns slowly, Archimedes adds a side to the polygon in the disc; both come back to rest when the work stops.
 //
 // Under the text: the first, static figures of the redesign (2026-12-04), a small theorem in its square, tilted, as tall
 // as the pane and centred, faint (--still), fainter in a conversation. They never move with the work. With Square chosen,
 // each conversation draws one of six, Pythagoras on the start page.
 //
-// Archimedes, in either place: going from the start page to a conversation or back, the polygons run once through the
-// disc, from the triangle to the twelve-sided one, which fades into the circle.
+// Archimedes, in either place, unless Thinking animations are No: going from the start page to a conversation or back,
+// the polygons run once through the disc, from the triangle to the twelve-sided one, which fades into the circle. With
+// No nothing moves inside a figure: off the edge it only glides to its place.
 //
 // Squared paper (the first interface's look) and None are the other choices, in either place. The animation loop runs
 // only while something moves, never in a hidden tab, and reads no layout.
@@ -31,7 +32,8 @@ export const UNDER_CHOICES = ['square', 'odd', 'quarters', 'disc', 'paper', 'non
 export type EdgeChoice = typeof EDGE_CHOICES[number]
 export type UnderChoice = typeof UNDER_CHOICES[number]
 export type BackgroundChoice = UnderChoice
-export type Thinking = 'on' | 'off'
+/** Thinking animations: 'on' Yes, 'off' Not while thinking (the default), 'none' No. */
+export type Thinking = 'on' | 'off' | 'none'
 export type Backdrop = { place: Place; edge: EdgeChoice; under: UnderChoice; thinking: Thinking }
 export const isFigure = (choice: BackgroundChoice) => choice !== 'paper' && choice !== 'none'
 /** The background drawn in the chosen place. */
@@ -179,7 +181,7 @@ const OLD_KEY = 'square-background'  // 1.1.0: one background for both places
 const PLACE_KEY = 'square-background-place'
 const EDGE_KEY = 'square-background-edge'
 const UNDER_KEY = 'square-background-under'
-const THINKING_KEY = 'square-background-thinking'  // new key: Thinking animations are off by default, also for 1.1.0's browsers
+const THINKING_KEY = 'square-background-thinking'  // new key: Not while thinking by default, also for 1.1.0's browsers
 const CHANGE = 'square-background-change'
 
 function read(key: string) {
@@ -195,7 +197,8 @@ export function readBackdrop(): Backdrop {
   const oldPlain = old === 'paper' || old === 'none' ? old : null
   const edge = among(EDGE_CHOICES, read(EDGE_KEY)) || oldPlain || (place === 'edge' && among(EDGE_CHOICES, old)) || 'square'
   const under = among(UNDER_CHOICES, read(UNDER_KEY)) || oldPlain || (place === 'under' || old === 'odd' || old === 'quarters' ? among(UNDER_CHOICES, old) : null) || 'disc'
-  return { place, edge, under, thinking: read(THINKING_KEY) === 'on' ? 'on' : 'off' }
+  const thinking = read(THINKING_KEY)
+  return { place, edge, under, thinking: thinking === 'on' || thinking === 'none' ? thinking : 'off' }
 }
 
 export function applyBackdrop({ place, edge, under, thinking }: Backdrop) {
@@ -265,9 +268,9 @@ const CARRY_MS = 200
 const GLIDE_MS = 750
 
 /** The square off the edge: placed, developed by the work when `moving`, and run through by the polygons when `run`
- * changes (Archimedes). */
-function Backlit({ name, at, pane, work, moving, run, enter, leaving }: {
-  name: EdgeFigure; at: At; pane: Pane; work: number; moving: boolean; run: number; enter: boolean; leaving: boolean
+ * changes (Archimedes), if `runs`. */
+function Backlit({ name, at, pane, work, moving, run, runs, enter, leaving }: {
+  name: EdgeFigure; at: At; pane: Pane; work: number; moving: boolean; run: number; runs: boolean; enter: boolean; leaving: boolean
 }) {
   const box = useRef<HTMLDivElement>(null)
   const turnG = useRef<SVGGElement>(null)
@@ -375,10 +378,10 @@ function Backlit({ name, at, pane, work, moving, run, enter, leaving }: {
   useEffect(() => {
     if (run === ran.current) return
     ran.current = run
-    if (still || name !== 'disc') return
+    if (still || !runs || name !== 'disc') return
     runFrom.current = performance.now()
     wake.current()
-  }, [run, still, name])
+  }, [run, runs, still, name])
 
   return <div className="pane-figure" style={{ height: pane.height }}>
     <div className={'pane-sig' + (leaving ? ' pane-sig-swap' : '')} ref={box}>
@@ -388,8 +391,8 @@ function Backlit({ name, at, pane, work, moving, run, enter, leaving }: {
 }
 
 /** The static figures under the text: the new one fades in over the old one, which fades out. Archimedes's polygons run
- * through its disc when `run` changes. */
-function StillFigures({ name, quiet, height, run }: { name: StillName | null; quiet: boolean; height: number; run: number }) {
+ * through its disc when `run` changes, if `runs`. */
+function StillFigures({ name, quiet, height, run, runs }: { name: StillName | null; quiet: boolean; height: number; run: number; runs: boolean }) {
   const [shown, setShown] = useState<{ name: StillName; leaving: boolean }[]>(() => name ? [{ name, leaving: false }] : [])
   const wrap = useRef<HTMLDivElement>(null)
   const poly = useRef<SVGGElement>(null)
@@ -420,7 +423,7 @@ function StillFigures({ name, quiet, height, run }: { name: StillName | null; qu
   useEffect(() => {
     if (run === ran.current) return
     ran.current = run
-    if (reducedMotion() || name !== 'circle') return
+    if (reducedMotion() || !runs || name !== 'circle') return
     let frame = 0
     const begin = performance.now()
     const tick = (now: number) => {
@@ -433,7 +436,7 @@ function StillFigures({ name, quiet, height, run }: { name: StillName | null; qu
     }
     frame = requestAnimationFrame(tick)
     return () => { cancelAnimationFrame(frame); if (poly.current) poly.current.innerHTML = '' }
-  }, [run, name])
+  }, [run, runs, name])
   if (!shown.length) return null
   return <div className={'pane-figure pane-figure-still' + (quiet ? ' pane-figure-quiet' : '')} ref={wrap} style={{ height }}>
     {shown.map((item) => <SquareFigure key={item.name} name={item.name} frame={0.4} pane
@@ -488,8 +491,8 @@ export function PaneFigure({ chat, work = 0 }: { chat: string | null; work?: num
   return <div className="pane-figure-anchor" ref={anchor} aria-hidden="true">
     {/* Squared paper: the grid over the whole pane, not tilted, and the margin rule left of the column. */}
     {background === 'paper' && <div className="pane-paper" style={{ height: pane.height, '--paper-top': pane.bar + 'px' } as CSSProperties}><span className="pane-paper-rule" /></div>}
-    <StillFigures name={still} quiet={!!chat} height={pane.height} run={run} />
+    <StillFigures name={still} quiet={!!chat} height={pane.height} run={run} runs={look.thinking !== 'none'} />
     {shown && <Backlit key={shown} name={shown} at={chat ? 'edge' : 'start'} pane={pane} work={work} moving={look.thinking === 'on'}
-      run={run} enter={changed} leaving={leaving} />}
+      run={run} runs={look.thinking !== 'none'} enter={changed} leaving={leaving} />}
   </div>
 }
