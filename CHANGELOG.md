@@ -2,24 +2,39 @@
 
 ## Unreleased
 
-- While work runs in a conversation (the Assistant's turn, or a job started from a card), a message sent with Enter goes
-  to the Assistant at once: it answers from the conversation, the results returned so far and what the Agents panel
-  shows of the running skills, and the work goes on. The reply is marked **Answered during the run**. When the message
-  asks for new work, the Assistant asks what to do with it, and two buttons under its reply answer (so does a reply in
-  words). **Run in parallel** starts it now as a job of its own beside the running work, shown as a skill card in the
-  conversation and in Agents (a proof, a literature review, a manuscript review, a typo check or a proof check; the
-  other skills can only be scheduled). **Schedule it for later** keeps it for when the running work ends: until then
-  it is a card of its skill marked **Scheduled**, with Cancel, in the conversation and in Agents, and it starts with
-  what the earlier work returned. The **Queued** line under the text box is gone: a message with a file or an `@`
-  skill sent during a run waits as the same Scheduled card. What a job started outside the Assistant's turns (run in
-  parallel, or started from a card) saved joins the Assistant's context when the job ends. Later turns see the
-  exchanges of the run; the running work does not. Nothing starts or is scheduled before the user has answered the
-  proposal; the Assistant is told what is scheduled at the moment, so a cancelled request is known as cancelled.
-  Pause and Stop act on every task of the conversation, and ↑ recalls the messages sent during a run.
-  API: `POST /api/chats/<id>/aside` with `content`; the answered item may carry
-  `schedule: {request, skill, parallel, status: "proposed" | "scheduled" | "parallel"}`;
-  `POST /api/chats/<id>/aside/<aside_id>/schedule` with `when: "parallel" | "later"` is the buttons' call. A queued
-  follow-up's task summary carries its `skill`. A message still waiting for the model after 12 seconds carries
+- While work runs in a conversation (the Assistant's turn, a request run in parallel, or a job started from a card),
+  a message sent with Enter goes to the Assistant at once: it answers from the conversation, the results returned so
+  far and what the Agents panel shows of all the work of the conversation, running or ended, and the work goes on.
+  The reply is marked **Answered during the run**; a message can be up to 12,000 characters. When the message asks
+  for new work, the Assistant proposes it and asks what to do with it. Each proposal has an id (p1, p2, …) and keeps
+  its two buttons until it is answered, whatever is written in between; a reply in words names the proposal it
+  answers, the Assistant acts only on a proposal the user answered and on one per reply, and two presses start one
+  job. A proposal still open when a new request is sent after the work has ended is dropped.
+  **Run in parallel** (every skill except Revision, which can only be scheduled) starts the request now as an
+  Assistant turn of its own, in a hidden conversation that starts from this one's context: its card and its agents
+  show in the conversation and in Agents, Pause, Resume and Stop reach it, and a paused one has **Resume** on its card.
+  When it ends, its reply (or that it was stopped or failed) is added to the conversation as **Result of the parallel**
+  and the skill's name, and the Assistant has it during the run and in later turns. **Schedule it for later** keeps
+  it for when all the work of the conversation ends: several requests can be scheduled and start one after the other,
+  each told whether the work before it finished. A scheduled request starts by itself only after work that ended by
+  itself; after a pause, a Stop or a restart it waits on its card with **Start now** and **Cancel**, and Resume lets it
+  start once the resumed work ends. Scheduled requests are saved in the workspace and survive a restart. **Pause**,
+  **Resume** and **Stop** under the text box act on all the work of the conversation and are never greyed out by a
+  scheduled request; the Agents header counts paused work as paused. The Assistant is told what became of each
+  proposal (scheduled, run in parallel, started, cancelled, lost). A message with a file or an `@` skill sent during
+  a run is scheduled the same way; one typed while the work is pausing stays in the text box. ↑ recalls the messages
+  sent during a run. Later turns see the exchanges of the run; the running work does not. A conversation whose only
+  turn was stopped no longer brings the stopped request back into the next turn's context.
+  API: `POST /api/chats/<id>/aside` with `content`; a reply that proposed work carries
+  `schedule: {id, request, skill, parallel, status}` (status `proposed`, `scheduled`, `parallel`, `started`,
+  `cancelled`, `lost` or `expired`), one that carried out an answer `decision: {proposal, choice, result}`;
+  `POST /api/chats/<id>/proposals/<p1>` with `choice: "parallel" | "later"` answers a proposal (400 once answered).
+  A request run in parallel has a card with `parallel: true` and `side_chat`, its lanes carry `side_chat` and
+  `side_status`, and its end is an aside with `parallel_result`, `outcome` and `card`;
+  `POST /api/chats/<id>/routes/<index>/resume` resumes it. A scheduled request's task summary carries `skill`, `held`
+  and `proposal`; `POST /api/queue/<task>/start` starts a held one. `POST /api/chats/<id>/assistant/resume` and
+  `/assistant/stop` act on the conversation's own turn and on its requests run in parallel; `/assistant/stop` also
+  stops what is running instead of refusing. A message still waiting for the model after 12 seconds carries
   `waiting_model: true`; one left unanswered by an interface that stopped is marked as not answered when its
   conversation is opened again.
 - The Assistant answers questions about Square Harness itself ("what can you do?", "how does the review work?") from

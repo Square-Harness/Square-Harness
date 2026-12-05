@@ -1712,22 +1712,33 @@ def _pending_pairs(root, chat):
 @_locked_chat
 def settle_pairs(root, chat_id, note=None):
     """Before a new turn starts: put in the model context what happened outside the turns since the last one (the
-    messages answered beside a job, the jobs that ended), then ``note``, a line of the controller about the
-    request that follows. A conversation with no saved context yet (its first turn was stopped, or it is an old one)
-    gets the messages of its transcript first, as a turn that starts in it would read them, without the message of
-    the turn about to start."""
+    messages answered beside the work, the requests run in parallel and the jobs that ended), then ``note``, a line of
+    the controller about the request that follows. A conversation with no saved context gets the messages of its
+    transcript first only when it is an old one (it has an answer: saved before the context was kept), as a turn that
+    starts in it would read them, without the message of the turn about to start. One whose only turns were stopped
+    starts from nothing: a stopped request does not come back."""
     chat = load_chat(root, chat_id)
     pairs = _pending_pairs(root, chat) + ([{'role': 'user', 'content': note}] if note else [])
     if not pairs:
         return
     base = list(chat.get('history') or [])
     if not base:
-        base = [{'role': item['role'], 'content': item.get('content', '')} for item in chat['transcript']
-                if item.get('role') in ('user', 'assistant') and not item.get('discarded')]
+        base = legacy_history(chat)
         if base and base[-1]['role'] == 'user':
-            base.pop()
+            base.pop()  # the message of the turn about to start
     chat['history'] = base + pairs
     _save_chat(root, chat)
+
+
+def legacy_history(chat, *, images=False):
+    """The model context of a conversation saved before it was kept: its messages, from its transcript. Only for one
+    that has an answer; a conversation whose turns were all stopped has none, and its stopped requests stay out."""
+    items = [item for item in chat['transcript'] if item.get('role') in ('user', 'assistant') and not item.get('discarded')]
+    if not any(item['role'] == 'assistant' for item in items):
+        return []
+    return [{'role': item['role'], 'content': item.get('content', ''),
+             **({'images': copy.deepcopy(item.get('images', []))} if images and item['role'] == 'user' else {})}
+            for item in items]
 
 
 def stale_asides(chat, live):

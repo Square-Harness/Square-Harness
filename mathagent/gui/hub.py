@@ -1216,8 +1216,7 @@ class Hub:
                 # conversation, given every request run in parallel and every job of the conversation.
                 history = [{key: value for key, value in message.items() if key != 'images'}
                            for message in store.image_history(chat)]
-                history = history or [{'role': item['role'], 'content': item.get('content', '')} for item in chat['transcript']
-                                      if item.get('role') in ('user', 'assistant') and not item.get('discarded')]
+                history = history or store.legacy_history(chat)
                 status = {**aside.work_snapshot(chat, others), 'scheduled': kept, 'proposals': offered}
                 parent = Orchestrator(agent, lambda *args: {})
                 parent.state = {'status': 'running', 'history': history, 'history_prefix_count': len(history),
@@ -3197,10 +3196,9 @@ class Hub:
             checkpoint_lock = parent._state_lock
             history = store.image_history(fresh)
             if not history:
-                # Legacy chats remain useful, without the old character-capped summaries.
-                history = [{'role': i['role'], 'content': i.get('content', ''),
-                            **({'images': copy.deepcopy(i.get('images', []))} if i['role'] == 'user' else {})}
-                           for i in fresh['transcript'] if i.get('role') in ('user', 'assistant') and not i.get('discarded')]
+                # Legacy chats remain useful, without the old character-capped summaries. A conversation whose turns
+                # were all stopped has no answer: its stopped requests do not come back (store.legacy_history).
+                history = store.legacy_history(fresh, images=True)
                 if not resume and history and history[-1]['role'] == 'user':
                     history.pop()  # the current message is added by the controller
             try:

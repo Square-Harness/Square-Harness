@@ -1101,12 +1101,30 @@ ends, and the wait is excluded from its time allowance (`BudgetClient.waiting`).
 Pause and queue cancellation withdraw a waiting request and pause the turn with
 its saved work; per-conversation refusal is unchanged. Queue entries carry
 `position` and `queued_at`, and each task summary says whether it holds a slot.
-`POST /api/chats/<id>/route` with `queue: true` on a busy conversation holds one
-follow-up per conversation (`Hub.followups`, summary `followup: true`, listed after
-the slot queue; the chat view's `queued_followup`). `Hub._advance` starts it when
-the conversation's last task ends by itself (done, error, or a pause the user did
-not request), through `_assistant_turn(task=...)` so the queued task keeps its ID.
-A turn the user paused keeps it waiting; `/api/queue/<task>/cancel` removes it.
+`POST /api/chats/<id>/route` with `queue: true` on a busy conversation schedules
+the message for when its work ends (`Hub._queue_followup`; summary `followup: true`,
+`skill`, `held`, `proposal`; listed after the slot queue; the chat view's
+`queued_followup` is the first). A conversation's scheduled requests are a list,
+`Hub.followups[chat]`, saved in `.mathagent/index/scheduled.json`
+(`store.save_scheduled`, one record per request: id, request, skill, mode, files,
+image refs, model, reasoning effort, proposal, time; a record that cannot be
+serialised stays in memory only) and restored, held, at start and when another
+folder is opened (`Hub._restore_scheduled`; one that cannot be restored is dropped
+and its proposal marked `lost`). One rule starts the first one
+(`Hub._next_scheduled`): nothing of the conversation runs or waits for a slot
+(`Hub._busy`: its own turn, its requests run in parallel, jobs started from its
+cards, a turn being admitted) and it is not held. `Hub._advance` applies it each
+time a task of the conversation ends, after `Hub._work_ended` has recorded how: a
+task the user paused, stopped or cancelled (or that the shutdown paused) holds
+them; one that did not finish marks them `unfinished`, and the turn then starts
+after `orchestrator.SCHEDULED_UNFINISHED` instead of `SCHEDULED_NOTE` (only for a
+request scheduled through the Assistant). A held request starts with
+`POST /api/queue/<task>/start` (`Hub.start_scheduled`, refused while the
+conversation is busy) or after Resume (`Hub._release_hold`) once the resumed work
+ends by itself. It starts through `_assistant_turn(task=...)` so the queued task
+keeps its ID; `/api/queue/<task>/cancel` removes it. Start, cancel and a start
+that fails update the proposal named on the task (`Hub._proposal_status`), never
+another.
 
 Stop ends an Assistant turn for good without touching any job's saved state.
 `POST /api/task/kill` (`Hub.kill`) cancels a running task exactly as a pause does
@@ -1115,10 +1133,10 @@ and marks it (`killed` in its summary); when the turn has saved its checkpoint,
 (the status a new message gives a paused turn) with one notice, and an
 investigation closes through `stop_state` with its report, as **Stop and report**
 does. `POST /api/chats/<id>/assistant/stop` (`Hub.stop_assistant`) does the same
-to a turn that is already paused, and is refused with 409 while the conversation
-has running or queued work. A stopped turn counts as ended for the queued
-follow-up. The worker jobs keep their own paused state and resume from their
-pages. On a job that runs without a conversation, kill is only a pause: Stop is
+to a turn that is already paused, and to every paused turn the conversation had run in parallel, and kills what is
+still running in the conversation (the page's Stop calls it alone). A stopped turn
+holds the scheduled requests. The worker jobs keep their own paused state and
+resume from their pages. On a job that runs without a conversation, kill is only a pause: Stop is
 offered on Assistant turns alone, and a job's engine state has no "stopped by
 the user" status. The message box recalls sent messages with the arrow keys
 (`frontend/src/recall.ts`): from the conversation's saved user messages, with
@@ -1131,9 +1149,11 @@ change); do not move them to `localStorage` or to the server. While the tab is
 hidden, `frontend/src/attention.ts` puts ended work in the tab title from the
 `task` events and restores the title when the tab is shown again.
 
-A message sent during a run (`Hub.ask_now`, `POST /api/chats/<id>/aside`, `gui/aside.py`) is answered, one at a
-time, beside a running Assistant turn, or beside a job the user started in the conversation (then on the saved
-history, with `aside.job_snapshot`), never beside an Explore turn. The question is one transcript
+A message sent during a run (`Hub.ask_now`, `POST /api/chats/<id>/aside`, `gui/aside.py`, at most
+`aside.QUESTION_CHARS`) is answered, one at a time, beside a running Assistant turn, or, once the conversation's own
+turn is over, beside its other work (a request run in parallel, a job or an Explore started from a card: then on the
+saved history, with `aside.work_snapshot`). The side call is given every request run in parallel and every job of the
+conversation, running or ended (`Hub._other_work`). The question is one transcript
 item `{'role': 'aside', 'aside_id', 'question', 'content', 'pending', 'model', 'time'}`, appended while
 the turn runs and completed in place by `aside_id` (`store.finish_aside`), never by index: the transcript stays
 append-only, so the turn's stored indices (`card_index`, `message_index`, route cards) are unaffected. Readers that
@@ -1144,25 +1164,52 @@ item that no thread of this process answers (the interface stopped) is settled a
 is read (`Hub.settle_stale_asides`). Answered asides join the model history when a turn commits and before the next
 one starts (`aside.pending_pairs` through `store.commit_turn` and `store.settle_pairs`, prefixed
 `orchestrator.ASIDE_ASKED`, which `_slides_design` does not count as an answer to a design);
-search indexes answered ones; a shared copy leaves all of them out. In the web app every typed message sent while work
-runs takes this path (one with a file or an `@` skill becomes the conversation's follow-up directly). The side call
-has one tool that acts, `schedule_request(request, skill, when)`. `when: 'ask'` records
-`schedule: {request, skill, parallel, status: 'proposed'}` on the item (buttons under the reply, which call
-`Hub.schedule_proposed`); `'later'` makes the request the conversation's follow-up (`Hub._queue_followup` with
-`skill`, status `'scheduled'`); `'parallel'` starts it now (`Hub.run_parallel`, status `'parallel'`). Earlier exchanges
-of the same run are given to the next side call with their `schedule_request` calls shown (`aside.earlier_pairs`),
-so that an agreement finds its question.
+search indexes answered ones; a shared copy leaves all of them out. A conversation without saved history is rebuilt
+from its transcript only when it has an answer (`store.legacy_history`, in `settle_pairs` and `_assistant_turn`): a
+stopped first request does not come back. In the web app every typed message sent while work
+runs takes this path (one with a file or an `@` skill is scheduled directly; one typed while the work is pausing
+stays in the box). The side call can act through two tools (`orchestrator.ASIDE_ACTIONS`), at most one taking
+effect per reply (`Orchestrator._aside_action`). `propose_work(request, skill)` records a proposal on the pending
+item (`store.add_proposal`: `schedule: {id, request, skill, parallel, status: 'proposed'}`, ids `p1`, `p2`, … per
+conversation); the page draws its two buttons on every proposal still `proposed`. `decide_work(proposal, choice)`
+and the buttons (`POST /api/chats/<id>/proposals/<id>`) both go through `Hub.decide_proposal`: `store.take_proposal`
+checks that the proposal is open (answered reply, status `proposed`) and marks it in one step under the store's lock,
+then the request is run in parallel or scheduled (started at once when nothing runs); on failure the proposal is
+`proposed` again and the error is the refusal. The deciding reply records `decision: {proposal, choice, result}`.
+Statuses: `proposed`, `scheduled`, `parallel`, `started`, `cancelled`, `lost`, and `expired` (a request typed when
+nothing runs, `store.append_items(expire=True)`); proposals saved before ids existed have no buttons. Each side call
+is told, in one controller line, the open proposals and what is scheduled, in order. Earlier exchanges of the same
+run are given to the next side call with their calls shown (`aside.earlier_pairs`); later turns read them with a
+controller note instead (`aside.STATUS_FACTS`), and a proposal whose status changed after its reply entered the
+history (`schedule.told`) is told once more at the next commit or turn start.
 
-A job run in parallel (`Hub.run_parallel`, `PARALLEL_MODES`) is a route card with `parallel: true` started through
-`start_route`: only skills that are jobs with their own saved state, which write nothing in the conversation but
-their card, so the one-turn-per-conversation rule of `_begin` is lifted for them alone. Its task keeps
-`agent_status` on the card, and `agent_views.agents` lists it as a lane (`parallel`, `task`); a lane whose task is
-gone without a last word is shown stopped (`server.chat`). A card with `report_back` (parallel jobs, and the proof
-of an open problem the user starts from its card) is marked `'ready'` when its job ends; `aside.pending_pairs`
+A request run in parallel (`Hub.run_parallel`, every skill of `orchestrator.SCHEDULE_SKILLS` but `revise`) is an
+ordinary Assistant turn in a hidden conversation (`store.create_side_chat`: `side_of` the parent, history copied from
+the parent's with the pending asides), started with the skill as `required_mode` and the files the request names in
+the parent. Its task has `origin_chat` = the parent and `side` = (parent, card index), so Pause, Stop, `Hub._busy`,
+the start rule above and the page (`concurrency.chatWork`: a task whose `target` is not the conversation is not its
+own turn) see it; `_begin` and the parent's admission do not count it as the parent's turn. The parent holds one card
+(`parallel: true`, `side_chat`); `store._side_lanes` puts the side turn's workers there each time the parent is read,
+with `side_status` from the side turn's saved status (`server.chat` makes a `running` one without a task `paused`).
+`Hub._side_update` follows the task; when the turn ends (finished, failed, or stopped: killed, or closed while paused
+by `stop_assistant`), `Hub._end_side` copies the worker's `job_id`, `outputs` and `outcome` on the card and appends one
+result item through `store.finish_side`: an aside with `parallel_result`, `outcome`, `content` (the side turn's reply),
+`card`, which `aside.pending_pairs` and `earlier_pairs` give as `orchestrator.PARALLEL_ENDED`. A pause is no end:
+`POST /api/chats/<id>/routes/<index>/resume` (`Hub.resume_side`) resumes one, and `/assistant/resume` resumes the
+parent's turn and every paused side turn. Side conversations are left out of `list_chats` (and so of search and
+titles); `Hub.delete_chat` deletes them with the parent; their usage is added to the parent's (`assistant_view`); a
+worker answer is served from the parent's address (`store.saved_chat_answer`). Office files a side turn writes stay in
+its own conversation, and two requests run in parallel can write a file of the same name. Older parallel cards
+(`parallel` without `side_chat`, with `agent_status`) are still drawn, as stopped once their task is gone.
+
+The proof of an open problem the user starts from its card (`report_back` on the card) keeps main's path
+(`start_route`, `Hub._card_updater`); its job is linked to the card in `.mathagent/index/job_cards.json`
+(`store.link_job_card`, `store.job_card`), so a resume from the job's own page (`resume_proof`, `resume_research`:
+`Hub._linked_card`) updates the card again, runs beside other work of the conversation and releases its held
+requests. The card is marked `report_back: 'ready'` when the job finishes, fails or is stopped; `aside.pending_pairs`
 then adds what it saved to the model history (`orchestrator.JOB_ENDED`, `store.job_receipt`, cut at
-`aside.RECEIPT_CHARS`) and marks it `'given'`. A follow-up waits for every task of its conversation, parallel jobs
-included; one scheduled through the Assistant starts after `orchestrator.SCHEDULED_NOTE`. The page draws the waiting
-follow-up as an agent of status `scheduled` from the queue (`agents.ts`), under the task's `skill`.
+`aside.RECEIPT_CHARS`) and marks it `'given'`. The page draws each scheduled request as an agent of status
+`scheduled` from the queue (`agents.ts`), under its `skill`, with Start now when `held`.
 
 Conversation titles run after successful work, one at a time, at the lowest
 priority: the title waits (without registering as an inference owner) until

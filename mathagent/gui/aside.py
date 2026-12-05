@@ -28,8 +28,8 @@ import json
 from .. import self_knowledge
 from . import agent_views
 
-# A question asked beside a run is short; a longer message is work for a turn of its own.
-QUESTION_CHARS = 2000
+# A message sent during a run: long enough for a pasted passage or a precise request to propose.
+QUESTION_CHARS = 12000
 # The fallback's answer; answer_aside has its own cap (orchestrator.ASIDE_PREDICT).
 OUTPUT_TOKENS = 600
 # The whole side call: queueing behind the workers' model calls on a single local GPU included.
