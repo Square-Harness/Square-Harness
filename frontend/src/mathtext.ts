@@ -305,6 +305,82 @@ export function splitBlocks(text: string): string[] {
   return blocks
 }
 
+/** From this length a text is typeset in sections (components/Markdown). */
+export const LONG_TEXT = 12_000
+export type Section = { text: string; cont: boolean }
+const LIST_ITEM = /^(?:(\d{1,9})([.)])|([-*+]))[ \t]+\S/
+const INDENTED = /^(?: {2,}|\t)\s*\S/
+
+/** A long text cut into pieces that can be typeset one by one and put end to end with the same result as typesetting
+ * it whole. Cuts fall only where a top-level block ends: before a heading, at a blank line before a plain line, and
+ * between the items of a long tight list (`cont`: that piece continues the list of the piece before; an ordered
+ * piece is renumbered so that it starts where the list had got to). Returns null when the text cannot be cut safely
+ * (footnotes, link definitions and raw HTML tie distant parts together) or need not be. */
+export function splitSections(text: string, size = 5000): Section[] | null {
+  if (/\[\^|^ {0,3}\[[^\]\n]+\]:|^ {0,3}<[A-Za-z!/?]/m.test(text)) return null
+  const lines = text.split('\n')
+  // Lines inside (or delimiting) a code fence or a displayed formula are never a place to cut.
+  const closed: boolean[] = []
+  let fence = '', math = false
+  for (const line of lines) {
+    const trimmed = line.trim()
+    let inside = !!fence || math
+    if (fence) { if (new RegExp('^\\' + fence + '{3,}\\s*$').test(trimmed)) fence = '' }
+    else if (!math && /^(```|~~~)/.test(trimmed)) { fence = trimmed[0]; inside = true }
+    else if ((line.match(/\$\$/g) || []).length % 2) { math = !math; inside = true }
+    closed.push(inside)
+  }
+  const family = (line: string) => { const item = LIST_ITEM.exec(line); return item ? (item[1] ? 'o' + item[2] : item[3]) : '' }
+  const cuts = new Map<number, { cont: boolean; number?: string }>()
+  let grown = 0
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], kind = closed[i] ? '' : family(line)
+    if (i && !closed[i] && !kind && /^\S/.test(line)) {
+      // A heading always starts a top-level block; so does a plain line after a blank one.
+      if (/^#{1,6}[ \t]/.test(line) ? grown >= size / 3 : !lines[i - 1].trim() && grown >= size) { cuts.set(i, { cont: false }); grown = 0 }
+    }
+    if (kind && (!i || !lines[i - 1].trim())) {
+      // A list starting here: its run of items and indented lines, up to the next blank line.
+      let end = i, simple = true
+      for (; end < lines.length && lines[end].trim(); end++) {
+        if (!(INDENTED.test(lines[end]) || (!closed[end] && family(lines[end]) === kind))) simple = false
+      }
+      // Tight and alone: not the continuation of a list across a blank line, and not continued after one.
+      let before = i - 2, after = end
+      while (before >= 0 && !lines[before].trim()) before--
+      while (after < lines.length && !lines[after].trim()) after++
+      const joins = (index: number) => index >= 0 && index < lines.length && (INDENTED.test(lines[index]) || family(lines[index]) === kind)
+      if (simple && !joins(before) && !joins(after)) {
+        const first = Number(LIST_ITEM.exec(line)?.[1] ?? 0)
+        let items = 0
+        for (let at = i; at < end; at++) {
+          if (!closed[at] && family(lines[at]) === kind) {
+            if (items && grown >= size) { cuts.set(at, { cont: true, number: kind[0] === 'o' ? String(first + items) : undefined }); grown = 0 }
+            items++
+          }
+          grown += lines[at].length + 1
+        }
+      } else {
+        for (let at = i; at < end; at++) grown += lines[at].length + 1
+      }
+      i = end - 1
+      continue
+    }
+    grown += line.length + 1
+  }
+  if (!cuts.size) return null
+  const sections: Section[] = []
+  let from = 0, cont = false
+  const close = (to: number) => { sections.push({ text: lines.slice(from, to).join('\n'), cont }); from = to }
+  for (const [at, cut] of [...cuts].sort((a, b) => a[0] - b[0])) {
+    close(at)
+    cont = cut.cont
+    if (cut.number) lines[at] = lines[at].replace(/^\d+/, cut.number)
+  }
+  close(lines.length)
+  return sections
+}
+
 /** Shorten text for a one-line snippet without cutting inside inline math. */
 export function snippet(text: string, limit: number): string {
   const flat = text.replace(/\s+/g, ' ').trim()

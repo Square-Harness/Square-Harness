@@ -258,6 +258,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const composer = useRef<HTMLFormElement>(null)
   const column = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
+  // When the conversation was last drawn anew, and when the reader last scrolled by hand (wheel, touch, key, pointer).
+  const settling = useRef(0)
+  const lastMove = useRef(0)
+  const moved = () => { lastMove.current = performance.now() }
   // The first message: this view becomes the conversation (same message box), the start page gives way, the message
   // is the first bubble until the saved transcript has it, and the title fades in when it arrives.
   const [firstMessage, setFirstMessage] = useState('')
@@ -420,6 +424,16 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     const element = scroller.current
     if (element && pinned.current) element.scrollTop = element.scrollHeight
   }, [data, liveSize, routing, from])
+  useLayoutEffect(() => { settling.current = performance.now() }, [id, drawn, from])
+  // And while what is already there settles: a long message put on the page section by section from its end
+  // (Markdown) grows upwards, and the reader at the bottom must stay there.
+  useEffect(() => {
+    const element = scroller.current, inner = element?.querySelector('.chat-inner')
+    if (!element || !inner || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => { if (pinned.current) element.scrollTop = element.scrollHeight })
+    observer.observe(inner)
+    return () => observer.disconnect()
+  }, [id])
 
   const free = mode === 'free'
   // A new conversation is the start page until its first message is sent; in a project, the project's page.
@@ -618,7 +632,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>
       </header>
       <div key="scroll" className="chat-scroll sheet paper" ref={scroller}
-        onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
+        onWheel={moved} onTouchMove={moved} onPointerDown={moved} onKeyDown={moved}
+        onScroll={(event) => {
+          // While a conversation just drawn settles, only the reader's own scrolling takes them away from its end:
+          // the browser moving the view as content arrives above (Firefox does) must not.
+          const el = event.currentTarget, near = el.scrollHeight - el.scrollTop - el.clientHeight < 80, now = performance.now()
+          if (near || now - settling.current > 1500 || now - lastMove.current < 400) pinned.current = near
+        }}>
         <ScrollThumb key="thumb" />
         {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <div className={'sheet-inner chat-inner' + (from ? ' chat-inner-tail' : '')}>
           {error && <ErrorNote>{error}</ErrorNote>}
@@ -964,7 +984,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, hiddenPause, running,
             </Collapse>
           ))}
           {item.content && (item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
-            : <Markdown className={final ? 'answer' : 'interim'}>{item.content}</Markdown>)}
+            : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>)}
           {index === officeIndex && officeCard}
           {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
             .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}

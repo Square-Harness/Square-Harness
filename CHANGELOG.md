@@ -17,6 +17,10 @@
   (a + b)², the four quarter circles and "A different one for each conversation" are gone: a saved Quarters stays,
   the disc in the square becomes Archimedes, the others become the square. The animation runs only while something
   moves and never in a hidden tab; with reduced motion nothing moves, with more contrast nothing is drawn.
+- A very long message no longer freezes the page when its conversation opens. It is typeset section by section
+  (and a long list in pieces) with the same result as before, the sections are prepared ahead in idle moments, and
+  they are put on the page a few per frame from the end, while the view stays at the bottom. In Firefox, on a
+  98,000-character literature review: the longest freeze went from about 0.39 s to about 0.16 s on a first opening.
 - Movements start at the click: going between the start page and a conversation, every part used to wait 80 to
   340 ms before moving; now nothing waits more than 60 ms and the glide takes 450 ms instead of 550 (in Firefox the
   whole change settles in about 0.5 s instead of 1.1 s).

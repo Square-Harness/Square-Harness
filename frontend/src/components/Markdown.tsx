@@ -5,7 +5,7 @@
 // no raw HTML, no external images, KaTeX with trust disabled, and only http(s)/mailto links.
 // The one image source allowed is an image saved by a sandbox run in this folder, which the
 // authenticated /api/artifacts endpoint serves after validating its id and name.
-import { memo, useContext, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
+import { Children, cloneElement, Fragment, isValidElement, memo, startTransition, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { renderToString } from 'katex'
 import { KATEX, MathMacros } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
@@ -15,7 +15,7 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 // Copying a selection that contains typeset mathematics puts its LaTeX source, between $ or $$, in plain text.
 import 'katex/contrib/copy-tex'
-import { normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, snippet, splitBlocks, type PaperLinks } from '../mathtext'
+import { LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
 import type { PluggableList } from 'unified'
 import { experimentChart, experimentImage } from '../artifacts'
 import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
@@ -167,9 +167,15 @@ type Props = {
   quiet?: boolean
   /** Text still being written: a chart block whose JSON is not complete yet waits instead of reporting an error. */
   live?: boolean
+  /** A long text appears from its end (a conversation, read from its end) instead of from its start. */
+  fromEnd?: boolean
+  /** Typeset and keep one section of the text (or the whole of a short one, 0) without drawing anything: Warmup. */
+  only?: number
 }
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live }: Props) {
+const SECTIONS_AT_FIRST = 3, SECTIONS_PER_FRAME = 2
+
+export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
@@ -232,20 +238,54 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   // The typeset text: parsed, with its mathematics set by KaTeX, once per text and settings. A text drawn before (a
   // conversation opened again) takes its earlier result instead of setting it again (a long literature review is a
   // third of a second of KaTeX). Texts whose links call back into the page (citations) are set each time.
+  // A long text is typeset in sections (mathtext's splitSections), each kept on its own: put end to end they are the
+  // text typeset whole, and each is small enough to be prepared ahead without freezing the page (Warmup, `only`).
+  const sections = useMemo(() => (inline || source.length <= LONG_TEXT ? null : splitSections(source)), [inline, source])
+  const [shown, setShown] = useState(SECTIONS_AT_FIRST)
   const tree = useMemo(() => {
-    const make = () => ReactMarkdown({
-      remarkPlugins: plugins, components, urlTransform: safeUrl, children: source,
+    const make = (text: string) => ReactMarkdown({
+      remarkPlugins: plugins, components, urlTransform: safeUrl, children: text,
       rehypePlugins: [rehypeNumericColumns, [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
     })
-    if (onCite || flagged || papers?.size || live) return make()
-    return typesetOnce([inline ? 'i' : 'b', quiet ? 'q' : '', JSON.stringify(macros), source].join('\u0000'), source.length, make)
-  }, [plugins, components, source, katex, onCite, flagged, papers, live, inline, quiet, macros])
+    if (onCite || flagged || papers?.size || live) return only === undefined ? make(source) : null
+    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', JSON.stringify(macros), text].join('\u0000')
+    if (!sections) return only === undefined || only === 0 ? typesetOnce(key(source), source.length, () => make(source)) : null
+    const one = (section: Section) => typesetOnce(key(section.text, section.cont), section.text.length,
+      () => (section.cont ? continuedList(make(section.text)) : make(section.text)))
+    if (only !== undefined) { if (sections[only]) one(sections[only]); return null }
+    // Only the sections put on the page so far (see `shown` below) are typeset and drawn.
+    const hidden = sections.length - Math.min(shown, sections.length)
+    return sections.map((section, index) => (fromEnd ? index >= hidden : index < sections.length - hidden)
+      ? <Fragment key={index}>{one(section)}</Fragment> : null)
+  }, [plugins, components, source, sections, only, shown, fromEnd, katex, onCite, flagged, papers, live, inline, quiet, macros])
+  // A text in sections is put on the page a few sections per frame, so that no single frame carries the whole of a
+  // very long message (its typesetting when it was not prepared, and thousands of elements to create and lay out).
+  // From the end in a conversation, which is read from its end; from the start elsewhere.
+  const total = sections && only === undefined ? sections.length : 0
+  useEffect(() => {
+    if (shown >= total) return
+    const frame = requestAnimationFrame(() => startTransition(() => setShown((count) => Math.max(count, Math.min(total, shown + SECTIONS_PER_FRAME)))))
+    return () => cancelAnimationFrame(frame)
+  }, [shown, total])
+  if (only !== undefined) return null
   return (
     <Wrapper ref={box as RefObject<HTMLDivElement & HTMLSpanElement>} className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
       {tree}
     </Wrapper>
   )
 })
+
+/** A piece of a long list typeset apart from its beginning: its list is marked so that the pieces read as one list
+ * (content.css, .md-cont). */
+function continuedList(tree: ReactNode): ReactNode {
+  if (!isValidElement(tree)) return tree
+  const children = Children.toArray((tree.props as { children?: ReactNode }).children)
+  const at = children.findIndex((child) => isValidElement(child))
+  const list = children[at]
+  if (!isValidElement(list) || (list.type !== 'ol' && list.type !== 'ul')) return tree
+  children[at] = cloneElement(list as ReactElement<{ className?: string }>, { className: 'md-cont' })
+  return <>{children}</>
+}
 
 // Typeset texts kept for the next drawing, the most recently used last, up to a total of TYPESET_CHARS characters.
 const TYPESET_CHARS = 3_000_000

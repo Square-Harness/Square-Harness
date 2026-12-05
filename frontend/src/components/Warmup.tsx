@@ -13,15 +13,15 @@
 import { startTransition, useEffect, useRef, useState } from 'react'
 import type { Chat } from '../api'
 import { hasChat, onChatKept, readAhead } from '../chatAhead'
-import { literalUnderscores } from '../mathtext'
+import { literalUnderscores, LONG_TEXT, normalizeMath, splitSections } from '../mathtext'
 import { useApp } from '../store'
 import { Markdown, MathMacrosProvider } from './Markdown'
 
-type Job = { id: string; quiet: boolean; text: string; macros?: Record<string, string> }
+type Job = { id: string; quiet: boolean; text: string; macros?: Record<string, string>; only: number }
 
 const RECENT = 5  // conversations read and typeset ahead after the page has loaded
-// A message is typeset in one piece, and that piece blocks the page while it runs: only texts short enough to pass
-// unnoticed are done ahead (a 60,000-character literature review is still typeset when it is opened).
+// A piece of typesetting blocks the page while it runs: a long message is prepared section by section (Markdown), and
+// one that cannot be cut into sections is prepared only when short enough to pass unnoticed.
 const MAX_CHARS = 16_000
 // Never while the reader is doing something: a click starts a drawing and a movement that this work would stall.
 const QUIET = 800
@@ -48,11 +48,16 @@ function jobsOf(chat: Chat, seen: Set<string>): Job[] {
   const jobs: Job[] = []
   for (let index = chat.transcript.length - 1; index >= 0; index--) {
     const item = chat.transcript[index]
-    if (!item.content || item.content.length > MAX_CHARS || item.investigation_id || (item.role !== 'user' && item.role !== 'assistant')) continue
+    if (!item.content || item.investigation_id || (item.role !== 'user' && item.role !== 'assistant')) continue
     const id = chat.id + ':' + index + ':' + item.content.length
     if (seen.has(id)) continue
     seen.add(id)
-    jobs.push({ id, quiet: item.role === 'user', text: item.role === 'user' ? literalUnderscores(item.content) : item.content, macros: chat.math_macros })
+    const quiet = item.role === 'user', text = quiet ? literalUnderscores(item.content) : item.content
+    // A long text is prepared section by section, as Markdown typesets it, the last section first. One that cannot
+    // be cut is left to its view when it is too long to pass unnoticed.
+    const sections = text.length > LONG_TEXT ? splitSections(normalizeMath(text))?.length || 0 : 0
+    if (!sections && text.length > MAX_CHARS) continue
+    for (let only = Math.max(sections, 1) - 1; only >= 0; only--) jobs.push({ id: id + ':' + only, quiet, text, macros: chat.math_macros, only })
   }
   return jobs
 }
@@ -111,6 +116,6 @@ export function Warmup() {
   }, [recent, current, wake])
   if (!current) return null
   return <div hidden aria-hidden="true">
-    <MathMacrosProvider definitions={current.macros}><Markdown key={current.id} quiet={current.quiet}>{current.text}</Markdown></MathMacrosProvider>
+    <MathMacrosProvider definitions={current.macros}><Markdown key={current.id} quiet={current.quiet} only={current.only}>{current.text}</Markdown></MathMacrosProvider>
   </div>
 }
