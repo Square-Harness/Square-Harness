@@ -917,6 +917,7 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   return (
     <section className={'message message-user' + (item.discarded ? ' message-discarded' : '')} aria-label="Your message"
       title={item.time ? 'Sent ' + ago(item.time) : undefined}>
+      {item.content && <CopyButton className="message-user-copy" label="Copy" title="Copy your message" text={item.content} />}
       <div className="message-body bubble">
         {picked && <p className="message-call" title="You selected this skill for the message">
           {cover && <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>}
