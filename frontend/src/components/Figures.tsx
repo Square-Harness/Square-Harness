@@ -237,6 +237,7 @@ function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
   // The place: glides when the page or the choice changes, follows a resize at once (unless a glide is under way),
   // and starts where the view just replaced left it.
   const placed = useRef<{ at: At; glide: number } | null>(null)
+  const entering = useRef(enter)  // only the first placement asks (a change of figure fades the new one in)
   useLayoutEffect(() => {
     const element = box.current, outer = wrap.current
     if (!element || !outer || !pane.width || !pane.height) return
@@ -252,13 +253,13 @@ function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
     const before = placed.current
     if (!before) {
       if (from.current && !still) { jump(from.current); set(target); placed.current = { at, glide: now } }
-      else if (enter && !still) { jump({ ...target, opacity: '0' }); set(target); placed.current = { at, glide: -Infinity } }
+      else if (entering.current && !still) { jump({ ...target, opacity: '0' }); set(target); placed.current = { at, glide: -Infinity } }
       else { jump(target); placed.current = { at, glide: -Infinity } }
     } else if (before.at !== at) { set(target); placed.current = { at, glide: now } }
     else if (now - before.glide < GLIDE_MS) set(target)
     else jump(target)
     spot.current = target
-  }, [at, pane, enter, still])
+  }, [at, pane, still])
 
   // Leaving (another view replaces this one): the place and the form, for the next view to start from.
   useLayoutEffect(() => () => {
