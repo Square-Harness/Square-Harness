@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, TranscriptItem } from './api'
+import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, TaskSummary, TranscriptItem } from './api'
 import { proofLook, researchLook, type Variant } from './components/Square'
 import { conversationAnswers, literatureReviewLink, literatureReviewState, researchModeName } from './outputs'
 import { href, PAGE_MODES, type NotebookPage, type PageMode } from './router'
@@ -10,12 +10,14 @@ import { PHASES, workProgressText } from './workProgress'
 import { activityCaption, taskNotice, workNotice } from './workNotice'
 
 export const agentLabels: Record<AgentStatus, string> = {
-  waiting: 'Waiting', running: 'Working', finished: 'Done', failed: 'Interrupted', stopped: 'Stopped',
+  waiting: 'Waiting', running: 'Working', finished: 'Done', failed: 'Interrupted', stopped: 'Stopped', scheduled: 'Scheduled',
 }
+const scheduledStep = (paused: boolean) => paused ? 'Scheduled: starts after you resume the paused work, or stop it'
+  : 'Scheduled: starts when the running work ends'
 // A worker stopped because the person paused or stopped the work is drawn as a pause, in the neutral colour: red is
 // for failures only.
 export const agentSquares: Record<AgentStatus, Variant> = {
-  waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'paused',
+  waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'paused', scheduled: 'ready',
 }
 export const skillName = researchModeName
 const summaryStages: Record<string, string> = {
@@ -37,10 +39,21 @@ export type AgentLane = Agent & {
   /** A Revision whose changes can still be reverted (right after its turn). */
 }
 
+/** The request kept for when the conversation's running work ends, as an agent that has not started: the queue
+ * holds it (`queue`), under the skill named when it was scheduled. */
+function scheduledAgent(chat: Chat, queue: TaskSummary[]): Agent[] {
+  const task = queue.find(item => item.followup && item.target === chat.id)
+  if (!task) return []
+  const id = 'scheduled-' + task.id
+  return [{ id, turn_id: id, batch_id: id, mode: task.skill || '', objective: task.title, effort: '', status: 'scheduled',
+    card_index: null, job_id: null, answer_id: null, started_at: null, ended_at: null, progress: null, allowance: null,
+    usage: {}, error: null, outcome: '', timeline: [], task: task.id }]
+}
+
 /** The durable child identity survives card creation, resume and chat reload. */
-export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research: ResearchListItem[] = []): AgentLane[] {
+export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research: ResearchListItem[] = [], queue: TaskSummary[] = []): AgentLane[] {
   const oldAnswers = conversationAnswers(chat)
-  return (chat.agents || []).map(agent => {
+  return [...(chat.agents || []), ...scheduledAgent(chat, queue)].map(agent => {
     const item = agent.card_index == null ? chat.transcript.find(card => card.role === 'route' && card.child_id === agent.id)
       : chat.transcript[agent.card_index]
     const proof = proofs.find(p => p.id === agent.job_id)
@@ -68,7 +81,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const latest = agent.timeline?.map(activityCaption).filter(Boolean).at(-1)
     // A Proof that asked for a reference check: the card names the skill at work, then what it is doing.
     const nested = status === 'running' && agent.using ? 'Using ' + skillName(agent.using.mode) : ''
-    const step = status === 'waiting' ? 'Waiting to start'
+    const step = status === 'scheduled' ? scheduledStep(chat.assistant_status === 'paused') : status === 'waiting' ? 'Waiting to start'
       : pausedHere && look.variant === 'paused' ? 'Paused with the Assistant; Resume continues it'
       : operational ? (agent.error?.code === 'worker_budget_exhausted' ? '' : taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || []))
       : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : phase || latest || 'Starting work')

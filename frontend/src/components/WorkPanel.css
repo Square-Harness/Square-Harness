@@ -137,7 +137,7 @@
   .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
   .composer-top { flex-wrap: wrap; row-gap: 6px; }
   .bubble { padding: 8px 12px; }
-  .skill-card-more { padding-left: 12px; }
+  .skill-card-more, .skill-card-request { padding-left: 12px; }
 }
 /* A narrower conversation (a window below about 900px beside the list): the state chip, Feedback and Notebook keep
    their marks and lose their words before the title loses its own. */
@@ -268,7 +268,7 @@
   .bubble { padding: 8px 12px; }
   .skill-card-row { gap: 12px; padding: 10px 10px 10px 12px; }
   .skill-card-open { height: 44px; min-height: 44px; padding: 0 14px; }
-  .skill-card-more { padding-left: 12px; }
+  .skill-card-more, .skill-card-request { padding-left: 12px; }
   .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
   .composer-top > .project-selector, .composer .composer-long-label, .composer-top .reasoning-label { display: none; }
   .composer-top .workspace-open, .composer-top .composer-chip, .composer-top .attach-menu > .btn, .composer-top .reasoning-button { height: 44px; min-height: 44px; }

@@ -159,6 +159,13 @@ def agents(chat, *, current_only=False):
             receipts = _legacy_receipts(items, start, stop) if old_cards else {}
             for index in range(start, stop):
                 card = items[index]
+                if card.get('role') == 'route' and card.get('parallel'):
+                    # A job the user started beside other work: its own task keeps its status on the card.
+                    lane = _lane({}, card, index, f'parallel-{index}', f'parallel-{index}')
+                    lane.update(parallel=True, task=card.get('task'))
+                    lanes.append(lane)
+                    seen.add(lane['id'])
+                    continue
                 if card.get('role') != 'route' or not card.get('orchestrated'):
                     continue
                 child = indexed.get(index, {})

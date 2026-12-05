@@ -579,9 +579,7 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .aside-preset { margin: 0; font: var(--writing); }
 .message-aside .bubble { border-style: dashed; background: none; }
 .message-aside .message-actions { margin-top: 4px; }
-.composer-top .composer-ask { flex: none; cursor: pointer; }
-.composer-top .composer-ask:disabled { color: var(--text-3); cursor: default; }
-.aside-schedule { margin-top: 8px; }
+.aside-schedule { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 10px; }
 .chat-inner .intro { margin-top: 8px; }
 
 /* A delegated skill: icon, name, one status sentence and one way into the notebook, whose tab holds the figures. */
@@ -594,6 +592,9 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .skill-card-open { flex: none; height: 36px; min-height: 36px; font-weight: 600; }
 .skill-card-shown { flex: none; font: 13px/20px var(--font-ui); color: var(--text-3); white-space: nowrap; }
 .skill-card-more { padding: 0 14px 12px 54px; }
+/* A request kept for when the running work ends: a card like a worker's, not yet at work, with what was asked. */
+.skill-card-scheduled { border-style: dashed; box-shadow: none; }
+.skill-card-request { margin: 0; padding: 0 14px 12px 54px; font: var(--small); color: var(--text-2); }
 /* The model's messages: the logo beside them, at the height of the first line. */
 .chat-inner .model-mark { width: 22px; margin-top: 3px; }
 .model-mark .brand-mark { display: block; }

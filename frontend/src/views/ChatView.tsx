@@ -43,7 +43,7 @@ import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
-import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
+import { activeAgent, deriveAgents, groupsOf, skillName, type AgentLane } from '../agents'
 import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
 import { DocumentActions, JobDownloads } from '../components/JobDownloads'
 import { RevisionActions } from '../components/Changes'
@@ -132,8 +132,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // time replaces it with what changed since (chatAhead.ts).
   const [kept0] = useState(() => (id ? keptChat(id) : null))
   const data = loaded ?? kept0
-  const agentLanes = useMemo(() => data && data.id === id ? deriveAgents(data, app.proofs || [], app.research || []) : [],
-    [data, id, app.proofs, app.research])
+  const agentLanes = useMemo(() => data && data.id === id ? deriveAgents(data, app.proofs || [], app.research || [], app.snapshot.queue) : [],
+    [data, id, app.proofs, app.research, app.snapshot.queue])
   const work = chatWork(app.snapshot, id)
   const task = work.active?.task
   const ours = !!task
@@ -454,7 +454,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
   const thinking = currentThinking(app)
   const canQueue = free && !!id && (!!work.active || work.routing) && !work.queued
-  const queuedText = work.queued ? data?.queued_followup?.content || work.queued.title || '' : ''
+  const queuedText = work.queued?.title || ''
   const send = async (text?: string, button?: TurnButton) => {
     // While work runs, a typed message goes to the Assistant at once (below); one with a file or a skill waits its turn.
     if (text === undefined && askable && typedQuestion) return ask()
@@ -531,30 +531,37 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     }
   }
   const submit = (event: FormEvent) => { event.preventDefault(); send() }
-  // While work runs in this conversation (the Assistant's turn, or a job started from a card), every typed message
-  // goes to the Assistant at once (mathagent/gui/aside.py): it answers beside the work, which goes on, and proposes to
-  // schedule what is new work. One at a time; plain text: a message with a file or a skill call is queued instead.
+  // While work runs in this conversation (the Assistant's turn, or a job the user started), every typed message goes
+  // to the Assistant at once (mathagent/gui/aside.py): it answers beside the work, which goes on, and proposes what is
+  // new work, to run in parallel or when the work ends. One at a time; plain text: a message with a file or a skill
+  // call waits for the work to end instead, as a scheduled request.
   const answering = !!data?.transcript.some((item) => item.role === 'aside' && item.pending)
   const askable = free && !!id && !!task && task.state !== 'pausing'
   const typedQuestion = !!draft.trim() && !attachments.length && !validCall(draft, selectedCall)
   const [asking, setAsking] = useState(false)
   const asked = useRef<string | null>(null)
-  const ask = async (preset?: 'status') => {
-    if (!id || !askable || asking || (!preset && !typedQuestion)) return
+  const ask = async () => {
+    if (!id || !askable || asking || !typedQuestion) return
     if (answering) { setSendError('Your previous message is still being answered.'); return }
     const sent = draft
     setAsking(true)
     setSendError('')
     try {
-      const { aside } = await api.aside(id, preset ? { preset } : { content: sent.trim() })
-      if (preset) return
+      const { aside } = await api.aside(id, sent.trim())
       asked.current = aside
       saveDraft(id, unsent(loadDraft(id), sent))
       setDraft((now) => unsent(now, sent))
       pinned.current = true
     } catch (reason) { setSendError((reason as Error).message) } finally { setAsking(false) }
   }
-  // A typed question that got no answer comes back to an empty message box, to be asked again or queued.
+  // A typed question that got no answer comes back to an empty message box, to be asked again.
+  // The choice made with a button under a reply that proposed new work: false when the server refused it.
+  const choose = async (aside: string, when: 'parallel' | 'later') => {
+    if (!id) return false
+    setSendError('')
+    try { await api.asideSchedule(id, aside, when); pinned.current = true; return true }
+    catch (reason) { setSendError((reason as Error).message); return false }
+  }
   useEffect(() => {
     const item = asked.current && data?.transcript.find((entry) => entry.role === 'aside' && entry.aside_id === asked.current)
     if (!item || item.pending) return
@@ -641,9 +648,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
     {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
     <span className="composer-top-space" />
-    {askable && !draft.trim() && !hasImages && <button type="button" className="composer-chip composer-ask" disabled={answering || asking} onClick={() => { void ask('status') }}
-      title="The assistant says what is running, on what, and what has already come back. The work goes on.">
-      What’s going on?</button>}
     {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
     {start && <button type="submit" className="btn btn-primary composer-send composer-send-start"
       disabled={blocked || sending || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)}>
@@ -686,7 +690,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text, button) => send(text, button) : undefined}
-            schedule={free && !sending && !work.queued && !routing ? { now: !work.blocked, run: (text) => send(text) } : undefined} />}
+            schedule={free && !sending && !routing ? { now: !work.blocked, choose } : undefined} />}
           {routing && !live && (
             <div className="entry message message-model">
               <ModelMark thinking />
@@ -766,12 +770,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {start && chips}
         </div>
         <ModelWaitNote taskId={task?.id} />
-        {work.queued && (work.active || work.routing || work.queued.followup ? (
+        {/* A request kept for when the work ends is a card of the conversation (agents.ts), not a line here. */}
+        {work.queued && !work.queued.followup && (work.active || work.routing ? (
           <div className="queued-note" role="status">
             <span><Square variant="ready" size={12} /> Queued:
               {/* The message and its full stop stay together; one that ends its own sentence gets no second one. */}
               <span>{queuedText ? <Inline limit={90}>{queuedText}</Inline> : 'your next message'}{/[.!?…]\s*$/.test(queuedText) ? '' : '.'}</span>
-              {work.active || work.routing ? ' It starts when the current turn finishes.' : paused ? ' It starts after you resume the paused turn.' : ' It starts in a moment.'}</span>
+              {' It starts when the current turn finishes.'}</span>
             <button type="button" className="btn btn-quiet btn-small" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
               <CloseIcon size={14} /> Cancel
             </button>
@@ -870,7 +875,8 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hidde
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
   onAnswer?: (text: string, button: TurnButton) => Promise<void>
-  /** Sends the request the Assistant proposed to keep for after the run: queued while work runs, started `now` otherwise. */
+  /** The buttons under a reply that proposed new work: run it in parallel, or keep it for when the work ends
+   * (started `now` when nothing runs any more). */
   schedule?: Schedule
 }) {
   const turns = group(items)
@@ -902,7 +908,8 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hidde
     } else {
       // An unstarted historical slot may have no transcript position. Always
       // retain it in Agents; only display it inside a turn of known ownership.
-      const owner = owners.get(batch[0].turn_id) ?? (batch.some(activeAgent) ? turns.length - 1 : undefined)
+      // A request scheduled for when the work ends stands at the end of the conversation until it starts.
+      const owner = owners.get(batch[0].turn_id) ?? (batch.some(lane => activeAgent(lane) || lane.status === 'scheduled') ? turns.length - 1 : undefined)
       if (owner !== undefined) {
         const inReport = plan && turns[owner].steps.some(({ item }) => item.investigation_id === plan.id) &&
           batch.every(lane => !activeAgent(lane) && plan.tasks.some(task => task.child_id === lane.id))
@@ -980,13 +987,18 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   )
 }
 
-type Schedule = { now: boolean; run: (text: string) => Promise<void> | void }
+type Schedule = { now: boolean; choose: (aside: string, when: 'parallel' | 'later') => Promise<boolean> }
 
 /** A message sent while work was running, and the reply the Assistant gave beside it
  * (mathagent/gui/aside.py). It stands where it was asked and is no part of the turn's answer. */
 function AsideExchange({ item, schedule }: { item: TranscriptItem; schedule?: Schedule }) {
   const status = item.preset === 'status'
-  const [scheduled, setScheduled] = useState(false)
+  const [chosen, setChosen] = useState(false)
+  const plan = item.schedule?.status === 'proposed' && item.schedule.skill && item.aside_id ? item.schedule : null
+  const choose = (when: 'parallel' | 'later') => {
+    setChosen(true)
+    void schedule!.choose(item.aside_id!, when).then((done) => { if (!done) setChosen(false) })
+  }
   const since = item.time ? new Date(item.time).getTime() / 1000 : NaN
   return (
     <>
@@ -1004,10 +1016,13 @@ function AsideExchange({ item, schedule }: { item: TranscriptItem; schedule?: Sc
             : <div className="step">
               <p className="aside-label">Answered during the run</p>
               <Markdown className="interim">{item.content}</Markdown>
-              {item.schedule?.status === 'proposed' && schedule && !scheduled && <div className="aside-schedule">
-                <button type="button" className="btn btn-small" title={item.schedule.request}
-                  onClick={() => { setScheduled(true); void schedule.run(item.schedule!.request) }}>
-                  {schedule.now ? 'Start it now' : 'Schedule it for after'}</button>
+              {plan && schedule && <div className="aside-schedule" role="group" aria-label={skillName(plan.skill!) + ': ' + plan.request}>
+                {plan.parallel && !schedule.now && <button type="button" className="btn btn-small" disabled={chosen}
+                  title="It starts now, as a job of its own beside the work in progress, and sees nothing of that work"
+                  onClick={() => choose('parallel')}>Run in parallel</button>}
+                <button type="button" className="btn btn-small" disabled={chosen}
+                  title={schedule.now ? plan.request : 'It starts when the running work ends, and is given its results'}
+                  onClick={() => choose('later')}>{schedule.now ? 'Start it now' : 'Schedule it for later'}</button>
               </div>}
               <div className="message-actions"><CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} /></div>
             </div>}
@@ -1055,7 +1070,8 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
     const { item, index } = steps[i]
     if (item.role === 'route') {
       flush(index)
-      const batch = mode === 'free' && item.orchestrated ? groups.get(index) : undefined
+      // A job the user started in parallel is drawn as the assistant's own workers are.
+      const batch = mode === 'free' && (item.orchestrated || item.parallel) ? groups.get(index) : undefined
       if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
       else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {

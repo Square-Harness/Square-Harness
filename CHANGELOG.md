@@ -4,13 +4,20 @@
 
 - While work runs in a conversation (the Assistant's turn, or a job started from a card), a message sent with Enter goes
   to the Assistant at once: it answers from the conversation, the results returned so far and what the Agents panel
-  shows of the running skills, and the work goes on. **What's going on?**, above an empty text box, asks for the state
-  of the run in one click. The reply is marked **Answered during the run**. When the message asks for new work, the
-  Assistant asks whether to schedule it for when the run ends: **Schedule it for after** under its reply, or a plain
-  yes, queues it. A message with a file or an `@` skill is queued directly, as before. Later turns see these
-  exchanges; the running work does not.
-  API: `POST /api/chats/<id>/aside` with `content` or `preset: "status"`; the answered item may carry
-  `schedule: {request, status: "proposed" | "queued"}`. A message still waiting for the model after 12 seconds carries
+  shows of the running skills, and the work goes on. The reply is marked **Answered during the run**. When the message
+  asks for new work, the Assistant asks what to do with it, and two buttons under its reply answer (so does a reply in
+  words). **Run in parallel** starts it now as a job of its own beside the running work, shown as a skill card in the
+  conversation and in Agents (a proof, a literature review, a manuscript review, a typo check or a proof check; the
+  other skills can only be scheduled). **Schedule it for later** keeps it for when the running work ends: until then
+  it is a card of its skill marked **Scheduled**, with Cancel, in the conversation and in Agents, and it starts with
+  what the earlier work returned. The **Queued** line under the text box is gone: a message with a file or an `@`
+  skill sent during a run waits as the same Scheduled card. What a job started outside the Assistant's turns (run in
+  parallel, or started from a card) saved joins the Assistant's context when the job ends. Later turns see the
+  exchanges of the run; the running work does not.
+  API: `POST /api/chats/<id>/aside` with `content`; the answered item may carry
+  `schedule: {request, skill, parallel, status: "proposed" | "scheduled" | "parallel"}`;
+  `POST /api/chats/<id>/aside/<aside_id>/schedule` with `when: "parallel" | "later"` is the buttons' call. A queued
+  follow-up's task summary carries its `skill`. A message still waiting for the model after 12 seconds carries
   `waiting_model: true`; one left unanswered by an interface that stopped is marked as not answered when its
   conversation is opened again.
 - The Assistant answers questions about Square Harness itself ("what can you do?", "how does the review work?") from

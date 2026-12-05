@@ -96,16 +96,22 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const route = useRoute()
   const shown = notebookShowing(route, lane)
   const open = () => openLane(lane)
-  return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
+  const [error, setError] = useState('')
+  const scheduled = lane.status === 'scheduled'
+  return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '') + (scheduled ? ' skill-card-scheduled' : '')} aria-label={skillName(lane.mode) + (scheduled ? ', scheduled' : ' activity')}>
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
       <span className="skill-card-text">
         <span className="skill-card-name">{skillName(lane.mode)}</span>
         <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span></span>
       </span>
-      {shown ? <span className="skill-card-shown" role="status">Shown in the notebook</span>
+      {scheduled ? <button type="button" className="btn btn-quiet skill-card-open" title="Take it off: it will not start"
+          onClick={() => { if (lane.task) api.cancelQueued(lane.task).catch((reason: Error) => setError(reason.message)) }}>Cancel</button>
+        : shown ? <span className="skill-card-shown" role="status">Shown in the notebook</span>
         : <button type="button" className={'btn skill-card-open' + (activeAgent(lane) ? ' btn-primary' : '')} onClick={open}><span className="phone-hidden">Open in notebook</span><span className="phone-only">Open</span></button>}
     </div>
+    {scheduled && lane.objective && <p className="skill-card-request"><Inline mathProse limit={260}>{lane.objective}</Inline></p>}
+    {error && <p className="skill-card-request error-note">{error}</p>}
     {(lane.documents || (chatId && lane.answer_id && activeAgent(lane))) && <div className="skill-card-more"><LaneDocuments lane={lane} /></div>}
   </section>
 }
@@ -496,7 +502,7 @@ function TaskList({ title, lanes, onSelect }: { title: string; lanes: AgentLane[
 
 export function AgentsTab({ chat, selected, onSelect }: { chat: Chat; selected: string | null; onSelect: (id: string | null) => void }) {
   const app = useApp()
-  const lanes = useMemo(() => deriveAgents(chat, app.proofs || [], app.research || []), [chat, app.proofs, app.research])
+  const lanes = useMemo(() => deriveAgents(chat, app.proofs || [], app.research || [], app.snapshot.queue), [chat, app.proofs, app.research, app.snapshot.queue])
   const lane = selected ? lanes.find(l => l.id === selected || l.job_id === selected || l.answer_id === selected ||
     (l.card_index != null && ['card-' + l.card_index, 'c-' + l.card_index].includes(selected))) : undefined
   const task = app.snapshot.tasks?.find(t => t.task.origin_chat === chat.id || t.task.target === chat.id)
@@ -514,8 +520,9 @@ export function AgentsTab({ chat, selected, onSelect }: { chat: Chat; selected: 
   if (!selected) return <div className="agent-inspector" ref={inspector}>
     <TaskList title="Working now" lanes={lanes.filter(l => l.status === 'running')} onSelect={onSelect} />
     <TaskList title="Waiting" lanes={lanes.filter(l => l.status === 'waiting')} onSelect={onSelect} />
+    <TaskList title="Scheduled" lanes={lanes.filter(l => l.status === 'scheduled')} onSelect={onSelect} />
     <WaitingForResults tasks={chat.waiting_for_results} />
-    <TaskList title="Finished" lanes={lanes.filter(l => !activeAgent(l)).sort((a, b) =>
+    <TaskList title="Finished" lanes={lanes.filter(l => !activeAgent(l) && l.status !== 'scheduled').sort((a, b) =>
       (stamp(b.ended_at || b.started_at) || 0) - (stamp(a.ended_at || a.started_at) || 0))} onSelect={onSelect} />
   </div>
   const events = lane ? timeline(lane, task?.activity || []) : []

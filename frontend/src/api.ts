@@ -218,8 +218,9 @@ export type StyleProfile = {
 export type TaskState = 'queued' | 'starting' | 'running' | 'pausing' | 'paused' | 'done' | 'error' | 'cancelled'
 
 export type TaskSummary = {
-  /** A message queued to run after its conversation's current turn. */
+  /** A message queued to run after its conversation's current turn, and the skill it is shown under while it waits. */
   followup?: boolean
+  skill?: string | null
   /** The user stopped this task for good: it pauses, then its Assistant turn is closed instead of awaiting Resume. */
   killed?: boolean
   waiting_model_calls?: number
@@ -261,7 +262,8 @@ export type AgentOrigin = {
 export type Activity = AgentOrigin & {
   kind: 'notice' | 'tool' | 'result'; text: string; time: number; job?: string; id?: string | null
 }
-export type AgentStatus = 'waiting' | 'running' | 'finished' | 'failed' | 'stopped'
+/** 'scheduled': a request kept for when the running work ends; it has no worker yet (agents.ts adds it). */
+export type AgentStatus = 'waiting' | 'running' | 'finished' | 'failed' | 'stopped' | 'scheduled'
 export type Agent = {
   id: string; turn_id: string; batch_id: string; mode: string; objective: string; effort: string
   status: AgentStatus; card_index: number | null; job_id: string | null; answer_id: string | null
@@ -271,6 +273,10 @@ export type Agent = {
   outcome: string; timeline: Activity[]
   /** The skill working for this agent right now: a Proof's reference check. */
   using?: { mode: string; role?: string | null } | null
+  /** A job the user started beside other work of the conversation, and the task that runs it. */
+  parallel?: boolean
+  /** The task of a parallel job, or the waiting task of a scheduled request (cancelled through the queue). */
+  task?: string | null
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }
@@ -623,17 +629,20 @@ export type TranscriptItem = AgentOrigin & {
   started_at?: string
   ended_at?: string
   error_code?: string
-  /** 'aside': a `question` asked with Ask now while a turn ran, and the reply given beside that turn as `content`
+  /** 'aside': a `question` sent while work ran, and the reply given beside that work as `content`
    * (mathagent/gui/aside.py). `pending` until the reply arrives; `discarded` with an `error` when none came. A
-   * `preset` of 'status' is the What's going on? button: it has no typed question. */
+   * `preset` of 'status' is a button an earlier version had, kept in saved conversations: it has no typed question. */
   role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment' | 'aside'
   aside_id?: string
   pending?: boolean
   /** On a pending aside: its call has had no output from the model for 12 s (queued behind the work, or slow to start). */
   waiting_model?: boolean
-  /** On an answered aside: the request the Assistant proposed to keep for after the run ('proposed': a button), or
-   * queued itself once the user agreed ('queued'). */
-  schedule?: { request: string; status: 'proposed' | 'queued' }
+  /** On an answered aside: the new work the Assistant proposed ('proposed': two buttons, the first only when the
+   * `skill` can run in `parallel`), and what became of it: kept for when the running work ends ('scheduled';
+   * 'queued' in older conversations) or started beside it ('parallel'). */
+  schedule?: { request: string; skill?: string; parallel?: boolean; status: 'proposed' | 'scheduled' | 'parallel' | 'queued' }
+  /** On a route card: a job the user started beside other work of the conversation, shown as a worker. */
+  parallel?: boolean
   preset?: 'status'
   content: string
   time: string
@@ -998,7 +1007,9 @@ export const api = {
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
   /** A message sent while work runs: answered at once by the Assistant while the work goes on. Refused (409) while another one
    * is being answered, and (400) when nothing runs in the conversation. */
-  aside: (id: string, question: { content: string } | { preset: 'status' }) => post<{ ok: boolean; aside: string }>(`/api/chats/${id}/aside`, question),
+  aside: (id: string, content: string) => post<{ ok: boolean; aside: string }>(`/api/chats/${id}/aside`, { content }),
+  /** The user's choice for the work a reply proposed: now, beside the running work, or when that work ends. */
+  asideSchedule: (id: string, aside: string, when: 'parallel' | 'later') => post<{ ok: boolean }>(`/api/chats/${id}/aside/${aside}/schedule`, { when }),
   route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, queue = false) =>
     post<{ ok: boolean; task?: TaskSummary }>(`/api/chats/${id}/route`, { ...message, mode_call, queue }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),

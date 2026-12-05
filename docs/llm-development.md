@@ -1131,24 +1131,38 @@ change); do not move them to `localStorage` or to the server. While the tab is
 hidden, `frontend/src/attention.ts` puts ended work in the tab title from the
 `task` events and restores the title when the tab is shown again.
 
-Ask now (`Hub.ask_now`, `POST /api/chats/<id>/aside`, `gui/aside.py`) answers one question at a time beside a
-running Assistant turn, or beside a job started from a card of the conversation (then on the saved history, with
-`aside.job_snapshot` as the one worker), never beside an Explore turn. The question is one transcript
-item `{'role': 'aside', 'aside_id', 'question', 'content', 'pending', 'model', 'time', 'preset'?}`, appended while
+A message sent during a run (`Hub.ask_now`, `POST /api/chats/<id>/aside`, `gui/aside.py`) is answered, one at a
+time, beside a running Assistant turn, or beside a job the user started in the conversation (then on the saved
+history, with `aside.job_snapshot`), never beside an Explore turn. The question is one transcript
+item `{'role': 'aside', 'aside_id', 'question', 'content', 'pending', 'model', 'time'}`, appended while
 the turn runs and completed in place by `aside_id` (`store.finish_aside`), never by index: the transcript stays
 append-only, so the turn's stored indices (`card_index`, `message_index`, route cards) are unaffected. Readers that
 look for a turn's own items skip asides (`aside.without_asides`: admission, the last-notice checks,
 `previous_writeup_source`). While the side call has had no model output for
 `Interruptible.FIRST_OUTPUT_NOTICE_SECONDS` the pending item carries `waiting_model: true` (`_ModelWait`). A pending
 item that no thread of this process answers (the interface stopped) is settled as discarded when its conversation
-is read (`Hub.settle_stale_asides`). Answered asides join the model history after the next committed turn
-(`aside.history_pairs`, prefixed `orchestrator.ASIDE_ASKED`, which `_slides_design` does not count as an answer to a design);
+is read (`Hub.settle_stale_asides`). Answered asides join the model history when a turn commits and before the next
+one starts (`aside.pending_pairs` through `store.commit_turn` and `store.settle_pairs`, prefixed
+`orchestrator.ASIDE_ASKED`, which `_slides_design` does not count as an answer to a design);
 search indexes answered ones; a shared copy leaves all of them out. In the web app every typed message sent while work
-runs takes this path (one with a file or an `@` skill is queued). The side call has one tool that acts,
-`schedule_request(request, confirmed)`: unconfirmed, it records `schedule: {request, status: 'proposed'}` on the item
-(a button under the reply); confirmed, the hub queues the request as the conversation's follow-up
-(`Hub._queue_followup`) and records `status: 'queued'`. Earlier exchanges of the same run are given to the next side
-call with their `schedule_request` calls shown (`aside.earlier_pairs`), so that an agreement finds its question.
+runs takes this path (one with a file or an `@` skill becomes the conversation's follow-up directly). The side call
+has one tool that acts, `schedule_request(request, skill, when)`. `when: 'ask'` records
+`schedule: {request, skill, parallel, status: 'proposed'}` on the item (buttons under the reply, which call
+`Hub.schedule_proposed`); `'later'` makes the request the conversation's follow-up (`Hub._queue_followup` with
+`skill`, status `'scheduled'`); `'parallel'` starts it now (`Hub.run_parallel`, status `'parallel'`). Earlier exchanges
+of the same run are given to the next side call with their `schedule_request` calls shown (`aside.earlier_pairs`),
+so that an agreement finds its question.
+
+A job run in parallel (`Hub.run_parallel`, `PARALLEL_MODES`) is a route card with `parallel: true` started through
+`start_route`: only skills that are jobs with their own saved state, which write nothing in the conversation but
+their card, so the one-turn-per-conversation rule of `_begin` is lifted for them alone. Its task keeps
+`agent_status` on the card, and `agent_views.agents` lists it as a lane (`parallel`, `task`); a lane whose task is
+gone without a last word is shown stopped (`server.chat`). A card with `report_back` (parallel jobs, and the proof
+of an open problem the user starts from its card) is marked `'ready'` when its job ends; `aside.pending_pairs`
+then adds what it saved to the model history (`orchestrator.JOB_ENDED`, `store.job_receipt`, cut at
+`aside.RECEIPT_CHARS`) and marks it `'given'`. A follow-up waits for every task of its conversation, parallel jobs
+included; one scheduled through the Assistant starts after `orchestrator.SCHEDULED_NOTE`. The page draws the waiting
+follow-up as an agent of status `scheduled` from the queue (`agents.ts`), under the task's `skill`.
 
 Conversation titles run after successful work, one at a time, at the lowest
 priority: the title waits (without registering as an inference owner) until

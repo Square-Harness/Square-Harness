@@ -251,15 +251,6 @@ class AskNowTests(GuiCase):
         self.until(lambda: len(self.fake.requests) == 2)
         self.assertIn(orchestrator.ASIDE_ASKED + QUESTION, json.dumps(self.fake.requests[1]['messages']))
 
-    def test_what_is_going_on_is_a_preset(self):
-        chat = self.start()
-        self.ok('POST', f'/api/chats/{chat}/aside', {'preset': 'status'})
-        item = self.settled(chat)
-        self.assertEqual((item['preset'], item['question'], item['content']), ('status', '', 'Beside the run.'))
-        self.assertEqual(self.fake.asides[0]['messages'][-1]['content'], orchestrator.ASIDE_STATUS)
-        status, _, _ = self.request('POST', f'/api/chats/{chat}/aside', {'preset': 'progress'})
-        self.assertEqual(status, 400)
-
     def test_a_queued_message_is_never_answered_beside_the_turn(self):
         chat = self.start()
         queued = self.ok('POST', f'/api/chats/{chat}/route', {'content': "What's up?", 'queue': True})['task']

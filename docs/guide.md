@@ -524,23 +524,36 @@ one with a message.
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
 - **While work runs**, keep writing to the Assistant: a message sent with Enter
-  goes to it at once, and the work goes on ("is the review still reading?",
-  "what does the typo check look at?"). With an empty box, **What's going on?**
-  above it asks in one click which skills are running, on what, the phase and
-  counts each one reports, how long each has run and what has already come back.
+  goes to it at once, and the work goes on ("what is running now?", "is the
+  review still reading?", "what does the typo check look at?").
 
   The answer comes from the Assistant itself, with the conversation and the
   results returned so far; a skill still running has given nothing yet, so the
   answer holds none of its findings and never guesses the time left. It is
-  marked **Answered during the run**. It starts, changes and stops nothing.
-  When your message asks for new work (another proof, a literature check, a
-  document), the Assistant says so and asks whether to schedule it for when the
-  running work ends: click **Schedule it for after** under its reply, or just
-  answer yes. A scheduled request is shown under the text box as **Queued**,
-  with **Cancel**; to have it done now instead, **Pause** the run and send it.
-  A message with an attached file or a skill picked with `@` is not sent to the
-  Assistant during the run: it is queued directly. One message is answered at a
-  time; **Pause** and **Stop** also cancel one still waiting for its answer, and
+  marked **Answered during the run**, and it changes nothing in the running
+  work.
+
+  When your message asks for new work (another proof, a literature review, a
+  document), the Assistant does not do it on the spot: it asks what you want,
+  and two buttons under its reply answer for you. You can also answer in words.
+  - **Run in parallel** starts it now, as a job of its own beside the work in
+    progress. Its card appears in the conversation and in the notebook's
+    **Agents** like any other skill at work. It sees nothing of the work still
+    running. Only a proof, a literature review, a manuscript review, a typo
+    check and a proof check can run this way; for the other skills only the
+    second button is shown.
+  - **Schedule it for later** keeps it for when the running work ends. Until
+    then it stands in the conversation as a card of its skill marked
+    **Scheduled**, with **Cancel**, and in **Agents** as scheduled. When it
+    starts, the Assistant has what the earlier work returned (a proof and its
+    review, a review's report) and passes on what the new skill needs. One
+    request can be scheduled at a time, and it waits for all the work of the
+    conversation, jobs run in parallel included.
+
+  What a job run in parallel saved reaches the Assistant when the job ends, so
+  later messages can use it. A message with an attached file or a skill picked
+  with `@` is not sent to the Assistant during the run: it is scheduled as it
+  is, and shown the same way. One message is answered at a time; **Pause** and **Stop** also cancel one still waiting for its answer, and
   a message that gets no answer comes back to the text box. The running work
   does not see these exchanges, but later turns do. Each answer takes one model
   call on the whole conversation, which counts in the conversation's usage;

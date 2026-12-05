@@ -33,7 +33,7 @@ export function ContentsTab({ chat, selection, index }: { chat: Chat; selection:
 /** A skill without a page of its own opens on its result: the figures of the worker that produced it lead. */
 function ResultStats({ chat, output }: { chat: Chat; output: string }) {
   const app = useApp()
-  const lanes = useMemo(() => deriveAgents(chat, app.proofs || [], app.research || []), [chat, app.proofs, app.research])
+  const lanes = useMemo(() => deriveAgents(chat, app.proofs || [], app.research || [], app.snapshot.queue), [chat, app.proofs, app.research, app.snapshot.queue])
   const lane = lanes.find((item) => item.result.outputId === output || item.answer_id === output)
   return lane && !lane.page ? <SkillStats lane={lane} /> : null
 }
@@ -48,14 +48,15 @@ function Section({ title, aside, children }: { title: string; aside?: string; ch
 function AgentList({ chat }: { chat: Chat }) {
   const app = useApp()
   const now = useNow()
-  const lanes = useMemo(() => deriveAgents(chat, app.proofs || [], app.research || []), [chat, app.proofs, app.research])
-  const order = (lane: AgentLane) => lane.status === 'running' ? 0 : lane.status === 'waiting' ? 1 : 2
+  const lanes = useMemo(() => deriveAgents(chat, app.proofs || [], app.research || [], app.snapshot.queue), [chat, app.proofs, app.research, app.snapshot.queue])
+  const order = (lane: AgentLane) => lane.status === 'running' ? 0 : lane.status === 'waiting' ? 1 : lane.status === 'scheduled' ? 2 : 3
   const sorted = [...lanes].sort((a, b) => order(a) - order(b)
     || (stamp(b.ended_at || b.started_at) || 0) - (stamp(a.ended_at || a.started_at) || 0))
   const working = lanes.filter((lane) => lane.status === 'running').length
   const waiting = lanes.filter((lane) => lane.status === 'waiting').length
-  const finished = lanes.length - working - waiting
-  const counts = [working ? working + ' working' : '', waiting ? waiting + ' waiting' : '', finished ? finished + ' finished' : ''].filter(Boolean).join(', ')
+  const scheduled = lanes.filter((lane) => lane.status === 'scheduled').length
+  const finished = lanes.length - working - waiting - scheduled
+  const counts = [working ? working + ' working' : '', waiting ? waiting + ' waiting' : '', scheduled ? scheduled + ' scheduled' : '', finished ? finished + ' finished' : ''].filter(Boolean).join(', ')
   // Two workers of the same skill are told apart by the question each was given.
   const repeated = new Set(lanes.filter((lane, i) => lanes.findIndex((other) => other.mode === lane.mode) !== i).map((lane) => lane.mode))
   return <Section title="Agents" aside={counts || undefined}>

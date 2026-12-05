@@ -774,6 +774,11 @@ def chat(h, body, id):
     snapshot = hub.snapshot()
     result['queued_followup'] = next(({'task': task['id'], 'content': task['title']} for task in snapshot['queue']
                                       if task.get('followup') and task['target'] == id), None)
+    # A job started in parallel whose task is gone without a last word (the interface was restarted) is not at work.
+    live = {task['id'] for task in [entry['task'] for entry in snapshot['tasks']] + snapshot['queue']}
+    for lane in result['agents']:
+        if lane.get('parallel') and lane['status'] in ('running', 'waiting') and lane.get('task') not in live:
+            lane['status'] = 'stopped'
     if any(task['target'] == id and task['state'] == 'queued' and not task.get('followup') for task in snapshot['queue']):
         # A queued turn has not saved its state yet: the previous turn's status would show (B8).
         result['assistant_status'], result['assistant_resumable'], result['assistant_progress'] = 'queued', False, None
@@ -855,13 +860,17 @@ def chat_route(h, body, id):
 
 @route('POST', '/api/chats/' + UUID + '/aside')
 def chat_aside(h, body, id):
-    """Ask now: a question answered at once beside the running turn, or ``preset: "status"`` (What's going on?).
+    """A message sent while work runs in the conversation, answered at once beside it.
     Returns at once; the reply fills the conversation's pending ``aside`` item (event ``chat_saved``)."""
-    preset = body.get('preset')
-    if preset is not None and preset != 'status':
-        raise ValueError('preset must be "status"')
-    content = _text(body, 'content') if preset is None else body.get('content') or ''
-    return {'ok': True, 'aside': h.server.hub.ask_now(id, content, preset=preset)}
+    return {'ok': True, 'aside': h.server.hub.ask_now(id, _text(body, 'content'))}
+
+
+@route('POST', '/api/chats/' + UUID + r'/aside/(?P<aside>[0-9a-f]{32})/schedule')
+def chat_aside_schedule(h, body, id, aside):
+    """The user's choice for the request that reply proposed: ``when`` is "parallel" (start it now, as a job of its
+    own beside the running work) or "later" (when the running work ends; at once when nothing runs any more)."""
+    h.server.hub.schedule_proposed(id, aside, body.get('when'))
+    return {'ok': True}
 
 
 @route('POST', '/api/chats/' + UUID + '/investigation/stop')
