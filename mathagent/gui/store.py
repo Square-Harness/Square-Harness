@@ -46,7 +46,7 @@ from ..style import (delete_profile, edit_profile, list_profiles, load_choice, m
 from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
 from .. import images
 from .source_lines import PaperSourceLines
-from . import agent_views, personalization, projects
+from . import agent_views, aside, personalization, projects
 
 CHAT_MODES = ('explore', 'free')
 SAVED_CHAT_MODES = (*CHAT_MODES, 'critic')
@@ -1337,7 +1337,8 @@ def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=Non
         items.append({'role': 'notice', 'content': '\n'.join(dict.fromkeys(notices)), 'time': stamp})
     # The model context may drop old turns to fit; the transcript never does.
     chat.pop('direct_reading', None)
-    chat['history'] = history
+    # Questions answered beside a run (Ask now) join the context after the turn they were asked during.
+    chat['history'] = list(history) + aside.history_pairs(chat['transcript'])
     chat['transcript'].extend(items)
     if not chat['title']:
         chat['title'] = one_line(history[start]['content'] if user_content is None else user_content, 80)
@@ -1436,6 +1437,29 @@ def update_item(root, chat_id, index, **fields):
     return chat['transcript'][index]
 
 
+@_locked_chat
+def finish_aside(root, chat_id, aside_id, fields, usage=None):
+    """Fill a pending aside (Ask now) with its reply or its failure, and add its usage to the conversation's.
+
+    Found by its ID, not by index: the turn appends items meanwhile. An aside already settled is left as it is.
+    The usage is kept apart from the turn records, which describe Assistant turns; ``usage_total`` adds it.
+    Returns the item, or None when it no longer exists."""
+    chat = load_chat(root, chat_id)
+    item = next((entry for entry in chat['transcript'] if entry.get('role') == 'aside'
+                 and entry.get('aside_id') == aside_id), None)
+    if item is None or not item.get('pending'):
+        return item
+    item.update(fields, pending=False)
+    if usage:
+        total = chat.setdefault('aside_usage', {'input_tokens': 0, 'output_tokens': 0, 'seconds': 0})
+        for key in total:
+            value = usage.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                total[key] = round(total[key] + value, 1) if key == 'seconds' else total[key] + value
+    _save_chat(root, chat)
+    return item
+
+
 def _archive_experiments(chat, next_state):
     """Keep a replaced turn's sandbox runs on its worker cards, for the research index (_chat_evidence).
 
@@ -1475,9 +1499,10 @@ def _archive_turn_record(chat, next_state):
 
 
 def usage_total(chat, budget):
-    """Usage over every recorded turn of the conversation and the current one."""
+    """Usage over every recorded turn of the conversation and the current one, and the questions asked beside them."""
     total = {'input_tokens': 0, 'output_tokens': 0, 'seconds': 0}
-    for usage in [record.get('usage') or {} for record in chat.get('turn_records', [])] + [_turn_usage(budget)]:
+    for usage in ([record.get('usage') or {} for record in chat.get('turn_records', [])] + [_turn_usage(budget)]
+                  + [chat.get('aside_usage') or {}]):
         for key in total:
             value = usage.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -1518,7 +1543,7 @@ def checkpoint_investigation(root, chat_id, state):
         prefix = state.get('history_prefix_count', len(state.get('history', ())))
         user = next((item for item in state.get('messages', [])[prefix:] if item['role'] == 'user'),
                     {'role': 'user', 'content': state['query']})
-        chat['history'] = list(state.get('history', ())) + [user, answer]
+        chat['history'] = list(state.get('history', ())) + [user, answer] + aside.history_pairs(chat['transcript'])
         chat['transcript'].append({**answer, 'mode': 'free', ident: record_id, 'time': _now(),
                                    'synthesis': inv.get('synthesis', ''), 'synthesis_steps': inv.get('synthesis_steps', [])})
         if not chat['title']:

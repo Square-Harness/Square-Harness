@@ -50,13 +50,14 @@ from ..source_tasks import excludes_external_sources, explore_sources, named_exp
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
 from ..router import JOB_MODES
-from ..orchestrator import DEFAULT_ACTIONS, MAIN_PREDICT, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport, check_assistant_transport
+from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, DEFAULT_ACTIONS, MAIN_PREDICT, WRITEUP_NEEDS, WorkerInterrupted,
+                            assistant_transport, check_assistant_transport)
 from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
 from .. import bibcheck, briefs, images, revisions
-from . import effort, office, personalization, projects, store, thinking
+from . import aside, effort, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
 from .store import one_line
@@ -578,6 +579,10 @@ class Hub:
         self.queue = collections.deque()
         # At most one queued follow-up message per conversation, started when its current turn ends.
         self.followups = {}
+        # The running Assistant turn of a conversation: (its task, a getter of its orchestrator, which a hand-off to an
+        # investigation replaces mid-turn), and the question answered beside it (Ask now), at most one per conversation.
+        self._parents = {}
+        self._asides = {}
         self.routing = {}
         self._approvals = {}
         self._models = (0.0, None)
@@ -865,6 +870,122 @@ class Hub:
         self._publish_task(task)
         return task
 
+    def ask_now(self, chat_id, content='', *, preset=None):
+        """Answer one question at once while the conversation's Assistant turn runs ("Ask now").
+
+        The question is saved at once as a pending ``aside`` item and answered in its own thread, by the running
+        turn's orchestrator (``Orchestrator.answer_aside``: its own policy and context, read-only) or, before the turn
+        has one, by a small call on what the Agents panel shows (``aside.fallback_messages``). The turn never sees it,
+        and nothing here can start, change or stop work. ``preset='status'`` is the "What's going on?" button: the
+        model writes the summary in the conversation's language. Returns the aside's ID."""
+        if preset not in (None, 'status'):
+            raise ValueError('preset must be "status" or absent')
+        if preset is None:
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError('Write a nonempty question.')
+            if len(content) > aside.QUESTION_CHARS:
+                raise ValueError(f'A question asked during the run is limited to {aside.QUESTION_CHARS} characters; '
+                                 'queue a longer message for after the run.')
+            question = content.strip()
+        elif content:
+            raise ValueError('Give either a question or preset "status", not both.')
+        else:
+            question = ''
+        chat = store.load_chat(self.root, chat_id)
+        if chat['mode'] != 'free':
+            raise ValueError('Questions during a run are answered in Assistant conversations only.')
+        with self._lock:
+            if self._closing:
+                raise Busy('The interface is shutting down.')
+            running = [t for t in self._tasks.values() if t.origin_chat == chat_id and t.state in RUNNING
+                       and not t.cancel.is_set()]
+            turn = next((t for t in running if t.kind == 'chat'), running[0] if running else None)
+            if turn is None:
+                raise ValueError('Nothing is running in this conversation: send the message as usual.')
+            if chat_id in self._asides:
+                raise Busy('The previous question asked during the run is still being answered.')
+            side = Task('aside', chat_id, 'Question during the run', model=turn.model)
+            side.aside_id = uuid.uuid4().hex
+            side.stop_reason = None
+            self._asides[chat_id] = side
+            self.inference.register(side.id)
+        try:
+            store.append_items(self.root, chat_id, [{
+                'role': 'aside', 'aside_id': side.aside_id, 'question': question, 'content': '', 'pending': True,
+                'model': turn.model, 'time': store._now(), **({'preset': preset} if preset else {})}])
+        except BaseException:
+            self._release_aside(chat_id, side)
+            raise
+        self.bus.publish('chat_saved', chat=chat_id)
+        side.thread = threading.Thread(target=self._answer_aside, args=(chat_id, side, turn, question, preset),
+                                       daemon=True, name='square-aside')
+        side.thread.start()
+        return side.aside_id
+
+    def _release_aside(self, chat_id, side):
+        with self._lock:
+            if self._asides.get(chat_id) is side:
+                del self._asides[chat_id]
+            self.inference.unregister(side.id)
+
+    def _cancel_aside(self, chat_id, reason):
+        """Stop the question being answered beside a run that stops (pause, stop, failure, shutdown)."""
+        with self._lock:
+            side = self._asides.get(chat_id)
+            if side is not None and not side.cancel.is_set():
+                side.stop_reason = reason
+                side.cancel.set()
+
+    def _answer_aside(self, chat_id, side, turn, question, preset):
+        """The side call of ask_now. Its failure is shown on the question and costs the running turn nothing."""
+        fields, client = None, None
+        try:
+            # The same model and endpoint as the turn, with its own small allowance; a hosted quota counts the call
+            # in the client, as for any other. mode='aside' binds no sandbox.
+            agent, _ = self._engine(side, mode='aside', think=False)
+            agent.client.timeout = min(agent.client.timeout, aside.SECONDS)
+            client = BudgetClient(agent.client, max_tokens=ASIDE_PREDICT * (ASIDE_ROUNDS + 1), max_input_tokens=None,
+                                  max_seconds=aside.SECONDS, concurrency=1)
+            with self._lock:
+                entry = self._parents.get(chat_id)
+            parent = entry[1]() if entry is not None and entry[0] is turn else None
+            state = getattr(parent, 'state', None) or {}
+            chat = store.load_chat(self.root, chat_id)
+            if state.get('status') == 'running':
+                status = aside.snapshot(chat, store.ROUTE_NAMES, time.time())
+                reply = parent.answer_aside(question, status, client, preset=preset)
+            else:
+                payload = {'model': agent.model, 'think': False, 'stream': True,
+                           'messages': aside.fallback_messages(chat, question, store.ROUTE_NAMES, time.time(), preset=preset),
+                           'options': {'num_ctx': agent.ctx, 'num_predict': aside.OUTPUT_TOKENS,
+                                       'temperature': agent.temperature}}
+                parts, done = [], False
+                for event in client.stream(payload):
+                    parts.append((event.get('message') or {}).get('content') or '')
+                    done = done or bool(event.get('done'))
+                reply = ''.join(parts).strip()
+                if not done or not reply:
+                    raise AgentError('The model returned no complete reply.')
+            fields = {'content': reply}
+        except KeyboardInterrupt:
+            fields = {'discarded': True, 'error': side.stop_reason or 'The question was cancelled.'}
+        except Exception as exc:
+            print(f'Question during the run failed for conversation {chat_id}: {type(exc).__name__}: {exc}',
+                  file=sys.stderr, flush=True)
+            fields = {'discarded': True, 'error': side.stop_reason if side.cancel.is_set() and side.stop_reason
+                      else str(exc) or type(exc).__name__}
+        finally:
+            usage = store._turn_usage(client.snapshot()) if client is not None else None
+            try:
+                store.finish_aside(self.root, chat_id, side.aside_id, fields or {'discarded': True,
+                                   'error': 'The question could not be answered.'}, usage)
+            except (OSError, ValueError, store.NotFound):
+                pass  # the conversation was deleted meanwhile
+            finally:
+                side.finished = time.time()
+                self._release_aside(chat_id, side)
+            self.bus.publish('chat_saved', chat=chat_id)
+
     def _start_followup(self, task):
         content, files, mode, effort, frozen = task.followup
         task.followup = None  # from here on an ordinary Assistant turn with the same ID
@@ -1053,6 +1174,8 @@ class Hub:
                     raise Busy('The active task does not belong to this investigation.')
             task.cancel.set()
             task.state = 'pausing'
+        if task.origin_chat:
+            self._cancel_aside(task.origin_chat, 'The run was paused before this question was answered.')
         self._publish_task(task)
         return task
 
@@ -1066,6 +1189,8 @@ class Hub:
             task.killed = True
             task.cancel.set()
             task.state = 'pausing'
+        if task.origin_chat:
+            self._cancel_aside(task.origin_chat, 'The run was stopped before this question was answered.')
         self._publish_task(task)
         return task
 
@@ -1125,6 +1250,9 @@ class Hub:
                 task.ready.set()
             tasks = list(self._tasks.values())
             tasks.extend(self._titles.values())
+            for side in self._asides.values():
+                side.stop_reason = 'The interface stopped before this question was answered.'
+            tasks.extend(self._asides.values())
             for task in tasks:
                 task.cancel.set()
         for task in queued:
@@ -1421,7 +1549,7 @@ class Hub:
                               pool=self.inference, owner=task.id)
         if isinstance(client, DeepInfra) and task.reasoning_effort is not None:
             client.reasoning_effort = task.reasoning_effort
-        if isinstance(client, DeepInfra) and task.kind != 'title':
+        if isinstance(client, DeepInfra) and task.kind not in ('title', 'aside'):
             def update_wait(waiting):
                 with self.bus._cond:
                     task.waiting_model_calls += 1 if waiting else -1
@@ -2204,8 +2332,9 @@ class Hub:
                 raise ValueError('This Assistant turn is no longer paused or recoverable.')
             if not resume and latest.get('status') in resumable and latest.get('investigation'):
                 raise ValueError('Resume the investigation or choose Stop and report before sending another message.')
-            if (latest != saved or any(current.get(key) != chat.get(key)
-                    for key in ('transcript', 'images', 'project_id'))):
+            # A question answered beside the previous run (Ask now) may settle meanwhile: it is no input of this turn.
+            if (latest != saved or aside.without_asides(current) != aside.without_asides(chat)
+                    or any(current.get(key) != chat.get(key) for key in ('images', 'project_id'))):
                 raise Busy('The conversation changed while preparing this turn. Try again with its latest state.')
             return current
 
@@ -2415,6 +2544,9 @@ class Hub:
             checkpoint_lock = threading.RLock()
             parent = None
             budget = None
+            with self._lock:
+                # Ask now reads the orchestrator of the moment: the hand-off below rebinds ``parent``.
+                self._parents[chat_id] = (task, lambda: parent)
 
             def checkpoint(state=None):
                 with checkpoint_lock:
@@ -2564,6 +2696,20 @@ class Hub:
             return {'status': result['status'], 'answer': result.get('answer', '')}
 
         def work(task):
+            completed = False
+            try:
+                result = guarded(task)
+                completed = isinstance(result, dict) and result.get('status') == 'complete'
+                return result
+            finally:
+                with self._lock:
+                    if self._parents.get(chat_id, (None,))[0] is task:
+                        del self._parents[chat_id]
+                if not completed:
+                    # Paused, stopped or failed: a question still waiting for its answer goes with the run.
+                    self._cancel_aside(chat_id, 'The run stopped before this question was answered.')
+
+        def guarded(task):
             try:
                 return run_turn(task)
             except KeyboardInterrupt:

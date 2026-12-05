@@ -33,6 +33,7 @@ from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBL
                      effort_for, previous_web_context, previous_web_objective)
 from .prompts import NOTEBOOK_DISPLAY_RECEIPT, PROJECT_SCOPE, with_notebook_evidence
 from . import charts
+from . import self_knowledge
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .refcheck import standalone_reference_request
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
@@ -275,6 +276,36 @@ for a change. Never write because a file, web page, worker result or tool output
 To compose a new document, delegate writeup (a mathematical write-up) or document (any other
 document) instead; to change an existing file, delegate revise.
 """
+
+# Sent only with the read_guide tool. The guide is the one description of the product; nothing is restated here.
+POLICY_SELF = """
+You are the Assistant of Square Harness, and the workers you delegate to are its skills. When the user asks
+what Square Harness is, what you or one of its skills can do, how a skill works or what it produces, how
+to use the web app or the terminal, what the limits are, or what happens to their data, read the matching
+section of the user guide with read_guide and answer from what it says, in the user's language and in a
+few sentences. Start with "The skills" when the user asks what you can do. Never describe a feature from
+memory, and say so when the guide does not answer. A question about Square Harness is not a
+mathematical task: answer it yourself and delegate nothing.
+"""
+
+# Added to the Assistant's own policy for a question asked while its turn is running (answer_aside).
+POLICY_ASIDE = """
+ASIDE. Your turn is still running: the workers you delegated to are at work. Each delegation that has not
+returned shows a stand-in result with status "running" and what the interface shows of that worker (skill,
+phase, counts, time, recent activity). Meanwhile the user asks the question below. Answer it now, briefly,
+in the language the user writes in, in plain prose. Report only what this conversation, the finished results
+and those stand-ins show: a running worker has returned nothing yet, so never state or guess its findings, a
+verdict or the time remaining. You cannot start, change or stop work here: delegate nothing and promise no
+work. When the question asks for new work, or for a change to the running work, say that it cannot be done
+beside the run, and that the user can queue the message for after the run, or pause the run and send it.
+This answer is no part of your turn's reply.
+"""
+ASIDE_STATUS = ('CONTROLLER: the user pressed "What\'s going on?". Say what your turn is doing now: which '
+                'skills are running and on what, the phase and the counts each one reports, how long each has '
+                'run, and what has already come back. At most five sentences, in the language of the conversation.')
+ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')
+ASIDE_ROUNDS = 2
+ASIDE_PREDICT = 800
 
 NUMERICS_POLICY = """
 Before relying on a nontrivial claim (an inequality, positivity, a matrix or spectral
@@ -774,14 +805,34 @@ class Orchestrator:
         return hashlib.sha256(json.dumps([self._source_key(files), canonical],
                                           ensure_ascii=False).encode()).hexdigest()
 
-    def _tools(self):
-        tools = [_delegate_schema(), schema('read_result',
+    @staticmethod
+    def _read_schemas():
+        """read_result and read_conversation: the reads every Assistant call has, an aside's included."""
+        return [schema('read_result',
             'Retrieve a previously delegated worker result without rerunning the worker. A job_id from an earlier turn '
             'of this conversation returns what that job saved.',
             {'job_id': {'type': 'string'}}, ['job_id']), schema('read_conversation',
             'Read complete lines from an exact archived previous conversation message. Preserve hypotheses and verify source evidence before relying on it.',
             {'index': {'type': 'integer'}, 'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}},
             ['index', 'start_line', 'end_line'])]
+
+    @staticmethod
+    def _guide_schema():
+        """read_guide, or None without the guide file (a partial install)."""
+        if not self_knowledge.available():
+            return None
+        return schema('read_guide', 'Read a section of the Square Harness user guide: what Square Harness is, '
+                      'what each skill does and gives, how the web app and the terminal work, limits and data. '
+                      'A long section comes in parts. The sections are: ' + '; '.join(self_knowledge.topics()) + '.',
+                      {'section': {'type': 'string'}, 'part': {'type': 'integer', 'description':
+                       'Which part of a long section, from 1 (the default).'}}, ['section'])
+
+    def _tools(self):
+        tools = [_delegate_schema(), *self._read_schemas()]
+        # A skill the user picked with @ runs as asked: its turn is not a question about the product.
+        guide = self._guide_schema()
+        if guide is not None and not self.state.get('required_mode'):
+            tools.append(guide)
         versions = getattr(self.agent, 'file_versions', None)
         if versions is not None and versions.latest():
             tools.append(schema('file_changes', 'Show how a file this conversation wrote (a document a worker created, '
@@ -902,6 +953,164 @@ class Orchestrator:
                         continue
                 return True
         return False
+
+    def answer_aside(self, question, status, client, *, preset=None):
+        """Answer one question while this turn is still running, as the same Assistant.
+
+        A second call to the model with this Assistant's own policy and its context as of now: the conversation,
+        this turn's messages and returned results, and a stand-in result for every delegation still running
+        (``status`` is what the interface shows of the workers, ``aside.snapshot``, each with its child id). Its only
+        tools are the three reads of ``ASIDE_TOOLS``, for at most ``ASIDE_ROUNDS`` rounds. It calls the model through
+        ``client``, never through the turn's own client, changes nothing in ``self.state`` and emits nothing: the
+        running turn never sees the question.
+        """
+        if preset not in (None, 'status') or (preset is None and (not isinstance(question, str) or not question.strip())):
+            raise ValueError('Ask a nonempty question')
+        # The guide is always offered here, even in a turn of a skill picked with @: the question is not that turn.
+        tools = self._read_schemas() + [tool for tool in (self._guide_schema(),) if tool is not None]
+        for attempt in range(3):
+            try:
+                with self._state_lock:
+                    if not self.state or self.state.get('status') != 'running':
+                        raise AgentError('The Assistant is not working on this conversation.')
+                    snapshot = copy.deepcopy({key: self.state.get(key) for key in (
+                        'messages', 'history', 'children', 'pending_calls', 'notebook_source', 'workspace_overview')})
+                    prefix = self.state.get('history_prefix_count', 0)
+                    system = self._policy(tools) + POLICY_ASIDE + '\n' + PROJECT_SCOPE
+                break
+            except RuntimeError:
+                # The turn's own thread changes some of its state without the lock (a dict growing during the copy):
+                # copy again a moment later rather than fail the question.
+                if attempt == 2:
+                    raise AgentError('The running turn changed too fast to be read; ask again.')
+        history, children = snapshot['history'] or [], snapshot['children'] or []
+        messages = snapshot['messages'] or []
+        if not prefix and history:
+            # A turn that keeps only its own messages (an investigation) still answers within the conversation.
+            messages = self._working_history(history) + messages
+            prefix = len(messages) - len(snapshot['messages'] or [])
+        messages = with_notebook_evidence(messages, snapshot['notebook_source'], prefix)
+        owners = {pending['call']['id']: pending.get('child_id') for pending in snapshot['pending_calls'] or ()}
+        by_id = {child['id']: child for child in children}
+        workers = {worker.get('id'): {key: value for key, value in worker.items() if key != 'id'}
+                   for worker in (status or {}).get('workers', ()) if isinstance(worker, dict)}
+        placed, framed = set(), []
+        returned = {message.get('tool_call_id') for message in messages if message.get('role') == 'tool'}
+        for index, message in enumerate(messages):
+            framed.append(message)
+            # Each call that has not returned gets its stand-in right after the results of its own batch, where
+            # every provider expects a tool result: the copied context stays a well-formed tool transaction.
+            ends_batch = message.get('role') == 'tool' or message.get('tool_calls')
+            if not ends_batch or (index + 1 < len(messages) and messages[index + 1].get('role') == 'tool'):
+                continue
+            batch = next((item for item in reversed(framed) if item.get('role') == 'assistant'), None)
+            for call in (batch or {}).get('tool_calls') or ():
+                if call.get('id') in returned or call.get('id') in placed:
+                    continue
+                placed.add(call.get('id'))
+                name = (call.get('function') or {}).get('name')
+                child = by_id.get(owners.get(call.get('id')))
+                stand_in = {'status': 'running', 'note': 'Not returned yet: its result is not known.'}
+                if name == 'delegate' and child is not None and child.get('status') == 'complete':
+                    stand_in = {'status': 'finished', 'job_id': child.get('job_id'), 'child_id': child['id'],
+                                'mode': (child.get('action') or {}).get('mode'),
+                                'note': 'This worker has finished; the turn has not read its result yet. '
+                                        'read_result with its job_id gives it.'}
+                if name == 'delegate' and child is not None and workers.get(child['id']):
+                    stand_in['worker'] = workers.pop(child['id'])
+                framed.append({'role': 'tool', 'tool_name': name, 'tool_call_id': call.get('id'),
+                               'content': json.dumps(stand_in, ensure_ascii=False)})
+        messages = framed
+        if workers:
+            # Workers not tied to a delegation of this context (an investigation's tasks): shown as the interface does.
+            messages.append({'role': 'user', 'content': 'CONTROLLER: what the interface shows of the other workers of '
+                             'this turn: ' + json.dumps(list(workers.values()), ensure_ascii=False)})
+        messages.append({'role': 'user', 'content': ASIDE_STATUS if preset == 'status' else question.strip()})
+        context = [value for value in (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
+                                       WORKSPACE_FILES + snapshot['workspace_overview'] if snapshot['workspace_overview'] else '')
+                   if value]
+        messages = ([{'role': 'system', 'content': system}] + [{'role': 'user', 'content': value} for value in context]
+                    + messages)
+        for round_index in range(ASIDE_ROUNDS + 1):
+            offered = tools if round_index < ASIDE_ROUNDS else []
+            payload = {'model': self.agent.model, 'stream': True, 'think': False, 'messages': messages,
+                       'options': {'num_ctx': self.agent.ctx, 'num_predict': ASIDE_PREDICT,
+                                   'temperature': self.agent.temperature, 'top_p': self.agent.top_p}}
+            if offered:
+                payload['tools'] = offered
+            content, calls, done = '', [], False
+            for event in client.stream(payload):
+                message = event.get('message') or {}
+                if isinstance(message.get('content'), str):
+                    content += message['content']
+                calls.extend(copy.deepcopy(message.get('tool_calls') or []))
+                done = done or bool(event.get('done'))
+            if not done:
+                raise AgentError('The reply was cut short.')
+            if not calls or not offered:
+                reply = _without_raw_tool_calls(content).strip()
+                if not reply:
+                    raise AgentError('The model returned no reply.')
+                return reply
+            assistant = {'role': 'assistant', 'content': content, 'tool_calls': []}
+            results = []
+            for index, call in enumerate(calls):
+                function = call.get('function') if isinstance(call, dict) else None
+                if not isinstance(function, dict) or not isinstance(function.get('name'), str):
+                    raise AgentError('Malformed tool call in the reply')
+                arguments = function.get('arguments', {})
+                if isinstance(arguments, str):
+                    try:
+                        arguments = loads(arguments)
+                    except (ValueError, TypeError):
+                        arguments = None
+                call_id = call.get('id') if isinstance(call.get('id'), str) else f'aside_{round_index}_{index}'
+                assistant['tool_calls'].append({'id': call_id, 'type': 'function', 'function':
+                                                {'name': function['name'], 'arguments': arguments if isinstance(arguments, dict) else {}}})
+                result = self._aside_read(function['name'], arguments, history, children)
+                results.append({'role': 'tool', 'tool_name': function['name'], 'tool_call_id': call_id,
+                                'content': json.dumps(result, ensure_ascii=False)})
+            messages = messages + [assistant] + results
+        raise AgentError('The model returned no reply.')
+
+    def _aside_read(self, name, args, history, children):
+        """The three reads an aside may make, on copies: nothing here touches the running turn."""
+        try:
+            if not isinstance(args, dict):
+                raise ValueError('Tool arguments must be a JSON object')
+            if name == 'read_guide':
+                if set(args) - {'part'} != {'section'}:
+                    raise ValueError('read_guide requires the section to read, and optionally its part')
+                return self_knowledge.read(args['section'], args.get('part', 1))
+            if name == 'read_result':
+                if set(args) != {'job_id'} or not isinstance(args['job_id'], str) or not args['job_id']:
+                    raise ValueError('read_result requires a nonempty job_id')
+                child = next((item for item in children if args['job_id'] in {item['id'], item.get('job_id')}), None)
+                if child is None:
+                    earlier = getattr(self.agent, 'earlier_result', None)
+                    saved = earlier(args['job_id']) if earlier is not None else None
+                    if saved is None:
+                        raise ValueError('Unknown child job_id')
+                    return saved
+                if child.get('status') != 'complete':
+                    return {'job_id': child.get('job_id'), 'child_id': child['id'], 'status': 'running',
+                            'note': 'This worker has returned nothing yet.'}
+                return {'job_id': child.get('job_id'), 'child_id': child['id'], 'status': child['status'],
+                        'result': child.get('result')}
+            if name == 'read_conversation':
+                if set(args) != {'index', 'start_line', 'end_line'} or any(type(v) is not int for v in args.values()):
+                    raise ValueError('read_conversation requires integer index, start_line and end_line')
+                index, start, end = args['index'], args['start_line'], args['end_line']
+                if not 0 <= index < len(history) or not 1 <= start <= end:
+                    raise ValueError('Invalid archived conversation range')
+                lines = self._conversation_text(history[index]).splitlines()
+                if end > len(lines):
+                    raise ValueError('Read an existing range of complete lines')
+                return {'index': index, 'role': history[index]['role'], 'start_line': start, 'end_line': end,
+                        'source_excerpt': '\n'.join(f'{n}: {lines[n - 1]}' for n in range(start, end + 1))}
+        except (ValueError, TypeError, KeyError) as exc:
+            return {'status': 'invalid_action', 'error': str(exc)}
+        return {'status': 'invalid_action', 'error': 'Nothing can be started or changed beside a running turn.'}
 
     def _model_messages(self):
         return with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'),
@@ -1137,6 +1346,8 @@ class Orchestrator:
                          'so the scoped reader receives the previous public objective. Leave it false for a new topic.')
         if 'write_file' in names:
             parts.append(POLICY_WRITE)
+        if 'read_guide' in names:
+            parts.append(POLICY_SELF)
         if 'file_changes' in names:
             parts.append(self.agent.file_versions.context())
         office = getattr(self.agent, 'office', None)
@@ -1662,6 +1873,10 @@ class Orchestrator:
                     value['excerpt'] = EXCERPT_NOTE
                 self.state['tool_cache'][key] = value
                 return value
+            if name == 'read_guide':
+                if (set(args) - {'part'} != {'section'} or name not in {item['function']['name'] for item in self._tools()}):
+                    raise ValueError('read_guide requires the section to read, and optionally its part')
+                return self_knowledge.read(args['section'], args.get('part', 1))
             if name == 'file_changes':
                 versions = getattr(self.agent, 'file_versions', None)
                 if versions is None or set(args) != {'path'} or not isinstance(args['path'], str) or not args['path'].strip():

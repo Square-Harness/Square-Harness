@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- While the Assistant works, a question sent with **Ask now** (or the
+  **What's going on?** button) is answered at once by the Assistant itself, from
+  the conversation, the results returned so far and what the Agents panel shows
+  of the running skills; the work goes on and the reply is marked **Answered
+  during the run**. **Queue for after** keeps the former behaviour: the message
+  waits for the turn to end. Later turns see the exchange; the running one does
+  not. API: `POST /api/chats/<id>/aside` with `content` or `preset: "status"`.
+  The Assistant also answers questions about Square Harness itself from the
+  user guide, which it now reads section by section.
+
 - A proof searches a topic in one step: up to eight short queries at once,
   with duplicates merged. A query written as a formula (TeX markup, = or ≤)
   is not sent, since catalogues search words; `L^2` and `Tr(A)` are fine.

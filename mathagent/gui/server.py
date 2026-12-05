@@ -828,6 +828,17 @@ def chat_route(h, body, id):
     return {'ok': True, 'task': task.summary()}
 
 
+@route('POST', '/api/chats/' + UUID + '/aside')
+def chat_aside(h, body, id):
+    """Ask now: a question answered at once beside the running turn, or ``preset: "status"`` (What's going on?).
+    Returns at once; the reply fills the conversation's pending ``aside`` item (event ``chat_saved``)."""
+    preset = body.get('preset')
+    if preset is not None and preset != 'status':
+        raise ValueError('preset must be "status"')
+    content = _text(body, 'content') if preset is None else body.get('content') or ''
+    return {'ok': True, 'aside': h.server.hub.ask_now(id, content, preset=preset)}
+
+
 @route('POST', '/api/chats/' + UUID + '/investigation/stop')
 def investigation_stop(h, body, id):
     expected = body.get('investigation_id')
