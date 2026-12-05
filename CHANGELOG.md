@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A browser where no theme was ever chosen opens in Black (it used to follow the system: Blue when dark, Paper when
+  light). Follow the system is still in Personalization, and a browser that chose it keeps it. Opening the app no
+  longer saves the theme it shows, only choosing one does.
 - Backgrounds: the figures behind the conversation are replaced by one picture, a square tilted by 18 degrees in the
   page's colour, in front of a soft light in the ink (1.3 times stronger on Paper and White than on Blue and Black).
   Personalization offers **Square** (the default), **Odd numbers**, **Quarters** and **Archimedes** (a small theorem

@@ -25,8 +25,9 @@ async function openPage() {
     const { SharedChat } = await import('./views/SharedChat')
     return <SharedChat />
   }
-  const [{ App }, { applyTheme, readTheme, start }] = await Promise.all([import('./App'), import('./store')])
-  applyTheme(readTheme())
+  const [{ App }, { applyTheme, readInk, readTheme, start }] = await Promise.all([import('./App'), import('./store')])
+  // Applied, not saved: a browser where no theme was chosen keeps no choice, and so follows the default.
+  applyTheme(readTheme(), readInk(), false)
   start()
   return <App />
 }

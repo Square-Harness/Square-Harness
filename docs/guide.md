@@ -683,8 +683,8 @@ one with a message.
     a turn that needs a worker waits in the queue (in order of request) for a
     place; a turn you resume goes ahead of new work. Cancelling that wait
     pauses the turn, which keeps its work.
-  - **Personalization** chooses the theme (Blue, Black, White or Paper, or following the
-    system: Blue when it is dark, Paper when it is light) and one of eight inks
+  - **Personalization** chooses the theme (Blue, Black, White or Paper, Black by
+    default, or following the system: Blue when it is dark, Paper when it is light) and one of eight inks
     for buttons, links, your messages and the logo, and the **Background**: a
     square tilted in the page's colour, in front of a soft light in the ink
     (**Square**, the default); the same square with a small theorem on it

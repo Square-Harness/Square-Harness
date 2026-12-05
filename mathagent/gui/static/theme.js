@@ -8,7 +8,9 @@
   try {
     var theme = localStorage.getItem('square-theme')
     theme = theme === 'light' ? 'white' : theme === 'dark' ? 'blue' : theme
-    if (['blue', 'black', 'white', 'paper'].indexOf(theme) < 0) theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'blue' : 'paper'
+    // Never chosen: Black. Following the system: Blue when it is dark, Paper when it is light.
+    if (theme === 'system') theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'blue' : 'paper'
+    else if (['blue', 'black', 'white', 'paper'].indexOf(theme) < 0) theme = 'black'
     var ink = localStorage.getItem('square-ink')
     ink = ink === 'violet' ? 'plum' : ink === 'rust' ? 'sepia' : ink
     document.documentElement.dataset.theme = theme

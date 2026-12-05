@@ -55,7 +55,7 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
       <legend className="field-label">Theme</legend>
       <Toggle label="Follow the system" checked={following}
         hint={following ? `On: ${shownName} now, because the system is ${shown === 'blue' ? 'dark' : 'light'} (Blue when it is dark, Paper when it is light). Choosing a theme below turns this off.`
-          : 'Off: the theme chosen below stays. On, the theme is Blue when the system is dark and Paper when it is light.'}
+          : 'Off: the theme chosen below stays. Black is the default. On, the theme is Blue when the system is dark and Paper when it is light.'}
         onChange={(on) => choose(on ? 'system' : shown, ink)} />
       <div className="theme-cards">
         {THEMES.map((item) => <label key={item.id} className={'theme-card' + (theme === item.id ? ' theme-card-on' : following && shown === item.id ? ' theme-card-system' : '')}>
