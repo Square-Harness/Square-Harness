@@ -71,7 +71,7 @@
    take over when the page replaces a conversation. */
 .start-hero, .start-below { animation: start-in 0.32s ease backwards; }
 @keyframes start-in { from { opacity: 0; transform: translateY(6px); } }
-.chat-title-arrive > * { animation: start-title-in 0.4s ease 0.15s backwards; }
+.chat-title-arrive > * { animation: start-title-in 0.3s ease 0.04s backwards; }
 @keyframes start-title-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .start-ghost { display: none; }

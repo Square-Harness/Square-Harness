@@ -309,9 +309,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       glide(field, [{ transform: `translateY(${from.bottom - now.bottom}px)` }, { transform: 'none' }])
       glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }])
       if (from.start) glide(form.querySelector('textarea'), [{ minHeight: '92px' }, { minHeight: '72px' }])
-      glide(form.querySelector('.composer-actions'), [{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 300 })
-      glide(form.querySelector('.composer-top'), [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 300, delay: 340 })
-      glide(thread, [{ opacity: 0, transform: 'translateY(60px)' }, { opacity: 1, transform: 'none' }], { delay: 80 })
+      glide(form.querySelector('.composer-actions'), [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 40 })
+      glide(form.querySelector('.composer-top'), [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 60 })
+      glide(thread, [{ opacity: 0, transform: 'translateY(60px)' }, { opacity: 1, transform: 'none' }])
       return
     }
     if (before && id) {
@@ -323,9 +323,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       glide(field, [{ transform: `translateY(${leave.field - now.bottom}px)` }, { transform: 'none' }])
       glide(text, [{ marginRight: `${now.width - leave.width}px` }, { marginRight: '0px' }])
       glide(form.querySelector('textarea'), [{ minHeight: '92px' }, { minHeight: '72px' }])
-      glide(form.querySelector('.composer-actions'), [{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 300 })
-      glide(form.querySelector('.composer-top'), [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 300, delay: 340 })
-      glide(column.current?.querySelector('.chat-scroll'), [{ opacity: 0, transform: 'translateY(160px)' }, { opacity: 1, transform: 'none' }], { delay: 80 })
+      glide(form.querySelector('.composer-actions'), [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 40 })
+      glide(form.querySelector('.composer-top'), [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 60 })
+      glide(column.current?.querySelector('.chat-scroll'), [{ opacity: 0, transform: 'translateY(160px)' }, { opacity: 1, transform: 'none' }])
       if (leave.focused) form.querySelector('textarea')?.focus({ preventScroll: true })
       return
     }
@@ -337,9 +337,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       glide(field, [{ transform: `translateY(${from.top - now.top}px)` }, { transform: 'none' }])
       glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }])
       glide(form.querySelector('textarea'), [{ minHeight: '72px' }, { minHeight: '92px' }])
-      glide(form.querySelector('.composer-top'), [{ opacity: 0 }, { opacity: 1 }], { duration: 320, delay: 260 })
-      glide(column.current?.querySelector('.start-hero'), [{ opacity: 0, transform: 'translateY(-28px)' }, { opacity: 1, transform: 'none' }], { delay: 120 })
-      glide(column.current?.querySelector('.start-below'), [{ opacity: 0, transform: 'translateY(40px)' }, { opacity: 1, transform: 'none' }], { delay: 120 })
+      glide(form.querySelector('.composer-top'), [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 60 })
+      glide(column.current?.querySelector('.start-hero'), [{ opacity: 0, transform: 'translateY(-28px)' }, { opacity: 1, transform: 'none' }])
+      glide(column.current?.querySelector('.start-below'), [{ opacity: 0, transform: 'translateY(40px)' }, { opacity: 1, transform: 'none' }])
     }
   }, [id])
   // The conversation's messages are drawn: they rise into place.

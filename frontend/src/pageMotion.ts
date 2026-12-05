@@ -7,7 +7,9 @@
 // of view (a conversation opened from the list, from another conversation or from a project's page) is a fresh view
 // too: it takes the message box from where the last view left it, and its content fades in.
 
-export const GLIDE = 550
+// Every part starts at the click (the chips 40 to 60 ms later): waits of 80 to 340 ms before the parts moved read as
+// a slow start ("they take some time to launch", Louis, 2026-12-05).
+export const GLIDE = 450
 export const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)'
 export const reducedMotion = () => typeof window === 'undefined' || !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
