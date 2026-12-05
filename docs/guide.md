@@ -1162,8 +1162,8 @@ is unchanged, and `proof.md` holds only the proof. The sketch is kept in the
 job's report.
 
 **Summaries above long replies.** Some skills open a long reply with a few
-labelled lines that say what it concludes; today Explain and Explore do (more
-skills will follow). The format of each summary is a plain text file in
+labelled lines that say what it concludes; today Explain, Explore and Review do
+(more skills will follow). The format of each summary is a plain text file in
 `mathagent/skills/summary/` (for example `explain.md`): edit it to change what
 the summary says, empty it to turn that summary off. Start the harness with
 `--no-summary` to show no summary at all. A reply shorter than 300 words gets
@@ -1462,6 +1462,12 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   job pauses, the completed reading stays available and Resume continues from
   its saved progress.
   Earlier saved reviews resume with the workflow that created them.
+  Below the report's own recommendation, a box marked with a light bulb gives
+  the decisive issue (how many serious issues, the most serious one and where)
+  and the manuscript's strengths. One more model call writes it after the final
+  report, from its exact text; the report itself is unchanged. A report without
+  a recommendation line gets the box at its top. See "Summaries above long
+  replies".
 
   To ask for a separate survey, say “review that paper and compare its results
   with the literature” in the conversation. With online search enabled, the

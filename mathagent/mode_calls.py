@@ -11,7 +11,7 @@ from .agent import AgentError
 from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
-from .orchestrator import TURN_BUTTONS, Orchestrator
+from .orchestrator import Orchestrator, TURN_BUTTONS
 from .proof_routing import route_request, writer_needs_proof, writer_proof_objective
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
@@ -546,12 +546,14 @@ class ModeOrchestrator(Orchestrator):
                 or not isinstance(report, str) or not report.strip()
                 or (companion is not None and companion['status'] != 'complete')):
             return None
+        # The summary written after the report (summary.py), after the report's own recommendation.
+        shown = summary.above(review.get('summary'), report, after=summary.RECOMMENDATION)
         if fan is None:
-            return self._worker_reply(review, report)
+            return self._worker_reply(review, shown)
         if 'section' not in fan:
             fan['section'] = self._position(report, review, companion, fan)
             self._save()  # written once: a resumed turn shows the same text
-        return self._worker_reply(review, report.rstrip() + '\n\n' + fan['section'])
+        return self._worker_reply(review, shown.rstrip() + '\n\n' + fan['section'])
 
     def _position(self, report, review, companion, fan):
         """The part added after the report: the position written from the literature review's records, or the

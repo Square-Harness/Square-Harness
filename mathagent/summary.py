@@ -16,7 +16,10 @@ import re
 from .sketch import BULB
 
 # The instruction file of each skill that has a summary. A skill whose file is missing or empty has none.
-FILES = {'explain': 'explain.md', 'explore': 'explore.md'}
+FILES = {'explain': 'explain.md', 'explore': 'explore.md', 'referee': 'referee.md'}
+# Where the box goes in a referee report: after the paragraph that opens with the report's own recommendation
+# (the box does not repeat it); above the report when there is none.
+RECOMMENDATION = re.compile(r'^\s*\*\*\s*(?:Recommendation|Recommandation)\b', re.I)
 # Output allowance of the call (reasoning included), not a length: what is not generated is not charged. On 60
 # measured summary calls (DeepSeek V4.1 Flash) the output was 26 to 3341 tokens, median about 550; the margin
 # is for models that reason longer. A low cap would cut the call, and the reply would have no summary.
@@ -118,9 +121,17 @@ def record(agent, mode, request, reply):
     return entry
 
 
-def above(entry, reply):
-    """The reply with its saved summary above it, when that summary describes exactly this reply."""
-    if (isinstance(entry, dict) and entry.get('status') == 'complete' and isinstance(entry.get('value'), str)
+def above(entry, reply, after=None):
+    """The reply with its saved summary, when that summary describes exactly this reply: above it, or after the
+    first paragraph that opens with a line matching ``after`` (a pattern), when there is one."""
+    if not (isinstance(entry, dict) and entry.get('status') == 'complete' and isinstance(entry.get('value'), str)
             and entry.get('reply_sha256') == digest(reply)):
-        return render(entry['value']) + '\n\n' + reply
-    return reply
+        return reply
+    box = render(entry['value'])
+    if after is not None:
+        lines = reply.split('\n')
+        start = next((n for n, line in enumerate(lines) if after.match(line)), None)
+        if start is not None:
+            end = next((n for n in range(start + 1, len(lines)) if not lines[n].strip()), len(lines))
+            return '\n'.join(lines[:end]) + '\n\n' + box + '\n\n' + '\n'.join(lines[end:]).lstrip('\n')
+    return box + '\n\n' + reply

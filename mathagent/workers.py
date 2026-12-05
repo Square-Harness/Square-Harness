@@ -862,6 +862,9 @@ def run_worker(host, parent, budget, action, child, save):
                 result['coverage'] = coverage['summary']
             if (whole_review or mode == 'literature') and runner.state.get('outputs'):
                 result['outputs'] = copy.deepcopy(runner.state['outputs'])
+            if (whole_review and not review_companion and result['status'] == 'reviewed'
+                    and summary.wanted(host.args, 'referee', answer)):
+                _summarize(child, agent, 'referee', context['query'], answer, state_lock, save)
             if runner.state.get('progress'):
                 result['progress'] = copy.deepcopy(runner.state['progress'])
             if mode in ('writeup', 'summarize') and runner.state:

@@ -433,8 +433,9 @@ The source of truth for the machine-readable version is
   `frontend/src/mathtext.ts`, `.summary-box` in `content.css`), a terminal or the
   report shows the plain quotation. Do not touch `proof_policy.py` for it.
 - **Summary above a long reply.** A skill listed in `summary.FILES` (today
-  Explain and Explore) gets one more call after its worker finishes a complete answer that
-  is the reply (an Explore-kind worker with the whole request, see
+  Explain, Explore and Review) gets one more call after its worker finishes a
+  complete answer that is the reply (an Explore-kind worker with the whole
+  request, or a whole-paper Review that ended `reviewed`; see
   `workers._summarize`). The instructions are `skills/summary/<skill>.md`, one
   file per skill, without frontmatter (so it is not a catalog skill); a missing
   or empty file, `--no-summary`, or a reply under `summary.MIN_WORDS` words means
@@ -442,7 +443,10 @@ The source of truth for the machine-readable version is
   answer, and its record (`child['summary']`: status, `reply_sha256`, value or
   reason) stays on the child, out of the result the Assistant model reads. The
   reply shows it only through `summary.above`, when the hash matches the answer
-  shown, in the same light-bulb box as the proof sketch (`sketch.BULB`). A failure only saves the reason; the answer is
+  shown, in the same light-bulb box as the proof sketch (`sketch.BULB`). In a
+  Review report (`_review_reply`) the box goes after the paragraph that opens
+  with the report's own recommendation (`summary.RECOMMENDATION`), above the
+  report when there is none, and before any literature position section. A failure only saves the reason; the answer is
   never changed. To add a skill, add its file and its entry in `FILES`, and
   place the summary where that skill's reply is built.
 - **Saved jobs stay readable.**

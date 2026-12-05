@@ -27,6 +27,10 @@
   the interface shows as it is.
 - Skill pages: "counted under Usage" and "Saved model requests in Files" named places that no longer exist; they now
   point to Details.
+- A finished Review report shows, below its own recommendation, a light-bulb
+  box with the decisive issue (how many serious issues, the most serious one
+  and where) and the manuscript's strengths. Format in
+  `mathagent/skills/summary/referee.md`.
 - A long answer of Explore opens with a short summary in the same light-bulb
   box: the answer in one sentence (true, false, conditional or open), the most
   promising approach and its obstacle, and what is established and how. Its
