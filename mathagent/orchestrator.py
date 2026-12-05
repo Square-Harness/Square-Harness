@@ -36,6 +36,7 @@ from .review_position import bounded_json
 from . import charts, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .refcheck import standalone_reference_request
+from .proof import saved_sketch
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
 
@@ -2581,7 +2582,8 @@ class Orchestrator:
 
         Its review is about these exact words; a rewrite by the Assistant would carry the
         label to text the verifier never read. One line before it gives the review and its
-        direction. A recap, other workers or a candidate with objections still go through synthesis.
+        direction. The sketch the Proof saved, if any, goes between that line and the text; the line says it
+        was not reviewed. A recap, other workers or a candidate with objections still go through synthesis.
         """
         decision = self.state.get('proof_routing') or {}
         if (not (self.state.get('required_mode') == 'prove' or decision.get('route') == 'prove'
@@ -2595,10 +2597,12 @@ class Orchestrator:
                 or value.get('review_status') != 'no_issue_found' or not isinstance(answer, str) or not answer.strip()):
             return None
         label = PROOF_OUTCOMES.get(value.get('outcome'))
-        line = (f'**{label}.** A model verifier found no issue in the text below; this is not a formal certification.'
-                if label else '**Model-reviewed response.** A model verifier found no issue in the text below; read it '
+        sketch = saved_sketch(self.agent.workspace.root, child.get('job_id'), answer)
+        scope = 'the full text below the sketch (the sketch itself was not reviewed)' if sketch else 'the text below'
+        line = (f'**{label}.** A model verifier found no issue in {scope}; this is not a formal certification.'
+                if label else f'**Model-reviewed response.** A model verifier found no issue in {scope}; read it '
                 'to tell whether it proves or refutes the statement. This is not a formal certification.')
-        return self._worker_reply(child, line + '\n\n' + answer)
+        return self._worker_reply(child, line + '\n\n' + (sketch + '\n\n---\n\n' if sketch else '') + answer)
 
     def _hand_backs(self):
         """Write-ups of this turn that stopped for missing material."""

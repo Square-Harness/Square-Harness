@@ -673,7 +673,7 @@ def run_worker(host, parent, budget, action, child, save):
                     solver_leads=child.get('brief'), source_passages=passages, source_files=files, max_rounds=level['tries'],
                     max_tokens=allocation, max_seconds=max(0.1, seconds), max_predict=solve,
                     verify_tokens=verify, repair_tokens=repair, min_solve_tokens=minimum,
-                    verify_temperature=host.args.proof_verify_temperature)
+                    verify_temperature=host.args.proof_verify_temperature, sketch=True)
             investigation_view = (partial(_investigation_sources, host, parent, child, save)
                                   if parent.state.get('investigation') else None)
 

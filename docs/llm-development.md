@@ -418,6 +418,17 @@ The source of truth for the machine-readable version is
   not certification of the requested claim. One complete JSON verdict is required;
   trailing retractions and competing objects are protocol errors. Cosmetic length
   and extra-field deviations can be normalized without weakening verdict checks.
+- **Proof sketch.** A Proof started with `sketch=True` (the chat worker does) makes
+  one more call after `candidate_complete` (`ProofRunner._sketch`, prompt in
+  `skills/sketch/SKILL.md`, schema and rendering in `sketch.py`). The sketch is
+  optional: it never changes a job's status or `proof.md`. The call is reserved
+  and charged in `tokens_charged` like the others, made once (`state['sketch']`
+  records its status, the candidate hash it describes, the value or the reason it
+  is missing), and skipped when the allowance is short. A reply reads it from the
+  saved job with `proof.saved_sketch`, never from the worker's result (which the
+  Assistant model sees), and only when its hash matches the text shown. The
+  reply's header line says the sketch was not reviewed. Do not touch
+  `proof_policy.py` for it.
 - **Saved jobs stay readable.**
   - Old proof jobs (v0.4) remain inspectable but cannot resume.
   - Old Critique chats continue as ordinary mathematical chats. Saved Critique
@@ -1254,6 +1265,7 @@ documented together when releasing these features.
 | | `call_policy.py` | `allocate_call`: count the full request, fit the output to the context, never drop prompt material |
 | | `jsonutil.py` | Decode model JSON (fences, prose, TeX escapes) without relying on server grammars |
 | Proof | `proof.py`, `proof_policy.py`, `ledger.py` | Solve → verify → repair, immutable candidates, `ProofStore` |
+| | `sketch.py` | The optional sketch above a reviewed proof: output schema, instruction text, checks and rendering |
 | Research base | `research.py` | `ResearchRunner`: job directory, pinned sources, skill text, budgets, `_call`, provenance and citation checks, report |
 | Skills | `litreview.py`, `refcheck.py`, `reading_review.py` + `explore_samples.py` (whole-paper Review), `review.py` + `review_policy.py` + `manuscript.py`, `referee.py` (saved Review v4 jobs), `writeup.py`, `style.py` | One controller per skill (see the diagram); `style.py` also extracts macros and packages, checks the model's quotations against the articles and renders a style digest for write-ups |
 | | `texcheck.py` | Write-up source checker: deterministic findings (BLOCKER, MATH, PROSE, LAYOUT, FIDELITY) on the body and the compile log, and the gate each rule belongs to |

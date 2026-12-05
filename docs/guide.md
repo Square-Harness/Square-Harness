@@ -1150,6 +1150,16 @@ Both roles can search scholarly databases directly, open a paper and inspect the
 relevant passage. A request to use only the attached manuscript also applies
 to evidence gathered during that proof.
 
+**Sketch.** In a conversation, a proof that passes its review is shown with a
+short sketch above it: the idea in one sentence, the named results the proof
+uses, and its main steps (for a refutation, only the counterexample). One more
+model call writes it after the review, from the exact text the verifier read.
+That call counts toward the job allowance and is skipped when too little
+remains; if it fails, the proof is shown alone. The sketch is not reviewed: the
+line above it says the verifier read the full text below it. The proof itself
+is unchanged, and `proof.md` holds only the proof. The sketch is kept in the
+job's report.
+
 Every version is kept, and the first answer is never lost. The default is five solver attempts. You can change the attempt and time limits. “Response reviewed” means the verifier found
 no blocking mathematical issue in the selected response; any nonblocking notes
 remain visible in its review and report. The response can prove the statement or

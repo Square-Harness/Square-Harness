@@ -27,6 +27,13 @@
   the interface shows as it is.
 - Skill pages: "counted under Usage" and "Saved model requests in Files" named places that no longer exist; they now
   point to Details.
+- A proof that passes its review is shown with a short sketch above it: the
+  idea, the named results it uses and its main steps, or the counterexample for
+  a refutation. The sketch is written by one more model call after the review,
+  counted in the proof's allowance and skipped when too little remains; the
+  proof itself is unchanged. The line above the proof now says that the
+  verifier read the full text below the sketch, and that the sketch was not
+  reviewed.
 
 ## 1.1.0 — 2026-12-05
 
