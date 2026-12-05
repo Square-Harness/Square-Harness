@@ -45,8 +45,8 @@ export function PinnedImages({ paths, pending, onRemove }: {
       }, (reason: Error) => { if (current) setSnapshot({ key, images: [], error: reason.message }) })
     }
     return () => { current = false }
-    // The key includes file changes and workspace, so reused names never show an old preview.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // The key includes file changes and workspace, so reused names never show an old preview: it stands for
+    // everything this effect reads.
   }, [key])
   if (!selected.length) return null
   const ready = snapshot?.key === key ? snapshot : null

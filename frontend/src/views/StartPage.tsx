@@ -54,12 +54,14 @@ const EXAMPLE_TIME = 4800
 export function SkillShowcase({ paused }: { paused: boolean }) {
   const [index, setIndex] = useState(0)
   const [pointed, setPointed] = useState<RouteMode | null>(null)
-  const [over, setOver] = useState(false)
+  // The examples follow one another by themselves, and a skill pointed at shows its own for as long as it is pointed
+  // at. Only that holds them: the pointer resting anywhere else over the list (between two skills, as it often is
+  // while one watches) does not, and they start again from the skill that was pointed at.
   useEffect(() => {
-    if (paused || over || reducedMotion()) return
+    if (paused || pointed || reducedMotion()) return
     const timer = window.setInterval(() => { if (!document.hidden) setIndex((value) => value + 1) }, EXAMPLE_TIME)
     return () => window.clearInterval(timer)
-  }, [paused, over])
+  }, [paused, pointed])
   // The skills of this installation that have an example, in the order of the approved design.
   const skills = TILES.flatMap((mode) => LISTED_CALLS.filter((call) => call.mode === mode && EXAMPLES[mode]))
   const shown = skills.find((call) => call.mode === pointed) ?? skills[index % Math.max(skills.length, 1)]
@@ -71,13 +73,14 @@ export function SkillShowcase({ paused }: { paused: boolean }) {
       {pointed && <p className="showcase-calls"><strong>{shown.label}</strong> <code>@{callName(shown.mode)}</code>. {shown.summary}</p>}
     </div>}
     {/* A finger lifted leaves the skills at once: a tapped skill keeps its example until another tap elsewhere. */}
-    <ul className="showcase-skills" aria-label="The assistant's skills" onPointerEnter={() => setOver(true)}
-      onPointerLeave={(event) => { setOver(false); if (event.pointerType !== 'touch') setPointed(null) }}
+    <ul className="showcase-skills" aria-label="The assistant's skills"
+      onPointerLeave={(event) => { if (event.pointerType !== 'touch') setPointed(null) }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPointed(null) }}>
       {/* Focused from the keyboard, a skill's name, what it does and its example are read out. */}
       {skills.map((call) => <li key={call.mode} tabIndex={0} className={'showcase-skill' + (call === shown ? ' showcase-skill-on' : '')}
         aria-label={`${call.label}. ${call.summary} For example: “${EXAMPLES[call.mode]}”`}
-        onPointerEnter={() => setPointed(call.mode)} onFocus={() => setPointed(call.mode)}>
+        onPointerEnter={() => setPointed(call.mode)} onFocus={() => setPointed(call.mode)}
+        onPointerLeave={(event) => { if (event.pointerType !== 'touch') { setIndex(skills.indexOf(call)); setPointed(null) } }}>
         <SkillCover mode={call.mode} /><span>{call.label}</span>
       </li>)}
     </ul>

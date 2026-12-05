@@ -13,20 +13,20 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, documents, images, revisions, tikz
+from . import bibcheck, briefs, documents, images, revisions, texcheck, tikz
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
 from .call_policy import MIN_PROOF_REVIEW_TOKENS, CallContextError
 from .deepinfra import DeepInfraGenerationError, TesterAllowanceInsufficient
-from .format_request import SLIDES_REQUEST, manuscript_append_request, package_removal_target
+from .format_request import manuscript_append_request, package_removal_target
 from .ledger import ProofStore, _ID, _atomic_write, _bytes, _directory, _now, _read, _regular
 from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
 from .prompts import MODES
 from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics import SandboxUnavailable
-from .orchestrator import CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES
+from .orchestrator import CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE, talk_step
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
 from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker, precise_reference_request
@@ -806,14 +806,16 @@ def run_worker(host, parent, budget, action, child, save):
                 elif mode in ('writeup', 'summarize'):
                     # A complete manuscript is mathematical material when the user asks to append to it.
                     append = mode == 'writeup' and manuscript_append_request(context['query'])
-                    # So is the paper to present when the user asks for slides: only a Beamer document is their template.
-                    slides = mode == 'writeup' and bool(SLIDES_REQUEST.search(context['query']))
+                    # So is the paper to present when this write-up is the slides of a talk (the controller marks it):
+                    # only a Beamer document is their template.
+                    slides = talk_step(action) == TALK_WRITE
                     def template(f):
                         text = agent.workspace.text(agent.workspace.path(f)) if f.lower().endswith('.tex') else ''
-                        return ('\\begin{document}' in text and not append
-                                and (not slides or bool(re.search(r'\\documentclass\s*(?:\[[^\]]*\]\s*)?\{beamer\}', text))))
+                        return '\\begin{document}' in text and not append and (not slides or texcheck.is_beamer(text))
                     templates = [f for f in files if Path(f).suffix.lower() in ('.sty', '.cls', '.bib') or template(f)]
                     kwargs['append_requested'] = append
+                    if mode == 'writeup':
+                        kwargs['slides_requested'] = slides
                     kwargs['template_files'] = templates
                     kwargs['source_files'] = [f for f in selected_files if f not in templates]
                     kwargs['explain_templates'] = any(f.lower().endswith('.tex') for f in templates)

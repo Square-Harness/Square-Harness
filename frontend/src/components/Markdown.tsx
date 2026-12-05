@@ -7,7 +7,7 @@
 // authenticated /api/artifacts endpoint serves after validating its id and name.
 import { Children, cloneElement, Fragment, isValidElement, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { renderToString } from 'katex'
-import { KATEX, MathMacros } from './MathMacros'
+import { KATEX, MathMacros, macrosKey } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -240,7 +240,10 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   // third of a second of KaTeX). Texts whose links call back into the page (citations) are set each time.
   // A long text is typeset in sections (mathtext's splitSections), each kept on its own: put end to end they are the
   // text typeset whole, and each is small enough to be prepared ahead without freezing the page (Warmup, `only`).
-  const sections = useMemo(() => (inline || source.length <= LONG_TEXT ? null : splitSections(source)), [inline, source])
+  // A text set each time (citations, flags, a text still arriving) is set whole and never in sections: its result is
+  // not kept, so each section put on the page would set the whole text again, once a frame.
+  const whole = !!(onCite || flagged || papers?.size || live)
+  const sections = useMemo(() => (inline || whole || source.length <= LONG_TEXT ? null : splitSections(source)), [inline, whole, source])
   // How many sections are on the page: at first those holding the first FIRST_CHARS characters the reader sees (the
   // end of the text in a conversation, its start elsewhere), then more at each frame.
   const first = useMemo(() => {
@@ -256,8 +259,8 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
       remarkPlugins: plugins, components, urlTransform: safeUrl, children: text,
       rehypePlugins: [rehypeNumericColumns, [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
     })
-    if (onCite || flagged || papers?.size || live) return only === undefined ? make(source) : null
-    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', JSON.stringify(macros), text].join('\u0000')
+    if (whole) return only === undefined ? make(source) : null
+    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', macrosKey(macros), text].join('\u0000')
     if (!sections) return only === undefined || only === 0 ? typesetOnce(key(source), source.length, () => make(source)) : null
     const one = (section: Section) => typesetOnce(key(section.text, section.cont), section.text.length,
       () => (section.cont ? continuedList(make(section.text)) : make(section.text)))
@@ -266,7 +269,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
     const hidden = sections.length - Math.min(count, sections.length)
     return sections.map((section, index) => (fromEnd ? index >= hidden : index < sections.length - hidden)
       ? <Fragment key={index}>{one(section)}</Fragment> : null)
-  }, [plugins, components, source, sections, only, count, fromEnd, katex, onCite, flagged, papers, live, inline, quiet, macros])
+  }, [plugins, components, source, sections, only, count, fromEnd, katex, whole, inline, quiet, macros])
   // A text in sections is put on the page over several frames, so that no single frame carries all of it: its
   // typesetting when it was not prepared, then thousands of elements to create and lay out (78 formulas froze Firefox
   // for 0.2 to 0.5 s, measured 2026-12-05). What the reader sees first comes first (`first`), the rest follows at a

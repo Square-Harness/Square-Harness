@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// Side panels the reader can slide away on wide screens: the notebook's list on the
-// left and a job's overview (budget, candidates, checks) on the right. Remembered
-// per browser; phones and narrow windows ignore it.
+// The side panel the reader can slide away on wide screens: the conversation list on the left. Remembered per
+// browser; phones and narrow windows ignore it. Then what the notebook remembers: open, width, tabs.
 import { useSyncExternalStore } from 'react'
 import type { WorkTab } from './router'
 
-export type Panel = 'sidebar' | 'aside'
+export type Panel = 'sidebar'
 
-const KEYS: Record<Panel, string> = { sidebar: 'square-hide-sidebar', aside: 'square-hide-aside' }
+const KEYS: Record<Panel, string> = { sidebar: 'square-hide-sidebar' }
 const listeners = new Set<() => void>()
 
 function read(panel: Panel) {
@@ -20,7 +19,7 @@ function read(panel: Panel) {
   }
 }
 
-const hidden: Record<Panel, boolean> = { sidebar: read('sidebar'), aside: read('aside') }
+const hidden: Record<Panel, boolean> = { sidebar: read('sidebar') }
 
 export function setPanelHidden(panel: Panel, value: boolean) {
   hidden[panel] = value
@@ -40,11 +39,6 @@ function subscribe(listener: () => void) {
 
 export function usePanelHidden(panel: Panel): boolean {
   return useSyncExternalStore(subscribe, () => hidden[panel])
-}
-
-/** For event handlers: whether the panel is hidden right now. */
-export function isPanelHidden(panel: Panel): boolean {
-  return hidden[panel]
 }
 
 type WorkPreference = { open?: boolean; width?: number; tab?: WorkTab; expanded?: boolean }

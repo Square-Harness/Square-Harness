@@ -224,6 +224,8 @@ export function FilePicker({ selected, onChange, allowPdf = false, allowImages =
 
 let openModalCount = 0
 let backgroundWasInert = false
+/** Whether a dialog (Modal) is open: a panel behind it then leaves the keyboard to it. */
+export const modalOpen = () => openModalCount > 0
 
 export type ModalTone = 'ink' | 'danger' | 'caution'
 

@@ -15,10 +15,32 @@
   conversation is opened again.
 - The Assistant answers questions about Square Harness itself ("what can you do?", "how does the review work?") from
   the user guide, which it reads section by section.
+- The start page's examples keep following one another while the pointer rests over the list of skills; only a
+  skill actually pointed at holds its own example, and they go on from that skill when the pointer leaves it.
 - A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,
   fonts, layout) instead of only its paragraphs and tables, for attached files and for the files the assistant
   writes. **Text** brings the earlier view back; an Excel workbook still opens as its table, with **Pages** one click
   away. Without LibreOffice nothing changes.
+- Slides: a request for the slides of a talk about an attached document is recognised whatever its words and its
+  language ("a talk", "a presentation", "un exposé", "unas diapositivas"). The model is asked, once, when a PDF or a
+  .tex file is attached. The list of words that used to decide it is gone: it missed all of these, and took
+  "transparents" in a French sentence for slides.
+- Slides: the figures of a paper that numbers them by section (Figure 2.1, Figure 2.2), in an appendix (Figure A1) or
+  with a dash after the number are all cut out of its PDF. Only the first figure of each section was, under the
+  section's number. A figure's file carries its printed number (`paper-figure-2-1.png`).
+- Slides: the button **Yes, write the slides** starts the write-up itself, from your first request. Its English words
+  are no longer what the Assistant acts on, and the reply after the slides stays in your language.
+- Slides: a design that awaits your answer is still found after an update that changes the instructions of the
+  design (it was recognised by their text).
+- A long text with citations (a literature review, a reference check) is typeset once when it opens. It was typeset
+  whole again at each frame while its sections arrived.
+- Proof: the merged results of a search and the list of earlier searches given to each new call take the room of one
+  tool reply, which follows the model's context. The list was fixed at 20,000 characters whatever the model.
+- In a worker's activity, a Proof that asks for a literature check is announced in the server's own sentence, which
+  the interface shows as it is.
+- Skill pages: "counted under Usage" and "Saved model requests in Files" named places that no longer exist; they now
+  point to Details.
+
 ## 1.1.0 — 2026-12-05
 
 - Backgrounds: Odd numbers and Quarters turn slowly as a whole while the assistant or its agents work, as the

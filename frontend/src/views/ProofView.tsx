@@ -5,16 +5,16 @@ import { useEffect, useMemo, useState } from 'react'
 import { api, type Call, type Candidate, type Pending, type ProofDetail, type Review } from '../api'
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { Collapse, ErrorNote, Loading, SourceLines, useLoad } from '../components/common'
-import { DeleteProof, ResumeMore, StopTurn } from '../components/JobActions'
+import { DeleteProof, ResumeMore } from '../components/JobActions'
 import { Piece, SkillTab, StepRow, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
-import { Inline, Markdown } from '../components/Markdown'
+import { Markdown } from '../components/Markdown'
 import { candidateLook, proofLook, proofResumable, Square, type Variant } from '../components/Square'
 import { ago, bytes, count, duration, plural } from '../format'
 import { researchModeName } from '../outputs'
-import { go, href, useRouteValue } from '../router'
-import { activeTasks, capacityFull, taskForJob } from '../concurrency'
+import { go, useRouteValue } from '../router'
+import { taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
-import { ActivityLog, ArtifactViewer, BusyNote, JobFrame, Prompt, ReviewBody, ROLES, StreamBody, useJobClass, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ReviewBody, ROLES, RunningFor, StreamBody, useJobControl, useLiveStream, type Embedded } from './shared'
 
 const KINDS: Record<string, string> = {
   initial: 'initial solve', repair: 'repair', continue: 'continuation', retry: 'fresh solve',
@@ -54,8 +54,6 @@ const LEGACY: Record<string, ViewId> = { work: 'steps', report: 'result', overvi
 
 export function ProofView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
-  const app = useApp()
-  const from = useRouteValue((route) => route.from)
   // The conversation the page is shown in, as a notebook tab: it need not name itself.
   const shownIn = useRouteValue((route) => embedded ? route.id : null)
   const { data, error, reload } = useLoad(() => api.proof(id), [id, tick])
@@ -68,47 +66,31 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
     return () => window.clearInterval(timer)
   }, [serving, reload])
   const [artifact, setArtifact] = useState<string | null>(null)
-  const [actionError, setActionError] = useState('')
   const seconds = useLiveSeconds(data)
-  const jobClass = useJobClass()
-  const task = taskForJob(app.snapshot, 'proof', id)?.task || data?.owner_task || (data?.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
-  const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
+  const control = useJobControl('proof', id, data)
+  const { ours, owner, busy, queued, act } = control
   const onView = (next: ViewId) => { const value = next === 'result' ? null : next; if (embedded) embedded.onTab(value); else go('prove', id, value) }
 
-  if (!data) {
-    return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
-  }
+  if (!data) return <JobLoading error={error} />
   const look = proofLook(data.status, data.running, data.version)
-  const busy = capacityFull(app.snapshot, app.status)
-  const queued = app.snapshot.queue.some((item) => item.target === data.id)
   const resumable = proofResumable(data.status, data.version)
   const extendable = !ours && !data.running && !data.legacy && (data.can_add_allowance ?? (resumable || EXTENDABLE.includes(data.status)))
   const settings = data.settings
   const step = outputCap(settings, settings.max_predict ?? 0) + outputCap(settings, settings.verify_tokens ?? 0)
   const selected = data.candidates.find((candidate) => candidate.id === data.selected_candidate)
-  const act = (action: Promise<unknown>) => { setActionError(''); action.catch((reason: Error) => setActionError(reason.message)) }
-  const pausing = task?.state === 'pausing'
-  const owner = task?.kind === 'chat' ? task.target : from
+  // What was asked, as written; when the harness prepared it into another statement, data.goal is the task it worked on.
+  const reference = settings.reference_context
+  const original = reference && typeof reference === 'object' && 'query' in reference && typeof reference.query === 'string' ? reference.query : data.goal
   // Waiting for evidence, the proof says so and asks its question in the head: Resume looks for the evidence.
   const asking = !data.running && data.status === 'waiting_for_evidence' ? data.evidence_request : null
-  const sentence = ours ? (pausing ? 'Pausing at the next checkpoint' : 'Working on attempt ' + Math.max(1, data.budget.rounds.used))
-    : asking ? 'Waiting for evidence'
-    : resumable && look.variant === 'paused' ? 'Paused. The work is saved.'
+  const sentence = jobSentence(control, 'Working on attempt ' + Math.max(1, data.budget.rounds.used), !asking && resumable && look.variant === 'paused',
+    asking ? 'Waiting for evidence'
     : selected && data.answer !== null && !data.running ? (selected.review_status === 'no_issue_found' ? 'Finished: the review found no blocking issue'
       : selected.review_status === 'issues_found' ? 'Finished, with open objections' : look.label)
-    : look.label
-  // In a conversation's notebook this Resume continues the proof by itself; the Resume under the message box continues
-  // the Assistant's paused turn, with its proof. They are named apart.
-  const alone = !!shownIn
+    : look.label)
   const action = ours ? null
-    : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeProof(data.id, true))}
-        title={alone ? "Continue this proof by itself. A paused Assistant turn stays paused: the Resume under the message box continues it, with this proof." : undefined}>
-        {queued ? 'Waiting in the queue' : (busy ? 'Queue resume' : 'Resume') + (alone ? ' this proof' : '')}</button>
+    : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeProof(data.id, true))} alone={!!shownIn} what="proof" />
     : selected && data.answer ? <DownloadAnswer text={data.answer} /> : null
-  const more = <>
-    {ours && <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>}
-    {ours && <StopTurn task={task} onError={setActionError} />}
-  </>
   const list = attempts(data).reverse()
   // Checks: the last review of each answer that raised objections, the selected answer's first.
   const reviewed = data.candidates.map((candidate) => [...data.reviews].reverse().find((review) => review.candidate === candidate.id && review.response))
@@ -130,24 +112,22 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
         The first answer is always kept.</p>}
     </div> },
     checks: reviewed.length ? { count: objections || undefined, content: <>{reviewed.map((review) => <ReviewEntry key={review.id} review={review} data={data} />)}</> } : null,
-    sources: data.sources.length ? { count: data.sources.length, content: <ProofSources id={id} goal={data.goal} reference={settings.reference_context} /> } : null,
-    details: { content: <ProofDetails data={data} queued={queued} extendable={extendable} step={step} onArtifact={setArtifact} /> },
+    sources: data.sources.length ? { count: data.sources.length, content: <ProofSources id={id} goal={data.goal} original={original} /> } : null,
+    details: { content: <ProofDetails data={data} original={original} queued={queued} extendable={extendable} step={step} onArtifact={setArtifact} /> },
   }
   return (
-    <JobFrame embedded={embedded} jobClass={jobClass} aside={null} after={artifact && <ArtifactViewer job="proof" id={id} name={artifact} onClose={() => setArtifact(null)} />}>
-      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={more}
+    <JobFrame embedded={embedded} after={artifact && <ArtifactViewer job="proof" id={id} name={artifact} onClose={() => setArtifact(null)} />}>
+      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={<PauseStop control={control} />}
         progress={data.legacy ? undefined : { label: 'Attempt', used: data.budget.rounds.used, limit: data.budget.rounds.limit, running: data.running }}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
           {data.recovery_notice && <p className="warning-note">{data.recovery_notice}</p>}
           {/* While another skill serves the proof's request, say which: its usage is counted here. */}
-          {data.running && data.evidence_request && <EvidenceNote request={data.evidence_request} running />}
-          {data.running && owner && owner !== shownIn && <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>}
+          {data.running && data.evidence_request && <EvidenceNote request={data.evidence_request} />}
+          {data.running && <RunningFor owner={owner} shownIn={shownIn} />}
           {data.running && !ours && !owner && <p className="muted small">Running in another process, such as a terminal.</p>}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
-          <ErrorNote>{actionError}</ErrorNote>
-          {/* A failed refresh keeps the page as it was: say that it may be out of date. */}
-          {error && <ErrorNote>{'Not brought up to date: ' + error}</ErrorNote>}
+          <JobErrors action={control.actionError} refresh={error} />
         </>} />
     </JobFrame>
   )
@@ -223,12 +203,9 @@ function AttemptStep({ attempt, data, ours, open, onArtifact }: { attempt: Attem
 }
 
 /** Details: what it cost (figures), how it ran, what was asked, and every file of the run. */
-function ProofDetails({ data, queued, extendable, step, onArtifact }: { data: ProofDetail; queued: boolean; extendable: boolean; step: number; onArtifact: (name: string) => void }) {
+function ProofDetails({ data, original, queued, extendable, step, onArtifact }: { data: ProofDetail; original: string; queued: boolean; extendable: boolean; step: number; onArtifact: (name: string) => void }) {
   const [files, setFiles] = useState(false)
   const settings = data.settings
-  // What was asked, as written; and, when the harness prepared it into another statement, the task it worked on.
-  const reference = settings.reference_context
-  const original = reference && typeof reference === 'object' && 'query' in reference && typeof reference.query === 'string' ? reference.query : data.goal
   return <>
     <div className="sk-figures"><SkillStats job={data.id} mode="prove" bare /></div>
     <dl className="sk-kv">
@@ -335,13 +312,12 @@ function ReviewEntry({ review, data }: { review: Review; data: ProofDetail }) {
   )
 }
 
-/** Names the skill that works for the proof while its request is served: its usage is counted with the proof's. */
-function EvidenceNote({ request, running }: { request: NonNullable<ProofDetail['evidence_request']>; running: boolean }) {
+/** Names the skill that works for the proof while its request is served: its usage is counted with the proof's, in
+ * the figures of Details. */
+function EvidenceNote({ request }: { request: NonNullable<ProofDetail['evidence_request']> }) {
   const skill = researchModeName(request.kind || 'check').toLowerCase()
   const role = (ROLES[request.role]?.name || request.role).toLowerCase()
-  return <p className="muted small">{running
-    ? `A ${skill} is running for the ${role}. Its output tokens and working time are counted under Usage.`
-    : `The ${role} asked for a ${skill}.`} Question: {request.question}</p>
+  return <p className="muted small">{`A ${skill} is running for the ${role}. Its output tokens and working time are counted under Details.`} Question: {request.question}</p>
 }
 
 function LiveCall({ id, role, file, request, ours }: { id: string; role: string; file: string; request?: string; ours: boolean }) {
@@ -430,10 +406,8 @@ function ProofReport({ id, tick }: { id: string; tick: number }) {
   )
 }
 
-function ProofSources({ id, goal, reference }: { id: string; goal: string; reference: unknown }) {
+function ProofSources({ id, goal, original }: { id: string; goal: string; original: string }) {
   const { data, error } = useLoad(() => api.proofSources(id), [id])
-  const original = reference && typeof reference === 'object' && 'query' in reference
-    && typeof reference.query === 'string' ? reference.query : goal
   return (
     <div className="sources">
       <section>
@@ -449,7 +423,7 @@ function ProofSources({ id, goal, reference }: { id: string; goal: string; refer
       )}
       <ErrorNote>{error}</ErrorNote>
       {!data && !error && <Loading />}
-      {data && !data.sources.length && <p className="empty-note">No files were pinned. Saved model requests in Files show the full input, including reference context.</p>}
+      {data && !data.sources.length && <p className="empty-note">No files were pinned. The saved model requests, under Details in “All files of this run”, show the full input, including reference context.</p>}
       {data?.sources.map((source) => (
         <section key={source.path}>
           <h3 className="section-title">{source.path}</h3>

@@ -143,12 +143,11 @@ function subscribe(callback: () => void) {
 // From one conversation to another the address changes at once; the new conversation rises in when it is drawn
 // (pageMotion). This listener runs before the views' own (it is registered first, and in the capture phase).
 let shownHash = typeof window === 'undefined' ? '' : window.location.hash
-const CONVERSATIONS = ['free', 'critic', 'explore']
 if (typeof window !== 'undefined') window.addEventListener('hashchange', () => {
   const before = parse(shownHash)
   const after = parse(window.location.hash)
   shownHash = window.location.hash
-  const conversation = (route: Route) => CONVERSATIONS.includes(route.mode) && !!route.id
+  const conversation = (route: Route) => CHAT_MODES.includes(route.mode) && !!route.id
   // A conversation opened while the notebook is kept open arrives with the notebook in its address. The notebook
   // used to be reopened only once the conversation had loaded (WorkPanel's effect): the conversation was drawn at
   // the full width of the window first, then squeezed beside it ("it goes super wide", Louis, 2026-12-05).
@@ -211,13 +210,6 @@ export function openNotebookPage(page: NotebookPage) {
   openWorkPanel('page', pageKey(page))
 }
 
-export function closeWorkPanel() {
-  const route = parse(window.location.hash)
-  rememberWorkPanel({ open: false })
-  window.location.hash = href(route.mode, route.id, route.tab, route.from, undefined, route.viewer, route.result)
-}
-
-/** `file` keeps the viewer panel open on the new page (a new conversation created from the start page). */
 /** A project's page (the start page of a new conversation in it), or the plain start page. */
 export const projectHref = (project: string | null | undefined) => href('free', null, null, null, undefined, undefined, undefined, project || undefined)
 
@@ -241,12 +233,6 @@ export function go(mode: Mode, id?: string | null, tab?: string | null, from?: s
 /** Older chats and About share the conversation sidebar. */
 export function notebook(mode: Route['mode']): Mode {
   return mode === 'critic' || mode === 'explore' || mode === 'about' || mode === 'file' ? 'free' : mode
-}
-
-/** The viewer page of a file, by its path relative to the interface root; `from`, the conversation it was opened
- * from, gives the page its way back. Used where no conversation is open (a job page, About). */
-export function fileHref(path: string, from?: string | null) {
-  return '#/file?' + new URLSearchParams({ path, ...(from && UUID.test(from) && { from }) }).toString()
 }
 
 /** Citations keep the current conversation or job visible beside the source, and so does whatever replaces a viewer

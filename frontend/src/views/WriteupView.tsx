@@ -4,19 +4,18 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { api, type ResearchDetail, type WriteupPlan } from '../api'
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
-import { Collapse, ErrorNote, Loading, WorkProgressNote, useLoad } from '../components/common'
-import { StopTurn } from '../components/JobActions'
+import { Collapse, ErrorNote, WorkProgressNote, useLoad } from '../components/common'
 import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
 import { Inline, Markdown } from '../components/Markdown'
 import { researchLook, researchResumable, Square, type Variant } from '../components/Square'
 import { ago } from '../format'
-import { go, href, useRouteValue } from '../router'
-import { activeTasks, capacityFull, taskForJob } from '../concurrency'
+import { go, useRouteValue } from '../router'
+import { activeTasks, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
 import { PdfView } from '../components/PdfView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobFrame, Prompt, ROLES, StreamBody, Thinking, useJobClass, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StreamBody, Thinking, useJobControl, useLiveStream, type Embedded } from './shared'
 
 const STEPS = ['style', 'outline', 'draft', 'compile', 'review', 'export']
 const CONVERSION_STEPS = ['convert_markdown', 'compile', 'export']
@@ -30,34 +29,23 @@ const LEGACY: Record<string, ViewId> = { document: 'result', outline: 'steps', c
 
 export function WriteupView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
-  const app = useApp()
-  const from = useRouteValue((route) => route.from)
   // The conversation the page is shown in, as a notebook tab: it need not name itself.
   const shownIn = useRouteValue((route) => embedded ? route.id : null)
   const { data, error } = useLoad(() => api.research(id), [id, tick])
   const sources = useLoad(() => api.researchSources(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
   const [cite, setCite] = useState<string | null>(null)
-  const [actionError, setActionError] = useState('')
   const [deciding, setDeciding] = useState(false)
   const seconds = useLiveSeconds(data)
-  const jobClass = useJobClass()
-  const task = taskForJob(app.snapshot, 'research', id)?.task || data?.owner_task || (data?.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
-  const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
+  const control = useJobControl('research', id, data)
+  const { task, ours, owner, busy, queued, act } = control
   const onView = (next: ViewId) => { const value = next === 'result' ? null : next; if (embedded) embedded.onTab(value); else go('writeup', id, value) }
   const openCite = (ref: string) => { setCite(ref); onView('checks') }
-  if (!data) {
-    return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
-  }
+  if (!data) return <JobLoading error={error} />
   const issues = [...new Set([...data.citation_issues, ...data.warnings])]
   const look = researchLook(data.status, data.running)
-  const busy = capacityFull(app.snapshot, app.status)
-  const queued = app.snapshot.queue.some((item) => item.target === data.id)
   const resumable = data.progress?.resumable ?? researchResumable(data.status)
-  const act = (action: Promise<unknown>) => { setActionError(''); action.catch((reason: Error) => setActionError(reason.message)) }
-  const pausing = task?.state === 'pausing'
-  const owner = task?.kind === 'chat' ? task.target : from
-  const sentence = ours ? (pausing ? 'Pausing at the next checkpoint' : 'Working') : resumable && look.variant === 'paused' ? 'Paused. The work is saved.' : look.label
+  const sentence = jobSentence(control, 'Working', resumable && look.variant === 'paused', look.label)
   // Waiting for material, the decision is in the head: write anyway, or stop; what is missing is said below it.
   const waiting = !ours && !data.running && data.status === 'needs_input'
   const needs = (data.needs || []).filter((need) => need.blocking)
@@ -65,18 +53,12 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const action = ours ? null
     : waiting ? <><button type="button" className="btn btn-primary" disabled={deciding} onClick={() => decide('waive')}>Write anyway</button>
         <button type="button" className="btn" disabled={deciding} onClick={() => decide('stop')}>Stop</button></>
-    : resumable ? <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true))}
-        title={shownIn ? 'Continue this write-up by itself. A paused Assistant turn stays paused: the Resume under the message box continues it, with this write-up.' : undefined}>
-        {queued ? 'Waiting in the queue' : (busy ? 'Queue resume' : 'Resume') + (shownIn ? ' this write-up' : '')}</button>
+    : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true))} alone={!!shownIn} what="write-up" />
     : data.compile?.pdf ? <a className="btn" href={api.researchPdfDownloadUrl(data.id)} download>Download PDF</a>
     : data.outputs?.source ? <a className="btn" href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Download all (.zip)</a> : null
   // Every file action once in the tab, by the names the conversation's card uses: Download PDF in the head, the PDF
   // and its .tex in Result, the other downloads beside them. Details keeps Pause and Stop only.
   const headFile = !action || ours || waiting || resumable ? null : data.compile?.pdf ? 'pdf' : 'zip'
-  const more = <>
-    {ours && <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task!.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>}
-    {ours && <StopTurn task={task} onError={setActionError} />}
-  </>
   const rounds = data.review_round || 0
   const checks = issues.length + (data.compile?.errors.length || 0)
   const views: SkillViews = {
@@ -93,9 +75,9 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
     details: { content: <WriteupDetails data={data} onArtifact={setArtifact} /> },
   }
   return (
-    <JobFrame embedded={embedded} jobClass={jobClass} aside={null}
+    <JobFrame embedded={embedded}
       after={artifact && <ArtifactViewer job="research" id={id} name={artifact} onClose={() => setArtifact(null)} />}>
-      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={more}
+      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={<PauseStop control={control} />}
         progress={data.budget.rounds.limit ? { label: 'Review round', used: rounds, limit: data.budget.rounds.limit, running: data.running } : undefined}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
@@ -104,11 +86,9 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
             <p className="muted small">Provide it in the conversation and ask again, or write it anyway: what is missing becomes points to check.</p>
           </>}
           {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={task?.id} />}
-          {data.running && owner && owner !== shownIn && <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{app.chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>}
+          {data.running && <RunningFor owner={owner} shownIn={shownIn} />}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
-          <ErrorNote>{actionError}</ErrorNote>
-          {/* A failed refresh keeps the page as it was: say that it may be out of date. */}
-          {error && <ErrorNote>{'Not brought up to date: ' + error}</ErrorNote>}
+          <JobErrors action={control.actionError} refresh={error} />
         </>} />
     </JobFrame>
   )

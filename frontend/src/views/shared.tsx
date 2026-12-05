@@ -3,15 +3,16 @@
 
 import { activityCaption } from '../workNotice'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { activeTasks, concurrencyLimits } from '../concurrency'
-import { api, REVIEW_PIPELINE, type Artifact, type Review, type ToolCall } from '../api'
+import { activeTasks, capacityFull, concurrencyLimits, taskForJob } from '../concurrency'
+import { api, REVIEW_PIPELINE, type Artifact, type Review, type TaskSummary, type ToolCall } from '../api'
 import { Collapse, ErrorNote, Loading, Modal } from '../components/common'
-import { BackIcon, FileIcon, PanelRightIcon } from '../components/Icons'
+import { FileIcon } from '../components/Icons'
+import { StopTurn } from '../components/JobActions'
 import { Inline, Markdown, StreamingMarkdown } from '../components/Markdown'
 import { taskHref } from '../components/Shell'
 import { issueLook, Square } from '../components/Square'
 import { bytes, count, firstLine } from '../format'
-import { setPanelHidden, usePanelHidden } from '../panels'
+import { href, useRouteValue } from '../router'
 import { onStream, useApp } from '../store'
 
 /** Explains what happens when every chat slot is occupied. */
@@ -36,60 +37,86 @@ export function queuedMessage(title: string) {
   return `Added to the queue: “${firstLine(withoutStop(title), 80)}”. It starts when a chat slot opens. Open Parallel work in the sidebar to cancel it.`
 }
 
-/** The job's overview column (budget, candidates, checks); it slides away to a spine. */
-export function JobAside({ label, children }: { label: string; children: ReactNode }) {
-  const hidden = usePanelHidden('aside')
-  if (hidden) {
-    return (
-      <aside className="job-aside" aria-label={label}>
-        <button type="button" className="spine aside-spine" onClick={() => setPanelHidden('aside', false)}
-          title={`Show the ${label.toLowerCase()}`} aria-label={`Show the ${label.toLowerCase()}`}>
-          <BackIcon size={16} />
-          <span className="spine-text">{label}</span>
-        </button>
-      </aside>
-    )
-  }
-  return (
-    <aside className="job-aside" aria-label={label}>
-      <div className="aside-inner">
-        <div className="aside-bar">
-          <span className="aside-name">{label}</span>
-          <button type="button" className="icon-btn" title="Hide this panel" aria-label={`Hide the ${label.toLowerCase()}`}
-            onClick={() => setPanelHidden('aside', true)}>
-            <PanelRightIcon />
-          </button>
-        </div>
-        {children}
-      </div>
-    </aside>
-  )
-}
-
-/** A skill page shown as a notebook tab beside its conversation: its own tabs switch in place, it has no overview
- * column (the skill card's Advanced section shows those figures) and no Back bar. */
+/** A skill page shown as a notebook tab beside its conversation: its own tabs switch in place and it has no Back bar. */
 export type Embedded = { onTab: (tab: string | null) => void }
 
-/** The frame of a skill page: the full page with its overview column, or the notebook tab's single column. A page laid
- * out as a skill's tab (SkillTab, `aside` null) is one column on its own page too. */
-export function JobFrame({ embedded, jobClass, aside, children, after }: {
-  embedded?: Embedded; jobClass: string; aside: ReactNode; children: ReactNode; after?: ReactNode
-}) {
+/** The frame of a skill page, one column: the notebook tab's, or the sheet of its own page. */
+export function JobFrame({ embedded, children, after }: { embedded?: Embedded; children: ReactNode; after?: ReactNode }) {
   if (embedded) return <div className="notebook-page">{children}{after}</div>
-  if (!aside) return <div className="job job-single">
+  return <div className="job job-single">
     <div className="job-main sheet paper"><div className="sheet-inner">{children}</div></div>
-    {after}
-  </div>
-  return <div className={jobClass}>
-    <div className="job-main sheet paper"><div className="sheet-inner">{children}</div></div>
-    {aside}
     {after}
   </div>
 }
 
-/** Class for a job page, so its grid gives the overview column its full width or a spine. */
-export function useJobClass() {
-  return 'job' + (usePanelHidden('aside') ? ' job-aside-hidden' : '')
+/** A skill page before its record is read: the reason it could not be, or the wait. */
+export function JobLoading({ error }: { error: string }) {
+  return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
+}
+
+/** A page's action (resume, pause, a decision): started at once, its refusal shown with the page's notes (JobErrors). */
+export function useAct() {
+  const [actionError, setActionError] = useState('')
+  const act = (action: Promise<unknown>) => { setActionError(''); action.catch((reason: Error) => setActionError(reason.message)) }
+  return { act, actionError, setActionError }
+}
+
+/** Who runs the job of a skill page (a proof, a research job, a write-up) and what the page can do about it. `task`:
+ * the job's own task, else the one its record names, else the turn of the conversation the page was opened from.
+ * `ours`: that task is at work on the job, so the page offers Pause. `owner`: the conversation the job runs for. */
+export function useJobControl(kind: 'proof' | 'research', id: string, data: { id: string; running: boolean; owner_task?: TaskSummary | null } | null | undefined) {
+  const app = useApp()
+  const from = useRouteValue((route) => route.from)
+  const task = taskForJob(app.snapshot, kind, id)?.task || data?.owner_task || (data?.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
+  const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
+  const action = useAct()
+  return {
+    ...action, task, ours, pausing: task?.state === 'pausing', owner: task?.kind === 'chat' ? task.target : from,
+    /** Every chat slot is taken: resuming joins the queue. */
+    busy: capacityFull(app.snapshot, app.status),
+    /** This job already waits in the queue. */
+    queued: app.snapshot.queue.some((item) => item.target === data?.id),
+  }
+}
+
+/** The sentence of a skill page's head: what its own task is doing, that paused work is saved, or the view's words. */
+export function jobSentence(control: { ours: boolean; pausing: boolean }, working: string, paused: boolean, otherwise: string) {
+  return control.ours ? (control.pausing ? 'Pausing at the next checkpoint' : working) : paused ? 'Paused. The work is saved.' : otherwise
+}
+
+/** Resume, the head's action for paused work. `alone` (the page is a tab of a conversation's notebook): this Resume
+ * continues the job by itself, and the Resume under the message box continues the Assistant's paused turn, with the
+ * job; they are named apart. `what` names the job in the tooltip, `name` on the button; `extra` ends the label. */
+export function ResumeButton({ queued, busy, onResume, alone = false, what = '', name = what, extra = '' }: {
+  queued: boolean; busy: boolean; onResume: () => void; alone?: boolean; what?: string; name?: string; extra?: string
+}) {
+  return <button type="button" className="btn btn-primary" disabled={queued} onClick={onResume}
+    title={alone ? `Continue this ${what} by itself. A paused Assistant turn stays paused: the Resume under the message box continues it, with this ${what}.` : undefined}>
+    {queued ? 'Waiting in the queue' : (busy ? 'Queue resume' : 'Resume') + (alone ? ' this ' + name : '') + extra}</button>
+}
+
+/** Pause: the work stops at its next checkpoint and stays saved. */
+export function PauseButton({ task, pausing, act }: { task: TaskSummary; pausing: boolean; act: (action: Promise<unknown>) => void }) {
+  return <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>
+}
+
+/** The other actions of a job at work, at the end of Details: Pause, and Stop when an Assistant turn runs the job. */
+export function PauseStop({ control }: { control: ReturnType<typeof useJobControl> }) {
+  if (!control.ours || !control.task) return null
+  return <><PauseButton task={control.task} pausing={control.pausing} act={control.act} /><StopTurn task={control.task} onError={control.setActionError} /></>
+}
+
+/** Names the conversation whose Assistant the job runs for, except in that conversation's own notebook (`shownIn`). */
+export function RunningFor({ owner, shownIn }: { owner: string | null; shownIn: string | null }) {
+  const chats = useApp().chats
+  if (!owner || owner === shownIn) return null
+  return <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>
+}
+
+/** What went wrong on a skill page: an action refused, and a failed refresh, which keeps the page as it was (it may
+ * be out of date). */
+export function JobErrors({ action, refresh }: { action: string; refresh: string }) {
+  return <><ErrorNote>{action}</ErrorNote>{refresh && <ErrorNote>{'Not brought up to date: ' + refresh}</ErrorNote>}</>
 }
 
 type RoleInfo = { active: string; name: string; structured?: boolean }
