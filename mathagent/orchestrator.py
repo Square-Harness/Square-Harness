@@ -342,10 +342,6 @@ ASIDE_ROUNDS = 2
 ASIDE_PREDICT = 800
 # How an answered aside enters the model context of later turns (gui/aside.py). Model context, never shown to the user.
 ASIDE_ASKED = 'Asked while the previous request was still running, and answered beside it: '
-# How a job the user started outside the Assistant's turns (from a card) enters the model context once it has ended,
-# followed by what it saved (gui/aside.py). Model context, never shown to the user.
-JOB_ENDED = ('CONTROLLER: a job the user started in this conversation outside your turns has ended. What it saved '
-             'follows, cut when long: read_result with its job_id returns the whole text. ')
 # How the end of a request the user had run in parallel (a turn of its own, in a hidden conversation) enters the model
 # context, followed by that turn's reply (gui/aside.py). Model context, never shown to the user.
 PARALLEL_ENDED = ('CONTROLLER: a request the user had run in parallel with other work of this conversation, in a turn '
@@ -1271,7 +1267,7 @@ class Orchestrator:
             # the conversation is what the user started outside the turns, and POLICY_ASIDE's delegations are that.
             messages.append({'role': 'user', 'content': 'CONTROLLER: here your own turn is over. The work of this '
                              'conversation is made of what the user started outside your turns (requests run in '
-                             'parallel, each in a turn of its own, and jobs started from a card you proposed): no '
+                             'parallel, each in a turn of its own, or work started from a card): no '
                              'delegations of yours. Those still at work have returned nothing yet; what those that '
                              'ended gave is above. What the interface shows of each: '
                              + json.dumps(list(workers.values()), ensure_ascii=False)})

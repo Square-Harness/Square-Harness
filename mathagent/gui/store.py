@@ -959,7 +959,7 @@ def create_side_chat(root, parent_id, model=''):
     except (NotFound, ValueError, OSError):  # the parent's project is gone
         chat = create_chat(root, 'free', think=parent['settings'].get('think', True), model=model or '')
     history = [{key: value for key, value in message.items() if key != 'images'} for message in parent.get('history') or []]
-    beside = aside.pending_pairs(copy.deepcopy(parent['transcript']), lambda card: job_receipt(root, card), ROUTE_NAMES)
+    beside = aside.pending_pairs(copy.deepcopy(parent['transcript']), ROUTE_NAMES)
     chat.update(side_of=parent_id, history=history + beside)
     _save_chat(root, chat)
     return chat
@@ -1456,6 +1456,9 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, exp
     if expire:
         for plan in aside.open_proposals(chat['transcript']):
             plan['status'] = 'expired'
+        found = open_proof_offer(chat)
+        if found is not None and found[1].get('status') == 'proposed':
+            found[1]['status'] = 'expired'
 
     if images is not None:
         chat['images'] = [dict(ref) for ref in images]
@@ -1553,6 +1556,80 @@ def aside_waiting(root, chat_id, aside_id, waiting):
         item.pop('waiting_model', None)
     _save_chat(root, chat)
     return True
+
+
+# -- the Proof of a famous open problem, offered under the reply that says it is open --------------------------------
+
+def legacy_proof_offer(item):
+    """A card an earlier version added under such a reply, not started yet: it is offered the same way."""
+    return (item.get('role') == 'route' and item.get('status') == 'proposed' and item.get('mode') == 'prove'
+            and not item.get('orchestrated') and str(item.get('reason') or '').startswith(OPEN_PROBLEM_CARD))
+
+
+OPEN_PROBLEM_CARD = 'Not started: this is a famous open problem.'
+
+
+def open_proof_offer(chat):
+    """(index, offer) of the Proof still offered in the conversation's last turn: ``proof_offer`` on its reply with
+    status 'proposed', or an earlier version's card (legacy_proof_offer, then the card itself); None otherwise."""
+    items = chat.get('transcript') or []
+    start = next((i for i in range(len(items) - 1, -1, -1) if items[i].get('role') == 'user'), -1)
+    for index in range(len(items) - 1, start, -1):
+        item = items[index]
+        offer = item.get('proof_offer') if item.get('role') == 'assistant' else None
+        if isinstance(offer, dict) and offer.get('status') == 'proposed':
+            return index, offer
+        if legacy_proof_offer(item):
+            return index, item
+    return None
+
+
+@_locked_chat
+def offer_proof(root, chat_id, offer):
+    """Put the offer of a Proof on the reply of the turn that just committed (its last answer)."""
+    chat = load_chat(root, chat_id)
+    items = chat['transcript']
+    start = next((i for i in range(len(items) - 1, -1, -1) if items[i].get('role') == 'user'), -1)
+    reply = next((item for item in reversed(items[start + 1:]) if item.get('role') == 'assistant'
+                  and not item.get('discarded')), None)
+    if reply is None:
+        return False
+    reply['proof_offer'] = {**offer, 'status': 'proposed'}
+    _save_chat(root, chat)
+    return True
+
+
+@_locked_chat
+def take_proof_offer(root, chat_id, index):
+    """Take the Proof offered at ``index`` once, in one step under the store's lock: only the offer still open in the
+    last turn. Returns its request, files, effort and model; raises ValueError otherwise."""
+    chat = load_chat(root, chat_id)
+    found = open_proof_offer(chat)
+    if found is None or found[0] != index:
+        raise ValueError('This proof is no longer offered: it has started, or a newer message replaced the offer.')
+    item = chat['transcript'][index]
+    if item.get('role') == 'route':  # an earlier version's card: it gives way to the turn that starts the proof
+        offer = {key: item.get(key) for key in ('request', 'files', 'effort')}
+        item.update(status='dismissed', status_time=_now())
+    else:
+        offer = dict(item['proof_offer'])
+        item['proof_offer']['status'] = 'started'
+    _save_chat(root, chat)
+    return offer
+
+
+@_locked_chat
+def release_proof_offer(root, chat_id, index):
+    """Offer again a Proof whose start failed."""
+    chat = load_chat(root, chat_id)
+    item = chat['transcript'][index] if 0 <= index < len(chat['transcript']) else {}
+    if item.get('role') == 'route' and item.get('status') == 'dismissed':
+        item['status'] = 'proposed'
+    elif isinstance(item.get('proof_offer'), dict) and item['proof_offer'].get('status') == 'started':
+        item['proof_offer']['status'] = 'proposed'
+    else:
+        return
+    _save_chat(root, chat)
 
 
 def _aside_item(chat, aside_id):
@@ -1661,52 +1738,8 @@ def save_scheduled(root, chat_id, records):
         _atomic_write(_scheduled_path(root, create=True), json.dumps(saved, ensure_ascii=False, indent=1).encode('utf-8'))
 
 
-# -- the card a job was started from (a proof of an open problem), found again by the job's id ------------------------
-
-def _job_cards_path(root, create=False):
-    return _scheduled_path(root, create).with_name('job_cards.json')
-
-
-def link_job_card(root, job_id, chat_id, index):
-    """Remember that job ``job_id`` was started from card ``index`` of conversation ``chat_id``: a resume from the
-    job's own page updates that card again and reports back to the conversation."""
-    with _scheduled_lock:
-        try:
-            links = json.loads(_read(_job_cards_path(root))) if _job_cards_path(root).exists() else {}
-        except (OSError, ValueError, LedgerError):
-            links = {}
-        if not isinstance(links, dict) or links.get(job_id) == [chat_id, index]:
-            return
-        links[job_id] = [chat_id, index]
-        _atomic_write(_job_cards_path(root, create=True), json.dumps(links).encode('utf-8'))
-
-
-def job_card(root, job_id):
-    """(conversation, card index) of the card job ``job_id`` was started from, when that card still names it; else None."""
-    try:
-        links = json.loads(_read(_job_cards_path(root))) if _job_cards_path(root).exists() else {}
-        chat_id, index = links[job_id]
-        card = load_chat(root, chat_id)['transcript'][index]
-    except (OSError, ValueError, LedgerError, KeyError, TypeError, IndexError, NotFound):
-        return None
-    return (chat_id, index) if card.get('role') == 'route' and card.get('job_id') == job_id else None
-
-
-def job_receipt(root, card):
-    """What a job started outside the Assistant's turns saved, and its status, for the model context of later turns:
-    a proof's selected answer and its report, a review's or a literature review's text."""
-    text, status = _saved_result(root, card.get('mode'), card.get('job_id'))
-    if card.get('mode') == 'prove':
-        try:
-            report = proof_report(root, card['job_id'])['report']
-        except (NotFound, OSError, ValueError, KeyError, TypeError):
-            report = ''
-        text = '\n\n'.join(part.strip() for part in (text, report) if isinstance(part, str) and part.strip())
-    return text, status
-
-
 def _pending_pairs(root, chat):
-    return aside.pending_pairs(chat['transcript'], lambda card: job_receipt(root, card), ROUTE_NAMES)
+    return aside.pending_pairs(chat['transcript'], ROUTE_NAMES)
 
 
 @_locked_chat

@@ -1202,13 +1202,21 @@ worker answer is served from the parent's address (`store.saved_chat_answer`). O
 its own conversation, and two requests run in parallel can write a file of the same name. Older parallel cards
 (`parallel` without `side_chat`, with `agent_status`) are still drawn, as stopped once their task is gone.
 
-The proof of an open problem the user starts from its card (`report_back` on the card) keeps main's path
-(`start_route`, `Hub._card_updater`); its job is linked to the card in `.mathagent/index/job_cards.json`
-(`store.link_job_card`, `store.job_card`), so a resume from the job's own page (`resume_proof`, `resume_research`:
-`Hub._linked_card`) updates the card again, runs beside other work of the conversation and releases its held
-requests. The card is marked `report_back: 'ready'` when the job finishes, fails or is stopped; `aside.pending_pairs`
-then adds what it saved to the model history (`orchestrator.JOB_ENDED`, `store.job_receipt`, cut at
-`aside.RECEIPT_CHARS`) and marks it `'given'`. The page draws each scheduled request as an agent of status
+The Proof of a famous open problem (the routing step's `open_problem`, `open_problem_suggestion` in `mode_calls`,
+`OPEN_PROBLEM_NOTE`) is offered on the reply that says it is open: `Hub._proof_offer` builds
+`proof_offer: {request, files, effort, model, cost, status: 'proposed'}` (`cost` is an interface sentence) and
+`store.offer_proof` puts it on the turn's last answer. `POST /api/chats/<id>/proof-offer/<index>`
+(`Hub.start_proof_offer`) takes it once under the store's lock (`store.take_proof_offer`: only the offer still open
+in the last turn, `store.open_proof_offer`), then starts the turn through `Hub.route` with `required_mode='prove'` and
+the offer's effort, which skips the routing step; a start that fails offers it again. A typed request expires it
+(`store.append_items(expire=True)`). The next typed turn gets the open offer as `agent.proof_offer_open`
+(`state['proof_offer']`): the gate does not offer it again, and a prepared Proof task that restates the offer passes
+the check against the current request ("yes, start it"); the routing policy (version 17) routes an acceptance to
+prove. A card an earlier version made (`store.legacy_proof_offer`: proposed, prove, not orchestrated, reason starting
+`store.OPEN_PROBLEM_CARD`) is offered and started the same way, then marked `dismissed`. Jobs that ran from such cards
+keep their cards; cards saved with `agent_status` or `report_back` by the previous version of this branch are still
+drawn (`agent_views`), and `report_back` is no longer read.
+The page draws each scheduled request as an agent of status
 `scheduled` from the queue (`agents.ts`), under its `skill`, with Start now when `held`.
 
 Conversation titles run after successful work, one at a time, at the lowest

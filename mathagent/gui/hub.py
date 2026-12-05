@@ -776,11 +776,9 @@ class Hub:
                 # of the chat does not authorize work after it was deleted.
                 store.load_chat(self.root, origin_chat)
             pending = list(self._tasks.values()) + list(self.queue)
-            # A job resumed from its own page, linked to the card it was started from, runs beside the other work of
-            # that conversation; a turn run in parallel does not hold the conversation either.
-            alone = origin_chat and not getattr(on_update, '_beside', False)
-            if (alone and origin_chat in self.routing
-                    or any((alone and t.origin_chat == origin_chat and t.side is None)
+            # A turn run in parallel beside the conversation's work does not hold the conversation.
+            if (origin_chat and origin_chat in self.routing
+                    or any((origin_chat and t.origin_chat == origin_chat and t.side is None)
                            or (target is not None and t.kind == kind and t.target == target)
                            for t in pending)):
                 raise Busy('This conversation or job already has running or queued work.')
@@ -1179,7 +1177,7 @@ class Hub:
             parent = entry[1]() if entry is not None and entry[0] is turn else None
             state = getattr(parent, 'state', None) or {}
             chat = store.load_chat(root, chat_id)
-            earlier = aside.earlier_pairs(chat['transcript'], lambda card: store.job_receipt(root, card), store.ROUTE_NAMES)
+            earlier = aside.earlier_pairs(chat['transcript'], store.ROUTE_NAMES)
             # The truth of the moment, in the controller's line: the open proposals and what is scheduled.
             offered = [{'proposal': plan['id'], 'skill': store.ROUTE_NAMES.get(plan['skill'], plan['skill']),
                         'request': plan['request'], 'can_run_in_parallel': bool(plan.get('parallel'))}
@@ -1469,7 +1467,7 @@ class Hub:
                     'objective': str(card.get('request') or '')[:600], 'status': status,
                     'started_by': 'the user, in parallel with the other work, as a turn of its own' if side_id
                     else 'the user, in parallel with the other work' if card.get('parallel')
-                    else 'the user, from the card proposed in this conversation'}
+                    else 'the user, from a card of this conversation'}
             if card.get('job_id'):
                 item['job_id'] = card['job_id']
             if task is not None and task.state in RUNNING:
@@ -2299,7 +2297,7 @@ class Hub:
             result = runner.resume(proof_id, add_tokens=add_tokens, add_seconds=add_seconds, add_rounds=add_rounds)
             return complete_proof_evidence(runner, result)
         task = self._begin('proof', proof_id, 'Proof', state['goal'], work, queue=queue,
-                           model=self._saved_job_model(state), on_update=self._linked_card(proof_id))
+                           model=self._saved_job_model(state))
         task.ready.set()
         return task
 
@@ -2467,7 +2465,7 @@ class Hub:
         label = (LABELS['summarize'] if state.get('variant') == 'summary' else
                  VARIANT_LABELS.get(store._variant(state)) or LABELS.get(state['kind'], LABELS['writeup']))
         task = self._begin('research', job_id, label, state['goal'], work, queue=queue,
-                           model=self._saved_job_model(state), on_update=self._linked_card(job_id))
+                           model=self._saved_job_model(state))
         task.ready.set()
         return task
 
@@ -2898,6 +2896,8 @@ class Hub:
                 raise Busy('The conversation changed while preparing this turn. Try again with its latest state.')
             return current
 
+        offered = store.open_proof_offer(chat) if not resume and task is None and not scheduled else None
+        proof_offer_open = {key: offered[1].get(key) for key in ('request', 'files', 'effort')} if offered else None
         personal_context = (saved.get('personal_context', '') if resume else
                             personalization.context(personalization.load(self.base)))
         review_reference = (copy.deepcopy(saved.get('review_reference')) if resume else
@@ -3050,6 +3050,9 @@ class Hub:
                 check_assistant_transport(previous['transport'], destination)
             main.review_reference = review_reference
             main.scope_chat_id = chat_id
+            # A typed request right after the offer of a Proof of a famous open problem: routed to Proof again, it is
+            # the user's acceptance (mode_calls: the open-problem gate does not offer it twice).
+            main.proof_offer_open = proof_offer_open
             main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
 
             def earlier_result(job_id, transcript=fresh['transcript']):
@@ -3250,7 +3253,8 @@ class Hub:
                                           (parent.state.get('answer_source') or {}).get('kind') == 'notebook_display' else None))
                 suggestion = parent.state.get('open_problem_suggestion')
                 if suggestion:
-                    store.append_items(root, chat_id, [self._open_problem_card(suggestion, task.model)])
+                    # The reply says the problem is open; the Proof is offered under it (Hub.start_proof_offer).
+                    store.offer_proof(root, chat_id, self._proof_offer(suggestion, task.model))
             else:
                 store.append_items(root, chat_id, [{'role': 'assistant', 'content': result.get('answer', ''),
                                                   'mode': 'free', 'time': store._now(), 'discarded': True,
@@ -3313,19 +3317,33 @@ class Hub:
             with self._lock:
                 self.routing.pop(chat_id, None)
 
-    def _open_problem_card(self, suggestion, model=None):
-        """A Proof the user starts (Start on the card), never the Assistant, with its cost stated."""
+    def _proof_offer(self, suggestion, model=None):
+        """The Proof of a famous open problem, offered under the reply that says it is open: the user starts it (Start
+        the proof, or by saying so), never the Assistant, and its cost is stated (an interface sentence)."""
         level = suggestion['effort']
         budget = effort.limits('prove', level, self.model_args(model))
         cost = [f'{budget["rounds"]} rounds' if budget.get('rounds') else '',
                 f'{budget["tokens"]:,} output tokens' if budget.get('tokens') else '',
                 (f'about {budget["seconds"] / 3600:.0f} h' if budget['seconds'] >= 3600 else
                  f'about {budget["seconds"] / 60:.0f} min') if budget.get('seconds') else '']
-        stamp = store._now()
-        return {'role': 'route', 'status': 'proposed', 'mode': 'prove', 'request': suggestion['request'],
-                'files': suggestion['files'], 'effort': level, 'time': stamp, 'status_time': stamp, 'report_back': 'waiting',
-                'reason': ('Not started: this is a famous open problem. A ' + level + '-effort Proof may use up to '
-                           + ', '.join(part for part in cost if part) + ' and is very unlikely to settle it.')}
+        return {'request': suggestion['request'], 'files': list(suggestion['files']), 'effort': level, 'model': model,
+                'cost': ('A ' + level + '-effort Proof may use up to ' + ', '.join(part for part in cost if part)
+                         + ' and is very unlikely to settle it.')}
+
+    def start_proof_offer(self, chat_id, index, *, model=None, reasoning_effort=None):
+        """Start the Proof offered at transcript ``index`` (an offer on a reply, or an earlier version's card): an
+        ordinary Assistant turn with the Proof skill selected, as if the user had sent ``@prove`` with that request
+        and effort. The offer is taken first, once (store.take_proof_offer); a start that fails offers it again."""
+        offer = store.take_proof_offer(self.root, chat_id, index)
+        try:
+            task = self.route(chat_id, offer['request'], offer.get('files') or [], required_mode='prove',
+                              required_effort=offer.get('effort') or 'high', model=model or offer.get('model'),
+                              reasoning_effort=reasoning_effort)
+        except BaseException:
+            store.release_proof_offer(self.root, chat_id, index)
+            self.bus.publish('chat_saved', chat=chat_id)
+            raise
+        return task
 
     def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock):
         host = _ChatWorkerHost(self, task, root, chat_id, source_request)
@@ -3385,60 +3403,6 @@ class Hub:
             return ''
         return ''
 
-    def _card_updater(self, chat_id, index, mode, reports):
-        """What a card follows of the task started from it, from Start on the card or a resume from the job's own
-        page (store.job_card): its status, its job, and, for a card that reports back (the proof of an open problem),
-        that the job has ended (finished, failed or stopped), for the Assistant's context (aside.pending_pairs)."""
-        root = self.root
-
-        def on_update(task):
-            fields = {'task': task.id}
-            if task.target and task.kind != 'chat':
-                fields.update(job_id=task.target, status='started')
-                if reports:
-                    store.link_job_card(root, task.target, chat_id, index)
-            elif task.kind == 'chat' and task.state in RUNNING + ('done',):
-                fields['status'] = 'started'
-            if task.state == 'queued':
-                fields['status'] = 'queued'
-            elif task.state == 'cancelled':
-                fields['status'] = 'cancelled'
-            elif task.state == 'paused':
-                fields['status'] = 'stopped'  # kept: a job resumes from its own page
-            elif task.state == 'error' and not task.target:
-                fields.update(status='failed', error=task.error)
-            if task.state == 'done' and mode in ('writeup', 'summarize', 'literature') and task.target:
-                try:
-                    fields['outputs'] = store.research_state(root, task.target).get('outputs') or {}
-                except (store.NotFound, OSError, ValueError):
-                    pass
-            if task.kind != 'chat':
-                # A job of its own started from its card is shown as a worker of the conversation: its own task is
-                # what says how far it is.
-                fields['agent_status'] = ('waiting' if task.state == 'queued' else 'running' if task.state in RUNNING
-                                          else 'finished' if task.state == 'done' else 'failed' if task.state == 'error'
-                                          else 'stopped')
-            if reports and task.target:
-                ended = task.state in ('done', 'error') or (task.state == 'paused' and task.killed)
-                fields['report_back'] = 'ready' if ended else 'waiting'
-            store.update_item(root, chat_id, index, **fields)
-            self.bus.publish('chat_saved', chat=chat_id)
-        on_update._origin_chat = chat_id
-        return on_update
-
-    def _linked_card(self, job_id):
-        """The task follow-up of a job resumed from its own page: the card it was started from, if any, is updated
-        again and reports back (store.job_card); the conversation's held requests are released, as by Resume."""
-        link = store.job_card(self.root, job_id)
-        if link is None:
-            return None
-        chat_id, index = link
-        card = store.load_chat(self.root, chat_id)['transcript'][index]
-        on_update = self._card_updater(chat_id, index, card.get('mode'), bool(card.get('report_back')))
-        on_update._beside = True  # a job, not a turn: it runs beside whatever else the conversation does
-        self._release_hold(chat_id)
-        return on_update
-
     def start_route(self, chat_id, index, mode, request, files=(), limits=None, *, model=None):
         model = self.selected_model(model)
         chat = store.load_chat(self.root, chat_id)
@@ -3454,7 +3418,30 @@ class Hub:
             raise ValueError('The request cannot be empty')
         files = self.check_files(list(files), model=model)
         root = self.root
-        on_update = self._card_updater(chat_id, index, mode, bool(chat['transcript'][index].get('report_back')))
+
+        def on_update(task):
+            fields = {'task': task.id}
+            if task.target and task.kind != 'chat':
+                fields.update(job_id=task.target, status='started')
+            elif task.kind == 'chat' and task.state in RUNNING + ('done',):
+                fields['status'] = 'started'
+            if task.state == 'queued':
+                fields['status'] = 'queued'
+            elif task.state == 'cancelled':
+                fields['status'] = 'cancelled'
+            elif task.state == 'paused':
+                fields['status'] = 'stopped'  # kept: a job resumes from its own page
+            elif task.state == 'error' and not task.target:
+                fields.update(status='failed', error=task.error)
+            if task.state == 'done' and mode in ('writeup', 'summarize', 'literature') and task.target:
+                try:
+                    fields['outputs'] = store.research_state(root, task.target).get('outputs') or {}
+                except (store.NotFound, OSError, ValueError):
+                    pass
+            store.update_item(root, chat_id, index, **fields)
+            self.bus.publish('chat_saved', chat=chat_id)
+
+        on_update._origin_chat = chat_id
 
         limits = dict(limits or {})
         item = chat['transcript'][index]

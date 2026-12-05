@@ -654,6 +654,9 @@ export type TranscriptItem = AgentOrigin & {
    * 'cancelled', 'lost' in a restart, or 'expired' (a new request was sent instead). Older conversations have
    * proposals without `id` ('queued' meant 'scheduled'): they have no buttons. */
   schedule?: { id?: string; request: string; skill?: string; parallel?: boolean; status: ProposalStatus }
+  /** On a reply saying that a requested proof is a famous open problem: the Proof offered anyway, with its `cost`
+   * (an interface sentence); 'proposed' until it is started ('started') or a new request replaces it ('expired'). */
+  proof_offer?: { request: string; files?: string[]; effort?: string; cost?: string; status: 'proposed' | 'started' | 'expired' }
   /** On an answered aside: the user's answer to a proposal this reply carried out. */
   decision?: { proposal: string; choice: 'parallel' | 'later' }
   /** On a route card: a request the user had run beside other work of the conversation, as a turn of its own in the
@@ -1030,6 +1033,10 @@ export const api = {
   reviewMarkdownUrl: (id: string) => `/api/research/${id}/download.md`,
   reviewBibtexUrl: (id: string) => `/api/research/${id}/download.bib`,
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
+  /** Start the Proof offered at that transcript index (under a reply, or an earlier version's card): an Assistant turn
+   * with Proof selected. Refused once it has started or a newer request replaced the offer. */
+  startProofOffer: (id: string, index: number, options: { model?: string; reasoning_effort?: string }) =>
+    post<{ ok: boolean; task: TaskSummary }>(`/api/chats/${id}/proof-offer/${index}`, options),
   /** Resume the paused turn of a request run in parallel, from its card. */
   resumeRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/resume`),
   /** Start now a scheduled request held after a pause, a Stop or a restart. Refused (409) while other work of its

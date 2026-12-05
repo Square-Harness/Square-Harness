@@ -274,9 +274,9 @@ STATEMENT_QUESTION = ('CONTROLLER: the user asked for a proof, but neither the m
 OPEN_PROBLEM_NOTE = ('CONTROLLER: the request asks for a proof of a statement the routing step recognised as a famous open '
                      'problem. Proof was not started. In the user\'s language and briefly: say that it is a famous open '
                      'problem and what is firmly established about its status (no recent claims you cannot verify); say '
-                     'that a Proof run would very likely use its whole budget without settling it, and that the card '
-                     'below this answer can start Proof anyway; offer an explanation of known partial results or a '
-                     'literature review instead. Do not attempt a proof.')
+                     'that a Proof run would very likely use its whole budget without settling it, and that the user can '
+                     'start Proof anyway, with the button below this answer or by saying so in the next message; offer '
+                     'an explanation of known partial results or a literature review instead. Do not attempt a proof.')
 
 
 def statement_missing(query, files=(), history=(), images=(), project=None):
@@ -866,7 +866,11 @@ class ModeOrchestrator(Orchestrator):
         if function['name'] == 'delegate':
             try:
                 self._validate_delegate(function['arguments'])
-                if _unrelated_proof_task(function['arguments']['request'], self.state['query']):
+                offer = self.state.get('proof_offer') or {}
+                if (_unrelated_proof_task(function['arguments']['request'], self.state['query'])
+                        and not (offer.get('request') and not _unrelated_proof_task(function['arguments']['request'],
+                                                                                   offer['request']))):
+                    # (A short answer to the offer of a Proof, "yes, start it", is checked against what was offered.)
                     # An earlier record or another statement can pass for the request; prove the request itself.
                     raise ValueError('The prepared task does not restate the current request')
             except (ValueError, TypeError, KeyError) as exc:
@@ -1144,8 +1148,12 @@ class ModeOrchestrator(Orchestrator):
             state['statement_missing'] = True
             self._save()
             return
-        if decision.get('open_problem') and decision['effort'] in ('medium', 'high'):
-            # A long Proof of a famous open problem starts only when the user asks for it: a suggestion card.
+        # The previous reply offered the Proof of a famous open problem (the hub passes the offer still open as
+        # agent.proof_offer_open; kept in the state for a resume): a request routed to Proof now is the user's answer,
+        # given knowing it is open, and it is not offered twice.
+        offer = state.setdefault('proof_offer', getattr(self.agent, 'proof_offer_open', None))
+        if decision.get('open_problem') and decision['effort'] in ('medium', 'high') and not offer:
+            # A long Proof of a famous open problem starts only when the user asks for it: an offer under the reply.
             state['open_problem_suggestion'] = {'mode': 'prove', 'request': state['query'], 'files': list(state['files']),
                                                 'effort': decision['effort'], 'reason': decision['reason']}
             self._save()

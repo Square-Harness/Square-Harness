@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The Proof of a famous open problem is offered under the reply that says it is open: a button **Start the proof**,
+  with one line stating the rounds, tokens and time a run may use, replaces the Proof card. It starts an ordinary
+  turn with Proof selected, as `@prove` with the same request and effort would: its Proof card and agent show in the
+  conversation and in Agents, and it pauses, resumes and stops with the turn. The offer is taken once (a second press
+  starts nothing), and it goes when another request is sent. Answering the reply in words ("yes, start it") starts
+  the Proof too: the routing step treats it as an answer to the offer, and a request routed to Proof right after the
+  offer is not offered again. A card of this kind saved by an earlier version, not started yet, is offered and started
+  the same way; one that already ran is shown as before. API: the reply carries
+  `proof_offer: {request, files, effort, cost, status}`; `POST /api/chats/<id>/proof-offer/<index>` starts it (400 once
+  taken or replaced).
 - While work runs in a conversation (the Assistant's turn, a request run in parallel, or a job started from a card),
   a message sent with Enter goes to the Assistant at once: it answers from the conversation, the results returned so
   far and what the Agents panel shows of all the work of the conversation, running or ended, and the work goes on.

@@ -580,6 +580,7 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .message-aside .bubble { border-style: dashed; background: none; }
 .message-aside .message-actions { margin-top: 4px; }
 .aside-schedule { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 10px; }
+.proof-offer-cost { margin: 0; font: var(--small); color: var(--text-3); }
 .chat-inner .intro { margin-top: 8px; }
 
 /* A delegated skill: icon, name, one status sentence and one way into the notebook, whose tab holds the figures. */

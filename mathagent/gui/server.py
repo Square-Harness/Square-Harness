@@ -915,6 +915,14 @@ def route_start(h, body, id, index):
     return {'task': task.summary()}
 
 
+@route('POST', '/api/chats/' + UUID + r'/proof-offer/(?P<index>\d{1,6})')
+def proof_offer_start(h, body, id, index):
+    """Start the Proof offered under a reply that says the problem is open (or on an earlier version's card): an
+    Assistant turn with Proof selected. Refused (400) once it has started or a newer message replaced the offer."""
+    task = h.server.hub.start_proof_offer(id, int(index), model=body.get('model'), reasoning_effort=body.get('reasoning_effort'))
+    return {'ok': True, 'task': task.summary()}
+
+
 @route('POST', '/api/chats/' + UUID + r'/routes/(?P<index>\d{1,6})/resume')
 def route_resume(h, body, id, index):
     """Resume the paused turn of a request run in parallel, from its card."""

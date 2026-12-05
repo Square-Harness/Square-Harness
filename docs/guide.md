@@ -581,9 +581,8 @@ one with a message.
   answer takes one model call on the whole conversation, which counts in the
   conversation's usage, as the requests run in parallel do; with a single
   local GPU it waits for the skills' calls. It works the same while only a
-  request run in parallel, or a job you started from a card (a proof the
-  Assistant proposed, for example), is at work. The conversation search finds
-  these messages and their answers.
+  request run in parallel, or a job you started from a card, is at work. The
+  conversation search finds these messages and their answers.
 - **Ask the Assistant about Square Harness** ("what can you do?", "how does the
   review work?", "what happens to my files?"): it reads the matching section of
   this guide and answers from it.
@@ -1032,9 +1031,15 @@ Assistant reports the result in its own words.
 A request to prove that names no statement ("Prove the lemma.", with nothing in
 the message, its files or the conversation to say which) gets a question asking
 for the statement instead of a Proof job. When DS4 recognises a famous open
-problem (for example the Riemann hypothesis), it proposes Proof for you to start: the reply says what is known about the problem, and a Proof card
-below it states the time and tokens such a run may use. Select **Start** on the
-card to run it anyway. Selecting **@prove** always starts Proof.
+problem (for example the Riemann hypothesis), it does not start Proof: the
+reply says what is known about the problem, and under it a button **Start the
+proof**, with one line stating the rounds, tokens and time such a run may use,
+lets you run it anyway. It starts Proof as if you had sent `@prove` with your
+request: an ordinary turn of the Assistant, whose Proof card and agent show in
+the conversation and in **Agents** and which pauses, resumes and stops with the
+turn. You can also answer the reply in words ("yes, start it"): the request is
+then not offered a second time, and Proof starts. The offer lasts until you use
+it or send another request. Selecting **@prove** always starts Proof.
 
 Preparation is charged to the shared Assistant budget and uses the existing
 saved delegation mechanism. Its call and token limits persist across pause and

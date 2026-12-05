@@ -16,8 +16,8 @@ reply), and once the user has answered it, with a button or in words
 ends (``Hub.decide_proposal``).
 
 The exchange is shown in the conversation as a ``role: 'aside'`` item. The
-running turn never sees it. Answered asides, and what a job started outside the
-Assistant's turns saved once it has ended, join the model context as
+running turn never sees it. Answered asides, and the result of a request run in
+parallel once it has ended, join the model context as
 user/assistant pairs (``pending_pairs``) when a turn commits and before the
 next one starts, so later turns can refer to them. ``Hub.ask_now`` makes the
 call; this module is the pure part.
@@ -37,7 +37,7 @@ SECONDS = 300
 RECENT = 6
 # The exchanges of the run given again to the next side call (open proposals are listed apart, whatever their age).
 EARLIER = 6
-# What an ended job's saved text adds to the model context of later turns; read_result returns the rest.
+# What the reply of a request run in parallel adds to the model context, at most.
 RECEIPT_CHARS = 6000
 
 FALLBACK_POLICY = """You are the Assistant of Square Harness. Your turn has just started: you are reading the request
@@ -222,53 +222,31 @@ def _result_pair(item, names):
              or 'That turn gave no reply.'}]
 
 
-def _receipt_pair(item, saved, names):
-    """What a job the user started from a card saved, once it has ended (``saved(card)``: its text and status)."""
-    from ..orchestrator import JOB_ENDED
-    text, status = saved(item)
-    receipt = {'skill': _named(item.get('mode'), names), 'mode': item.get('mode'), 'job_id': item['job_id'],
-               'status': status, 'request': str(item.get('request') or '')[:1500]}
-    text = str(text or '').strip()
-    return [{'role': 'user', 'content': JOB_ENDED + json.dumps(receipt, ensure_ascii=False)},
-            {'role': 'assistant', 'content': (text[:RECEIPT_CHARS] + ('\n\n[cut: read_result returns the whole text]'
-                                                                    if len(text) > RECEIPT_CHARS else ''))
-             or 'The job saved no text.'}]
-
-
 def _answered(item):
     return (item.get('role') == 'aside' and not item.get('pending') and not item.get('discarded')
             and isinstance(item.get('content'), str) and (item['content'].strip() or item.get('parallel_result')))
 
 
-def earlier_pairs(transcript, saved=None, names=None):
+def earlier_pairs(transcript, names=None):
     """What happened beside the work still running and is not yet in the model context of a turn, as user/assistant
     pairs for the next side call: the asides already answered, with the calls they made (a reply to "shall I
-    schedule it?" needs its question), the requests run in parallel that ended, and the jobs started from a card that
-    ended (``saved``, as for ``pending_pairs``). Nothing is marked."""
-    pairs = []
-    for item in transcript:
-        if item.get('role') == 'route' and item.get('report_back') == 'ready' and item.get('job_id') and saved is not None:
-            pairs.append(_receipt_pair(item, saved, names))
-        elif _answered(item) and not item.get('in_history'):
-            pairs.append(_result_pair(item, names) if item.get('parallel_result') else _exchange(item, names, True))
+    schedule it?" needs its question), and the requests run in parallel that ended. Nothing is marked."""
+    pairs = [_result_pair(item, names) if item.get('parallel_result') else _exchange(item, names, True)
+             for item in transcript if _answered(item) and not item.get('in_history')]
     return [message for exchange in pairs[-EARLIER:] for message in exchange]
 
 
-def pending_pairs(transcript, saved=None, names=None):
+def pending_pairs(transcript, names=None):
     """What happened outside the Assistant's turns and is not yet in the model context, as user/assistant pairs in the
     order of the conversation; marks each as given.
 
-    The answered asides, the requests run in parallel that ended, and the jobs the user started from a card that have
-    ended (``saved(card)`` returns the text such a job saved and its status). A proposal whose fate changed after its
-    reply was given (answered with a button, cancelled, lost) is told once, in a controller line before them. Called by
-    the store when a turn commits, after the turn's own messages (the running turn never sees them), and before a new
-    turn starts."""
+    The answered asides and the requests run in parallel that ended. A proposal whose fate changed after its reply was
+    given (answered with a button, cancelled, lost) is told once, in a controller line before them. Called by the store
+    when a turn commits, after the turn's own messages (the running turn never sees them), and before a new turn
+    starts."""
     pairs, facts = [], []
     for item in transcript:
-        if item.get('role') == 'route' and item.get('report_back') == 'ready' and item.get('job_id') and saved is not None:
-            pairs += _receipt_pair(item, saved, names)
-            item['report_back'] = 'given'
-        elif _answered(item) and not item.get('in_history'):
+        if _answered(item) and not item.get('in_history'):
             pairs += _result_pair(item, names) if item.get('parallel_result') else _exchange(item, names, False)
             item['in_history'] = True
             if isinstance(item.get('schedule'), dict) and item['schedule'].get('id'):

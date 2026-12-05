@@ -561,6 +561,16 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       pinned.current = true
     } catch (reason) { setSendError((reason as Error).message) } finally { setAsking(false) }
   }
+  // Start the Proof offered under a reply that says the problem is open: false when the server refused it.
+  const startOffer = async (index: number) => {
+    if (!id) return false
+    setSendError('')
+    try {
+      await api.startProofOffer(id, index, { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined })
+      pinned.current = true
+      return true
+    } catch (reason) { setSendError((reason as Error).message); return false }
+  }
   // The answer given with a button under a reply that proposed new work: false when the server refused it.
   const choose = async (proposal: string, choice: 'parallel' | 'later') => {
     if (!id) return false
@@ -704,6 +714,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text, button) => send(text, button) : undefined}
+            onOffer={free && !ours && !routing && !sending && !work.blocked ? startOffer : undefined}
             schedule={free && !sending && !routing ? { now: !work.blocked, choose } : undefined} />}
           {routing && !live && (
             <div className="entry message message-model">
@@ -884,11 +895,13 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hiddenPause, running, office, onAnswer, schedule }: {
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hiddenPause, running, office, onAnswer, onOffer, schedule }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
   onAnswer?: (text: string, button: TurnButton) => Promise<void>
+  /** Starts the Proof offered under the last reply (an open problem). Absent while work runs. */
+  onOffer?: (index: number) => Promise<boolean>
   /** The buttons under a reply that proposed new work: run it in parallel, or keep it for when the work ends
    * (started `now` when nothing runs any more). */
   schedule?: Schedule
@@ -942,7 +955,8 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hidde
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} schedule={schedule} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={index === turns.length - 1 ? onOffer : undefined}
+            schedule={schedule} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -1049,6 +1063,21 @@ function AsideExchange({ item, schedule }: { item: TranscriptItem; schedule?: Sc
   )
 }
 
+const OPEN_PROBLEM_CARD = 'Not started: this is a famous open problem.'
+const legacyProofOffer = (item: TranscriptItem) => item.role === 'route' && item.status === 'proposed' && item.mode === 'prove'
+  && !item.orchestrated && (item.reason || '').startsWith(OPEN_PROBLEM_CARD)
+
+/** The Proof of a famous open problem, offered under the reply that says so: one button, and what it may cost. It starts
+ * an Assistant turn with Proof selected; the server takes the offer once. */
+function ProofOffer({ cost, onStart }: { cost?: string; onStart: () => Promise<boolean> }) {
+  const [sending, setSending] = useState(false)
+  return <div className="aside-schedule" role="group" aria-label="Proof of an open problem">
+    <button type="button" className="btn btn-small" disabled={sending}
+      onClick={() => { setSending(true); void onStart().then((done) => { if (!done) setSending(false) }) }}>Start the proof</button>
+    {cost && <p className="proof-offer-cost">{cost}</p>}
+  </div>
+}
+
 /** The end of a request run in parallel, in a turn of its own: that turn's reply, or that it stopped or failed. */
 function ParallelResult({ item }: { item: TranscriptItem }) {
   const name = skillName(item.skill || '')
@@ -1070,9 +1099,9 @@ function ParallelResult({ item }: { item: TranscriptItem }) {
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office, onAnswer, schedule }: {
+function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office, onAnswer, onOffer, schedule }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; hiddenPause: number; running: boolean; office?: OfficeOutput[]
-  onAnswer?: (text: string, button: TurnButton) => Promise<void>; schedule?: Schedule
+  onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (index: number) => Promise<boolean>; schedule?: Schedule
 }) {
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
@@ -1106,7 +1135,9 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
       // A job the user started (in parallel, or from its card) is drawn as the assistant's own workers are, once the
       // server lists it among the agents; a card not started yet keeps its own look, with Start.
       const batch = mode === 'free' && (item.orchestrated || item.parallel || item.agent_status) ? groups.get(index) : undefined
-      if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
+      // An earlier version's card offering the Proof of an open problem: offered the new way, in the last turn only.
+      if (legacyProofOffer(item)) { if (onOffer) out.push(<ProofOffer key={'offer' + index} cost={(item.reason || '').slice(OPEN_PROBLEM_CARD.length).trim()} onStart={() => onOffer(index)} />) }
+      else if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
       else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {
       if (markFor(item) !== mark) { flush(index); mark = markFor(item) }
@@ -1129,6 +1160,7 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
           {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
             .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
+          {item.proof_offer?.status === 'proposed' && onOffer && <ProofOffer cost={item.proof_offer.cost} onStart={() => onOffer(index)} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
           </div>}
