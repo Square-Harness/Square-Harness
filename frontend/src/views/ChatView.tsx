@@ -524,6 +524,34 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     }
   }
   const submit = (event: FormEvent) => { event.preventDefault(); send() }
+  // Ask now (mathagent/gui/aside.py): while this conversation's Assistant turn runs, a question is answered at once
+  // by the Assistant, beside the turn, which goes on. One at a time; plain text, no file and no skill call.
+  const answering = !!data?.transcript.some((item) => item.role === 'aside' && item.pending)
+  const askable = free && !!id && !!task && task.kind === 'chat' && task.state !== 'pausing'
+  const typedQuestion = !!draft.trim() && !attachments.length && !validCall(draft, selectedCall)
+  const [asking, setAsking] = useState(false)
+  const asked = useRef<string | null>(null)
+  const ask = async (preset?: 'status') => {
+    if (!id || !askable || answering || asking || (!preset && !typedQuestion)) return
+    const sent = draft
+    setAsking(true)
+    setSendError('')
+    try {
+      const { aside } = await api.aside(id, preset ? { preset } : { content: sent.trim() })
+      if (preset) return
+      asked.current = aside
+      saveDraft(id, unsent(loadDraft(id), sent))
+      setDraft((now) => unsent(now, sent))
+      pinned.current = true
+    } catch (reason) { setSendError((reason as Error).message) } finally { setAsking(false) }
+  }
+  // A typed question that got no answer comes back to an empty message box, to be asked again or queued.
+  useEffect(() => {
+    const item = asked.current && data?.transcript.find((entry) => entry.role === 'aside' && entry.aside_id === asked.current)
+    if (!item || item.pending) return
+    asked.current = null
+    if (item.discarded && item.question) setDraft((now) => now.trim() ? now : item.question!)
+  }, [data?.transcript])
   const changeProject = async (project: string | null) => {
     if (sending || resuming || projectSaving || work.blocked) return
     const chatId = id || createdChat.current
@@ -580,7 +608,15 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSelectedCall(free ? typedCall(text, true) : null)
   })
   // Esc in the message box closes a menu only; pausing is a click on Pause.
-  const boxKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => recall(event)
+  // Ctrl+Enter (⌘ on a Mac) asks now while a turn runs; Enter alone still queues the message for after it.
+  const boxKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (askable && event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+      event.preventDefault()
+      void ask()
+      return true
+    }
+    return recall(event)
+  }
   const lastTask = app.snapshot.task
   const taskError = lastTask?.target === id && lastTask.state === 'error' ? lastTask.error : ''
   const last = transcript.at(-1)
@@ -607,6 +643,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
     {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
     <span className="composer-top-space" />
+    {askable && typedQuestion && <button type="button" className="composer-chip composer-ask" disabled={answering || asking} onClick={() => { void ask() }}
+      title="The assistant answers at once and the work goes on. Enter alone keeps your message for after this turn.">
+      Ask now <kbd>{MAC ? '⌘' : 'Ctrl'}+Enter</kbd></button>}
+    {askable && !typedQuestion && <button type="button" className="composer-chip composer-ask" disabled={answering || asking} onClick={() => { void ask('status') }}
+      title="The assistant says what is running, on what, and what has already come back. The work goes on.">
+      What’s going on?</button>}
     {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
     {start && <button type="submit" className="btn btn-primary composer-send composer-send-start"
       disabled={blocked || sending || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)}>
@@ -938,6 +980,37 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   )
 }
 
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+
+/** A question asked with Ask now while the turn was running, and the reply the Assistant gave beside it
+ * (mathagent/gui/aside.py). It stands where it was asked and is no part of the turn's answer. */
+function AsideExchange({ item }: { item: TranscriptItem }) {
+  const status = item.preset === 'status'
+  const since = item.time ? new Date(item.time).getTime() / 1000 : NaN
+  return (
+    <>
+      <section className={'message message-user message-aside' + (item.discarded ? ' message-discarded' : '')}
+        aria-label="Your question during the run" title={item.time ? 'Asked ' + ago(item.time) : undefined}>
+        <div className="message-body bubble">
+          {status ? <p className="aside-preset">What’s going on?</p> : <Markdown quiet>{literalUnderscores(item.question || '')}</Markdown>}
+        </div>
+      </section>
+      <div className="entry message message-model message-aside">
+        <ModelMark thinking={!!item.pending} />
+        <div className="message-body">
+          {item.pending ? <ThinkingLine word={item.waiting_model ? 'Waiting for the model, behind the work in progress' : 'Answering while the work goes on'} since={Number.isNaN(since) ? undefined : since} />
+            : item.discarded ? <p className="notice">No answer{item.error ? `: ${item.error}` : '.'}</p>
+            : <div className="step">
+              <p className="aside-label">Answered during the run</p>
+              <Markdown className="interim">{item.content}</Markdown>
+              <div className="message-actions"><CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} /></div>
+            </div>}
+        </div>
+      </div>
+    </>
+  )
+}
+
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
@@ -1006,6 +1079,9 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, hiddenPause, running,
           )}
         </div>,
       )
+    } else if (item.role === 'aside') {
+      flush(index)
+      out.push(<AsideExchange key={'aside' + index} item={item} />)
     } else if (item.role === 'review') {
       blocks.push(
         <div key={index} className="review-note">

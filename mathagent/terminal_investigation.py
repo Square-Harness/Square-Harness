@@ -4,7 +4,7 @@
 """Terminal controls for the same durable conversation and worker host as the web app."""
 import copy
 
-from .gui import store
+from .gui import aside, store
 from .gui.hub import Busy, Hub
 from .gui.server import folder_lock
 from .investigation import list_records, load_record
@@ -18,7 +18,8 @@ def _pause_causes(root, chat_id, state):
     """What stopped the run. The terminal shows neither the worker cards nor the chat notices."""
     slots = (state.get('investigation') or {}).get('tasks', {}).values()
     causes = [slot['reason'] for slot in slots if slot['status'] == 'interrupted' and slot.get('reason')]
-    last = store.load_chat(root, chat_id)['transcript'][-1]
+    # A question asked beside the run in the web app (Ask now) may follow the run's own notice.
+    last = next(reversed(aside.without_asides(store.load_chat(root, chat_id))), {})
     if last.get('role') == 'notice':
         causes.append(last['content'])
     return list(dict.fromkeys(causes))

@@ -1131,6 +1131,19 @@ change); do not move them to `localStorage` or to the server. While the tab is
 hidden, `frontend/src/attention.ts` puts ended work in the tab title from the
 `task` events and restores the title when the tab is shown again.
 
+Ask now (`Hub.ask_now`, `POST /api/chats/<id>/aside`, `gui/aside.py`) answers one question at a time beside a
+running Assistant turn, never beside a job started from a card or an Explore turn. The question is one transcript
+item `{'role': 'aside', 'aside_id', 'question', 'content', 'pending', 'model', 'time', 'preset'?}`, appended while
+the turn runs and completed in place by `aside_id` (`store.finish_aside`), never by index: the transcript stays
+append-only, so the turn's stored indices (`card_index`, `message_index`, route cards) are unaffected. Readers that
+look for a turn's own items skip asides (`aside.without_asides`: admission, the last-notice checks,
+`previous_writeup_source`). While the side call has had no model output for
+`Interruptible.FIRST_OUTPUT_NOTICE_SECONDS` the pending item carries `waiting_model: true` (`_ModelWait`). A pending
+item that no thread of this process answers (the interface stopped) is settled as discarded when its conversation
+is read (`Hub.settle_stale_asides`). Answered asides join the model history after the next committed turn
+(`aside.history_pairs`, prefixed `orchestrator.ASIDE_ASKED`, which `_slides_design` does not count as an answer to a design);
+search indexes answered ones; a shared copy leaves all of them out.
+
 Conversation titles run after successful work, one at a time, at the lowest
 priority: the title waits (without registering as an inference owner) until
 a model-request slot is free and no request waits (`InferencePool.free`),

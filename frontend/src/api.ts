@@ -618,7 +618,15 @@ export type TranscriptItem = AgentOrigin & {
   started_at?: string
   ended_at?: string
   error_code?: string
-  role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment'
+  /** 'aside': a `question` asked with Ask now while a turn ran, and the reply given beside that turn as `content`
+   * (mathagent/gui/aside.py). `pending` until the reply arrives; `discarded` with an `error` when none came. A
+   * `preset` of 'status' is the What's going on? button: it has no typed question. */
+  role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment' | 'aside'
+  aside_id?: string
+  pending?: boolean
+  /** On a pending aside: its call has had no output from the model for 12 s (queued behind the work, or slow to start). */
+  waiting_model?: boolean
+  preset?: 'status'
   content: string
   time: string
   thinking?: string
@@ -980,6 +988,9 @@ export const api = {
   reviewMarkdownUrl: (id: string) => `/api/research/${id}/download.md`,
   reviewBibtexUrl: (id: string) => `/api/research/${id}/download.bib`,
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
+  /** Ask now: a question answered at once by the Assistant while its turn goes on. Refused (409) while another one
+   * is being answered, and (400) when nothing runs in the conversation. */
+  aside: (id: string, question: { content: string } | { preset: 'status' }) => post<{ ok: boolean; aside: string }>(`/api/chats/${id}/aside`, question),
   route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, queue = false) =>
     post<{ ok: boolean; task?: TaskSummary }>(`/api/chats/${id}/route`, { ...message, mode_call, queue }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),

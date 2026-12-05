@@ -580,6 +580,14 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .bubble .katex-display { margin: 0.3em 0; }
 .bubble .attachments, .bubble .message-sources { margin-top: 8px; }
 .message-discarded .bubble { opacity: 0.7; }
+/* Ask now: a question asked while the turn ran and its reply, set a little apart from the turn's own steps. */
+.aside-label { margin: 0 0 2px; font: 12px/18px var(--font-ui); color: var(--text-3); }
+.aside-preset { margin: 0; font: var(--writing); }
+.message-aside .bubble { border-style: dashed; background: none; }
+.message-aside .message-actions { margin-top: 4px; }
+.composer-top .composer-ask { flex: none; cursor: pointer; }
+.composer-top .composer-ask:disabled { color: var(--text-3); cursor: default; }
+.composer-ask > kbd { font: 11px/16px var(--font-ui); color: var(--text-3); }
 .chat-inner .intro { margin-top: 8px; }
 
 /* A delegated skill: icon, name, one status sentence and one way into the notebook; Advanced folds the figures. */

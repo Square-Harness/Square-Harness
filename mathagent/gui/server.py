@@ -765,7 +765,8 @@ def chat_office_view(h, body, id, artifact):
 def chat(h, body, id):
     from . import office
     hub = h.server.hub
-    saved = store.load_chat(hub.root, id)
+    # A question asked during a run that an earlier process never answered is settled here, once.
+    saved = hub.settle_stale_asides(id, store.load_chat(hub.root, id))
     result = _chat_view(saved, hub.root)
     result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)

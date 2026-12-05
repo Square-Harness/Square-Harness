@@ -316,6 +316,8 @@ ASIDE_STATUS = ('CONTROLLER: the user pressed "What\'s going on?". Say what your
 ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')
 ASIDE_ROUNDS = 2
 ASIDE_PREDICT = 800
+# How an answered aside enters the model context of later turns (gui/aside.py). Model context, never shown to the user.
+ASIDE_ASKED = 'Asked while the previous request was still running, and answered beside it: '
 
 NUMERICS_POLICY = """
 Before relying on a nontrivial claim (an inequality, positivity, a matrix or spectral
@@ -1124,6 +1126,11 @@ class Orchestrator:
             # Workers not tied to a delegation of this context (an investigation's tasks): shown as the interface does.
             messages.append({'role': 'user', 'content': 'CONTROLLER: what the interface shows of the other workers of '
                              'this turn: ' + json.dumps(list(workers.values()), ensure_ascii=False)})
+        elif not placed and not children:
+            # Asked while the turn chooses its workflow (the routing step) or writes a direct reply: POLICY_ASIDE speaks
+            # of delegated workers, and there are none yet.
+            messages.append({'role': 'user', 'content': 'CONTROLLER: no worker of this turn has started yet: the turn '
+                             'is still choosing what to do, or writing its reply.'})
         messages.append({'role': 'user', 'content': ASIDE_STATUS if preset == 'status' else question.strip()})
         context = [value for value in (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
                                        WORKSPACE_FILES + snapshot['workspace_overview'] if snapshot['workspace_overview'] else '')
@@ -1816,7 +1823,9 @@ class Orchestrator:
         'documents': those the reading read, 'fresh': whether the user has not written since}. None otherwise."""
         found, answered = None, set()
         for message in self.state['history']:
-            if message.get('role') == 'user' and found:
+            # A question asked beside the run that made the design (Ask now) joins the history after that turn: it was
+            # asked before the design was shown, and is no answer to it.
+            if message.get('role') == 'user' and found and not str(message.get('content', '')).startswith(ASIDE_ASKED):
                 found['fresh'] = False
             if message.get('role') == 'tool' and found and message.get('tool_call_id') == found['call']:
                 try:

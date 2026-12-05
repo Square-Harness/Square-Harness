@@ -424,6 +424,50 @@ class InterruptibleLlamaCpp(Interruptible, LlamaCpp):
 INTERRUPTIBLE = {'ollama': InterruptibleOllama, 'openai': InterruptibleOpenAI, 'llamacpp': InterruptibleLlamaCpp}
 
 
+class _ModelWait:
+    """Whether a question asked during a run (Ask now) still waits for its model's first output after
+    FIRST_OUTPUT_NOTICE_SECONDS: queued behind the workers' calls (a single local GPU serves one at a time), or a
+    provider slow to start. ``show(waiting)`` saves it on the pending item; its monitor thread is its only caller."""
+
+    def __init__(self, show):
+        self.show, self.since, self.shown = show, None, False
+        self.closed = threading.Event()
+        self.thread = threading.Thread(target=self._monitor, daemon=True, name='square-aside-wait')
+        self.thread.start()
+
+    def watch(self, client):
+        wait = self
+
+        class Watched:
+            def stream(self, payload):
+                wait.since = time.monotonic()
+                try:
+                    for event in client.stream(payload):
+                        wait.since = None
+                        yield event
+                finally:
+                    wait.since = None
+
+            def __getattr__(self, name):
+                return getattr(client, name)
+        return Watched()
+
+    def _monitor(self):
+        while not self.closed.wait(0.5):
+            since = self.since
+            waiting = since is not None and time.monotonic() - since >= Interruptible.FIRST_OUTPUT_NOTICE_SECONDS
+            if waiting != self.shown:
+                try:
+                    self.show(waiting)
+                except (OSError, ValueError, store.NotFound):
+                    return  # the conversation was deleted meanwhile
+                self.shown = waiting
+
+    def close(self):
+        self.closed.set()
+        self.thread.join(10)
+
+
 class Task:
     def __init__(self, kind, target, label, title='', on_update=None, *, model=None, reasoning_effort=None):
         self.id = uuid.uuid4().hex[:12]
@@ -785,7 +829,8 @@ class Hub:
             if task.error and task.kind == 'chat':
                 try:
                     chat = store.load_chat(self.root, task.target)
-                    last = chat['transcript'][-1] if chat['transcript'] else {}
+                    # A question asked beside the run (Ask now) may follow the turn's own notice.
+                    last = next(reversed(aside.without_asides(chat)), {})
                     if last.get('role') != 'notice' or not (task.error in last.get('content', '') or last.get('content', '') in task.error):
                         self._discarded(task.target, '', AgentError(task.error))
                 except (ValueError, OSError, store.NotFound):
@@ -901,18 +946,23 @@ class Hub:
                 raise Busy('The interface is shutting down.')
             running = [t for t in self._tasks.values() if t.origin_chat == chat_id and t.state in RUNNING
                        and not t.cancel.is_set()]
-            turn = next((t for t in running if t.kind == 'chat'), running[0] if running else None)
+            # Only the Assistant's own turn answers beside itself. A job started from a card, or an Explore turn, has
+            # no Assistant context: what the Agents panel shows would describe the previous turn.
+            turn = next((t for t in running if t.kind == 'chat' and t.target == chat_id and t.label == 'Assistant'), None)
             if turn is None:
-                raise ValueError('Nothing is running in this conversation: send the message as usual.')
+                raise ValueError('The Assistant is not working on this conversation: queue the message for after the job.'
+                                 if running else 'Nothing is running in this conversation: send the message as usual.')
             if chat_id in self._asides:
                 raise Busy('The previous question asked during the run is still being answered.')
             side = Task('aside', chat_id, 'Question during the run', model=turn.model)
             side.aside_id = uuid.uuid4().hex
             side.stop_reason = None
+            # The folder of the question: the answer is saved there even if another folder is opened meanwhile.
+            side.root = self.root
             self._asides[chat_id] = side
             self.inference.register(side.id)
         try:
-            store.append_items(self.root, chat_id, [{
+            store.append_items(side.root, chat_id, [{
                 'role': 'aside', 'aside_id': side.aside_id, 'question': question, 'content': '', 'pending': True,
                 'model': turn.model, 'time': store._now(), **({'preset': preset} if preset else {})}])
         except BaseException:
@@ -923,6 +973,24 @@ class Hub:
                                        daemon=True, name='square-aside')
         side.thread.start()
         return side.aside_id
+
+    def _aside_waiting(self, root, chat_id, aside_id, waiting):
+        if store.aside_waiting(root, chat_id, aside_id, waiting):
+            self.bus.publish('chat_saved', chat=chat_id)
+
+    def settle_stale_asides(self, chat_id, chat):
+        """Settle the questions of this conversation that no thread of this process answers (Ask now): the interface
+        stopped between a question and its answer. Returns the conversation as saved."""
+        with self._lock:
+            live = {side.aside_id for side in self._asides.values()}
+        stale = store.stale_asides(chat, live)
+        if not stale:
+            return chat
+        for aside_id in stale:  # finish_aside leaves an aside answered meanwhile as it is
+            store.finish_aside(self.root, chat_id, aside_id,
+                               {'discarded': True, 'error': 'The interface stopped before this question was answered.'})
+        self.bus.publish('chat_saved', chat=chat_id)
+        return store.load_chat(self.root, chat_id)
 
     def _release_aside(self, chat_id, side):
         with self._lock:
@@ -940,7 +1008,8 @@ class Hub:
 
     def _answer_aside(self, chat_id, side, turn, question, preset):
         """The side call of ask_now. Its failure is shown on the question and costs the running turn nothing."""
-        fields, client = None, None
+        fields, client, root = None, None, side.root
+        wait = _ModelWait(lambda waiting: self._aside_waiting(root, chat_id, side.aside_id, waiting))
         try:
             # The same model and endpoint as the turn, with its own small allowance; a hosted quota counts the call
             # in the client, as for any other. mode='aside' binds no sandbox.
@@ -952,17 +1021,17 @@ class Hub:
                 entry = self._parents.get(chat_id)
             parent = entry[1]() if entry is not None and entry[0] is turn else None
             state = getattr(parent, 'state', None) or {}
-            chat = store.load_chat(self.root, chat_id)
+            chat = store.load_chat(root, chat_id)
             if state.get('status') == 'running':
                 status = aside.snapshot(chat, store.ROUTE_NAMES, time.time())
-                reply = parent.answer_aside(question, status, client, preset=preset)
+                reply = parent.answer_aside(question, status, wait.watch(client), preset=preset)
             else:
                 payload = {'model': agent.model, 'think': False, 'stream': True,
                            'messages': aside.fallback_messages(chat, question, store.ROUTE_NAMES, time.time(), preset=preset),
                            'options': {'num_ctx': agent.ctx, 'num_predict': aside.OUTPUT_TOKENS,
                                        'temperature': agent.temperature}}
                 parts, done = [], False
-                for event in client.stream(payload):
+                for event in wait.watch(client).stream(payload):
                     parts.append((event.get('message') or {}).get('content') or '')
                     done = done or bool(event.get('done'))
                 reply = ''.join(parts).strip()
@@ -977,9 +1046,10 @@ class Hub:
             fields = {'discarded': True, 'error': side.stop_reason if side.cancel.is_set() and side.stop_reason
                       else str(exc) or type(exc).__name__}
         finally:
+            wait.close()  # its last write comes before the answer's, which clears the flag
             usage = store._turn_usage(client.snapshot()) if client is not None else None
             try:
-                store.finish_aside(self.root, chat_id, side.aside_id, fields or {'discarded': True,
+                store.finish_aside(root, chat_id, side.aside_id, fields or {'discarded': True,
                                    'error': 'The question could not be answered.'}, usage)
             except (OSError, ValueError, store.NotFound):
                 pass  # the conversation was deleted meanwhile

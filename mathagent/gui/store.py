@@ -1194,12 +1194,15 @@ def _search_texts(chat):
         if not isinstance(item, dict) or item.get('discarded'):
             continue
         role = item.get('role')
-        text = item.get('content') if role in SEARCH_ROLES else item.get('request') if role == 'route' else None
-        if isinstance(text, str) and text.strip():
-            texts.append(text)
-            size += len(text)
-            if size > SEARCH_CHAT_CHARS:
-                break
+        found = ([item.get('content')] if role in SEARCH_ROLES else [item.get('request')] if role == 'route' else
+                 # A question asked beside a run (Ask now) and its reply, once answered (a failed one is discarded).
+                 [item.get('question'), item.get('content')] if role == 'aside' and not item.get('pending') else [])
+        for text in found:
+            if isinstance(text, str) and text.strip():
+                texts.append(text)
+                size += len(text)
+        if size > SEARCH_CHAT_CHARS:
+            break
     return texts
 
 
@@ -1473,6 +1476,7 @@ def finish_aside(root, chat_id, aside_id, fields, usage=None):
                  and entry.get('aside_id') == aside_id), None)
     if item is None or not item.get('pending'):
         return item
+    item.pop('waiting_model', None)
     item.update(fields, pending=False)
     if usage:
         total = chat.setdefault('aside_usage', {'input_tokens': 0, 'output_tokens': 0, 'seconds': 0})
@@ -1482,6 +1486,31 @@ def finish_aside(root, chat_id, aside_id, fields, usage=None):
                 total[key] = round(total[key] + value, 1) if key == 'seconds' else total[key] + value
     _save_chat(root, chat)
     return item
+
+
+@_locked_chat
+def aside_waiting(root, chat_id, aside_id, waiting):
+    """Show on a pending aside whether its call is still waiting for the model's first output (``waiting_model``).
+
+    Only a pending aside changes; returns whether the saved item changed."""
+    chat = load_chat(root, chat_id)
+    item = next((entry for entry in chat['transcript'] if entry.get('role') == 'aside'
+                 and entry.get('aside_id') == aside_id and entry.get('pending')), None)
+    if item is None or bool(item.get('waiting_model')) == bool(waiting):
+        return False
+    if waiting:
+        item['waiting_model'] = True
+    else:
+        item.pop('waiting_model', None)
+    _save_chat(root, chat)
+    return True
+
+
+def stale_asides(chat, live):
+    """IDs of the pending asides whose answer no thread of this process is writing (``live``): the interface
+    stopped (a crash, a kill) between the question and its answer."""
+    return [item['aside_id'] for item in chat['transcript'] if item.get('role') == 'aside' and item.get('pending')
+            and isinstance(item.get('aside_id'), str) and item['aside_id'] not in live]
 
 
 def _archive_experiments(chat, next_state):
@@ -2402,7 +2431,8 @@ def previous_writeup_source(root, chat, *, before=None):
     """Identify the previous turn's single deliverable, including any displayed experiment files."""
     transcript = chat['transcript'][:before]
     start = next((i for i in range(len(transcript) - 1, -1, -1) if transcript[i].get('role') == 'user'), -1)
-    turn = list(enumerate(transcript[start + 1:], start + 1))
+    # A question asked beside the turn (Ask now), answered or not, is no part of its deliverable.
+    turn = [(i, item) for i, item in enumerate(transcript[start + 1:], start + 1) if item.get('role') != 'aside']
     if start < 0 or any(item.get('discarded') for _, item in turn):
         return None
     answers = [(i, item['content']) for i, item in turn if item.get('role') == 'assistant'

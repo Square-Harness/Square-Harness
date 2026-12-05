@@ -245,11 +245,11 @@ class AskNowTests(GuiCase):
         # Once the turn committed, later turns see the exchange after it.
         history = store.image_history(store.load_chat(self.root, chat))
         self.assertEqual([(m['role'], m['content']) for m in history[-2:]],
-                         [('user', aside.ASKED + QUESTION), ('assistant', 'I am proving that a real square is nonnegative.')])
+                         [('user', orchestrator.ASIDE_ASKED + QUESTION), ('assistant', 'I am proving that a real square is nonnegative.')])
         self.assertTrue(self.asides(chat)[0]['in_history'])
         self.ok('POST', f'/api/chats/{chat}/route', {'content': 'Now for complex numbers?'})
         self.until(lambda: len(self.fake.requests) == 2)
-        self.assertIn(aside.ASKED + QUESTION, json.dumps(self.fake.requests[1]['messages']))
+        self.assertIn(orchestrator.ASIDE_ASKED + QUESTION, json.dumps(self.fake.requests[1]['messages']))
 
     def test_what_is_going_on_is_a_preset(self):
         chat = self.start()

@@ -2,15 +2,17 @@
 
 ## Unreleased
 
-- While the Assistant works, a question sent with **Ask now** (or the
-  **What's going on?** button) is answered at once by the Assistant itself, from
-  the conversation, the results returned so far and what the Agents panel shows
-  of the running skills; the work goes on and the reply is marked **Answered
-  during the run**. **Queue for after** keeps the former behaviour: the message
-  waits for the turn to end. Later turns see the exchange; the running one does
-  not. API: `POST /api/chats/<id>/aside` with `content` or `preset: "status"`.
-  The Assistant also answers questions about Square Harness itself from the
-  user guide, which it now reads section by section.
+- **Ask now**: while the Assistant works, type a question and click **Ask now** above the text box (Ctrl+Enter, or
+  ⌘+Enter on a Mac); the Assistant itself answers at once, from the conversation, the results returned so far and
+  what the Agents panel shows of the running skills, and the work goes on. With an empty box the same place offers
+  **What's going on?** in one click. The reply is marked **Answered during the run**; later turns see the exchange,
+  the running one does not. Enter alone still queues the message for after the turn.
+  API: `POST /api/chats/<id>/aside` with `content` or `preset: "status"`. A question still waiting for the model
+  after 12 seconds carries `waiting_model: true`; one left unanswered by an interface that stopped is marked as not
+  answered when its conversation is opened again. Conversation search finds answered questions and their replies.
+  While only a job started from a card runs, the question is refused: queue it instead.
+- The Assistant answers questions about Square Harness itself ("what can you do?", "how does the review work?") from
+  the user guide, which it reads section by section.
 - A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,
   fonts, layout) instead of only its paragraphs and tables, for attached files and for the files the assistant
   writes. **Text** brings the earlier view back; an Excel workbook still opens as its table, with **Pages** one click

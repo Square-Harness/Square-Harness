@@ -53,10 +53,14 @@ def _seconds(started, now):
 def snapshot(chat, names, now):
     """What the conversation's Agents panel shows of the running turn, and nothing more.
 
-    Each worker carries its lane ``id`` (the child id), which ``answer_aside`` matches to its delegation."""
+    Each worker carries its lane ``id`` (the child id), which ``answer_aside`` matches to its delegation. Until the
+    running turn saves its first checkpoint, the saved state is the previous turn's: its workers are not shown, and
+    the turn is ``starting``."""
     state = chat.get('assistant_state') or {}
     request = next((item.get('content', '') for item in reversed(chat.get('transcript') or [])
                     if item.get('role') == 'user' and not item.get('discarded')), '')
+    if state.get('status') != 'running':
+        return {'turn': {'request': request[:2000], 'status': 'starting'}, 'workers': []}
     workers = []
     for lane in agent_views.agents(chat, current_only=True):
         progress = lane.get('progress') or {}
@@ -81,7 +85,7 @@ def snapshot(chat, names, now):
         if recent and lane['status'] == 'running':
             worker['recent_activity'] = recent[-RECENT:]
         workers.append(worker)
-    return {'turn': {'request': request[:2000], 'status': state.get('status') or 'running'}, 'workers': workers}
+    return {'turn': {'request': request[:2000], 'status': 'running'}, 'workers': workers}
 
 
 def fallback_messages(chat, question, names, now, *, preset=None):
@@ -98,8 +102,7 @@ def fallback_messages(chat, question, names, now, *, preset=None):
              + '\n\nQUESTION\n' + asked}]
 
 
-# How an answered aside enters the model context of later turns. Model context, never shown to the user.
-ASKED = 'Asked while the previous request was still running, and answered beside it: '
+# The words that stand for the What's going on? button in the model context of later turns (never shown to the user).
 ASKED_STATUS = 'What is going on with the running work?'
 
 
@@ -112,12 +115,13 @@ def history_pairs(transcript):
     """Answered asides not yet in the model context, as user/assistant pairs; marks them ``in_history``.
 
     Called by the store when a turn commits, after the turn's own messages: the running turn never sees them."""
+    from ..orchestrator import ASIDE_ASKED  # the store imports this module: no orchestrator import at load time
     pairs = []
     for item in transcript:
         if (item.get('role') != 'aside' or item.get('pending') or item.get('discarded') or item.get('in_history')
                 or not isinstance(item.get('content'), str) or not item['content'].strip()):
             continue
         question = ASKED_STATUS if item.get('preset') == 'status' else str(item.get('question') or '')
-        pairs += [{'role': 'user', 'content': ASKED + question}, {'role': 'assistant', 'content': item['content']}]
+        pairs += [{'role': 'user', 'content': ASIDE_ASKED + question}, {'role': 'assistant', 'content': item['content']}]
         item['in_history'] = True
     return pairs
