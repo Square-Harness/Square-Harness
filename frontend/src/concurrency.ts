@@ -23,13 +23,14 @@ export const taskForJob = (snapshot: TaskSource, kind: TaskSummary['kind'], id: 
   activeTasks(snapshot).find((entry) => entry.task.kind === kind && entry.task.target === id)
 
 export function chatWork(snapshot: TaskSnapshot, id: string | null) {
-  if (!id) return { active: undefined, queued: undefined, routing: false, blocked: false }
+  if (!id) return { active: undefined, all: [] as TaskEntry[], queued: undefined, routing: false, blocked: false }
   // The Assistant's own turn leads (Pause and Stop act on it); a job the user started beside it has its own page.
   const mine = activeTasks(snapshot).filter((entry) => entry.task.target === id || entry.task.origin_chat === id || entry.live?.chat === id)
   const active = (mine.find((entry) => entry.task.kind === 'chat') || mine[0]) as TaskEntry | undefined
   const queued = snapshot.queue.find((task) => task.target === id || task.origin_chat === id)
   const routing = !!id && snapshot.routing.includes(id)
-  return { active, queued, routing, blocked: !!active || !!queued || routing }
+  // `all`: every task at work in the conversation, the jobs run in parallel included (Pause and Stop reach them all).
+  return { active, all: mine, queued, routing, blocked: !!active || !!queued || routing }
 }
 
 export const concurrencyLimits = (snapshot: TaskSnapshot, status?: { concurrency?: Concurrency } | null): Concurrency =>

@@ -1510,10 +1510,12 @@ def aside_waiting(root, chat_id, aside_id, waiting):
 @_locked_chat
 def set_aside_schedule(root, chat_id, aside_id, expected, **fields):
     """Record what became of the request an aside proposed (``schedule``), if it is still in the ``expected`` status.
-    Returns the item, or None when nothing changed."""
+    Without ``aside_id``: the last aside of the conversation in that status. Returns the item, or None when nothing
+    changed."""
     chat = load_chat(root, chat_id)
-    item = next((entry for entry in chat['transcript'] if entry.get('role') == 'aside'
-                 and entry.get('aside_id') == aside_id), None)
+    item = next((entry for entry in reversed(chat['transcript']) if entry.get('role') == 'aside'
+                 and (entry.get('aside_id') == aside_id if aside_id is not None else
+                      isinstance(entry.get('schedule'), dict) and entry['schedule'].get('status') == expected)), None)
     plan = item.get('schedule') if item is not None else None
     if not isinstance(plan, dict) or plan.get('status') != expected:
         return None
@@ -1543,16 +1545,21 @@ def _pending_pairs(root, chat):
 def settle_pairs(root, chat_id, note=None):
     """Before a new turn starts: put in the model context what happened outside the turns since the last one (the
     messages answered beside a job, the jobs that ended), then ``note``, a line of the controller about the
-    request that follows. A conversation with no saved context (an old one) is left as it is."""
+    request that follows. A conversation with no saved context yet (its first turn was stopped, or it is an old one)
+    gets the messages of its transcript first, as a turn that starts in it would read them, without the message of
+    the turn about to start."""
     chat = load_chat(root, chat_id)
-    if not chat.get('history'):
+    pairs = _pending_pairs(root, chat) + ([{'role': 'user', 'content': note}] if note else [])
+    if not pairs:
         return
-    pairs = _pending_pairs(root, chat)
-    if note:
-        pairs.append({'role': 'user', 'content': note})
-    if pairs:
-        chat['history'] = list(chat['history']) + pairs
-        _save_chat(root, chat)
+    base = list(chat.get('history') or [])
+    if not base:
+        base = [{'role': item['role'], 'content': item.get('content', '')} for item in chat['transcript']
+                if item.get('role') in ('user', 'assistant') and not item.get('discarded')]
+        if base and base[-1]['role'] == 'user':
+            base.pop()
+    chat['history'] = base + pairs
+    _save_chat(root, chat)
 
 
 def stale_asides(chat, live):

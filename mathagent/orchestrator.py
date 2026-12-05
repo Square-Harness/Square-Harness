@@ -314,13 +314,16 @@ change to the running work cannot be done by you beside the run. Then, every tim
 the request, the skill that would do it and when="ask". Its result says whether that skill can run in parallel
 with the work in progress. After it, ask the user in one or two sentences: when it can, whether to run it in
 parallel now or to schedule it for when the running work ends; when it cannot, whether to schedule it for then.
-The proposal exists only through that call: a reply that offers it without the call offers nothing. When the user
-has chosen, or asked outright for one of the two, call schedule_request with when="parallel" or when="later" and
-say what was done. A request run in parallel starts at once as a job of its own and sees nothing of the work still
-running; one scheduled for later starts when that work ends and is given its results: say so when the choice
-matters. Write the request so that it stands alone, in the user's words, with what the earlier messages of this
-exchange add. Never start or schedule what the user has not asked for, and say nothing of buttons or of the
-interface.
+The proposal exists only through that call: a reply that offers it without the call offers nothing. Nothing starts
+and nothing is scheduled before the user has answered that question: only when a later message of the user answers
+it do you call schedule_request with when="parallel" or when="later", and say what was done. A request run in
+parallel starts at once as a job of its own and sees nothing of the work still running; one scheduled for later
+starts when that work ends and is given its results: say so when the choice matters. Write the request so that it
+stands alone, in the user's words, with what the earlier messages of this exchange add.
+A message that asks again for the work already running (the same request, sent a second time) asks for nothing new:
+say that it is running, and propose nothing. The controller's line about what is kept for when the work ends is the
+truth of the moment: a request scheduled earlier and absent from it was cancelled by the user or has started. Never
+start or schedule what the user has not asked for, and say nothing of buttons or of the interface.
 This answer is no part of your turn's reply.
 """
 ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')  # and schedule_request, when the caller can schedule
@@ -1157,7 +1160,7 @@ class Orchestrator:
                                 'is running. when="ask": it is only proposed, and you ask the user. when="later": it is '
                                 'scheduled now and starts as a new turn when the running work ends. when="parallel": it '
                                 'starts now as a job of its own beside the running work. "later" and "parallel" only '
-                                'after the user chose that or asked for exactly that.',
+                                'in answer to the user\'s reply to a proposal: without one, the call only proposes.',
                                 {'request': {'type': 'string', 'description': 'The request, standing alone, in the user\'s words.'},
                                  'skill': {'type': 'string', 'enum': list(OFFERED_MODES), 'description':
                                            'The skill that would do the work: a mode of delegate.'},
@@ -1235,6 +1238,12 @@ class Orchestrator:
             # of delegated workers, and there are none yet.
             messages.append({'role': 'user', 'content': 'CONTROLLER: no worker of this turn has started yet: the turn '
                              'is still choosing what to do, or writing its reply.'})
+        kept = (status or {}).get('scheduled')
+        if kept is not None:
+            # What waits for the end of the work right now: an earlier reply may say otherwise (the user cancels a
+            # scheduled request with a button, and one that started is no longer waiting).
+            messages.append({'role': 'user', 'content': 'CONTROLLER: kept for when the running work ends, as of now: '
+                             + (json.dumps(kept, ensure_ascii=False) if kept else 'nothing') + '.'})
         messages.append({'role': 'user', 'content': question.strip()})
         context = [value for value in (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
                                        WORKSPACE_FILES + snapshot['workspace_overview'] if snapshot['workspace_overview'] else '')

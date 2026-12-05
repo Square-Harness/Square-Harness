@@ -1040,12 +1040,25 @@ class Hub:
             chat = store.load_chat(root, chat_id)
             earlier = aside.earlier_pairs(chat['transcript'])
             plan = {}
+            # A proposal of this run that the user has not answered yet: only then may the Assistant act on a reply.
+            proposed = any(item.get('role') == 'aside' and not item.get('in_history') and isinstance(item.get('schedule'), dict)
+                           and item['schedule'].get('status') == 'proposed' for item in chat['transcript'])
+            with self._lock:
+                waiting = self.followups.get(chat_id)
+            kept = [{'skill': store.ROUTE_NAMES.get(waiting.skill, waiting.skill or 'the Assistant'),
+                     'request': waiting.title}] if waiting is not None else []
 
             def schedule(request, skill, when):
                 # The Assistant proposes (two buttons under its reply) or, once the user chose, schedules the request
                 # for when the work ends or starts it beside the work.
                 parallel = skill in PARALLEL_MODES
                 plan.update(request=request, skill=skill, parallel=parallel, status='proposed')
+                if when != 'ask' and not proposed:
+                    # Nothing starts on the Assistant's reading of one message: the user answers a proposal first.
+                    return {'status': 'proposed', 'can_run_in_parallel': parallel, 'note':
+                            'Nothing was started or scheduled: the user has not been asked yet. Ask now'
+                            + (' whether to run it in parallel or to schedule it for when the running work ends.'
+                               if parallel else ' whether to schedule it for when the running work ends.')}
                 if when == 'ask':
                     return {'status': 'proposed', 'can_run_in_parallel': parallel, 'note':
                             'Now ask the user whether to run it in parallel or to schedule it for when the running work ends.'
@@ -1058,6 +1071,7 @@ class Hub:
                                     'conversation: it can only be scheduled for when the running work ends.'}
                         self.run_parallel(chat_id, skill, request, model=turn.model)
                         plan['status'] = 'parallel'
+                        store.set_aside_schedule(root, chat_id, None, 'proposed', status='parallel', asked=True)
                         return {'status': 'started', 'note': 'It runs now, beside the other work, as a job of its own.'}
                     queued = self._queue_followup(chat_id, request, [], None, None, turn.reasoning_effort, turn.model, skill=skill)
                 except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
@@ -1065,9 +1079,10 @@ class Hub:
                 if queued is None:
                     return {'status': 'refused', 'reason': 'The work has just ended: the user can send the request now.'}
                 plan['status'] = 'scheduled'
+                store.set_aside_schedule(root, chat_id, None, 'proposed', status='scheduled', asked=True)
                 return {'status': 'scheduled', 'note': 'It starts as a new turn when the running work ends, with its results.'}
             if state.get('status') == 'running':
-                status = aside.snapshot(chat, store.ROUTE_NAMES, time.time())
+                status = {**aside.snapshot(chat, store.ROUTE_NAMES, time.time()), 'scheduled': kept}
                 reply = parent.answer_aside(question, status, wait.watch(client), earlier=earlier, schedule=schedule)
             elif turn.kind != 'chat':
                 # A job started from a card: no turn is running, so the Assistant answers on the saved conversation.
@@ -1075,8 +1090,8 @@ class Hub:
                            for message in store.image_history(chat)]
                 history = history or [{'role': item['role'], 'content': item.get('content', '')} for item in chat['transcript']
                                       if item.get('role') in ('user', 'assistant') and not item.get('discarded')]
-                status = aside.job_snapshot(chat, turn.summary(), store.ROUTE_NAMES, time.time(),
-                                            self._job_details(root, turn), list(turn.activity))
+                status = {**aside.job_snapshot(chat, turn.summary(), store.ROUTE_NAMES, time.time(),
+                                               self._job_details(root, turn), list(turn.activity)), 'scheduled': kept}
                 parent = Orchestrator(agent, lambda *args: {})
                 parent.state = {'status': 'running', 'history': history, 'history_prefix_count': len(history),
                                 'messages': copy.deepcopy(history), 'pending_calls': [], 'children': []}
@@ -1307,6 +1322,12 @@ class Hub:
                 followup.cancel.set()
                 followup.ready.set()
         if followup is not None:
+            try:
+                # The reply that scheduled it is told, for the Assistant's later answers.
+                if store.set_aside_schedule(self.root, followup.target, None, 'scheduled', status='cancelled'):
+                    self.bus.publish('chat_saved', chat=followup.target)
+            except (OSError, ValueError, store.NotFound):
+                pass
             self._publish_queue()
             self._publish_task(followup)
             return followup

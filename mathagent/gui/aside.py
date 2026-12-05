@@ -157,8 +157,10 @@ def without_asides(chat):
     return [item for item in chat.get('transcript') or [] if item.get('role') != 'aside']
 
 
-# What the reply of an answered proposal did, as the when of its schedule_request call ('queued': an older name).
-_WHEN = {'proposed': 'ask', 'scheduled': 'later', 'queued': 'later', 'parallel': 'parallel'}
+# What the reply of an answered proposal did, as the when of its schedule_request call ('queued': an older name;
+# 'cancelled': scheduled, then taken off by the user).
+_WHEN = {'proposed': 'ask', 'scheduled': 'later', 'queued': 'later', 'parallel': 'parallel', 'cancelled': 'later'}
+CANCELLED = '[CONTROLLER: the user later cancelled this scheduled request: it will not start.]'
 
 
 def earlier_pairs(transcript):
@@ -181,9 +183,12 @@ def earlier_pairs(transcript):
                                    'name': 'schedule_request', 'arguments': {'request': str(plan.get('request') or ''),
                                                                              'skill': plan['skill'], 'when': asked}}}]},
                               {'role': 'tool', 'tool_name': 'schedule_request', 'tool_call_id': call,
-                               'content': json.dumps({'status': 'proposed' if asked == 'ask' else plan['status'],
+                               'content': json.dumps({'status': 'proposed' if asked == 'ask' else 'scheduled'
+                                                      if asked == 'later' else plan['status'],
                                                       **({'the_user_then_chose': _WHEN[plan['status']]}
-                                                         if asked == 'ask' and plan['status'] != 'proposed' else {})})}]
+                                                         if asked == 'ask' and plan['status'] != 'proposed' else {}),
+                                                      **({'the_user_then': 'cancelled it: it will not start'}
+                                                         if plan['status'] == 'cancelled' else {})})}]
             pairs[-1].append({'role': 'assistant', 'content': item['content']})
     return [message for exchange in pairs[-6:] for message in exchange]
 
@@ -213,6 +218,8 @@ def pending_pairs(transcript, saved=None, names=None):
                 or not isinstance(item.get('content'), str) or not item['content'].strip()):
             continue
         question = ASKED_STATUS if item.get('preset') == 'status' else str(item.get('question') or '')
-        pairs += [{'role': 'user', 'content': ASIDE_ASKED + question}, {'role': 'assistant', 'content': item['content']}]
+        cancelled = isinstance(item.get('schedule'), dict) and item['schedule'].get('status') == 'cancelled'
+        pairs += [{'role': 'user', 'content': ASIDE_ASKED + question},
+                  {'role': 'assistant', 'content': item['content'] + ('\n\n' + CANCELLED if cancelled else '')}]
         item['in_history'] = True
     return pairs

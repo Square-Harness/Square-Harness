@@ -548,6 +548,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSendError('')
     try {
       const { aside } = await api.aside(id, sent.trim())
+      rememberMessage(sent.trim())
       asked.current = aside
       saveDraft(id, unsent(loadDraft(id), sent))
       setDraft((now) => unsent(now, sent))
@@ -604,12 +605,20 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSendError('')
     try { await api.stopInvestigation(id, data?.investigation?.id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
+  // Pause and Stop act on every task at work in this conversation (the Assistant's turn and the jobs the user ran in
+  // parallel), not on the leading one alone. The first refusal is reported; the others still take effect.
+  const everyTask = async (act: (task: string) => Promise<unknown>) => {
+    const results = await Promise.allSettled(work.all.filter((entry) => entry.task.state !== 'pausing').map((entry) => act(entry.task.id)))
+    const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+    if (failed) throw failed.reason
+  }
   // Stop for good: a running turn pauses and is then closed; a paused one is closed at once. Saved work is kept.
   const stop = async () => {
     if (!id || resuming) return
     setSendError('')
     try {
-      if (task) await api.kill(task.id)
+      // Stop reaches all the work of the conversation: the Assistant's turn and the jobs run in parallel.
+      if (task) await everyTask((entry) => api.kill(entry))
       else { setResuming(true); await api.stopAssistant(id) }
     } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
@@ -750,7 +759,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             <EnterIcon size={18} /></button>}
           {!start && !keyed && <div className="composer-actions" ref={sideButtons}>
           {ours ? <div className="composer-actions-pair">
-            <button type="button" className="btn composer-send" disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).catch((reason: Error) => setSendError(reason.message))}
+            <button type="button" className="btn composer-send" disabled={task?.state === 'pausing'} onClick={() => everyTask((entry) => api.pause(entry)).catch((reason: Error) => setSendError(reason.message))}
               aria-label={free ? 'Pause' : 'Stop'} title={free ? 'Pause at the next checkpoint: the work is saved and can be resumed' : undefined}>
               {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : free ? 'Pause' : 'Stop'}</span>
             </button>
@@ -945,6 +954,8 @@ const EXPLICIT_CALL = 'User explicitly selected @'
 function sentMessages(transcript: TranscriptItem[]) {
   const sent: string[] = []
   transcript.forEach((item, index) => {
+    // A message sent while work ran (an aside) was typed in the same box: it is recalled like the others.
+    if (item.role === 'aside') { if (item.question?.trim() && sent.at(-1) !== item.question) sent.push(item.question); return }
     if (item.role !== 'user' || !item.content.trim()) return
     let call: TranscriptItem | undefined
     for (let next = index + 1; next < transcript.length && transcript[next].role !== 'user' && !call; next++) {

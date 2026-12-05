@@ -13,7 +13,9 @@
   what the earlier work returned. The **Queued** line under the text box is gone: a message with a file or an `@`
   skill sent during a run waits as the same Scheduled card. What a job started outside the Assistant's turns (run in
   parallel, or started from a card) saved joins the Assistant's context when the job ends. Later turns see the
-  exchanges of the run; the running work does not.
+  exchanges of the run; the running work does not. Nothing starts or is scheduled before the user has answered the
+  proposal; the Assistant is told what is scheduled at the moment, so a cancelled request is known as cancelled.
+  Pause and Stop act on every task of the conversation, and ↑ recalls the messages sent during a run.
   API: `POST /api/chats/<id>/aside` with `content`; the answered item may carry
   `schedule: {request, skill, parallel, status: "proposed" | "scheduled" | "parallel"}`;
   `POST /api/chats/<id>/aside/<aside_id>/schedule` with `when: "parallel" | "later"` is the buttons' call. A queued

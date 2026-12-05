@@ -536,6 +536,8 @@ one with a message.
   When your message asks for new work (another proof, a literature review, a
   document), the Assistant does not do it on the spot: it asks what you want,
   and two buttons under its reply answer for you. You can also answer in words.
+  Nothing starts and nothing is scheduled before you have answered, and a
+  message that repeats the request already running starts no second copy.
   - **Run in parallel** starts it now, as a job of its own beside the work in
     progress. Its card appears in the conversation and in the notebook's
     **Agents** like any other skill at work. It sees nothing of the work still
@@ -551,7 +553,10 @@ one with a message.
     conversation, jobs run in parallel included.
 
   What a job run in parallel saved reaches the Assistant when the job ends, so
-  later messages can use it. A message with an attached file or a skill picked
+  later messages can use it. **Pause** and **Stop** act on all the work of the
+  conversation, jobs run in parallel included; a paused parallel job resumes
+  from its own page. The **↑** key in an empty text box also recalls the
+  messages you sent during a run. A message with an attached file or a skill picked
   with `@` is not sent to the Assistant during the run: it is scheduled as it
   is, and shown the same way. One message is answered at a time; **Pause** and **Stop** also cancel one still waiting for its answer, and
   a message that gets no answer comes back to the text box. The running work
