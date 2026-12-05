@@ -305,8 +305,9 @@ export function splitBlocks(text: string): string[] {
   return blocks
 }
 
-/** From this length a text is typeset in sections (components/Markdown). */
-export const LONG_TEXT = 12_000
+/** From this length a text is typeset in sections (components/Markdown). Short enough to cover a proof of a few
+ * thousand characters: with dozens of displayed formulas it is as heavy to draw as a much longer plain text. */
+export const LONG_TEXT = 3_000
 export type Section = { text: string; cont: boolean }
 const LIST_ITEM = /^(?:(\d{1,9})([.)])|([-*+]))[ \t]+\S/
 const INDENTED = /^(?: {2,}|\t)\s*\S/
@@ -316,7 +317,7 @@ const INDENTED = /^(?: {2,}|\t)\s*\S/
  * between the items of a long tight list (`cont`: that piece continues the list of the piece before; an ordered
  * piece is renumbered so that it starts where the list had got to). Returns null when the text cannot be cut safely
  * (footnotes, link definitions and raw HTML tie distant parts together) or need not be. */
-export function splitSections(text: string, size = 5000): Section[] | null {
+export function splitSections(text: string, size = 1800): Section[] | null {
   if (/\[\^|^ {0,3}\[[^\]\n]+\]:|^ {0,3}<[A-Za-z!/?]/m.test(text)) return null
   const lines = text.split('\n')
   // Lines inside (or delimiting) a code fence or a displayed formula are never a place to cut.
