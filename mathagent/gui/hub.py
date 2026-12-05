@@ -1386,13 +1386,16 @@ class Hub:
         if outcome != 'finished' and not error:
             error = next((item['content'] for item in reversed(items[start:]) if item.get('role') == 'notice'
                           and item.get('content')), None)
-        # The worker whose files or job the card stands for: the last one that made a file (a figure, a document: such
-        # workers have no job), else the last one with a job of its own.
+        # What the card stands for, taken from the turn's workers one by one: the files of the last one that made a file
+        # (a figure, a document: such workers have no job; a write-up has both), and the job of the last one that had a
+        # job of its own (a Proof a Document first ran keeps its job beside the Document's file).
         cards = [item for item in items[start:] if item.get('role') == 'route']
-        worker = next((item for item in reversed(cards) if item.get('outputs')),
-                      next((item for item in reversed(cards) if item.get('job_id')), {}))
+        made = next((item for item in reversed(cards) if item.get('outputs')), {})
+        worker = next((item for item in reversed(cards) if item.get('job_id')), {})
         fields = {'status': {'finished': 'done', 'stopped': 'stopped'}.get(outcome, 'failed'), 'error': error,
-                  **{key: worker[key] for key in ('job_id', 'outputs', 'outcome') if worker.get(key)}}
+                  **({'job_id': worker['job_id']} if worker.get('job_id') else {}),
+                  **({'outputs': made['outputs']} if made.get('outputs') else {}),
+                  **({'outcome': (made or worker)['outcome']} if (made or worker).get('outcome') else {})}
         result = {'role': 'aside', 'parallel_result': True, 'aside_id': uuid.uuid4().hex, 'skill': card.get('mode'),
                   'request': card.get('request') or '', 'card': index, 'outcome': outcome, 'content': reply,
                   'pending': False, 'time': store._now(),

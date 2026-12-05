@@ -93,18 +93,20 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : operational ? (agent.error?.code === 'worker_budget_exhausted' ? '' : taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || []))
       : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : phase || latest || 'Starting work')
       : workNotice(agent.outcome || '')
-    const cardOutput = agent.card_index != null && (item?.outputs || oldAnswers.has(agent.card_index))
+    // A worker of a request run in parallel stands at that request's card; its files are those of its own card there.
+    const card = agent.side_chat ? { outputs: agent.card_outputs || undefined, job_id: undefined } : item
+    const cardOutput = agent.card_index != null && (card?.outputs || (!agent.side_chat && oldAnswers.has(agent.card_index)))
     const nativeOutput = agent.job_id && (agent.mode === 'check' || proof || job) ? agent.job_id : null
     let outputId = agent.answer_id || nativeOutput || (cardOutput ? 'card-' + agent.card_index : null)
     // A missing legacy job stays in the activity view. Only link to a native notebook that exists.
     const book = proof ? 'prove' : job?.kind
-    const review = agent.mode === 'literature' ? literatureReviewState(job, item?.outputs) : null
+    const review = agent.mode === 'literature' ? literatureReviewState(job, card?.outputs) : null
     if (review && !review.readable) outputId = review.outputs.bib && agent.job_id ? agent.job_id + ':bib' : null
     const notebook = !book || !agent.job_id ? null : review
       ? literatureReviewLink(chat.mode, chat.id, agent.job_id, review.readable)
       : { url: href(book, agent.job_id, null, chat.id), label: 'Open ' + skillName(agent.mode).toLowerCase() }
-    const documentJob = agent.job_id || item?.job_id
-    const outputs = review?.outputs || job?.outputs || item?.outputs
+    const documentJob = agent.job_id || card?.job_id
+    const outputs = review?.outputs || job?.outputs || card?.outputs
     // A write-up's or a review's downloads belong to its job; a Document's file has none (outputs.document).
     const documents = outputs && (documentJob || outputs.document) ? { job: documentJob || null, outputs } : null
     const page = agent.job_id && book && (PAGE_MODES as readonly string[]).includes(book) ? { mode: book as PageMode, id: agent.job_id } : null

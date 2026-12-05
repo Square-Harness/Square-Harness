@@ -1981,8 +1981,13 @@ def _side_lanes(root, chat, lanes):
         inner = agent_views.agents(side)
         _agent_receipts(root, side, inner)
         for worker in inner:
+            # Each worker keeps the files of its own card (a Document beside the Proof it first ran, say): the
+            # parent's card stands for the whole turn.
+            own = side['transcript'][worker['card_index']] if type(worker.get('card_index')) is int and \
+                0 <= worker['card_index'] < len(side['transcript']) else {}
             worker.update(card_index=lane['card_index'], turn_id=lane['turn_id'], batch_id=lane['batch_id'], parallel=True,
-                          side_chat=side_id, task=lane.get('task'), side_status=status)
+                          side_chat=side_id, task=lane.get('task'), side_status=status,
+                          card_outputs=own.get('outputs') if isinstance(own.get('outputs'), dict) else None)
             if status != 'running' and worker['status'] in ('running', 'waiting'):
                 worker['status'] = 'stopped'
         result.extend(inner or [{**lane, 'status': _SIDE_LANE[status], 'side_status': status}])
@@ -2963,6 +2968,13 @@ def _has_chat_job(root, chat_id, folder, job_id):
     links = _chat_evidence(chat)
     if (folder, job_id) in links:
         return True
+    # A check or a computation made by a request run in parallel: it belongs to that turn's own conversation.
+    for _, side_id in ([] if chat.get('side_of') else side_chats(chat)):
+        try:
+            if (folder, job_id) in _chat_evidence(load_chat(root, side_id)):
+                return True
+        except (NotFound, OSError, ValueError):
+            continue
     from ..project_index import collect
     return any((folder, job_id) in e.get('links', []) and
                (e.get('chat_id') == chat_id or (e['folder'], e['job_id']) in links) for e in collect(root))
@@ -3081,6 +3093,22 @@ def conversation_record(root, chat_id, before=None, skip=None):
             parts.append(f'## Sandbox result ({record["status"]})\n\nExecuted Python code (seed: {record.get("seed")}):\n\n'
                          + '```python\n' + record['code'] + '\n```\n\nOutput:\n' + record.get('stdout', '')
                          + '\nFigures available to the document: ' + ', '.join(figures))
+        elif role == 'aside' and item.get('parallel_result') and not chat.get('side_of'):
+            # A request run in parallel: what its turn's workers gave and its reply, once, where it ended.
+            card = chat['transcript'][item['card']] if isinstance(item.get('card'), int) and 0 <= item['card'] < len(chat['transcript']) else {}
+            try:
+                side = load_chat(root, card['side_chat'])
+                start = next(i for i, entry in enumerate(side['transcript']) if entry.get('role') == 'user')
+                inner = conversation_record(root, side['id'], skip=start)
+            except (KeyError, StopIteration, NotFound, OSError, ValueError, TypeError):
+                inner = (item.get('content') or '').strip()
+            name = ROUTE_NAMES.get(item.get('skill'), item.get('skill') or 'request')
+            outcome = {'finished': '', 'stopped': ' (stopped before it finished)'}.get(item.get('outcome'), ' (did not finish)')
+            task = ' '.join(str(item.get('request') or '').split())[:1500]
+            body = ('\n' + inner.strip()).replace('\n## ', '\n### ') if inner.strip() else ''
+            parts.append(f'## Run in parallel: {name}{outcome}\n\nTask: {task}' + ('\n' + body if body else ''))
+        elif role == 'route' and item.get('side_chat'):
+            continue  # its results are given with the result of the request run in parallel, above
         elif role == 'route' and item.get('status') == 'done':
             mode = item.get('mode')
             # The worker's own result when the Assistant ran it; a suggested job's saved state otherwise.

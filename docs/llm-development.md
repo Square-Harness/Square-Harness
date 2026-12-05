@@ -1198,8 +1198,17 @@ result item through `store.finish_side`: an aside with `parallel_result`, `outco
 `POST /api/chats/<id>/routes/<index>/resume` (`Hub.resume_side`) resumes one, and `/assistant/resume` resumes the
 parent's turn and every paused side turn. Side conversations are left out of `list_chats` (and so of search and
 titles); `Hub.delete_chat` deletes them with the parent; their usage is added to the parent's (`assistant_view`); a
-worker answer is served from the parent's address (`store.saved_chat_answer`). Office files a side turn writes stay in
-its own conversation, and two requests run in parallel can write a file of the same name. Older parallel cards
+worker answer, check or computation is served from the parent's address (`store.saved_chat_answer`,
+`store._has_chat_job`). `Hub._end_side` copies on the card the files of the last worker that made a file and the job of
+the last worker with a job (a Document beside the Proof it first ran keeps both); each worker lane carries the files of
+its own card in the side conversation (`card_outputs`), which `agents.ts` uses instead of the parent card's. A write-up
+reads a request run in parallel once, where its result item stands (`store.conversation_record` reads the side
+conversation's workers and reply; the card itself is skipped). A side turn always has its skill selected, so it makes
+no Office deliverable (`OfficeTurn` exists only in turns without one). Document and TikZ choose their file name and
+create the file under one lock of the process (`workers._DOCUMENT_SAVE_LOCK`, `documents.available_path`,
+`revisions.replace_file` refuses an existing file), so two parallel turns asking for the same name get `name.tex` and
+`name-2.tex`. Pause under the message box also cancels the conversation's tasks still waiting for a free slot (nothing
+was done; their card can start them again), through `/api/queue/<task>/cancel`, which holds the scheduled requests. Older parallel cards
 (`parallel` without `side_chat`, with `agent_status`) are still drawn, as stopped once their task is gone.
 
 The Proof of a famous open problem (the routing step's `open_problem`, `open_problem_suggestion` in `mode_calls`,

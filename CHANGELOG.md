@@ -33,7 +33,11 @@
   scheduled request; the Agents header counts paused work as paused. The Assistant is told what became of each
   proposal (scheduled, run in parallel, started, cancelled, lost). A message with a file or an `@` skill sent during
   a run is scheduled the same way; one typed while the work is pausing stays in the text box. ↑ recalls the messages
-  sent during a run. Later turns see the exchanges of the run; the running work does not. A conversation whose only
+  sent during a run. Pause also cancels work of the conversation still waiting for a free place (its card can start
+  it again). A request run in parallel is read once by a later write-up; its checks and computations open from the
+  conversation; the card of a parallel Document that first ran a Proof keeps both the Proof's job and the Document's
+  file, each worker showing its own; two parallel figures or documents asking for the same file name get two files.
+  Later turns see the exchanges of the run; the running work does not. A conversation whose only
   turn was stopped no longer brings the stopped request back into the next turn's context.
   API: `POST /api/chats/<id>/aside` with `content`; a reply that proposed work carries
   `schedule: {id, request, skill, parallel, status}` (status `proposed`, `scheduled`, `parallel`, `started`,

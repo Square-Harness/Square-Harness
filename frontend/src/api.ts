@@ -286,6 +286,8 @@ export type Agent = {
   /** A worker of a request run in parallel: the hidden conversation of its turn, and how that turn stands. */
   side_chat?: string
   side_status?: 'running' | 'paused' | 'stopped' | 'finished' | 'failed'
+  /** Of such a worker: the files its own card holds (the request's card stands for the whole turn). */
+  card_outputs?: TranscriptItem['outputs'] | null
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }

@@ -621,10 +621,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSendError('')
     try { await api.stopInvestigation(id, data?.investigation?.id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
-  // Pause and Stop act on every task at work in this conversation (the Assistant's turn and the jobs the user ran in
-  // parallel), not on the leading one alone. The first refusal is reported; the others still take effect.
+  // Pause acts on every task at work in this conversation (the Assistant's turn, the requests run in parallel, the jobs
+  // started from its cards), not on the leading one alone; one still waiting for a free slot has done nothing to
+  // keep, and is cancelled (its card can start it again). The first refusal is reported; the others still take effect.
   const everyTask = async (act: (task: string) => Promise<unknown>) => {
-    const results = await Promise.allSettled(work.all.filter((entry) => entry.task.state !== 'pausing').map((entry) => act(entry.task.id)))
+    const waiting = app.snapshot.queue.filter((item) => !item.followup && item.state === 'queued' && (item.target === id || item.origin_chat === id))
+    const results = await Promise.allSettled([...work.all.filter((entry) => entry.task.state !== 'pausing').map((entry) => act(entry.task.id)),
+      ...waiting.map((item) => api.cancelQueued(item.id))])
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failed) throw failed.reason
   }

@@ -569,7 +569,11 @@ one with a message.
   restarts; they then wait the same way, with **Start now** and **Cancel**.
   **Pause**, **Resume** and **Stop** under the text box act on all the work of
   the conversation: the Assistant's turn and the requests run in parallel. A
-  paused request run in parallel also has its own **Resume** on its card. The
+  paused request run in parallel also has its own **Resume** on its card. Work
+  still waiting for a free place when you press **Pause** is cancelled, since
+  it has done nothing yet; its card can start it again. What a request run in
+  parallel produced (its files, its checks, its reply) opens from the
+  conversation, and a later write-up of the conversation includes it. The
   **↑** key in an empty text box also recalls the messages you sent during a
   run. A message with an attached file or a skill picked with `@` is not sent
   to the Assistant during the run: it is scheduled as it is, and shown the
