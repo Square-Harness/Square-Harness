@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- A conversation keeps one pair of versions per file it writes (before and after its latest change) instead of one
+  pair per change: a new change to the file deletes the earlier pair and its PDFs, and the version a Document worker
+  created counts as the first. Revising a file many times no longer piles up hidden copies until the conversation is
+  deleted. An earlier card of the same file says it was modified again later, with a link to the latest changes.
+- **View changes** compares the file before the revision with the file as it is now: your edits since are among the
+  changes shown, and the panel says so. **Revert this change** works on that comparison and counts as an edit of the
+  file: it no longer keeps a copy of its own.
+- The next revision of a file is shown what changed in it since the conversation last wrote it (your edits, a revert),
+  instead of the last three changes the conversation made.
+- Editing a file while Revise works on it no longer loses the revision: your edits are merged into it line by line
+  when it is saved (a block of yours that touches a line the revision changed is dropped and listed), and the reply
+  always warns that a merge happened. Edits that break LaTeX compilation are kept and reported. When another
+  conversation's revision of the same file is saved first, the later one is still not saved, with a message that says
+  so.
+- A LaTeX source you saved that does not compile: the viewer now says its changes are invalid LaTeX and were kept.
+- Jobs no longer keep every model call's files: a review, write-up, literature review or check deletes the request
+  and the streamed answer of each finished call when its run ends, and a proof deletes them once it can no longer
+  continue. Outputs, checkpoints, candidates, evidence and reviews stay.
+  `SQUARE_KEEP_INTERMEDIATE=1` in the environment keeps everything, to debug or test.
+- Deleting a conversation that is in no project now deletes the jobs it started (proofs, reports, checks, literature
+  reviews, write-ups, runs, and the jobs those started); files in your folder remain, and the dialog says so. A
+  project conversation's jobs stay in the project's findings until the project is deleted, which now deletes them.
+- A save that fails for good is deleted at once; one a pause interrupted stays only while its turn can be resumed. The
+  pages a LaTeX revision looked at are deleted once its turn has answered (or can no longer resume), and with the
+  conversation. The slide images a Write-up looked at are deleted when it finishes.
 - The start page's examples keep following one another while the pointer rests over the list of skills; only a
   skill actually pointed at holds its own example, and they go on from that skill when the pointer leaves it.
 - A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,

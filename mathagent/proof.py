@@ -738,6 +738,11 @@ class ProofRunner:
                 self.state['seconds_used'] = self._elapsed()
                 self._clock = None
                 self.state['active_checkpoint_wall'] = None
+                # A finished call's request (the tools it offered: ProofTurns.process) and stream (a continuation's
+                # notes, its result on resume) are read again until the proof can no longer continue.
+                if self.state['status'] in TERMINAL and not budget_stop(self.state):
+                    from .intermediate import prune_calls
+                    prune_calls(self.store.directory, self.state.get('calls', []))
                 self._save()
             return self._result()
 

@@ -1684,7 +1684,8 @@ class ReviewBase(ResearchRunner):
         tail += appendix + ['', '## Usage', '',
                             f'Status: `{s["status"]}`. Phase: `{s["phase"]}`.{self._effort_note()} Job ID: `{s["id"]}`.', '',
                             self._usage(), '',
-                            'state.json keeps the pinned source, the map, every check and re-check; artifacts/ keeps each request and streamed answer.']
+                            'state.json keeps the pinned source, the map, every check and re-check. artifacts/ keeps the reading checkpoints; '
+                            'each call\'s request and streamed answer are deleted once no resume can read them again.']
         _atomic_write(self.directory / 'report.md', _bytes('\n'.join(head + body + tail)))
         if s['draft'] != previous_draft:
             self._save()  # GUI detail reads state.json, including after the final report is assembled.

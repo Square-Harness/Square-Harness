@@ -258,6 +258,7 @@ class DeepInfraWorkflowTests(GuiCase):
         os.environ.pop('SQUARE_OPENAI_STRUCTURED_THINKING_FRACTION', None)
         super().setUp()
 
+    @patch.dict(os.environ, {'SQUARE_KEEP_INTERMEDIATE': '1'})  # it reads the finished proof's streams
     def test_api_key_gui_proof_preserves_reasoning_usage_and_private_credentials(self):
         self.fake.replies = [(PROOF, 'Solver reasoning.', 37),
                              (json.dumps(APPROVAL), 'Reviewer reasoning.', 23)]

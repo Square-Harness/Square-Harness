@@ -8397,6 +8397,7 @@ class WriteupRunner(ResearchRunner):
                 group = sheets[start:start + images.MAX_IMAGES]
                 refs = [images.snapshot_bytes(self.agent.workspace.root, f'slides-{numbers_[0]:02d}-{numbers_[-1]:02d}.png', png)
                         for numbers_, png in group]
+                self._note_images(refs)
                 shown = [n for numbers_, _ in group for n in numbers_]
                 instruction = (
                     f'These images are contact sheets of a Beamer presentation: slides {shown[0]} to {shown[-1]}, two to an '
@@ -8442,6 +8443,7 @@ class WriteupRunner(ResearchRunner):
             sheet = next((png for numbers_, png in pdf_figures.contact_sheets([pages[slide - 1]], per_sheet=1, columns=1)), None)
             try:
                 ref = images.snapshot_bytes(self.agent.workspace.root, f'slide-{slide:02d}.png', sheet) if sheet else None
+                self._note_images([ref] if ref else [])
                 fixed = self._rewrite_frame(chunk, defects, '; '.join(item['where'] for item in items if item['where']), ref)
             except (ResearchBudget, ValueError, OSError):
                 break
@@ -8455,6 +8457,13 @@ class WriteupRunner(ResearchRunner):
             return
         self.state['body'] = '\n'.join(rows)
         self.state['phase'] = 'assemble'
+
+    def _note_images(self, refs):
+        """The slide images serve this job's own look calls alone: noted in its state, so that they are deleted when it
+        finishes (_finish), including after a resume, or when it is discarded."""
+        kept = self.state.setdefault('look_images', [])
+        kept.extend({'sha256': ref['sha256'], 'mime': ref['mime']} for ref in refs
+                    if all(ref['sha256'] != item['sha256'] for item in kept))
 
     def _rewrite_frame(self, frame, defects, where, ref=None):
         """One call that repairs the layout of a frame seen on its slide (attached when `ref` is given): the frame
@@ -8644,6 +8653,9 @@ class WriteupRunner(ResearchRunner):
             return
         ready = self.state.get('readiness') == 'ready'
         self.state['status'] = 'complete' if ready else 'partial'
+        if self.state.get('look_images'):
+            from . import images
+            images.forget(self.agent.workspace.root, self.state.pop('look_images'))
         gates = self.state.get('gates') or []
         if self.state.get('review_offer') == 'pending' and self._slides():
             # Slides offer no review (_review_held). Recorded as declined: the page then says that the content was
