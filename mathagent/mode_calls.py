@@ -11,7 +11,7 @@ from .agent import AgentError
 from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
-from .orchestrator import Orchestrator
+from .orchestrator import TURN_BUTTONS, Orchestrator
 from .proof_routing import route_request, writer_needs_proof, writer_proof_objective
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
@@ -361,9 +361,14 @@ class ModeOrchestrator(Orchestrator):
     modes and narrow source/reference requests keep their existing seeded calls.
     """
 
-    def __init__(self, *args, required_mode=None, required_effort=None, local_markdown_conversion=False, **kwargs):
+    def __init__(self, *args, required_mode=None, required_effort=None, local_markdown_conversion=False, button=None,
+                 **kwargs):
         if required_mode is not None and required_mode not in JOB_MODES + USER_MODES:
             raise ValueError('Unknown selected mode call')
+        if button is not None and button not in TURN_BUTTONS:
+            raise ValueError('Unknown button')
+        # The button of the interface that sent this message (TURN_BUTTONS), as data beside its text.
+        self.button = button
         if required_effort is not None and required_effort not in EFFORTS + LEGACY_EFFORTS:
             raise ValueError('Unknown selected effort')
         self.required_mode = required_mode
@@ -886,6 +891,8 @@ class ModeOrchestrator(Orchestrator):
         if self.required_effort or self.required_mode:
             self.required_effort = 'high'
         super()._new_state(query, files, history)
+        if self.button:
+            self.state['button'] = self.button
         if not self.required_mode and not files and getattr(self.agent, 'notebook_answer', None):
             self.state.pop('notebook_source', None)
             self.state['notebook_answer'] = self.agent.notebook_answer
@@ -1009,6 +1016,7 @@ class ModeOrchestrator(Orchestrator):
             allow_tools = True
         super()._complete_pending(allow_tools=allow_tools)
         if self._slides_steps(allow_tools):
+            super()._complete_pending(allow_tools=allow_tools)
             return
         state = self.state
         if (getattr(self.agent.client, 'profile', 'default') not in HOSTED_DS4

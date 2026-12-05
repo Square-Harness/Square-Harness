@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useEffectEvent, useR
 import { api, fileDownloadUrl, fileRawUrl, PDF_FIT, REFRESH_CITATIONS, type CitedDocument, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
-import { ErrorNote, Loading, Modal } from '../components/common'
+import { ErrorNote, Loading, Modal, modalOpen } from '../components/common'
 import { CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
 import { Markdown } from '../components/Markdown'
 import { OfficeFilePreview } from '../components/OfficeFiles'
@@ -65,7 +65,7 @@ function SidePanel({ label, children }: { label: string; children: ReactNode }) 
   // Covering the page on a narrow screen, it closes with Escape like the notebook.
   useEffect(() => {
     if (wide) return
-    const keys = (event: KeyboardEvent) => { if (event.key === 'Escape' && !document.querySelector('.modal-scrim')) closeFile() }
+    const keys = (event: KeyboardEvent) => { if (event.key === 'Escape' && !modalOpen()) closeFile() }
     document.addEventListener('keydown', keys)
     return () => document.removeEventListener('keydown', keys)
   }, [wide])

@@ -106,9 +106,14 @@ export type ModelChoice = {
   defaults?: Partial<Defaults>  // the limits the forms start from for this model
 }
 
+/** The button of the interface that sends a message, sent as data beside the text shown as the user's message: the
+ * server acts on it, never on the words. */
+export type TurnButton = 'write_slides'
+
 type ChatSubmission = {
   model?: string
   content: string
+  button?: TurnButton
   files: string[]
   upload_ids: string[]
   reasoning_effort?: ThinkingLevel | 'none'

@@ -50,8 +50,8 @@ from ..source_tasks import excludes_external_sources, explore_sources, named_exp
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
 from ..router import JOB_MODES
-from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, SLIDES_BRIEF, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
-                            check_assistant_transport)
+from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
+                            check_assistant_transport, talk_step)
 from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
@@ -146,7 +146,7 @@ class _ChatWorkerHost:
                     child_id=child['id'], turn_id=child.get('turn_id'), batch_id=child.get('batch_id'),
                     started_at=stamp, status_time=stamp, files=files, images=image_refs,
                     effort=action['effort'], reason=action['reason'], orchestrated=True, task=self.task.id, time=stamp)
-        if action['mode'] == 'explore' and action['request'].startswith(SLIDES_BRIEF):
+        if talk_step(action) == TALK_DESIGN:
             item['talk_design'] = True  # the reply that shows this design gets a button that answers yes
         index, job = store.start_worker_card(self.root, self.chat_id, item, child.get('card_index'))
         child['card_index'] = index
@@ -840,7 +840,8 @@ class Hub:
         if finished is not None and finished.origin_chat and finished.state == 'done':
             self._schedule_title(self.root, finished.origin_chat)
 
-    def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids=()):
+    def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids=(),
+                        button=None):
         """Hold a message sent while the conversation is busy; None when it can start now."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
@@ -860,7 +861,7 @@ class Hub:
             with self._publish_uploads(chat, content, files, upload_ids, model) as accepted:
                 image_paths = [name for name in accepted if images.is_image(name)]
                 frozen = images.snapshot(self.root, image_paths) if upload_ids and image_paths else []
-                task.followup = (content, accepted, required_mode, required_effort, frozen)
+                task.followup = (content, accepted, required_mode, required_effort, frozen, button)
                 self.followups[chat_id] = task
         if upload_ids:
             self.bus.publish('files')
@@ -869,11 +870,11 @@ class Hub:
         return task
 
     def _start_followup(self, task):
-        content, files, mode, effort, frozen = task.followup
+        content, files, mode, effort, frozen, button = task.followup
         task.followup = None  # from here on an ordinary Assistant turn with the same ID
         try:
             self._assistant_turn(task.target, content, files, required_mode=mode, required_effort=effort, task=task,
-                                 queued_images=frozen)
+                                 queued_images=frozen, button=button)
         except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
             with self._lock:
                 task.state, task.error, task.finished = 'error', str(exc), time.time()
@@ -2077,8 +2078,9 @@ class Hub:
     # -- Assistant: bounded main agent and existing workers -----------------
 
     def route(self, chat_id, content, files=(), *, required_mode=None, required_effort=None, queue=False,
-              reasoning_effort=None, upload_ids=(), model=None):
-        """Start an Assistant turn; with ``queue``, a busy conversation runs it after its current turn."""
+              reasoning_effort=None, upload_ids=(), model=None, button=None):
+        """Start an Assistant turn; with ``queue``, a busy conversation runs it after its current turn. ``button``:
+        the button of the interface that sent this message (orchestrator.TURN_BUTTONS)."""
         model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
         with self._lock:
@@ -2086,11 +2088,12 @@ class Hub:
         if waiting is not None:
             raise Busy('A follow-up message is already queued for this conversation. Cancel it to send another.')
         if queue:
-            task = self._queue_followup(chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids)
+            task = self._queue_followup(chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids,
+                                        button)
             if task is not None:
                 return task
         return self._assistant_turn(chat_id, content, files, required_mode=required_mode, required_effort=required_effort,
-                                    reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model)
+                                    reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model, button=button)
 
     def resume_assistant(self, chat_id):
         return self._assistant_turn(chat_id, '', resume=True)
@@ -2168,7 +2171,7 @@ class Hub:
                 'report': previous['draft'], 'followup': not full_review_requested(content)}
 
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
-                        reasoning_effort=None, upload_ids=(), queued_images=(), model=None):
+                        reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None):
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
@@ -2499,7 +2502,7 @@ class Hub:
             else:
                 parent = ModeOrchestrator(main, delegate, required_mode=required_mode,
                                           required_effort=required_effort or (previous or {}).get('required_effort'),
-                                          local_markdown_conversion=local_conversion, **options)
+                                          local_markdown_conversion=local_conversion, button=button, **options)
             checkpoint_lock = parent._state_lock
             history = store.image_history(fresh)
             if not history:

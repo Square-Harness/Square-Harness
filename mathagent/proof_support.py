@@ -258,7 +258,8 @@ def _evidence(runner, request, view, *, investigation_view=None):
         child.cancel = child_library.cancelled
     else:
         child = factory(agent, runner.emit, proof_source=_named_proof_source(runner, request))
-    runner.emit('notice', f'Proof {proof_id}: {request["role"]} requested {kind} evidence ({native_id}).')
+    # Shown as it is in the worker's activity: a sentence to read, not a record for the interface to parse.
+    runner.emit('notice', f'The {request["role"]} asked for a literature {"check" if kind == "check" else "review"}.')
     if saved:
         # A resumed Proof may find its research job already paused at its deadline. Preserve
         # the native failure and avoid dispatching a research call to rediscover the same limit.

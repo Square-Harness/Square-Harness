@@ -115,9 +115,6 @@
 .side-time { margin-left: auto; white-space: nowrap; }
 .side-variant { font-weight: 600; color: var(--text-2); }
 .side-preview { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-project { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 46%; color: var(--ink); }
-.side-project svg { flex: none; }
-.side-project > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tally { display: inline-flex; gap: 7px; }
 .tally-item { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric: tabular-nums; }
 
@@ -743,7 +740,6 @@ select {
 .job-source-workspace > .job { min-width: 0; }
 @media (min-width: 1200px) {
   .job-source-workspace:has(.file-panel) > .job { grid-template-columns: minmax(0, 1fr); }
-  .job-source-workspace:has(.file-panel) .job-aside { display: none; }
 }
 /* The viewer beside a conversation (a .work-panel): one header line (name, tools, Download, Close), then the file. */
 .file-panel .file-view, .work-panel-file .file-view { padding: 10px 16px 16px; }

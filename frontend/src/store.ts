@@ -87,7 +87,7 @@ export function setProjectFilter(projectFilter: string) {
   set({ projectFilter })
 }
 
-/** The current time, refreshed every five seconds: for how long running work has run. */
+/** The current time, refreshed every second: for how long running work has run. */
 let clockNow = Date.now()
 const clockListeners = new Set<() => void>()
 let clockTimer: number | undefined

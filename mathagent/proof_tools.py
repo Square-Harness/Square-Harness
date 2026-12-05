@@ -205,7 +205,7 @@ class ProofDesk:
         results = sorted(found.values(), key=lambda r: -len(r['found_by']))
         reply = {'provider': provider, 'searches': searches, 'results': results,
                  'note': 'found_by lists the positions in searches of the queries that found a record.'}
-        room = getattr(self.literature, 'result_chars', None) or 20000
+        room = self.literature.result_chars  # one tool reply: a share of the model's context (tools.result_budget)
         while results and len(json.dumps(reply, ensure_ascii=False)) > room:
             results.pop()
             reply['omitted_records'] = reply.get('omitted_records', 0) + 1

@@ -40,6 +40,7 @@ import zlib
 from .. import __version__
 from ..agent import AgentError
 from ..mode_calls import validated_mode_call
+from ..orchestrator import TURN_BUTTONS
 from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
@@ -821,9 +822,13 @@ def chat_message(h, body, id):
 @route('POST', '/api/chats/' + UUID + '/route')
 def chat_route(h, body, id):
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
+    # A button of the interface says which one it is as data, beside the text shown as the user's message.
+    button = body.get('button')
+    if button is not None and (button not in TURN_BUTTONS or mode is not None):
+        raise ValueError('Unknown button')
     task = h.server.hub.route(id, content, _files(body, 'files'), required_mode=mode,
                               required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'), queue=bool(_flag(body, 'queue')),
-                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'))
+                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'), button=button)
     # A follow-up queued behind the running turn has state 'queued'; cancel it with /api/queue/<task>/cancel.
     return {'ok': True, 'task': task.summary()}
 

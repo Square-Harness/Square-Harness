@@ -1564,7 +1564,8 @@ runs them in turn through the paper library, merges the records (`found_by`), an
 run a query with TeX markup or a relation sign (`proof_tools.FORMULA`; `L^2` and `Tr(A)`
 are accepted). Each new solver or verifier call starts with the searches made earlier in the
 proof that its own history does not show, including those inside its reference checks
-(`ProofTurns.search_log`); the model decides what to search next.
+(`ProofTurns.search_log`); the model decides what to search next. The merged results of a search and
+this log each take at most the room of one tool reply, which follows the model's context (`tools.result_budget`).
 While the Check runs, the worker's lane carries `using` (the card reads "Using
 Literature check"), and `store.proof_detail` adds the Check's output tokens and
 working time to the Proof's own, which the Proof receives only with the result.
@@ -2159,24 +2160,44 @@ material, notes pasted under the request are pinned as `request-notes.md`
 (`state['inline_material']`) and printed once in the writing call.
 
 Slides (the outline's kind `slides`) are a write-up with a talk design before
-it and their own verification after it. For a request for slides
-(`format_request.SLIDES_REQUEST`) with an attached PDF or `.tex` document and
-no selected skill, `Orchestrator._slides_steps` starts an Explore worker with
-`SLIDES_BRIEF` and the user's request; no slide is written in that turn
+it and their own verification after it. Whether a message asks for slides
+about the documents attached to it is asked to the model, once a turn and
+only when a PDF or `.tex` document is attached (`Orchestrator._slides_asked`,
+`SLIDES_ASKED`; the answer is saved in the turn's `slides_asked`, and a call
+that fails counts as no). No list of words decides it. For such a request
+with no selected skill, `Orchestrator._slides_steps` starts an Explore worker
+with `SLIDES_BRIEF` and the user's request; no slide is written in that turn
 (`_slides_wait` refuses a write-up, `SLIDES_DESIGNED` tells the Assistant to
-show the design and ask). The design awaits the user's answer for as long as
-no write-up follows it: `_slides_design` finds it in the saved history (the
-delegate whose request opens with the brief, with an answer, and no later
+show the design and ask). The controller marks the delegate calls of a talk
+with the argument `talk`: `{'step': 'design', 'request': the user's words so
+far, 'files': the files the reading did not read}` on the reading,
+`{'step': 'write'}` on the write-up of its slides. `talk_step` reads that
+mark, and nothing recognises a talk by the text of a request, so the brief can
+be edited freely (calls saved before the mark are still read by the opening
+and closing lines the brief had then, `_OLD_BRIEF_OPENING` and
+`_OLD_BRIEF_CLOSING`: leave those two alone). The design awaits the user's
+answer for as long as no write-up follows it: `_slides_design` finds it in
+the saved history (the marked reading, with an answer, and no later
 write-up), and `SLIDES_AWAITED` tells the Assistant how to carry the answer
-out. The Assistant only chooses between a write-up and another design (an
-explore request that opens with `SLIDES_AGAIN`); `_slides_answer` completes
-the delegate itself: the request is the user's own words (the first request,
-then `SLIDES_ANSWER` and each answer), the files are those of the first
-request (the ones the reading did not read travel in the design call's
-`slides_files`), and `_child` gives the write-up that request in place of the
-turn's message. A write-up started later counts as the slides only when the
-message, its request or its files speak of the slides or of the presented
-documents. The paper review never runs on slides and is never offered
+out. The Assistant only chooses between a write-up and another design, with
+the same argument (`talk`: `write` or `redesign`, offered by `_tools` only
+while a design awaits); `_slides_answer` completes the delegate itself: the
+request is the user's own words (the first request, then `SLIDES_ANSWER` and
+each answer), the files are those of the first request, and `_child` gives
+the write-up that request in place of the turn's message. Without the
+argument, a write-up counts as the slides only when it names the presented
+documents, or names no file while the message answers the design directly.
+The button under the design says which button it is as data: the route's
+`button` (`orchestrator.TURN_BUTTONS`, here `write_slides`) travels with the
+message to the turn's state, and `_slides_steps` then starts the write-up itself,
+from the first request and `SLIDES_ACCEPTED`; the text of that message is
+only the button's label. A write-up marked `write` tells its worker that it
+writes slides (`slides_requested`): a complete `.tex` attached is then the
+paper to present, and the figures of a PDF are cut out before the plan
+(`WriteupRunner._pdf_figures`). When nothing said so, the figures are cut out
+once the plan's kind is `slides`. With a selected `@writeup`, the same
+question (`_slides_asked`) sets the mark and no design is made.
+The paper review never runs on slides and is never offered
 (`WriteupRunner._review_held`): after `tidy` has fitted the frames that run
 off their slide, the `look` phase renders the compiled deck, asks the model
 for layout defects and rewrites those frames (`LOOK_ROUNDS`,
@@ -2186,9 +2207,9 @@ for layout defects and rewrites those frames (`LOOK_ROUNDS`,
 word the short reply (`SLIDES_DELIVERED`), without a question. In the
 interface, the card of a reading that designed a talk carries `talk_design`
 (`hub.start_card`), and the last reply of that turn shows the button **Yes,
-write the slides** (`SlidesAnswer` in `ChatView.tsx`), which sends that
-sentence as the user's message; it is shown for the last turn only, while no
-turn runs. The look of a deck written without a theme of the user's is drawn
+write the slides** (`SlidesAnswer` in `ChatView.tsx`), which sends its label
+as the user's message and `button: write_slides` beside it; it is shown for
+the last turn only, while no turn runs. The look of a deck written without a theme of the user's is drawn
 from the job's id: `writeup.BEAMER_PALETTES`, `BEAMER_TEMPLATES` and a tint
 (`beamer_look`). Every template's foot ends its last line of text with
 "n / total", which the `look` phase reads (`pdf_figures.frame_numbers`).

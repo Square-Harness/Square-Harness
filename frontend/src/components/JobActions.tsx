@@ -32,8 +32,9 @@ function proposal(kind: 'proof' | 'research', usage: Usage, tokenStep: number) {
   }
 }
 
-export function ResumeMore({ kind, id, usage, tokenStep, disabled }: {
-  kind: 'proof' | 'research'; id: string; usage: Usage; tokenStep: number; disabled?: boolean
+/** `tokenStep`: what one solve and its review can take, for a proof; research proposes a quarter of its allowance. */
+export function ResumeMore({ kind, id, usage, tokenStep = 0, disabled }: {
+  kind: 'proof' | 'research'; id: string; usage: Usage; tokenStep?: number; disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
   return <>
