@@ -98,6 +98,8 @@ export type ModelChoice = {
   id: string
   name: string
   image_support: boolean
+  /** Word and Excel files can be shown as pages (the server has LibreOffice). */
+  office_pages?: boolean
   /** Who makes the model and where, and a short comment on how it does here. */
   origin?: string
   note?: string
@@ -126,6 +128,8 @@ export type Status = {
   host: string
   backend: 'ollama' | 'openai' | 'llamacpp'
   image_support?: boolean
+  /** Word and Excel files can be shown as pages (the server has LibreOffice). */
+  office_pages?: boolean
   allow_python: boolean
   lan: boolean
   defaults: Defaults
@@ -1026,5 +1030,7 @@ export const api = {
  * and navpanes, Firefox zoom and pagemode; each ignores the others. */
 export const PDF_FIT = '#view=FitH&navpanes=0&pagemode=none&zoom=page-width'
 export const fileRawUrl = (path: string) => '/api/files/raw?path=' + encodeURIComponent(path)
+/** A Word or Excel file of the folder as its printed pages (a PDF the server makes with LibreOffice). */
+export const filePagesUrl = (path: string) => '/api/files/pages?path=' + encodeURIComponent(path)
 /** The file as it is on disk, as a download. */
 export const fileDownloadUrl = (path: string) => fileRawUrl(path) + '&download=1'

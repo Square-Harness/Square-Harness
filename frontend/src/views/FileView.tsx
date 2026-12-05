@@ -15,6 +15,7 @@ import { useTick } from '../store'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
 import { citationChat, citationTarget, closeFile, filesDeleted, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
 import { useInFront } from '../keptTabs'
+import { filePagesUrl } from '../api'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
 // brings them back while the file on disk is unchanged.
@@ -444,7 +445,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           : <iframe className="file-view-frame" title={file.name} src={fileRawUrl(path) + PDF_FIT} />)}
         {file?.kind === 'image' && <div className="file-view-image"><img src={fileRawUrl(path)} alt={file.name} /></div>}
         {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}
-          key={file.path + ':' + file.updated_at} preview={file.office} warnings={file.note ? [file.note] : undefined}
+          key={file.path + ':' + file.updated_at} preview={file.office} pagesUrl={filePagesUrl(path) + '&v=' + encodeURIComponent(file.updated_at)} warnings={file.note ? [file.note] : undefined}
           load={async (offset, sheet) => {
             const result = await api.viewFile(path, { sheet, offset })
             if (!result.office) throw new Error(result.note || 'This part of the file could not be opened.')

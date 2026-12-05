@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 
 from ..ledger import _atomic_write, _directory, _read, _regular
@@ -123,6 +124,65 @@ def download(root, chat, artifact_id):
     if path.stat().st_size > store.UPLOAD_BYTES:
         raise ValueError('Office artifact exceeds the download limit')
     return record['name'], path.read_bytes(), MIME[record['format']]
+
+
+# A Word or Excel file as its printed pages: LibreOffice converts it to a PDF, which the viewer shows as the document
+# looks (page, fonts, layout), where the text preview only lists its paragraphs and tables. Optional: without
+# LibreOffice the viewer keeps the text preview.
+PAGE_FORMATS = ('docx', 'xlsx')
+PAGE_SECONDS = 60
+
+
+def page_converter():
+    """LibreOffice's command, if it is installed."""
+    return shutil.which('soffice') or shutil.which('libreoffice')
+
+
+def pages(root, source):
+    """The PDF of a Word or Excel file, converted once per content and kept under the workspace's state folder."""
+    command = page_converter()
+    if not command:
+        raise store.NotFound('Showing the pages of an Office file needs LibreOffice, which is not installed here.')
+    source = Path(source)
+    suffix = source.suffix.lower()
+    if suffix[1:] not in PAGE_FORMATS:
+        raise ValueError('Only Word and Excel files are shown as pages')
+    _regular(source)
+    data = source.read_bytes()
+    if len(data) > store.UPLOAD_BYTES:
+        raise ValueError('That file is too large to show as pages')
+    cache = Path(root) / '.mathagent' / 'office-pages'
+    kept = cache / (hashlib.sha256(data).hexdigest() + '.pdf')
+    if kept.is_file():
+        return kept.read_bytes()
+    with tempfile.TemporaryDirectory(prefix='square-office-') as work:
+        work = Path(work)
+        copy = work / ('document' + suffix)
+        copy.write_bytes(data)
+        # Its own profile folder: a LibreOffice the person has open must not be disturbed, nor refuse to start.
+        try:
+            subprocess.run([command, '--headless', '--norestore', '--nolockcheck',
+                            '-env:UserInstallation=' + (work / 'profile').as_uri(),
+                            '--convert-to', 'pdf', '--outdir', str(work), str(copy)],
+                           cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=PAGE_SECONDS, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError(f'LibreOffice did not finish in {PAGE_SECONDS} seconds.') from exc
+        made = work / 'document.pdf'
+        if not made.is_file() or not made.read_bytes().startswith(b'%PDF'):
+            raise ValueError('LibreOffice could not turn this file into pages')
+        result = made.read_bytes()
+    cache.mkdir(parents=True, exist_ok=True)
+    _atomic_write(kept, result)
+    return result
+
+
+def output_pages(root, chat, artifact_id):
+    """The pages of a Word or Excel deliverable of a conversation."""
+    directory, record = _artifact(root, chat, artifact_id)
+    if record['format'] not in PAGE_FORMATS:
+        raise ValueError('Only Word and Excel files are shown as pages')
+    return record['name'], pages(root, directory / ('result.' + record['format']))
 
 
 def view(root, chat, artifact_id, *, sheet=None, offset=0):

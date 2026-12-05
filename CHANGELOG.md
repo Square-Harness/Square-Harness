@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,
+  fonts, layout) instead of only its paragraphs and tables, for attached files and for the files the assistant
+  writes. **Text** brings the earlier view back; an Excel workbook still opens as its table, with **Pages** one click
+  away. Without LibreOffice nothing changes.
 ## 1.1.0 — 2026-12-05
 
 - Backgrounds: Odd numbers and Quarters turn slowly as a whole while the assistant or its agents work, as the

@@ -99,3 +99,6 @@
   .office-pager { margin-inline-start: 0; }
   .office-chart li { grid-template-columns: minmax(0, 1fr) minmax(28px, 1fr) minmax(2ch, max-content); }
 }
+
+/* Pages or text: the switch above a Word or Excel file. */
+.office-modes { align-self: flex-start; margin: 0 0 10px; }

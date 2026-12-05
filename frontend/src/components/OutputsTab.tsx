@@ -344,6 +344,7 @@ function ResultText({ output, chat }: { output: WorkOutput; chat: string }) {
   if (output.office) {
     const { format, name, preview, preview_url, warnings, sources, url } = output.office
     return <OfficeFilePreview format={format} name={name} preview={preview} pdfUrl={preview_url} warnings={warnings} sources={sources}
+      pagesUrl={format === 'pdf' ? undefined : url + '/pages?v=' + (output.office.version ?? 0)}
       load={format === 'pdf' ? undefined : async (offset, sheet) => (await api.officeView(url, { sheet, offset })).office} />
   }
   if (output.kind === 'pdf' || display === 'document')
