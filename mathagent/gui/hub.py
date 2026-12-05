@@ -51,7 +51,7 @@ from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
 from ..router import JOB_MODES
 from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, DEFAULT_ACTIONS, MAIN_PREDICT, SLIDES_BRIEF, WRITEUP_NEEDS,
-                            WorkerInterrupted, assistant_transport, check_assistant_transport)
+                            Orchestrator, WorkerInterrupted, assistant_transport, check_assistant_transport)
 from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
@@ -946,12 +946,12 @@ class Hub:
                 raise Busy('The interface is shutting down.')
             running = [t for t in self._tasks.values() if t.origin_chat == chat_id and t.state in RUNNING
                        and not t.cancel.is_set()]
-            # Only the Assistant's own turn answers beside itself. A job started from a card, or an Explore turn, has
-            # no Assistant context: what the Agents panel shows would describe the previous turn.
+            # The Assistant's own turn answers beside itself. Beside a job the user started from a card of this
+            # conversation (its turn is over), it answers from the saved conversation and what the job shows.
             turn = next((t for t in running if t.kind == 'chat' and t.target == chat_id and t.label == 'Assistant'), None)
+            turn = turn or next((t for t in running if t.kind != 'chat'), None)
             if turn is None:
-                raise ValueError('The Assistant is not working on this conversation: queue the message for after the job.'
-                                 if running else 'Nothing is running in this conversation: send the message as usual.')
+                raise ValueError('Nothing is running in this conversation: send the message as usual.')
             if chat_id in self._asides:
                 raise Busy('The previous question asked during the run is still being answered.')
             side = Task('aside', chat_id, 'Question during the run', model=turn.model)
@@ -992,6 +992,18 @@ class Hub:
         self.bus.publish('chat_saved', chat=chat_id)
         return store.load_chat(self.root, chat_id)
 
+    @staticmethod
+    def _job_details(root, task):
+        """What the job lists show of a running job, for a question asked beside it."""
+        try:
+            if task.kind == 'proof':
+                job = next((job for job in store.list_proofs(root, task.target) if job['id'] == task.target), None)
+                return {'attempts': job['rounds'], 'reviews': job['reviews']} if job else {}
+            job = next((job for job in store.list_research(root, task.target) if job['id'] == task.target), None)
+            return {key: job[key] for key in ('phase', 'variant') if job.get(key)} if job else {}
+        except (OSError, ValueError, KeyError, TypeError, store.NotFound):
+            return {}
+
     def _release_aside(self, chat_id, side):
         with self._lock:
             if self._asides.get(chat_id) is side:
@@ -1025,6 +1037,18 @@ class Hub:
             if state.get('status') == 'running':
                 status = aside.snapshot(chat, store.ROUTE_NAMES, time.time())
                 reply = parent.answer_aside(question, status, wait.watch(client), preset=preset)
+            elif turn.kind != 'chat':
+                # A job started from a card: no turn is running, so the Assistant answers on the saved conversation.
+                history = [{key: value for key, value in message.items() if key != 'images'}
+                           for message in store.image_history(chat)]
+                history = history or [{'role': item['role'], 'content': item.get('content', '')} for item in chat['transcript']
+                                      if item.get('role') in ('user', 'assistant') and not item.get('discarded')]
+                status = aside.job_snapshot(chat, turn.summary(), store.ROUTE_NAMES, time.time(),
+                                            self._job_details(root, turn), list(turn.activity))
+                parent = Orchestrator(agent, lambda *args: {})
+                parent.state = {'status': 'running', 'history': history, 'history_prefix_count': len(history),
+                                'messages': copy.deepcopy(history), 'pending_calls': [], 'children': []}
+                reply = parent.answer_aside(question, status, wait.watch(client), preset=preset, beside='job')
             else:
                 payload = {'model': agent.model, 'think': False, 'stream': True,
                            'messages': aside.fallback_messages(chat, question, store.ROUTE_NAMES, time.time(), preset=preset),

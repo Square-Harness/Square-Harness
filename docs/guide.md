@@ -528,7 +528,8 @@ one with a message.
 - **Ask now** answers a question during the work, without touching it ("is the
   review still reading?", "what does the typo check look at?"). While a turn
   runs, type the question and click **Ask now** above the text box, or press
-  Ctrl+Enter (⌘+Enter on a Mac). With an empty box the same place offers
+  Ctrl+Enter (⌘+Enter on a Mac); **Queue for after** (Enter) stands beside it
+  and keeps the message for when the work ends. With an empty box the same place offers
   **What's going on?**: one click, and the Assistant says which skills are
   running, on what, the phase and counts each one reports, how long each has
   run and what has already come back.
@@ -544,9 +545,9 @@ one with a message.
   does not see the exchange, but later turns do, so "ok, run that" works once
   the turn is over. An answer takes one model call on the whole conversation,
   which counts in the conversation's usage; with a single local GPU it waits
-  for the skills' calls. Ask now is for the Assistant's own turns: while only a
-  job started from a card runs, queue the message instead. The conversation
-  search finds answered questions and their answers.
+  for the skills' calls. It works the same while a job you started from a card
+  runs (a proof the Assistant proposed, for example). The conversation search
+  finds answered questions and their answers.
 - **Ask the Assistant about Square Harness** ("what can you do?", "how does the
   review work?", "what happens to my files?"): it reads the matching section of
   this guide and answers from it.

@@ -524,10 +524,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     }
   }
   const submit = (event: FormEvent) => { event.preventDefault(); send() }
-  // Ask now (mathagent/gui/aside.py): while this conversation's Assistant turn runs, a question is answered at once
-  // by the Assistant, beside the turn, which goes on. One at a time; plain text, no file and no skill call.
+  // Ask now (mathagent/gui/aside.py): while work runs in this conversation (the Assistant's turn, or a job started
+  // from a card), a question is answered at once by the Assistant, beside the work, which goes on. One at a time;
+  // plain text, no file and no skill call.
   const answering = !!data?.transcript.some((item) => item.role === 'aside' && item.pending)
-  const askable = free && !!id && !!task && task.kind === 'chat' && task.state !== 'pausing'
+  const askable = free && !!id && !!task && task.state !== 'pausing'
   const typedQuestion = !!draft.trim() && !attachments.length && !validCall(draft, selectedCall)
   const [asking, setAsking] = useState(false)
   const asked = useRef<string | null>(null)
@@ -646,7 +647,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     {askable && typedQuestion && <button type="button" className="composer-chip composer-ask" disabled={answering || asking} onClick={() => { void ask() }}
       title="The assistant answers at once and the work goes on. Enter alone keeps your message for after this turn.">
       Ask now <kbd>{MAC ? '⌘' : 'Ctrl'}+Enter</kbd></button>}
-    {askable && !typedQuestion && <button type="button" className="composer-chip composer-ask" disabled={answering || asking} onClick={() => { void ask('status') }}
+    {/* The two ways to send while work runs stand side by side as soon as something is typed. */}
+    {askable && canQueue && (!!draft.trim() || hasImages) && <button type="button" className="composer-chip composer-ask" disabled={!ready} onClick={() => { void send() }}
+      title="Your message waits and starts as a new turn when the current work ends.">
+      Queue for after <kbd>Enter</kbd></button>}
+    {askable && !draft.trim() && !hasImages && <button type="button" className="composer-chip composer-ask" disabled={answering || asking} onClick={() => { void ask('status') }}
       title="The assistant says what is running, on what, and what has already come back. The work goes on.">
       What’s going on?</button>}
     {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
@@ -739,7 +744,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {/* While work runs, Enter still queues a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
         <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
-            placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
+            placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.'
+              : askable ? 'Ask about the running work, or write your next message.' : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}

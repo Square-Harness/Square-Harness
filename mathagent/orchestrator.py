@@ -310,7 +310,7 @@ work. When the question asks for new work, or for a change to the running work, 
 beside the run, and that the user can queue the message for after the run, or pause the run and send it.
 This answer is no part of your turn's reply.
 """
-ASIDE_STATUS = ('CONTROLLER: the user pressed "What\'s going on?". Say what your turn is doing now: which '
+ASIDE_STATUS = ('CONTROLLER: the user pressed "What\'s going on?". Say what is running now in this conversation: which '
                 'skills are running and on what, the phase and the counts each one reports, how long each has '
                 'run, and what has already come back. At most five sentences, in the language of the conversation.')
 ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')
@@ -1055,7 +1055,7 @@ class Orchestrator:
                 return True
         return False
 
-    def answer_aside(self, question, status, client, *, preset=None):
+    def answer_aside(self, question, status, client, *, preset=None, beside='turn'):
         """Answer one question while this turn is still running, as the same Assistant.
 
         A second call to the model with this Assistant's own policy and its context as of now: the conversation,
@@ -1122,7 +1122,14 @@ class Orchestrator:
                 framed.append({'role': 'tool', 'tool_name': name, 'tool_call_id': call.get('id'),
                                'content': json.dumps(stand_in, ensure_ascii=False)})
         messages = framed
-        if workers:
+        if workers and beside == 'job':
+            # A job the user started from a card: no turn of this Assistant is running (the hub gives the saved
+            # conversation as the context), and POLICY_ASIDE's delegations are that one job.
+            messages.append({'role': 'user', 'content': 'CONTROLLER: here your own turn is over. The work running now '
+                             'is a job the user started from the card you proposed in this conversation; it is no '
+                             'delegation of yours and has returned nothing yet. What the interface shows of it: '
+                             + json.dumps(list(workers.values()), ensure_ascii=False)})
+        elif workers:
             # Workers not tied to a delegation of this context (an investigation's tasks): shown as the interface does.
             messages.append({'role': 'user', 'content': 'CONTROLLER: what the interface shows of the other workers of '
                              'this turn: ' + json.dumps(list(workers.values()), ensure_ascii=False)})

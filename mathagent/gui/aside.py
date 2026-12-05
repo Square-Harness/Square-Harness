@@ -88,6 +88,29 @@ def snapshot(chat, names, now):
     return {'turn': {'request': request[:2000], 'status': 'running'}, 'workers': workers}
 
 
+def job_snapshot(chat, task, names, now, details=None, activity=()):
+    """What the interface shows of a job the user started from a card of this conversation (``task``: its summary).
+
+    The Assistant's own turn is over: the job is the one worker, tied to no delegation."""
+    transcript = chat.get('transcript') or []
+    request = next((item.get('content', '') for item in reversed(transcript)
+                    if item.get('role') == 'user' and not item.get('discarded')), '')
+    card = next((item for item in reversed(transcript) if item.get('role') == 'route'
+                 and (item.get('task') == task.get('id') or (task.get('target') and item.get('job_id') == task['target']))), {})
+    mode = card.get('mode') or task.get('kind')
+    worker = {'skill': names.get(mode, mode), 'objective': str(card.get('request') or task.get('title') or '')[:600],
+              'status': 'running', 'started_by': 'the user, from the card proposed in this conversation'}
+    if card.get('effort'):
+        worker['effort'] = card['effort']
+    if type(task.get('started')) in (int, float):
+        worker['seconds'] = int(max(0, now - task['started']))
+    worker.update(details or {})
+    recent = [str(item.get('text') or '')[:240] for item in activity if isinstance(item, dict) and item.get('text')]
+    if recent:
+        worker['recent_activity'] = recent[-RECENT:]
+    return {'turn': {'request': request[:2000], 'status': 'complete'}, 'workers': [worker]}
+
+
 def fallback_messages(chat, question, names, now, *, preset=None):
     """The small call used before the turn has an Assistant context: the guide's opening and skills, and the state."""
     about = (self_knowledge.identity() + '\n\nIts skills, as its user guide lists them:\n'

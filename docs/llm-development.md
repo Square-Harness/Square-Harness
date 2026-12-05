@@ -1132,7 +1132,8 @@ hidden, `frontend/src/attention.ts` puts ended work in the tab title from the
 `task` events and restores the title when the tab is shown again.
 
 Ask now (`Hub.ask_now`, `POST /api/chats/<id>/aside`, `gui/aside.py`) answers one question at a time beside a
-running Assistant turn, never beside a job started from a card or an Explore turn. The question is one transcript
+running Assistant turn, or beside a job started from a card of the conversation (then on the saved history, with
+`aside.job_snapshot` as the one worker), never beside an Explore turn. The question is one transcript
 item `{'role': 'aside', 'aside_id', 'question', 'content', 'pending', 'model', 'time', 'preset'?}`, appended while
 the turn runs and completed in place by `aside_id` (`store.finish_aside`), never by index: the transcript stays
 append-only, so the turn's stored indices (`card_index`, `message_index`, route cards) are unaffected. Readers that

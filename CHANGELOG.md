@@ -10,7 +10,7 @@
   API: `POST /api/chats/<id>/aside` with `content` or `preset: "status"`. A question still waiting for the model
   after 12 seconds carries `waiting_model: true`; one left unanswered by an interface that stopped is marked as not
   answered when its conversation is opened again. Conversation search finds answered questions and their replies.
-  While only a job started from a card runs, the question is refused: queue it instead.
+  Ask now also works while a job started from a card runs; **Queue for after** stands beside it while you type.
 - The Assistant answers questions about Square Harness itself ("what can you do?", "how does the review work?") from
   the user guide, which it reads section by section.
 - A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,
