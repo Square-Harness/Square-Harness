@@ -6,17 +6,20 @@ Square Harness turns a language model running on your computer, or on a GPU in
 your lab, into a research assistant for mathematics. Its core is a simple proof
 workflow, **solve → verify → repair when needed**. It keeps the original answer,
 reviews the complete proof, and saves every candidate and objection for
-inspection. Around it, the same principles serve literature checks, reading
-lists, manuscript reviews, explanations, LaTeX write-ups and numerical
-experiments.
+inspection. Around it, the same principles serve literature checks, literature
+reviews, manuscript reviews, explanations, LaTeX write-ups, the slides of a
+talk, figures and numerical experiments.
 
 **Version 1.1.0. Self-host first.** Run the model, harness and workspace on your own
 computer or research server. This setup needs no model-provider API key.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/interface-dark.png">
-  <img alt="The Square Harness web app with a conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/interface-light.png">
-</picture>
+<img alt="A request typed on the start page of the Square Harness web app, the proof at work in the notebook, then the reviewed proof in the conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/demo.gif">
+
+*A real session with version 1.1, sped up: a request in plain words, the proof
+written and then reviewed in the notebook (about three minutes of work), and
+the reviewed proof in the conversation. The model here is DeepSeek V4.1 Flash,
+through the API trial route.* More at
+[squareharness.org](https://squareharness.org/).
 
 ## Quick start
 
@@ -26,7 +29,7 @@ Choose where your model runs:
 | --- | --- | --- |
 | **1. Local self-hosting** | Run the model on your computer with Ollama, or another local model server. | [Plan A](docs/llm-install.md#plan-a-local-model) |
 | **2. Remote GPU or cluster** | Self-host the model on a lab/remote GPU and connect SH through SSH. | [Plan B](docs/llm-install.md#plan-b-model-on-a-cluster-gpu-reached-by-ssh) |
-| **3. API trial only** | Test SH without a GPU using DeepInfra and a provider API key; selected inputs are sent to the provider. | [Plan C](docs/llm-install.md#plan-c-deepinfra-api-with-a-local-interface) |
+| **3. API trial only** | Test SH without a GPU using OpenRouter or DeepInfra and a provider API key; selected inputs are sent to the provider. | [Plan C](docs/llm-install.md#plan-c-hosted-ds4-with-a-local-interface) |
 
 **The API route is an optional testing setup.** Local and remote self-hosting
 remain the intended ways to run SH with control over the model and research data.
@@ -66,23 +69,43 @@ Mac. For smaller machines and other model servers, see the
 ## What it does
 
 - **Conversations**: ask in plain words. The Assistant answers, or starts
-  focused jobs and reads their results before continuing.
+  focused jobs and reads their results before continuing. Typing `@` calls a
+  skill yourself.
 - **Prove**: solve, verify and repair, with every attempt kept.
-- **Literature check**: references with an evidence level (read, cited,
-  located, contradicted, not found).
-- **Reading lists**: built from verified records.
-- **Reviews**: a quick check of a proof, a referee report that records which results it checked
-  and what it found, a typo check, and step-by-step explanations.
-- **Write-ups**: LaTeX in your own style (a template, or a style learnt from your
-  articles), with numbered equations and checked references.
+- **Proof Check**: is this proof correct? A verdict and located issues.
+- **Review** and **Typo**: a pre-submission report on the statements and proofs
+  of a manuscript, and a list of its typos, each correction checked.
+- **Literature Check**: one or two references for a known result, each with an
+  evidence level (read, cited, located, contradicted, not found).
+- **Literature**: a survey of a question through its main results, methods and
+  sources, built from verified records.
+- **Explain**: a result, a passage or a whole paper explained from its source.
+- **Write-Up**: LaTeX in your own style (a template, or a style learnt from your
+  articles), with numbered equations and checked references; from a paper, the
+  plan of a talk and then its Beamer slides.
+- **Revise** and **TikZ**: a change to a file of your folder, shown line by
+  line and reversible, and a figure drawn as a standalone TikZ file.
+- **Investigate**: a research plan, several lines of work, and a report linked
+  to its evidence.
 - **Python Lab**: your computations and plots, run in a Docker sandbox. Explore,
   Proof and Review use the same sandbox for short numerical checks of their own.
 - **Projects**: private saved conversations, project notes and research files.
 
 Every job has a bounded budget, can be paused and resumed, and saves what the
-model saw and wrote under `.mathagent/` in your folder. The web app runs locally,
-also works on a phone, and shares its jobs with the terminal. The
+model saw and wrote under `.mathagent/` in your folder. The
 [guide](docs/guide.md) explains each skill and how it is built.
+
+## The web app
+
+Version 1.1 has a new interface. A conversation opens on a start page that
+shows what the skills do. Each skill at work has a card in the conversation and
+a tab in the **notebook** beside it, where its steps, its reviews, the prompts
+the model was sent, and the PDFs and `.tex` files it writes open. Personalization
+offers four themes (Blue, Black, Paper, White), eight inks and a choice of
+backgrounds. The web app runs locally, also works on a phone, and shares its
+jobs with the terminal.
+
+<img alt="The same conversation, with the proof's review open in the notebook, in the Blue, Black, Paper and White themes" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/themes.png">
 
 ## Documentation
 
