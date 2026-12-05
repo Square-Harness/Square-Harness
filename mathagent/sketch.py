@@ -22,6 +22,9 @@ LABELS = {'fr': {'sketch': 'Esquisse', 'idea': 'Idée', 'tools': 'Outils', 'step
                  'counterexample': 'Contre-exemple'},
           'en': {'sketch': 'Sketch', 'idea': 'Idea', 'tools': 'Tools', 'steps': 'Steps',
                  'counterexample': 'Counterexample'}}
+# The first character of the block: the interface draws a quotation that starts with it as a box with a light
+# bulb (frontend `rehypeSummaryBox`); elsewhere (terminal, report) it stays a quotation with a bulb.
+BULB = '\U0001F4A1'
 # Output allowance of the call: a reasoning model may think at length before its few lines.
 CALL_TOKENS = 12288
 # Sanity bounds on what is shown, not an editorial length: the model decides how short the sketch is.
@@ -66,9 +69,10 @@ def parse(text, refuted=False):
 
 
 def render(value):
-    """The reply's sketch block: a quotation, a title, then the idea, the tools and the steps."""
+    """The reply's sketch block: a quotation starting with a light bulb, a title, then the idea, the tools and
+    the steps."""
     labels = LABELS[value['language']]
-    lines = [f'**{labels["sketch"]}**', '']
+    lines = [f'{BULB} **{labels["sketch"]}**', '']
     if value['counterexample']:
         lines.append(f'**{labels["counterexample"]}.** {value["counterexample"].strip()}')
     else:

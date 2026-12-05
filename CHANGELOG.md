@@ -33,7 +33,7 @@
   counted in the proof's allowance and skipped when too little remains; the
   proof itself is unchanged. The line above the proof now says that the
   verifier read the full text below the sketch, and that the sketch was not
-  reviewed.
+  reviewed. The sketch sits in a box marked with a light bulb.
 
 ## 1.1.0 — 2026-12-05
 

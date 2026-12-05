@@ -427,8 +427,11 @@ The source of truth for the machine-readable version is
   is missing), and skipped when the allowance is short. A reply reads it from the
   saved job with `proof.saved_sketch`, never from the worker's result (which the
   Assistant model sees), and only when its hash matches the text shown. The
-  reply's header line says the sketch was not reviewed. Do not touch
-  `proof_policy.py` for it.
+  reply's header line says the sketch was not reviewed. The block is a quotation
+  whose first character is a light bulb (`sketch.BULB`); the interface draws such a
+  quotation as a box with the bulb on its corner (`rehypeSummaryBox` in
+  `frontend/src/mathtext.ts`, `.summary-box` in `content.css`), a terminal or the
+  report shows the plain quotation. Do not touch `proof_policy.py` for it.
 - **Saved jobs stay readable.**
   - Old proof jobs (v0.4) remain inspectable but cannot resume.
   - Old Critique chats continue as ordinary mathematical chats. Saved Critique

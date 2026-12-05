@@ -83,6 +83,18 @@
 .prose pre { padding: 12px 14px; overflow-x: auto; font: 14px/20px var(--font-mono); background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; }
 .prose pre code { padding: 0; background: none; font-size: inherit; }
 .prose blockquote { margin: 0 0 0.8em; padding-left: 14px; color: var(--text-2); border-left: 3px solid var(--line-strong); }
+/* The sketch above a proof and the summary above a long reply: a box with a light bulb on its top-left corner. */
+.prose blockquote.summary-box {
+  position: relative; margin: 14px 0 1.2em; padding: 14px 18px 4px 22px; color: var(--text);
+  background: var(--ink-soft); border: 1px solid var(--ink-soft-strong); border-radius: 10px;
+}
+.prose blockquote.summary-box::before {
+  content: '\1F4A1'; position: absolute; top: -16px; left: -14px; width: 32px; height: 32px;
+  display: grid; place-items: center; font-size: 18px; line-height: 1;
+  background: linear-gradient(var(--ochre-soft), var(--ochre-soft)), var(--sheet);
+  border: 1px solid var(--ink-soft-strong); border-radius: 50%; box-shadow: var(--shadow-sm);
+}
+.prose blockquote.summary-box > :last-child { margin-bottom: 0.7em; }
 /* A table reads as rows: hairlines between them, no box around each cell. */
 .prose table {
   display: block; max-width: 100%; overflow-x: auto; margin: 0 0 1em; border-collapse: collapse;

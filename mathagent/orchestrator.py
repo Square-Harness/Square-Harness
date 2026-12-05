@@ -2602,7 +2602,7 @@ class Orchestrator:
         line = (f'**{label}.** A model verifier found no issue in {scope}; this is not a formal certification.'
                 if label else f'**Model-reviewed response.** A model verifier found no issue in {scope}; read it '
                 'to tell whether it proves or refutes the statement. This is not a formal certification.')
-        return self._worker_reply(child, line + '\n\n' + (sketch + '\n\n---\n\n' if sketch else '') + answer)
+        return self._worker_reply(child, line + '\n\n' + (sketch + '\n\n' if sketch else '') + answer)
 
     def _hand_backs(self):
         """Write-ups of this turn that stopped for missing material."""

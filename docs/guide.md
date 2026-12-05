@@ -1155,7 +1155,8 @@ short sketch above it: the idea in one sentence, the named results the proof
 uses, and its main steps (for a refutation, only the counterexample). One more
 model call writes it after the review, from the exact text the verifier read.
 That call counts toward the job allowance and is skipped when too little
-remains; if it fails, the proof is shown alone. The sketch is not reviewed: the
+remains; if it fails, the proof is shown alone. It sits in a box marked with a
+light bulb. The sketch is not reviewed: the
 line above it says the verifier read the full text below it. The proof itself
 is unchanged, and `proof.md` holds only the proof. The sketch is kept in the
 job's report.

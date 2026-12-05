@@ -393,3 +393,30 @@ export function snippet(text: string, limit: number): string {
   if ((head.replace(/\$\$/g, '').match(/(?<!\\)\$/g) || []).length % 2 === 1) head = head.slice(0, head.lastIndexOf('$'))
   return head.trimEnd() + '…'
 }
+
+/** The sketch above a proof and the summary above a long reply are quotations whose text starts with a light bulb
+ * (mathagent/sketch.py, summary.py): such a quotation becomes a box (class summary-box) and the bulb, taken out of the text, is drawn on its corner by CSS. */
+const BULB = '\u{1F4A1}'
+export function rehypeSummaryBox() {
+  type SummaryNode = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: SummaryNode[] }
+  const firstText = (node: SummaryNode): SummaryNode | undefined => {
+    for (const child of node.children || []) {
+      if (child.type === 'text') { if ((child.value || '').trim()) return child; continue }
+      if (child.type === 'element') return firstText(child)
+    }
+    return undefined
+  }
+  const visit = (node: SummaryNode) => {
+    for (const child of node.children || []) {
+      if (child.tagName === 'blockquote') {
+        const text = firstText(child)
+        if (text && text.value!.trimStart().startsWith(BULB)) {
+          text.value = text.value!.trimStart().slice(BULB.length).replace(/^\s+/, '')
+          child.properties = { ...child.properties, className: ['summary-box'] }
+        }
+      }
+      visit(child)
+    }
+  }
+  return (tree: unknown) => visit(tree as SummaryNode)
+}
