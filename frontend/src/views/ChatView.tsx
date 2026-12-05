@@ -1081,8 +1081,9 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
     const { item, index } = steps[i]
     if (item.role === 'route') {
       flush(index)
-      // A job the user started in parallel is drawn as the assistant's own workers are.
-      const batch = mode === 'free' && (item.orchestrated || item.parallel) ? groups.get(index) : undefined
+      // A job the user started (in parallel, or from its card) is drawn as the assistant's own workers are, once the
+      // server lists it among the agents; a card not started yet keeps its own look, with Start.
+      const batch = mode === 'free' && (item.orchestrated || item.parallel || item.agent_status) ? groups.get(index) : undefined
       if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
       else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {

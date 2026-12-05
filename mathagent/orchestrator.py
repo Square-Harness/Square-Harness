@@ -29,7 +29,8 @@ from .assistant_budget import AssistantBudget
 from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
 from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, prefer_different_upstream
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
-from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, OFFERED_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA,
+from .router import (DELIVERABLE_SCOPE, EFFORTS, EXPLICIT_MODES, LEGACY_EFFORTS, JOB_MODES, OFFERED_MODES, PUBLIC_WEB_SCOPE,
+                     TASK_SCHEMA,
                      effort_for, previous_web_context, previous_web_objective)
 from .prompts import NOTEBOOK_DISPLAY_RECEIPT, PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
@@ -328,6 +329,9 @@ This answer is no part of your turn's reply.
 """
 ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')  # and schedule_request, when the caller can schedule
 SCHEDULE_WHEN = ('ask', 'later', 'parallel')
+# What can be proposed during a run: the modes of delegate, and the skills the user alone calls (a TikZ figure), which
+# a scheduled request then runs as if called with @.
+SCHEDULE_SKILLS = OFFERED_MODES + EXPLICIT_MODES
 ASIDE_ROUNDS = 2
 ASIDE_PREDICT = 800
 # How an answered aside enters the model context of later turns (gui/aside.py). Model context, never shown to the user.
@@ -1162,8 +1166,9 @@ class Orchestrator:
                                 'starts now as a job of its own beside the running work. "later" and "parallel" only '
                                 'in answer to the user\'s reply to a proposal: without one, the call only proposes.',
                                 {'request': {'type': 'string', 'description': 'The request, standing alone, in the user\'s words.'},
-                                 'skill': {'type': 'string', 'enum': list(OFFERED_MODES), 'description':
-                                           'The skill that would do the work: a mode of delegate.'},
+                                 'skill': {'type': 'string', 'enum': list(SCHEDULE_SKILLS), 'description':
+                                           'The skill that would do the work: a mode of delegate, or tikz for a figure '
+                                           'drawn in TikZ (a drawing, a diagram, a plot), which no other skill makes.'},
                                  'when': {'type': 'string', 'enum': list(SCHEDULE_WHEN)}}, ['request', 'skill', 'when']))
         for attempt in range(3):
             try:
@@ -1289,9 +1294,9 @@ class Orchestrator:
                 if function['name'] == 'schedule_request' and schedule is not None:
                     if (not isinstance(arguments, dict) or set(arguments) != {'request', 'skill', 'when'}
                             or not isinstance(arguments['request'], str) or not arguments['request'].strip()
-                            or arguments['skill'] not in OFFERED_MODES or arguments['when'] not in SCHEDULE_WHEN):
+                            or arguments['skill'] not in SCHEDULE_SKILLS or arguments['when'] not in SCHEDULE_WHEN):
                         result = {'status': 'invalid_action', 'error': 'schedule_request requires a nonempty request, '
-                                  'a skill among the modes of delegate, and when: ask, later or parallel'}
+                                  'a skill among ' + ', '.join(SCHEDULE_SKILLS) + ', and when: ask, later or parallel'}
                     else:
                         result = schedule(arguments['request'].strip(), arguments['skill'], arguments['when'])
                 else:

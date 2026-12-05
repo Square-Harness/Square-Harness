@@ -159,8 +159,11 @@ def agents(chat, *, current_only=False):
             receipts = _legacy_receipts(items, start, stop) if old_cards else {}
             for index in range(start, stop):
                 card = items[index]
-                if card.get('role') == 'route' and card.get('parallel'):
-                    # A job the user started beside other work: its own task keeps its status on the card.
+                if card.get('role') == 'route' and (card.get('parallel') or (
+                        not card.get('orchestrated') and card.get('agent_status')
+                        and card.get('status') in ('starting', 'queued', 'started', 'stopped', 'done'))):
+                    # A job the user started (beside other work, or from its card): its own task keeps its status on
+                    # the card. A card that never started, or was cancelled, stays a card with its Start button.
                     lane = _lane({}, card, index, f'parallel-{index}', f'parallel-{index}')
                     lane.update(parallel=True, task=card.get('task'))
                     lanes.append(lane)

@@ -643,6 +643,8 @@ export type TranscriptItem = AgentOrigin & {
   schedule?: { request: string; skill?: string; parallel?: boolean; status: 'proposed' | 'scheduled' | 'parallel' | 'queued' }
   /** On a route card: a job the user started beside other work of the conversation, shown as a worker. */
   parallel?: boolean
+  /** On a route card of a job with its own task (run in parallel, or started from the card): how far that task is. */
+  agent_status?: AgentStatus
   preset?: 'status'
   content: string
   time: string

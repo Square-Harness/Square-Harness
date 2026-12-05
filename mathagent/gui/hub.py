@@ -49,7 +49,7 @@ from ..style import StyleRunner, load_choice, style_path
 from ..source_tasks import excludes_external_sources, explore_sources, named_explore_sources, requests_workspace_search
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
-from ..router import JOB_MODES
+from ..router import EXPLICIT_MODES, JOB_MODES
 from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULED_NOTE, TALK_DESIGN,
                             WRITEUP_NEEDS, Orchestrator, WorkerInterrupted, assistant_transport, check_assistant_transport,
                             talk_step)
@@ -1073,7 +1073,8 @@ class Hub:
                         plan['status'] = 'parallel'
                         store.set_aside_schedule(root, chat_id, None, 'proposed', status='parallel', asked=True)
                         return {'status': 'started', 'note': 'It runs now, beside the other work, as a job of its own.'}
-                    queued = self._queue_followup(chat_id, request, [], None, None, turn.reasoning_effort, turn.model, skill=skill)
+                    queued = self._queue_followup(chat_id, request, [], skill if skill in EXPLICIT_MODES else None, None,
+                                                  turn.reasoning_effort, turn.model, skill=skill)
                 except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
                     return {'status': 'refused', 'reason': str(exc)}
                 if queued is None:
@@ -1145,8 +1146,11 @@ class Hub:
         request, skill, model = plan['request'], plan['skill'], self.selected_model(item.get('model'))
         if when == 'parallel':
             self.run_parallel(chat_id, skill, request, model=model)
-        elif self._queue_followup(chat_id, request, [], None, None, self._reasoning_effort(None), model, skill=skill) is None:
-            self._assistant_turn(chat_id, request, model=model, scheduled=True)
+        else:
+            # A skill the user alone calls (a TikZ figure) runs as if called with @: the Assistant never delegates to it.
+            called = skill if skill in EXPLICIT_MODES else None
+            if self._queue_followup(chat_id, request, [], called, None, self._reasoning_effort(None), model, skill=skill) is None:
+                self._assistant_turn(chat_id, request, required_mode=called, model=model, scheduled=True)
         store.set_aside_schedule(self.root, chat_id, aside_id, 'proposed', asked=True,
                                  status='parallel' if when == 'parallel' else 'scheduled')
         self.bus.publish('chat_saved', chat=chat_id)
@@ -3057,8 +3061,9 @@ class Hub:
                     fields['outputs'] = store.research_state(root, task.target).get('outputs') or {}
                 except (store.NotFound, OSError, ValueError):
                     pass
-            if parallel:
-                # Shown as a worker of the conversation: its own task is what says how far it is.
+            if parallel or task.kind != 'chat':
+                # A job of its own (run in parallel, or started from its card) is shown as a worker of the
+                # conversation: its own task is what says how far it is.
                 fields['agent_status'] = ('waiting' if task.state == 'queued' else 'running' if task.state in RUNNING
                                           else 'finished' if task.state == 'done' else 'failed' if task.state == 'error'
                                           else 'stopped')
