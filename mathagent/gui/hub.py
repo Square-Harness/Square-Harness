@@ -1175,13 +1175,24 @@ class Hub:
         return belongs, busy
 
     def delete_chat(self, chat_id):
-        """Delete one idle conversation after excluding every possible writer."""
+        """Delete one idle conversation after excluding every possible writer, with the jobs it started (only files
+        in the user's folder remain). A project conversation's jobs stay in the project's findings until the
+        project is deleted."""
         with self._lock:
             chat = store.load_chat(self.root, chat_id)
             belongs, busy = self._chat_tasks(chat_id, chat)
             if busy:
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
+            jobs = set() if chat.get('project_id') else store.chat_jobs(self.root, chat)
+            ids = {ident for _, ident in jobs}
+            pending = list(self._tasks.values()) + list(self.queue) + ([self.task] if self.task else [])
+            running = [t for t in pending if t.target in ids] + [job for job in jobs if job[0] == 'proofs'
+                                                                  and self._proof_owner(job[1]) is not None]
+            if running or store.jobs_in_use(self.root, jobs):
+                raise Busy('A job this conversation started is running (from its own page, or in another process). '
+                           'Pause it, or wait for it to finish, before deleting the conversation.')
             store.delete_chat(self.root, chat_id)
+            removed = store.delete_jobs(self.root, jobs)
             for item in chat['transcript']:
                 if item.get('role') == 'route':
                     downloads = list(item.get('previous_downloads') or [])
@@ -1191,8 +1202,12 @@ class Hub:
                         store.discard_download(self.root, job)
             if self.task and belongs(self.task):
                 self.task = None
+        for folder, ident in removed:
+            if folder != 'experiments':
+                self.bus.publish('job', job={'proofs': 'proof', 'checks': 'check'}.get(folder, 'research'), id=ident,
+                                 status='deleted', phase=None, updated_at=None)
         self.bus.publish('chat_deleted', chat=chat_id)
-        return {'deleted': chat_id}
+        return {'deleted': chat_id, 'jobs': len(removed)}
 
     # -- workspace --------------------------------------------------------
 
@@ -1219,10 +1234,15 @@ class Hub:
             projects.delete_project(self.root, project_id)
             for chat in members:
                 store.set_chat_project(self.root, chat, None)
+            removed = store.drop_project_findings(self.root, project_id)  # its deleted conversations' kept jobs
         for chat in members:
             self.bus.publish('chat_saved', chat=chat)
+        for folder, ident in removed:
+            if folder != 'experiments':
+                self.bus.publish('job', job={'proofs': 'proof', 'checks': 'check'}.get(folder, 'research'), id=ident,
+                                 status='deleted', phase=None, updated_at=None)
         self.bus.publish('projects')
-        return {'ok': True, 'moved': len(members)}
+        return {'ok': True, 'moved': len(members), 'jobs': len(removed)}
 
     def set_chat_project(self, chat_id, project_id):
         with self._lock:
@@ -1321,10 +1341,11 @@ class Hub:
                     break
         return list(dict.fromkeys(selected))
 
-    def revert_revision(self, chat_id, revision_id, force=False, block=None):
+    def revert_revision(self, chat_id, revision_id, force=False, block=None, expected=None):
         """Put back a file as it was before a Revise worker changed it, right after the turn that changed it: the
         conversation is idle and has no later message. `force` also discards changes made to the file since. With
-        `block`, only that changed block is put back (a LaTeX file's PDF is then recompiled, outside the lock)."""
+        `block`, only that block of the changes as shown (the version before against the file now, whose digest is
+        `expected`) is put back (a LaTeX file's PDF is then recompiled, outside the lock)."""
         with self._lock:
             chat = store.load_chat(self.root, chat_id)
             if self._chat_tasks(chat_id, chat)[1]:
@@ -1339,15 +1360,14 @@ class Hub:
             if block is None:
                 record = revisions.revert(self.root, chat_id, revision_id, force=bool(force))
             else:
-                record, text = revisions.revert_block(self.root, chat_id, revision_id, block)
+                record, text = revisions.revert_block(self.root, chat_id, revision_id, block, expected)
             if record.get('reverted'):
                 store.update_item(self.root, chat_id, index,
                                   outputs={**chat['transcript'][index]['outputs'], 'reverted': record['reverted']})
         note = self._recompile_revision(chat_id, record, text) if text is not None and not record.get('reverted') else ''
         self.bus.publish('chat_saved', chat=chat_id)
         self.bus.publish('files', path=record['path'])
-        return {'id': revision_id, 'path': record['path'], 'reverted': record.get('reverted'),
-                'reverted_blocks': record.get('reverted_blocks') or [], 'note': note}
+        return {'id': revision_id, 'path': record['path'], 'reverted': record.get('reverted'), 'note': note}
 
     def _recompile_revision(self, chat_id, record, text):
         """After one block of a LaTeX file was put back: compile it and replace the PDF beside it, if that PDF is still
@@ -2720,10 +2740,14 @@ class Hub:
         on_update._origin_chat = chat_id
         item = chat['transcript'][index]
         downloads = list(item.get('previous_downloads') or [])
+        earlier = list(item.get('previous_jobs') or [])
         if item.get('mode') in ('writeup', 'summarize') and item.get('job_id') and item['job_id'] not in downloads:
             downloads.append(item['job_id'])
+        elif item.get('job_id') and not any(job[1] == item['job_id'] for job in earlier):
+            # The earlier run stays the conversation's: deleted with it (store.chat_jobs).
+            earlier.append([{'prove': 'proofs', 'check': 'checks'}.get(item.get('mode'), 'research'), item['job_id']])
         store.update_item(root, chat_id, index, mode=mode, request=request, files=files, status='starting', error=None,
-                          effort='high',
+                          effort='high', previous_jobs=earlier,
                           previous_downloads=downloads, job_id=None, outputs=None, outcome='')
         try:
             if mode == 'prove':

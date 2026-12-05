@@ -26,6 +26,7 @@ from .literature import LiteratureError, UNLIMITED_SOURCE
 from .source_tasks import scoped_literature
 from .ledger import MAX_FILE_BYTES, _atomic_write, _bytes, _directory, _publish_job, _read, _regular, _now, _ID, MAX_STREAM_BYTES
 from .proof import count_input
+from .intermediate import prune_calls
 from .tools import schema, unicode_source, is_source_archive
 from .worker_errors import WorkerInputError
 from .call_policy import (allocate_call, CallContextError, interrupted_charge, prefer_different_upstream,
@@ -615,6 +616,8 @@ class ResearchRunner:
                 self.state['worker_error'] = {'code': 'worker_execution_error', 'message': self.state['stop_reason'],
                     'retryable': False, 'scope': 'execution', 'details': {'phase': self.state['phase'], 'exception': type(exc).__name__}}
             finally:
+                # The files of calls nothing reads again (intermediate.prune_calls): resume reads only those cut off.
+                prune_calls(self.directory, self.state.get('calls', []))
                 self._save()
                 self._report()
                 self._clock = None

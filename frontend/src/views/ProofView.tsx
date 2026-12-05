@@ -268,7 +268,7 @@ function CandidateEntry({ id, candidate, calls, selected, onArtifact }: {
 }) {
   const [open, setOpen] = useState(false)
   const call = calls.find((item) => item.key === candidate.call)
-  const stream = useLiveStream('proof', id, open && call ? call.stream : null)
+  const stream = useLiveStream('proof', id, open && call && call.pruned !== 'all' ? call.stream : null)
   const look = candidateLook(candidate)
   return (
     <details className="collapse attempt" onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}>
@@ -280,11 +280,11 @@ function CandidateEntry({ id, candidate, calls, selected, onArtifact }: {
         {!candidate.transport_complete && (
           <p className="muted small">The response stopped before a finished written answer, so it was kept as partial work and continued rather than reviewed.</p>
         )}
-        {open && call && <Prompt job="proof" id={id} name={call.request} />}
-        {open && call && <StreamBody stream={stream} role="solver" />}
+        {open && call && !call.pruned && <Prompt job="proof" id={id} name={call.request} />}
+        {open && call && call.pruned !== 'all' && <StreamBody stream={stream} role="solver" />}
         <p className="small">
           <button type="button" className="link-btn" onClick={() => onArtifact(candidate.artifact)}>Open the saved answer</button>
-          {call && <> or the <button type="button" className="link-btn" onClick={() => onArtifact(call.request)}>request the solver received</button></>}
+          {call && !call.pruned && <> or the <button type="button" className="link-btn" onClick={() => onArtifact(call.request)}>request the solver received</button></>}
         </p>
       </div>
     </details>
@@ -348,8 +348,8 @@ function CallList({ calls, onArtifact }: { calls: Call[]; onArtifact: (name: str
                 : call.status === 'rejected' ? '0' : `${count(call.charged_tokens ?? call.reserved_tokens)} held`}</td>
               <td className="num">{call.seconds !== undefined ? duration(call.seconds) : ''}</td>
               <td className="call-links">
-                <button type="button" className="link-btn" onClick={() => onArtifact(call.request)}>Request</button>
-                <button type="button" className="link-btn" onClick={() => onArtifact(call.stream)}>Output</button>
+                {!call.pruned && <button type="button" className="link-btn" onClick={() => onArtifact(call.request)}>Request</button>}
+                {call.pruned !== 'all' && <button type="button" className="link-btn" onClick={() => onArtifact(call.stream)}>Output</button>}
               </td>
             </tr>
           ))}
@@ -450,7 +450,7 @@ export function Files({ names, onOpen }: { names: { name: string; size: number }
   if (!names.length) return <p className="empty-note">No files saved yet.</p>
   return (
     <div className="files">
-      <p className="muted small">Every request payload, streamed answer and intermediate result is saved, so you can see exactly what the model received and wrote.</p>
+      <p className="muted small">Candidates, reviews, evidence and results are kept. Each call's request and streamed answer are deleted once the proof can no longer continue.</p>
       <ul className="file-list">
         {names.map((file) => (
           <li key={file.name}>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { api, ApiError, REVISION_CHANGED, type Chat, type DiffRow, type Revision, type TranscriptItem } from '../api'
 import { ago, plural } from '../format'
 import { colouredLines, languageOf, withMarks } from '../highlight'
@@ -20,24 +20,30 @@ import './Changes.css'
 /** The id of a revision's changes among the conversation's results (outputs.ts). */
 export const changesId = (revision: string) => 'changes:' + revision
 
-/** The live file and the exact saved changes, including revisions saved before prose diffs were available. */
+/** For each Revise card whose file the conversation wrote again later, the latest revision of it (revisions.ts
+ * laterRevisions), provided by the conversation's view. */
+export const LaterRevisions = createContext<Map<string, string>>(new Map())
+
+/** The live file and its changes. A card whose file was written again later in the conversation says so instead: only
+ * the latest change to a file keeps its versions. */
 export function RevisionActions({ outputs }: { outputs: NonNullable<TranscriptItem['outputs']> }) {
+  const later = useContext(LaterRevisions).get(outputs.revision || '')
   return <>
-    <DocumentActions outputs={outputs} lead={outputs.revision && <button type="button" className="btn btn-small btn-primary"
-      onClick={() => openResult(changesId(outputs.revision!))}>View changes</button>} />
-    {outputs.reverted && <span className="muted small revision-reverted">Reverted {ago(outputs.reverted)}</span>}
+    <DocumentActions outputs={outputs} lead={outputs.revision && later === undefined && <button type="button"
+      className="btn btn-small btn-primary" onClick={() => openResult(changesId(outputs.revision!))}>View changes</button>} />
+    {later !== undefined ? <span className="muted small revision-later">Modified again later in this conversation
+      {later && <>{': '}<button type="button" className="link-btn" onClick={() => openResult(changesId(later))}>see the latest changes</button></>}</span>
+      : outputs.reverted && <span className="muted small revision-reverted">Reverted {ago(outputs.reverted)}</span>}
   </>
 }
 
-/** Where the file stands now, when it is no longer as the revision left it. */
+/** What the diff compares, and where the file stands when it is no longer as the revision left it. */
 function stateNote(revision: Revision): ReactNode {
-  if (revision.current === 'missing') return <p className="changes-state">The file is no longer in the folder.</p>
-  if (revision.current === 'changed') return <p className="changes-state">The file was changed after these changes were made: they are shown as the revision saved them.</p>
-  if (revision.reverted && revision.current === 'before') return <p className="changes-state">These changes were reverted {ago(revision.reverted)}.</p>
-  if (revision.current === 'before') return <p className="changes-state">The file is back to its version before these changes.</p>
-  const back = revision.reverted_blocks?.length || 0
-  if (back) return <p className="changes-state">{back === 1 ? 'One change was' : `${back} changes were`} reverted: {back === 1 ? 'it is' : 'they are'} shown faded below.</p>
-  return null
+  if (revision.current === 'missing') return <p className="changes-state">The file is no longer in the folder: the changes are shown as the revision saved them.</p>
+  if (revision.reverted && revision.current === 'before') return <p className="changes-state">These changes were reverted {ago(revision.reverted)}: they are shown faded, as the revision saved them.</p>
+  if (revision.current === 'before') return <p className="changes-state">The file is back to its version before these changes: they are shown faded, as the revision saved them.</p>
+  return <p className="changes-state changes-scope">The file before this revision, compared with the file as it is now
+    {revision.current === 'changed' ? ': the edits made to it since, yours included, are among the changes.' : '.'}</p>
 }
 
 const NONE: number[] = []
@@ -78,8 +84,6 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   // Revert all asks first; `conflict` once the server answered that the file changed after the panel read it.
   const [asking, setAsking] = useState(false)
   const [conflict, setConflict] = useState(false)
-  // The blocks a revert just put back, shown at once; the reading that follows confirms them.
-  const [done, setDone] = useState<number[]>(NONE)
   const refocus = useRef<number | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const path = data?.path || item?.outputs?.document || ''
@@ -98,28 +102,33 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
       else setFailure((reason as Error).message)
     } finally { setBusy(false) }
   }
+  // A block put back is an edit of the file like the user's own: the diff read again no longer has it. A file changed
+  // since the diff was read is refused, and the diff is read again.
+  const digest = data?.digest
   const revertBlock = useCallback(async (block: number) => {
     setBusy(true); setFailure(''); setNote('')
     try {
-      const result = await api.revertRevision(chat.id, revision, false, block)
-      setDone(result.reverted_blocks)
+      const result = await api.revertRevision(chat.id, revision, false, block, digest)
       setNote(result.note || '')
       refocus.current = block
       await load()
-    } catch (reason) { setFailure((reason as Error).message) }
-    finally { setBusy(false) }
-  }, [chat.id, revision, load])
-  // Once a block is put back, the focus its button had goes to the block's "Reverted" tag: the next Tab is the next change.
+    } catch (reason) {
+      setFailure((reason as Error).message)
+      if (reason instanceof ApiError && reason.status === 409) await load()
+    } finally { setBusy(false) }
+  }, [chat.id, revision, load, digest])
+  // Once a block is put back, the focus its button had goes to the next change, or to the document.
   useEffect(() => {
     const box = scroller.current, block = refocus.current
     if (busy || block === null || !box) return
     refocus.current = null
     if (document.activeElement !== document.body && !box.contains(document.activeElement)) return
-    const tag = box.querySelector<HTMLElement>(`.diff-block-tag[data-block="${block}"]`) || box
-    tag.focus({ preventScroll: true })
+    // The block put back left the diff: the next change now has its number.
+    const next = box.querySelector<HTMLElement>(`tr[data-block="${block}"] .diff-block-action`) || box
+    next.focus({ preventScroll: true })
   }, [busy])
-  const back = useMemo(() => data?.reverted ? 'all' as const
-    : done.length ? [...new Set([...(data?.reverted_blocks || NONE), ...done])] : data?.reverted_blocks || NONE, [data, done])
+  // Changes put back as a whole are shown faded, as the revision saved them.
+  const back = data?.compared === 'saved' && data.current === 'before' ? 'all' as const : NONE
   // The changed blocks, in the document's order, and the one the header's arrows last went to.
   const blocks = useMemo(() => [...new Set((data?.diff && data.rows || []).flatMap((row) => row.type !== 'skip' && row.block !== undefined ? [row.block] : []))], [data])
   const [at, setAt] = useState(-1)
@@ -159,7 +168,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
             ? <details className="work-fold changes-summary"><summary>What changed, in words</summary><Markdown>{data.summary}</Markdown></details>
             : <section className="changes-summary" aria-label="What changed"><Markdown>{data.summary}</Markdown></section>)}
           {data.diff && data.rows && <DiffTable rows={data.rows} path={data.path} reverted={back} current={blocks[at]}
-            onRevert={revertable && data.current === 'after' ? revertBlock : undefined} busy={busy} />}
+            onRevert={revertable && data.compared === 'now' && data.digest ? revertBlock : undefined} busy={busy} />}
           {data.truncated && <p className="muted small">The document stops here: it is too long to show in full.</p>}
         </>}
       </div>
@@ -167,7 +176,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     </div>
     {asking && <Modal title="Revert these changes?" icon={<UndoIcon />} tone="danger" onClose={busy ? undefined : () => setAsking(false)}>
       <p><strong>{name}</strong> is put back as it was before these changes.</p>
-      {changed && <p>The file was changed after these changes were made: reverting also discards those later changes.</p>}
+      {changed && <p>The file was changed after these changes were made, and those edits are among the changes shown: reverting also discards them.</p>}
       <ErrorNote>{failure}</ErrorNote>
       <div className="modal-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => setAsking(false)}>Cancel</button>

@@ -417,7 +417,9 @@ function DeleteChatDialog({ chat, app, opener, onClose }: { chat: ChatListItem; 
     <Modal title="Delete conversation?" icon={<TrashIcon />} tone="danger" onClose={deleting ? undefined : onClose}>
       <div ref={body}>
         <p className="delete-chat-title"><strong><Inline>{chat.title}</Inline></strong></p>
-        <p>The conversation and its messages will be permanently deleted. Saved proofs, reports and files will remain.</p>
+        <p>{chat.project_id
+          ? 'The conversation and its messages will be permanently deleted. Its proofs, reports and runs stay in the project\'s findings until the project is deleted; files in your folder remain.'
+          : 'The conversation, its messages and the jobs it started (proofs, reports, checks, runs) will be permanently deleted. Files in your folder remain.'}</p>
         {blocked && <p className="muted">Pause this conversation or cancel its queued work before deleting it.</p>}
         <ErrorNote>{error}</ErrorNote>
         <div className="modal-actions">

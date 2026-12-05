@@ -842,8 +842,22 @@ The source of truth for the machine-readable version is
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
     writer lock and atomically replaces each file. New files are created
-    exclusively. A conflicting source stops a revision. A conflicting PDF
-    stays in place, and the saved source revision reports that warning.
+    exclusively. A conflicting source is merged (`workers._save_revision`):
+    when a revision or document of the same path was published since the
+    worker read the file (`revisions.saved_since`, from the record's `read`
+    and the others' `published_at`) the revision is refused, as before; a
+    deleted file or a changed encoding is refused; otherwise the user's
+    edits are merged line by line (`revisions.merge`: their blocks, adjacent
+    changes joined, that touch a line the revision changed or contain one of
+    its insertions are dropped; insertions at the same place go below the
+    revision's), the merge is checked like the revision and its PDF
+    compiled, and it is written over the file now (retried
+    `MERGE_ATTEMPTS` times if saved again meanwhile). The reply always warns,
+    lists dropped lines, and says when the edits break the check (they are
+    kept; the PDF is then the revision's). The kept pair stays the worker's
+    own version; the record notes `merged_sha` and `merged_pdf_sha`, which
+    resume and revert accept. A conflicting PDF stays in place, and the
+    saved source revision reports that warning.
     The scratch compile receives the job-name files beside the source
     (`revisions.job_files`: `.bbl`, `.ind`, `.gls`). A build that leaves keys
     undefined which the existing PDF resolves never replaces that PDF, in a
@@ -861,8 +875,15 @@ The source of truth for the machine-readable version is
     changed (`pdf_figures.changed_box`): the picture alone, enlarged. The
     images reach the model as a user message after the round's tool results
     (`Agent._run` asks `workspace.take_images`, `images.shown` binds them),
-    and are unbound before the call that lists the changes. Without one of
-    the three conditions the tool is not offered and Revise is unchanged.
+    and are unbound before the call that lists the changes. They serve that
+    run alone: `images.hold` marks them while the worker runs (another
+    worker's cleanup leaves a held image: identical pages share one cached
+    file), and `child['look_images']` notes them for deletion once the turn
+    has ended (see the checkpoint bullet below). Without one of the three
+    conditions the tool is not offered and Revise is unchanged. The worker's
+    instructions end with `revisions.changes_since`: the diff from the
+    version of the file this conversation last wrote (a revision's `after`,
+    or the created document) to the text it edits, the user's edits since.
     For a Beamer file the worker's instructions start with the table of its
     frames (`revisions.frame_table`): number in the source, pages of the PDF,
     source lines, title. `revisions.frames` reads the frames from the source
@@ -895,14 +916,32 @@ The source of truth for the machine-readable version is
     digests in `.mathagent/revisions/<chat>/<revision>/` before publication.
     Resume can finish an interrupted source/PDF save using those bytes and
     recognize a file already published at the expected digest. The user
-    receives the saved result through the original worker. Deleting the
-    conversation removes its private versions.
-  - The revision endpoint computes the saved diff for every text format,
-    including historical Markdown cards. Stored block numbering is preserved
-    when reopening old revisions. The viewer folds very long unchanged runs.
+    receives the saved result through the original worker. A conversation
+    keeps one pair per file: once a version is published, `revisions.prune`
+    deletes the conversation's earlier versions of that path with their
+    PDFs (a created document is the first). A save that fails for good
+    (`ValueError`, not an interruption) is discarded at once
+    (`workers._abandon_save`). An unfinished one (`creating`, `revising`)
+    stays only while its turn can resume: `store._closing` (from
+    `save_assistant`, `append_items`, `checkpoint_investigation`) takes the
+    children's pending saves and `look_images` out of a turn that is set
+    aside, replaced, failed or complete with its answer in the transcript,
+    and `_drop_closed` deletes them after the chat is saved (a published
+    version stays). Deleting the conversation removes its pairs and the
+    pages of a paused turn.
+  - The revision endpoint diffs the version before the revision against the
+    file now (`compared: 'now'`, with its `digest`), edits since included;
+    a file gone or back to the version before shows the saved diff
+    (`'saved'`). A pruned revision answers 404 (`revisions.SUPERSEDED`), and
+    the card says so (`laterRevisions` in `frontend/src/revisions.ts`). The
+    viewer folds very long unchanged runs.
     `POST /api/chats/<id>/revisions/<revision>/revert` permits undo while the
-    chat is idle and has no later user message. A block revert checks the
-    expected current source digest. Full-file undo requires a second
+    chat is idle and has no later user message. A block revert names the
+    `digest` it was shown (409 when the file changed since) and puts back
+    one block of that diff; it keeps no copy (only `partial_sha`, the digest
+    it left, for the PDF compiled after it), and it counts as the user's edit:
+    the file is then `changed`, Revert all asks first, and the main agent
+    sees it among the user's changes. Full-file undo requires a second
     confirmation (`force`, after HTTP 409) before discarding later source edits.
   - `gui/texsync.py` pairs a standalone LaTeX source with its sibling PDF.
     Source/PDF navigation uses a SyncTeX map when the PDF, saved source and
@@ -1385,7 +1424,16 @@ framing call and is asked again with a correction message. Budget and context
 limits still end the investigation with a report: when an interruption leaves
 the shared budget exhausted, the hub closes the run with `stop_state` instead
 of a status nothing can resume. Deleting a conversation
-removes its investigation records (`investigation.delete_records`).
+removes its investigation records (`investigation.delete_records`) and, outside
+a project, every job it started (`Hub.delete_chat`: `store.chat_jobs` gathers
+the cards' current and earlier jobs (`previous_jobs`, `previous_downloads`),
+its workers, answers and investigation records, then each job's own children:
+a Proof's evidence (`job_link`, `proof_support.evidence_job`) and the nested
+checks (`check.asker` set) and runs named in a job's state, never the copies in
+`_COPIED_KEYS`; jobs another conversation or kept finding names stay; a running
+or locked job refuses the deletion; `store.delete_jobs` removes them). A project
+conversation's jobs stay in `kept-project-findings.json`, and
+`store.drop_project_findings` deletes them with the project.
 A worker's sandbox runs (`child['experiment_ids']`) belong to its step even
 when it stopped before saving an answer: `_link_runs` lists their index lines
 under the step in the report, `store._chat_evidence` links them to the
@@ -2202,7 +2250,10 @@ The paper review never runs on slides and is never offered
 off their slide, the `look` phase renders the compiled deck, asks the model
 for layout defects and rewrites those frames (`LOOK_ROUNDS`,
 `LOOK_REWRITES`; it needs poppler and a model that reads images), and
-`_slides_verified` says in the result what this covered. The result's
+`_slides_verified` says in the result what this covered. The rendered
+sheets serve those calls alone: `_note_images` records them in the job's
+`look_images`, deleted from the image cache by `_finish` (after a resume
+too) or when `store.discard_download` removes the job. The result's
 `kind` is `slides`: `Orchestrator._slides_delivered` then has the Assistant
 word the short reply (`SLIDES_DELIVERED`), without a question. In the
 interface, the card of a reading that designed a talk carries `talk_design`
@@ -2324,12 +2375,29 @@ Keep the old call roles renderable for saved jobs.
 - `proofs/<id>/`: state, candidates, reviews, request payloads, streams,
   `proof.md`, `report.md`;
 - `research/<id>/`: reports, reviews, reading lists, write-ups and learnt
-  styles (state, `report.md`, artifacts); a write-up made in a conversation is
-  deleted with it;
+  styles (state, `report.md`, artifacts); every job a conversation in no
+  project started is deleted with it (`store.chat_jobs`);
 - `checks/<id>/`: literature checks;
 - `chats/`: conversations and Assistant checkpoints;
 - `experiments/`: sandbox runs (256 MB of native artifacts, oldest healthy directories rotated; complete newly returned numerical evidence persists in `index/experiments/`);
 - `literature/`: source cache.
+
+Intermediate files are deleted by the last task that can use them, once it is
+complete (`mathagent/intermediate.py`); whatever a later step or a resume might
+read stays. At the end of every run a research-type job (`ResearchRunner._run`)
+deletes the request and stream files of its settled calls
+(`intermediate.prune_calls`: not running, interrupted, or abandoned and still
+unsettled, which `_recover` and `_settle_estimate` read); the call keeps its
+file names and is marked `pruned`. A Proof deletes the requests and streams of
+its calls only once it cannot continue (status in `TERMINAL` without
+`budget_stop`): until then it reads a finished call's request (the tools it
+offered, `ProofTurns.process`) and stream (a continuation's notes, a finished
+call on resume, `_read_stream`). Reading checkpoints (`*-pages.json`),
+candidates, evidence, reviews and reports stay. The Revise worker's pages, a
+write-up's slide images, a conversation's earlier pairs of a file and the saves
+nothing can resume are deleted as described above. `SQUARE_KEEP_INTERMEDIATE=1`
+in the environment keeps all of these (`intermediate.keep`), to debug or test
+a pipeline; deleting a conversation or a project still deletes what it owns.
 
 The `--gui-root` folder's `.mathagent/` also holds `gui-token`, `gui-state.json`,
 `templates/`, `styles/` and `style-choice.json` (writing styles and which one

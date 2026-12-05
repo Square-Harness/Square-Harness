@@ -264,8 +264,14 @@ first line (the project header) is removed or damaged, the project stays listed,
 the editor shows a notice and saving the notes writes the header again. Longer
 notes can be saved and are subject to the document storage and model context limits.
 
-Deleting a conversation keeps its saved proofs, reports and runs in its
-project's research record; only its short worker answers are deleted with it.
+Deleting a conversation of a project keeps its saved proofs, reports and runs
+in the project's research record; only its short worker answers are deleted
+with it. Deleting the project then deletes them. Deleting a conversation that
+is in no project deletes the jobs it started with it (proofs, reports, checks,
+literature reviews, write-ups, sandbox runs, and the jobs those started), so
+download what you want to keep first; files in your folder (documents, revised
+files, uploads) remain. A job still running from its own page blocks the
+deletion until it is paused.
 
 New turns receive a bounded copy of the selected project's notes; their workers
 receive that same context. In a chat with no project, no project instructions
@@ -378,9 +384,12 @@ could not do in a single answer.
 When the software fails (a timeout, an exhausted budget, malformed output), the
 result says so. It never turns that failure into a mathematical verdict.
 
-**Nothing is lost.** Every attempt, review, model request and source passage is
-saved in your folder. You can pause work and resume it later with the budget it
-had left, and you can always see exactly what the model saw and wrote.
+**Nothing that can still be used is lost.** Every attempt, review, result and
+source passage is saved in your folder. You can pause work and resume it later
+with the budget it had left. What served one step only (the request each model
+call sent and the answer it streamed, once no resume or continuation can read
+them) is deleted by the task that last needs it. To keep everything while debugging or testing,
+start the harness with `SQUARE_KEEP_INTERMEDIATE=1` in its environment.
 
 **Working budgets.** New jobs use High effort. You can set numeric limits on attempts,
 working time, tokens and external requests. Saved jobs retain their original allowances.
@@ -2001,11 +2010,30 @@ When it finishes, the file is saved in place and the reply explains the
 changes in plain words, from the actual difference between the two versions:
 what the document now says (what a new exercise asks and how it is solved, what
 a proof argues), so that you can check the substance without reading the
-source. Nothing is saved if the worker does not finish, or if the file changes
-on disk while it works.
+source. Nothing is saved if the worker does not finish.
 
-Select **View changes** beside the revision to compare the saved versions,
-including Markdown and plain text. The viewer shows deleted and added lines,
+If you (or another program) edit the file while the worker is revising it,
+your edits are merged into the revision when it is saved, line by line:
+changes in different places are all kept, and lines you add at the place
+where the revision adds some go below them. A block of lines you changed that
+touches a line the revision changed (or inside which the revision inserted
+lines) is dropped whole, and the reply lists it. The reply always warns that
+a merge happened, since a sentence or a formula may read wrongly where the
+two meet. If your edits break the LaTeX compilation (or the Python or JSON
+syntax), they are kept and the reply says so; the PDF then shows the revision
+without them. A file deleted or renamed meanwhile, or saved in another
+encoding, is not revised. If another conversation's revision of the same file
+was saved first, this one is not saved: ask again. An editor tab of the file
+holding unsaved text is not saved over the revision: it tells you the file
+changed, and **Reload it** shows the new version. When a LaTeX source you
+saved does not compile, the viewer says its changes are invalid LaTeX and
+keeps them.
+
+Select **View changes** beside the revision to compare the file as it was
+before the revision with the file as it is now, including Markdown and plain
+text: edits made since, yours included, are among the changes it shows. Once
+the file is back to its version before (reverted) or gone, the panel shows the
+change as the revision saved it. The viewer shows deleted and added lines,
 highlights the changed words, and displays the line numbers before and after.
 Use the arrows beside "Change 2 of 7", or the strip beside the scroll bar, to
 jump between changes in a long file. Long unchanged stretches are folded, and
@@ -2013,14 +2041,19 @@ their buttons open up to 250 more lines at a time from either end. The reply
 in the conversation says what changed in words; the panel keeps that account
 folded under **What changed, in words** so that the changes come first.
 
-Once the turn finishes, **Revert this change** restores a single block and
-keeps the other edits. Point at the block, tab to its button or use the
-visible control on a touch screen. **Revert all** restores the original file.
-If the file has since been edited, this asks for confirmation before replacing
-those later edits. These controls are available until your next message.
-The saved comparison stays in **Results** afterwards. You can also ask for a
-new revision using the earlier changes, for example “undo the change to the
-conclusion and keep the new introduction”.
+Once the turn finishes, **Revert this change** restores a single block as it
+was before the revision and keeps the other edits. It counts as an edit of the
+file, like your own: nothing more is kept, and it cannot itself be undone from
+the panel. Point at the block, tab to its button or use the visible control on
+a touch screen. **Revert all** restores the original file. If the file has
+since been edited, this asks for confirmation before replacing those later
+edits. These controls are available until your next message. The comparison
+stays in **Results** afterwards, until the conversation changes the same file
+again: the earlier card then says the file was modified again later and links
+to the latest changes. You can also ask for a new revision that builds on the
+file as it is, for example “undo the change to the conclusion and keep the new
+introduction”: the next revision is shown what changed in the file since the
+conversation last wrote it.
 
 Python and JSON revisions are checked for syntax. A standalone LaTeX
 document is compiled with its local inputs. If the original passed its check
@@ -2064,13 +2097,17 @@ Assistant before the worker starts. If a revision is still asked for content
 it was not given, it leaves that part out and says so in its reply, rather
 than writing an unchecked proof, value or citation.
 
-The conversation keeps the version before and after each change, and the
-version of each file a Document worker created, in its private storage
-(`.mathagent/revisions/`): the folder and the file explorer only ever show the
-latest version, and deleting the conversation deletes the earlier versions (the
-files keep their latest one). The Assistant uses them to see what you changed
+The conversation keeps, for each file it wrote, the version before and after
+its latest change (or the version a Document worker created, until the first
+change), in its private storage (`.mathagent/revisions/`): a new change to the
+file replaces that pair, the folder and the file explorer only ever show the
+latest version, and deleting the conversation deletes the pairs (the files
+keep their latest version). The Assistant uses them to see what you changed
 in such a file since its worker wrote it: ask "check what I just changed in
-solver.py" and it compares the file with its own last version.
+solver.py" and it compares the file with its own last version. A save that a
+pause interrupted is kept until the turn resumes and finishes it, or can no
+longer be resumed; the pages a LaTeX revision looked at are deleted once its
+turn has answered.
 
 ### Python Lab and the sanity check
 
