@@ -24,7 +24,7 @@ from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
 
-POLICY_VERSION = 17
+POLICY_VERSION = 18
 OUTPUT_TOKENS = MODEL_OUTPUT_TOKENS
 SCHEMA = {
     'type': 'object',
@@ -54,7 +54,9 @@ SCHEMA = {
                 'start_column': {'type': 'integer'}, 'offset': {'type': 'integer'}},
             'required': ['tool'], 'additionalProperties': False}},
     },
-    'required': ['route', 'effort', 'tasks', 'reason'],
+    # open_problem is always stated, true or false: left optional, the model sometimes named the open problem in its
+    # reason and omitted the flag, and a long Proof then started unasked.
+    'required': ['route', 'effort', 'tasks', 'reason', 'open_problem'],
     'additionalProperties': False,
 }
 
@@ -221,11 +223,13 @@ is not automatically elementary. When the requested deliverable is one
 nontrivial proof, use prove even if the proof looks difficult.
 When the statement to prove is a famous open problem or a major unsolved
 conjecture (for example the Riemann hypothesis or the twin prime conjecture),
-still use route=prove and add "open_problem": true; the application then asks
-the user before starting a long Proof. Omit open_problem otherwise, and also
-when the last assistant message already said that the statement is a famous
-open problem and offered to start Proof anyway, and the current request accepts
-that offer: the user has then chosen to run it, and the route is prove.
+still use route=prove and give "open_problem": true; the application then asks
+the user before starting a long Proof. Always give open_problem, true or false:
+a reason that names an open problem without "open_problem": true starts the
+long Proof unasked. Give false in every other case, and also when the last
+assistant message already said that the statement is a famous open problem and
+offered to start Proof anyway, and the current request accepts that offer: the
+user has then chosen to run it, and the route is prove.
 
 A request to save text given in the conversation (the user's words or an
 earlier answer) verbatim to a named file uses route=direct and the approved copy tool. Facts, rows, or bullet
