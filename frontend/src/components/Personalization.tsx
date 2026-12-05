@@ -29,8 +29,8 @@ const BACKGROUND_INFO: Record<BackgroundChoice, { name: string; title: string }>
   none: { name: 'None', title: 'Nothing behind the text' },
 }
 const PLACES: { id: Place; name: string }[] = [{ id: 'edge', name: 'Off the edge' }, { id: 'under', name: 'Under the text' }]
-const MOVEMENTS: { id: Movement; name: string }[] = [{ id: 'work', name: 'At work' }, { id: 'light', name: 'Backlight' }]
-/** What At work does to each figure (the assistant working alone counts as one agent). */
+const MOVEMENTS: { id: Movement; name: string }[] = [{ id: 'work', name: 'While thinking' }, { id: 'none', name: 'Never' }]
+/** What thinking does to each figure (the assistant working alone counts as one agent). */
 const AT_WORK: Record<FigureName, string> = {
   square: 'the square turns slowly, and each agent at work after the first adds a turned copy that peels off it',
   odd: 'the square turns slowly, and one more band is drawn on it for each agent at work, or for the assistant alone',
@@ -103,7 +103,7 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
         </div>
         <p className="field-hint">{place === 'edge'
           ? 'In a conversation, most of the square lies beyond the right edge and fades towards the text.'
-          : 'In a conversation, the whole square lies behind the text, fainter.'} The start page shows it large on the right.</p>
+          : 'In a conversation, the whole square lies behind the text, faint.'} The start page shows it large on the right.</p>
       </fieldset>
       <fieldset className="appearance-group">
         <legend className="field-label">Movement</legend>
@@ -114,8 +114,8 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
           </label>)}
         </div>
         <p className="field-hint">{movement === 'work'
-          ? `While the assistant works, ${AT_WORK[background]}. The figure comes back to rest when the work stops.`
-          : 'The figure stays as it is at rest. While the assistant or its agents work, the light moves behind the square.'} When a piece of work finishes, the light flares once.</p>
+          ? `While the assistant or one of its agents thinks, ${AT_WORK[background]}. The figure comes back to rest when the work stops, and the light flares once when a piece of work finishes.`
+          : 'The figure stays as it is at rest.'}</p>
       </fieldset>
     </>}
   </div>

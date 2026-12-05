@@ -8,14 +8,13 @@
 // 2026-12-05 (its geometry, strengths and timings as they were).
 //
 // Where it lies (Place): off the right edge of the conversation, a little less than half of it showing and fading
-// towards the text, or whole under the text at 55% strength. The start page and a project's page always show it large
+// towards the text, or whole under the text and faint (--figure-under in theme.css). The start page and a project's page always show it large
 // on the right. Between the two it glides (0.75 s), across a change of view too (the place is carried, as
 // pageMotion.ts carries the message box).
 //
-// What moves (Movement), only while this conversation's turn works (ChatView) and never with reduced motion: At work
-// develops the figure with the number of agents at work (1 for the assistant alone) and brings it back to rest when
-// they stop; Backlight keeps the figure at rest and moves the light behind the square. When a piece of work finishes,
-// the halo flares once. The animation loop runs only while something moves, never in a hidden tab, and reads no
+// What moves (Movement: While thinking, or Never), only while this conversation's turn works (ChatView) and never with
+// reduced motion: the figure develops with the number of agents at work (1 for the assistant alone), turns slowly, and
+// comes back to rest when they stop. When a piece of work finishes, the halo flares once. The animation loop runs only while something moves, never in a hidden tab, and reads no
 // layout: the place is computed when the pane's size or the choice changes.
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type Ref } from 'react'
 import { reducedMotion } from '../pageMotion'
@@ -24,7 +23,7 @@ export const BACKGROUNDS = ['square', 'odd', 'quarters', 'disc', 'paper', 'none'
 export type BackgroundChoice = typeof BACKGROUNDS[number]
 export type FigureName = Exclude<BackgroundChoice, 'paper' | 'none'>
 export type Place = 'edge' | 'under'
-export type Movement = 'work' | 'light'
+export type Movement = 'work' | 'none'
 export type Backdrop = { background: BackgroundChoice; place: Place; movement: Movement }
 export const isFigure = (choice: BackgroundChoice): choice is FigureName => choice !== 'paper' && choice !== 'none'
 
@@ -99,8 +98,8 @@ const REST_LIGHT: [number, number] = [-6, -10]
 
 /** The square in front of its light. `glow` must be unique in the page (it names the halo's gradient). The lines of
  * the figure are written by the caller into the `lines` group, outside React. */
-function BacklitSvg({ glow, svg, turn, light, lines, rest }: {
-  glow: string; svg?: Ref<SVGSVGElement>; turn?: Ref<SVGGElement>; light?: Ref<SVGGElement>
+function BacklitSvg({ glow, svg, turn, lines, rest }: {
+  glow: string; svg?: Ref<SVGSVGElement>; turn?: Ref<SVGGElement>
   lines?: Ref<SVGGElement>; rest?: { name: FigureName; box: string }
 }) {
   return <svg ref={svg} className="backlit" viewBox={rest?.box || '-100 -100 200 200'} aria-hidden="true" focusable="false"
@@ -110,7 +109,7 @@ function BacklitSvg({ glow, svg, turn, light, lines, rest }: {
       <stop className="backlit-glow-b" offset=".62" stopColor="currentColor" />
       <stop offset="1" stopColor="currentColor" stopOpacity="0" />
     </radialGradient></defs>
-    <g ref={light} transform={rest ? `translate(${REST_LIGHT[0]} ${REST_LIGHT[1]})` : undefined}><circle className="backlit-glow" r="98" fill={`url(#${glow})`} /></g>
+    <g transform={`translate(${REST_LIGHT[0]} ${REST_LIGHT[1]})`}><circle className="backlit-glow" r="98" fill={`url(#${glow})`} /></g>
     <g ref={turn} transform={rest ? `rotate(${TILT})` : undefined}>
       <path className="backlit-base" d={SQUARE} />
       {rest ? <g dangerouslySetInnerHTML={{ __html: FIGURES[rest.name].lines(0, 0) }} /> : <g ref={lines} />}
@@ -150,7 +149,7 @@ function read(key: string) {
 export function readBackdrop(): Backdrop {
   const saved = read(KEY) || ''
   const background = (BACKGROUNDS as readonly string[]).includes(saved) ? saved as BackgroundChoice : EARLIER[saved] || 'square'
-  return { background, place: read(PLACE_KEY) === 'under' ? 'under' : 'edge', movement: read(MOVEMENT_KEY) === 'light' ? 'light' : 'work' }
+  return { background, place: read(PLACE_KEY) === 'under' ? 'under' : 'edge', movement: read(MOVEMENT_KEY) === 'none' ? 'none' : 'work' }
 }
 
 export function applyBackdrop({ background, place, movement }: Backdrop) {
@@ -184,34 +183,33 @@ type Spot = { transform: string; opacity: string; fade: string }
  * width at every size. */
 function spotOf(at: At, { width: W, height: H, bar }: Pane): Spot {
   const big = Math.min(Math.max(H * 1.04, 560), 880, W * 1.05)
-  let size = big, x: number, y: number, strength = 1, fade = 1
+  let size = big, x: number, y: number, strength = '1', fade = 1
   if (at === 'start') { x = Math.max(W * 0.74, W - size * 0.42); y = H * 0.55; fade = 0.4 }
-  else if (at === 'under') { x = W / 2; y = bar + (H - bar) / 2; strength = 0.55 }
+  else if (at === 'under') { x = W / 2; y = bar + (H - bar) / 2; strength = 'var(--figure-under)' }
   // Off the edge, the part on the page is about a third of the square's size: in a narrow pane (the notebook open, a
   // phone) the square is made smaller, so that it never takes more than about 30% of the pane's width from the text.
   else { size = Math.min(H * 0.86, 700, W * 0.9); x = W + size * 0.06; y = bar + (H - bar) * 0.47; fade = 0.45 }
   return {
     transform: `translate(${(x - size / 2).toFixed(1)}px, ${(y - size / 2).toFixed(1)}px) scale(${(size / 800).toFixed(4)})`,
-    opacity: String(strength), fade: String(fade),
+    opacity: strength, fade: String(fade),
   }
 }
 
-type Fig = { dev: number; turn: number; time: number; light: [number, number] }
-const atRest = (): Fig => ({ dev: 0, turn: 0, time: 0, light: [...REST_LIGHT] })
+type Fig = { dev: number; turn: number; time: number }
+const atRest = (): Fig => ({ dev: 0, turn: 0, time: 0 })
 /** What the view just replaced left (its square's place and form), for the view that replaces it in the same commit. */
 let carried: { name: FigureName; spot: Spot; fig: Fig; at: number } | null = null
 const CARRY_MS = 200
 const GLIDE_MS = 750
 
-/** The square behind the pane: placed, developed by the work and lit (see the module's comment). */
-function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
-  name: FigureName; at: At; pane: Pane; work: number; light: boolean; flare: number; enter: boolean; leaving: boolean
+/** The square behind the pane: placed, and developed by the work when `moving` (see the module's comment). */
+function Backlit({ name, at, pane, work, moving, flare, enter, leaving }: {
+  name: FigureName; at: At; pane: Pane; work: number; moving: boolean; flare: number; enter: boolean; leaving: boolean
 }) {
   const wrap = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
   const turnG = useRef<SVGGElement>(null)
-  const lightG = useRef<SVGGElement>(null)
   const linesG = useRef<SVGGElement>(null)
   const glow = useSvgId('pane-glow')
   const [still] = useState(reducedMotion)
@@ -223,7 +221,6 @@ function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
   const draw = () => {
     const f = fig.current
     turnG.current?.setAttribute('transform', `rotate(${n(TILT + f.turn)})`)
-    lightG.current?.setAttribute('transform', `translate(${n(f.light[0])} ${n(f.light[1])})`)
     const lines = FIGURES[name].lines(f.dev, f.time)
     if (linesG.current && lines !== drawn.current) { linesG.current.innerHTML = lines; drawn.current = lines }
   }
@@ -233,7 +230,7 @@ function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
     carried = null
     if (left && left.name === name && performance.now() - left.at < CARRY_MS) {
       from.current = left.spot
-      if (!still) fig.current = { ...left.fig, light: [...left.fig.light] }
+      if (!still) fig.current = { ...left.fig }
     }
     draw()
   }, [])
@@ -267,12 +264,12 @@ function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
 
   // Leaving (another view replaces this one): the place and the form, for the next view to start from.
   useLayoutEffect(() => () => {
-    if (spot.current) carried = { name, spot: spot.current, fig: { ...fig.current, light: [...fig.current.light] }, at: performance.now() }
+    if (spot.current) carried = { name, spot: spot.current, fig: { ...fig.current }, at: performance.now() }
   }, [name])
 
   // The movement: one loop, running only while something moves.
-  const goal = useRef({ work, light, edge: at === 'edge' })
-  goal.current = { work: still ? 0 : work, light, edge: at === 'edge' }
+  const goal = useRef({ work })
+  goal.current = { work: still || !moving ? 0 : work }
   const wake = useRef(() => {})
   useEffect(() => {
     if (still) return
@@ -285,10 +282,10 @@ function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
       const working = g.work > 0
       let moved = false
       // At work, the figure develops with the agents at work and comes back to its resting form when they stop.
-      const dev = working && !g.light ? g.work : 0
+      const dev = g.work
       if (Math.abs(f.dev - dev) > 0.002) { f.dev += (dev - f.dev) * Math.min(1, dt * 2.2); moved = true }
       else if (f.dev !== dev) { f.dev = dev; moved = true }
-      if (working) { f.time += dt; if (g.light || (figure.timed && f.dev > 0)) moved = true }
+      if (working) { f.time += dt; if (figure.timed && f.dev > 0) moved = true }
       // The square, Odd numbers and Quarters turn as a whole while they work. At rest the figure comes back to its own
       // tilt by the shorter way: the nearest turn that shows the same figure, eased and never faster than 150 degrees a
       // second, so that a figure left half a turn away swings home instead of snapping.
@@ -296,14 +293,6 @@ function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
       else {
         const same = figure.same || 90, rest = Math.round(f.turn / same) * same, left = rest - f.turn
         if (Math.abs(left) > 0.02) { f.turn += Math.sign(left) * Math.min(Math.abs(left) * ease, dt * 150); moved = true } else f.turn = rest
-      }
-      // Backlight: off the edge only the square's left side is on the page, so the light swings up and down that side;
-      // where the whole square shows, it goes all the way round. At rest it comes home.
-      const lit = working && g.light
-      const where = g.edge ? Math.PI + 1.15 * Math.sin(0.5 * f.time) : 0.55 * f.time + 3.9
-      const lx = lit ? 36 * Math.cos(where) : REST_LIGHT[0], ly = lit ? 36 * Math.sin(where) : REST_LIGHT[1]
-      if (Math.abs(lx - f.light[0]) + Math.abs(ly - f.light[1]) > 0.01) {
-        f.light[0] += (lx - f.light[0]) * ease; f.light[1] += (ly - f.light[1]) * ease; moved = true
       }
       if (moved) { draw(); frame = requestAnimationFrame(tick) } else frame = 0
     }
@@ -314,7 +303,7 @@ function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
     start()
     return () => { cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', visibility); wake.current = () => {} }
   }, [name, still])
-  useEffect(() => { wake.current() }, [work, light, at])
+  useEffect(() => { wake.current() }, [work, moving])
 
   // A piece of work has finished: the halo flares once.
   const flared = useRef(flare)
@@ -322,15 +311,15 @@ function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
     if (flare === flared.current) return
     flared.current = flare
     const element = svg.current
-    if (!element || still) return
+    if (!element || still || !moving) return
     element.classList.remove('backlit-pulse')
     void element.getBoundingClientRect()  // restarts the animation
     element.classList.add('backlit-pulse')
-  }, [flare, still])
+  }, [flare, still, moving])
 
   return <div className={'pane-figure' + (at === 'edge' ? ' pane-figure-edge' : '')} ref={wrap} style={{ height: pane.height }}>
     <div className={'pane-sig' + (leaving ? ' pane-sig-swap' : '')} ref={box}>
-      <BacklitSvg glow={glow} svg={svg} turn={turnG} light={lightG} lines={linesG} />
+      <BacklitSvg glow={glow} svg={svg} turn={turnG} lines={linesG} />
     </div>
   </div>
 }
@@ -390,7 +379,7 @@ export function PaneFigure({ chat, work = 0, flare = 0 }: { chat: string | null;
   return <div className="pane-figure-anchor" ref={anchor} aria-hidden="true">
     {/* Squared paper: the grid over the whole pane, not tilted, and the margin rule left of the column. */}
     {background === 'paper' && <div className="pane-paper" style={{ height: pane.height, '--paper-top': pane.bar + 'px' } as CSSProperties}><span className="pane-paper-rule" /></div>}
-    {shown && <Backlit key={shown} name={shown} at={at} pane={pane} work={work} light={movement === 'light'} flare={flare}
+    {shown && <Backlit key={shown} name={shown} at={at} pane={pane} work={work} moving={movement === 'work'} flare={flare}
       enter={changed} leaving={leaving} />}
   </div>
 }

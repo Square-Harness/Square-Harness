@@ -303,8 +303,8 @@ The source of truth for the machine-readable version is
     `#/free?project=<id>` (`router.ts`: `projectHref`, `goStart`), and on a start
     page App opens the address's project in the list (`projectFilter`), so the
     address, not the list, decides which page it is. The background behind
-    the middle pane (the backlit square, its figures, its two places and two
-    movements; `ChatView` passes it the number of things at work and a count of
+    the middle pane (the backlit square, its figures, its two places and whether
+    it moves; `ChatView` passes it the number of things at work and a count of
     finished work for the flare), the squared paper (`.pane-paper` in
     `views/StartPage.css`, its strengths in `theme.css`, with the square's
     `--wash` and `--glow`) and the Background, Place and Movement choices live

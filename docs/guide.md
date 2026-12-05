@@ -697,13 +697,12 @@ one with a message.
     or **Under the text** (whole and fainter behind the conversation); the start
     page and a project's page show it large on the right, and it glides from
     one place to the other. **Movement** says what it does while the assistant
-    or its agents work in the open conversation: **At work**, the figure
+    or its agents work in the open conversation: **While thinking**, the figure
     develops with the number of agents at work (the square turns slowly, and
     copies peel off it, or one more band or one more quarter is drawn on it; in
     the disc, the polygon gets one more side) and comes back to rest when they
-    stop; **Backlight**, the figure stays
-    at rest and the light moves behind the square. When a piece of work
-    finishes, the light flares once. Nothing moves when the system asks for
+    stop, and the light flares once when a piece of work finishes; **Never**,
+    the figure stays at rest. Nothing moves when the system asks for
     reduced motion, and no background is drawn when it asks for more contrast.
     All of these are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
     instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply
