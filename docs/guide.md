@@ -698,9 +698,10 @@ one with a message.
     page and a project's page show it large on the right, and it glides from
     one place to the other. **Movement** says what it does while the assistant
     or its agents work in the open conversation: **At work**, the figure
-    develops with the number of agents at work (the square turns and copies peel
-    off it; one more band, one more quarter, one more side to the polygon in the
-    disc) and comes back to rest when they stop; **Backlight**, the figure stays
+    develops with the number of agents at work (the square turns slowly, and
+    copies peel off it, or one more band or one more quarter is drawn on it; in
+    the disc, the polygon gets one more side) and comes back to rest when they
+    stop; **Backlight**, the figure stays
     at rest and the light moves behind the square. When a piece of work
     finishes, the light flares once. Nothing moves when the system asks for
     reduced motion, and no background is drawn when it asks for more contrast.

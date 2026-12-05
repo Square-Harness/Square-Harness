@@ -33,8 +33,8 @@ const MOVEMENTS: { id: Movement; name: string }[] = [{ id: 'work', name: 'At wor
 /** What At work does to each figure (the assistant working alone counts as one agent). */
 const AT_WORK: Record<FigureName, string> = {
   square: 'the square turns slowly, and each agent at work after the first adds a turned copy that peels off it',
-  odd: 'one more band is drawn for each agent at work, or for the assistant alone',
-  quarters: 'the next quarter is drawn for each agent at work, or for the assistant alone, towards the corner',
+  odd: 'the square turns slowly, and one more band is drawn on it for each agent at work, or for the assistant alone',
+  quarters: 'the square turns slowly, and the next quarter is drawn on it for each agent at work, or for the assistant alone, towards the corner',
   disc: 'a polygon closes in on the circle, as Archimedes closed in on π: a triangle for the assistant alone, one side more for each other agent at work',
 }
 

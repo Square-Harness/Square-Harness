@@ -40,15 +40,18 @@ const tint = (d: string, o: number) => o > 0.002 ? `<path class="backlit-tint" d
 const SQUARE = `M${-A} ${-A}H${A}V${A}H${-A}Z`
 const ring = (r: number) => `M${n(r)} 0A${n(r)} ${n(r)} 0 1 1 ${n(-r)} 0A${n(r)} ${n(r)} 0 1 1 ${n(r)} 0Z`
 
-/** `turns`: the whole square turns while it works. `timed`: its drawing changes with time while it works. */
-const FIGURES: Record<FigureName, { turns?: boolean; timed?: boolean; lines: (dev: number, time: number) => string }> = {
+/** `same`: the whole square turns while it works, and looks the same again after that many degrees (a quarter turn
+ * for the plain square, a full turn once something is drawn on it). `timed`: its drawing changes with time while it
+ * works. */
+const FIGURES: Record<FigureName, { same?: number; timed?: boolean; lines: (dev: number, time: number) => string }> = {
   // Each agent at work adds a turned copy that peels off the square: two make an eight-pointed star, more a ring.
   square: {
-    turns: true,
+    same: 90,
     lines(dev) { let s = ''; for (let k = 1; k < Math.ceil(dev); k++) s += line(SQUARE, part(dev - k), `transform="rotate(${n(k * 90 / dev)})"`); return s },
   },
   // 1 + 3 + 5 + … = n²: three bands at rest, one more for each agent at work.
   odd: {
+    same: 360,
     lines(dev) {
       const bands = 3 + dev, cell = L / bands
       let s = tint(`M${-A} ${A}h${n(cell)}v${n(-cell)}h${n(-cell)}Z`, 0.16)
@@ -58,6 +61,7 @@ const FIGURES: Record<FigureName, { turns?: boolean; timed?: boolean; lines: (de
   },
   // ¼ + 1⁄16 + 1⁄64 + … = ⅓: two terms at rest, the next one for each agent at work, towards the corner.
   quarters: {
+    same: 360,
     lines(dev) {
       const terms = 2 + dev
       let s = ''
@@ -285,11 +289,13 @@ function Backlit({ name, at, pane, work, light, flare, enter, leaving }: {
       if (Math.abs(f.dev - dev) > 0.002) { f.dev += (dev - f.dev) * Math.min(1, dt * 2.2); moved = true }
       else if (f.dev !== dev) { f.dev = dev; moved = true }
       if (working) { f.time += dt; if (g.light || (figure.timed && f.dev > 0)) moved = true }
-      // Only the plain square turns as a whole; at rest it comes back to its own tilt (a quarter turn is the same square).
-      if (figure.turns && dev) { f.turn += dt * 4; moved = true }
+      // The square, Odd numbers and Quarters turn as a whole while they work. At rest the figure comes back to its own
+      // tilt by the shorter way: the nearest turn that shows the same figure, eased and never faster than 150 degrees a
+      // second, so that a figure left half a turn away swings home instead of snapping.
+      if (figure.same && dev) { f.turn += dt * 4; moved = true }
       else {
-        const rest = Math.round(f.turn / 90) * 90
-        if (Math.abs(f.turn - rest) > 0.02) { f.turn += (rest - f.turn) * ease; moved = true } else f.turn = rest
+        const same = figure.same || 90, rest = Math.round(f.turn / same) * same, left = rest - f.turn
+        if (Math.abs(left) > 0.02) { f.turn += Math.sign(left) * Math.min(Math.abs(left) * ease, dt * 150); moved = true } else f.turn = rest
       }
       // Backlight: off the edge only the square's left side is on the page, so the light swings up and down that side;
       // where the whole square shows, it goes all the way round. At rest it comes home.
