@@ -20,10 +20,20 @@ const copies = new Map<string, { chat: Chat; size: number }>()
 
 const sizeOf = (chat: Chat) => chat.transcript.reduce((sum, item) => sum + (item.content?.length || 0) + (item.thinking?.length || 0), 0)
 
+// Told of every copy kept (components/Warmup typesets it before it is opened).
+const keptListeners = new Set<(chat: Chat) => void>()
+export function onChatKept(listener: (chat: Chat) => void) {
+  keptListeners.add(listener)
+  return () => { keptListeners.delete(listener) }
+}
+/** Whether a copy of this conversation is in memory (without counting as a use of it). */
+export const hasChat = (id: string) => copies.has(id)
+
 /** Keep this read of a conversation as its latest copy. */
-export function rememberChat(chat: Chat) {
+export function rememberChat(chat: Chat): Chat {
   copies.delete(chat.id)
   copies.set(chat.id, { chat, size: sizeOf(chat) })
+  for (const listener of keptListeners) listener(chat)
   let total = 0
   for (const copy of copies.values()) total += copy.size
   for (const [key, copy] of copies) {
@@ -32,6 +42,7 @@ export function rememberChat(chat: Chat) {
     copies.delete(key)
     total -= copy.size
   }
+  return chat
 }
 
 /** The latest copy of a conversation in memory, if any (shown at once, then brought up to date). */
@@ -52,9 +63,9 @@ export function forgetChat(id: string) {
 export function readAhead(id: string) {
   const held = ahead.get(id)
   if (held && performance.now() - held.at < KEEP) return
-  const answer = api.chat(id)
   // The view that opens it reports a failure; a read ahead that fails is silent. One that arrives is kept.
-  answer.then(rememberChat, () => undefined)
+  const answer = api.chat(id).then(rememberChat)
+  answer.catch(() => undefined)
   ahead.set(id, { at: performance.now(), answer })
   if (ahead.size > 8) for (const [key, value] of ahead) if (performance.now() - value.at >= KEEP) ahead.delete(key)
 }
@@ -63,7 +74,8 @@ export function readAhead(id: string) {
 export function chatNow(id: string): Promise<Chat> {
   const held = ahead.get(id)
   ahead.delete(id)
-  const answer = held && performance.now() - held.at < KEEP ? held.answer : api.chat(id)
-  answer.then(rememberChat, () => undefined)
+  if (held && performance.now() - held.at < KEEP) return held.answer
+  const answer = api.chat(id).then(rememberChat)
+  answer.catch(() => undefined)
   return answer
 }

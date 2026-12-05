@@ -94,11 +94,19 @@ function useWideFormulas(box: RefObject<HTMLElement | null>, text: string | null
   useEffect(() => {
     const root = box.current
     if (!root || text === null || !text.includes('$$') || typeof ResizeObserver === 'undefined') return
-    const mark = () => root.querySelectorAll<HTMLElement>('.katex-display').forEach((formula) => {
-      const wide = formula.scrollWidth > formula.clientWidth + 1
-      formula.classList.toggle('katex-wide', wide)
-      formula.classList.toggle('katex-end', wide && formula.scrollLeft + formula.clientWidth >= formula.scrollWidth - 2)
-    })
+    // Every formula is measured first, then marked: marking one before measuring the next made the browser lay the
+    // whole conversation out again for each formula.
+    const mark = () => {
+      const formulas = [...root.querySelectorAll<HTMLElement>('.katex-display')]
+      const sizes = formulas.map((formula) => {
+        const wide = formula.scrollWidth > formula.clientWidth + 1
+        return { wide, end: wide && formula.scrollLeft + formula.clientWidth >= formula.scrollWidth - 2 }
+      })
+      formulas.forEach((formula, index) => {
+        formula.classList.toggle('katex-wide', sizes[index].wide)
+        formula.classList.toggle('katex-end', sizes[index].end)
+      })
+    }
     const scrolled = (event: Event) => { if ((event.target as HTMLElement).classList?.contains('katex-display')) mark() }
     const observer = new ResizeObserver(mark)
     observer.observe(root)

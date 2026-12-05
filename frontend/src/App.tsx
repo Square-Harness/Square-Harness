@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
+import { Warmup } from './components/Warmup'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ApprovalDialog } from './components/Approval'
 import { DropZone } from './components/DropZone'
@@ -122,6 +123,7 @@ export function App() {
         role={drawer ? 'dialog' : undefined} aria-modal={drawer || undefined} aria-label={drawer ? 'Navigation' : undefined}>
         <Sidebar route={route} account={account} />
       </div>
+      <Warmup />
       {listHidden && <SideSpine route={route} onOpen={foldedForNotebook ? openMenu : undefined} />}
       {drawer && <div className="scrim" onClick={() => setDrawer(false)} />}
       <main className="main" tabIndex={-1}>

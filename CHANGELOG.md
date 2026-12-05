@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Movements start at the click: going between the start page and a conversation, every part used to wait 80 to
+  340 ms before moving; now nothing waits more than 60 ms and the glide takes 450 ms instead of 550 (in Firefox the
+  whole change settles in about 0.5 s instead of 1.1 s).
+- Conversations are made ready before you open them: the five most recent are read and typeset in idle moments once
+  the page has loaded, a row is as soon as the pointer rests on it, and the fonts not yet needed are fetched ahead.
+  This work never runs within 0.8 s of a click, a key or a scroll, and skips texts over 16,000 characters.
 - Personalization is two columns: how the interface looks on the left, the instructions and LaTeX macros on the
   right. There is no Save button: the look applies when chosen, and the text is saved when you leave a field or
   close the dialog (if saving fails the dialog stays open and says why).
