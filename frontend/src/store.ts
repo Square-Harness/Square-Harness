@@ -535,10 +535,21 @@ export const resolvedTheme = (theme: Theme): Exclude<Theme, 'system'> =>
 let followSystem: (() => void) | null = null
 /** The browser's own bar (theme-color) takes the side pane's colour of the theme shown, not the system's. */
 function paintBar() {
-  const color = getComputedStyle(document.documentElement).getPropertyValue('--paper-2').trim()
+  const style = getComputedStyle(document.documentElement)
+  const color = style.getPropertyValue('--paper-2').trim()
   // As the page opens, the style sheets may not have arrived yet.
   if (!color && document.readyState !== 'complete') window.addEventListener('load', paintBar, { once: true })
   if (color) document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute('content', color))
+  paintIcon(style.getPropertyValue('--brand').trim(), style.getPropertyValue('--on-brand').trim())
+}
+
+/** The tab's icon is the logo the side pane shows (BrandMark), in the theme's and ink's colours. */
+function paintIcon(cover: string, square: string) {
+  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+  if (!icon || !cover || !square) return
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28"><rect width="28" height="28" rx="6" fill="${cover}"/>`
+    + `<rect x="13" y="13" width="9" height="9" rx="1" fill="${square}"/></svg>`
+  icon.href = 'data:image/svg+xml,' + encodeURIComponent(svg)
 }
 
 /** Another tab of this browser changed the theme or the ink: this one follows, as it does for the background, without
