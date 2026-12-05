@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Personalization is two columns: how the interface looks on the left, the instructions and LaTeX macros on the
+  right. There is no Save button: the look applies when chosen, and the text is saved when you leave a field or
+  close the dialog (if saving fails the dialog stays open and says why).
+- A notebook tab opens wherever you click it, its skill mark included (only its name did).
 - Your messages sit in a tighter box: 8 px above and below the text and 16 px beside it (14 and 24 before).
 - Changing conversation is immediate: the row you clicked and the conversation you leave answer in the click's
   frame (about 8 ms, against 25 ms before), and nothing is held back any more (the old 120 ms step back is gone). A
