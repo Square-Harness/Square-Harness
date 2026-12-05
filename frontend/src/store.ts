@@ -9,8 +9,9 @@ import {
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
 } from './api'
-import { reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
+import { activeTasks, reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
 import { announceEnd } from './attention'
+import { iconWorking, paintIcon } from './tabIcon'
 import { chatDeleteBlocked, deletedChatDestination, withoutDeletedChat } from './chatDeletion'
 
 export type Connection = 'connecting' | 'open' | 'reconnecting'
@@ -63,6 +64,8 @@ let state: AppState = {
   folderNotice: takeFolderNotice(),
 }
 const listeners = new Set<() => void>()
+// The tab's logo walks while any work runs, an answer in a conversation included.
+listeners.add(() => iconWorking(activeTasks(state.snapshot).length > 0))
 
 function set(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)) {
   state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) }
@@ -541,15 +544,6 @@ function paintBar() {
   if (!color && document.readyState !== 'complete') window.addEventListener('load', paintBar, { once: true })
   if (color) document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute('content', color))
   paintIcon(style.getPropertyValue('--brand').trim(), style.getPropertyValue('--on-brand').trim())
-}
-
-/** The tab's icon is the logo the side pane shows (BrandMark), in the theme's and ink's colours. */
-function paintIcon(cover: string, square: string) {
-  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
-  if (!icon || !cover || !square) return
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28"><rect width="28" height="28" rx="6" fill="${cover}"/>`
-    + `<rect x="13" y="13" width="9" height="9" rx="1" fill="${square}"/></svg>`
-  icon.href = 'data:image/svg+xml,' + encodeURIComponent(svg)
 }
 
 /** Another tab of this browser changed the theme or the ink: this one follows, as it does for the background, without
