@@ -7,7 +7,7 @@
 // authenticated /api/artifacts endpoint serves after validating its id and name.
 import { Children, cloneElement, Fragment, isValidElement, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { renderToString } from 'katex'
-import { KATEX, MathMacros } from './MathMacros'
+import { KATEX, MathMacros, macrosKey } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -260,7 +260,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
       rehypePlugins: [rehypeNumericColumns, [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
     })
     if (whole) return only === undefined ? make(source) : null
-    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', JSON.stringify(macros), text].join('\u0000')
+    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', macrosKey(macros), text].join('\u0000')
     if (!sections) return only === undefined || only === 0 ? typesetOnce(key(source), source.length, () => make(source)) : null
     const one = (section: Section) => typesetOnce(key(section.text, section.cont), section.text.length,
       () => (section.cont ? continuedList(make(section.text)) : make(section.text)))

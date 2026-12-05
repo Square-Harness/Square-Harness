@@ -7,6 +7,13 @@ import { renderToString } from 'katex'
 export const KATEX = { throwOnError: false, strict: 'ignore', trust: false, maxExpand: 500, maxSize: 20 } as const
 export const MathMacros = createContext<Record<string, string | object>>({})
 
+/** The definitions each macro table was built from, as text. KaTeX keeps what it has read as token objects that point
+ * back at the table (tokens → lexer → settings → macros), so the table itself cannot be written out as JSON. */
+const SOURCES = new WeakMap<object, string>()
+
+/** A stable key for a macro table, for caching typeset text: the same definitions give the same key. */
+export const macrosKey = (macros: object) => SOURCES.get(macros) ?? '{}'
+
 export function MathMacrosProvider({ definitions, children }: { definitions?: Record<string, string>; children: ReactNode }) {
   const macros = useMemo(() => {
     const macros: Record<string, string | object> = {}
@@ -21,6 +28,7 @@ export function MathMacrosProvider({ definitions, children }: { definitions?: Re
         if (replacement) delete macros['\\' + name]
       }
     }
+    SOURCES.set(macros, JSON.stringify(definitions || {}))
     return macros
   }, [definitions])
   return <MathMacros.Provider value={macros}>{children}</MathMacros.Provider>
