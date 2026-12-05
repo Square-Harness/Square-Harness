@@ -1264,8 +1264,9 @@ def saved_since(root, path, since, exclude):
 
 def changes_since(root, chat_id, path, current, limit=8000):
     """For the Revise worker about to change `path` again: what changed in the file since this conversation's workers
-    last wrote it (the user's edits, a revert), as a diff from the version they left to `current`, the text it edits.
-    '' when the conversation never wrote it."""
+    last wrote it (the user's edits, a revert), as a diff from the version they left to `current`, the text it edits,
+    then that last change itself (the kept pair, before to after), to undo or adjust it. '' when the conversation
+    never wrote it."""
     record = next((r for r in reversed(records(root, chat_id)) if r['path'] == path), None)
     if record is None:
         return ''
@@ -1274,12 +1275,23 @@ def changes_since(root, chat_id, path, current, limit=8000):
     made = 'created' if record.get('kind') == 'create' else 'last modified'
     when = record.get('created', '')[:16].replace('T', ' ')
     asked = f", asked as: {record['request']}" if record.get('request') else ''
+    # The change itself, from the kept pair: without it a request to undo or adjust it has no version to go back to.
+    last = ''
+    if record.get('kind') == 'revise':
+        before = decode_text(blob(root, chat_id, record['id'], 'before') or b'', name)[0].replace('\r\n', '\n')
+        shown = unified(before, left, name, limit=max(500, limit // 2), labels=('before that change', 'as it left the file'))
+        if shown:
+            last = ('\n\nTHE LAST CHANGE THIS CONVERSATION MADE TO THIS FILE'
+                    + (' (the user reverted it afterwards)' if record.get('reverted') else '')
+                    + ': lines starting with - are the version before it, + the version it left. Use it when the '
+                    'objective is to undo, redo or adjust that change; earlier changes are no longer kept.\n' + shown)
+            limit = max(500, limit // 2)
     if left == current:
-        return f'\n\nThis conversation {made} this file ({when} UTC{asked}); it has not changed since.'
+        return f'\n\nThis conversation {made} this file ({when} UTC{asked}); it has not changed since.' + last
     return (f'\n\nCHANGES SINCE THIS CONVERSATION {made.upper()} THIS FILE ({when} UTC{asked}): lines starting with - '
             'are the version it left, + the file now. They are the user\'s own edits (or a revert): keep them unless '
             'the objective asks otherwise.\n' + unified(left, current, name, limit=limit,
-                                                         labels=('as this conversation left it', 'now')))
+                                                         labels=('as this conversation left it', 'now')) + last)
 
 
 def delete_chat(root, chat_id):

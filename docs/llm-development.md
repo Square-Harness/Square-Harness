@@ -883,7 +883,9 @@ The source of truth for the machine-readable version is
     conditions the tool is not offered and Revise is unchanged. The worker's
     instructions end with `revisions.changes_since`: the diff from the
     version of the file this conversation last wrote (a revision's `after`,
-    or the created document) to the text it edits, the user's edits since.
+    or the created document) to the text it edits, the user's edits since,
+    then the last change itself (the kept pair, `before` to `after`), which
+    a request to undo or adjust that change needs.
     For a Beamer file the worker's instructions start with the table of its
     frames (`revisions.frame_table`): number in the source, pages of the PDF,
     source lines, title. `revisions.frames` reads the frames from the source

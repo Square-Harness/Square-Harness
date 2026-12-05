@@ -13,7 +13,8 @@
   changes shown, and the panel says so. **Revert this change** works on that comparison and counts as an edit of the
   file: it no longer keeps a copy of its own.
 - The next revision of a file is shown what changed in it since the conversation last wrote it (your edits, a revert),
-  instead of the last three changes the conversation made.
+  and the conversation's last change to it (so that it can still undo or adjust that change), instead of the last
+  three changes the conversation made.
 - Editing a file while Revise works on it no longer loses the revision: your edits are merged into it line by line
   when it is saved (a block of yours that touches a line the revision changed is dropped and listed), and the reply
   always warns that a merge happened. Edits that break LaTeX compilation are kept and reported. When another
