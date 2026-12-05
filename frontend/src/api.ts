@@ -219,7 +219,7 @@ export type TaskState = 'queued' | 'starting' | 'running' | 'pausing' | 'paused'
 
 export type TaskSummary = {
   /** A request scheduled to run when its conversation's work ends (several, in order), and the skill it is shown under
-   * while it waits; `held`: it waits for Start now, because the work before it was paused or stopped by the user,
+   * while it waits; `held`: it waits for Run now, because the work before it was paused or stopped by the user,
    * or the interface restarted; `proposal`: the proposal it came from. */
   followup?: boolean
   skill?: string | null
@@ -281,7 +281,7 @@ export type Agent = {
   parallel?: boolean
   /** The task of a parallel job, or the waiting task of a scheduled request (cancelled or started through the queue). */
   task?: string | null
-  /** A scheduled request that waits for Start now (the work before it was paused or stopped, or a restart). */
+  /** A scheduled request that waits for Run now (the work before it was paused or stopped, or a restart). */
   held?: boolean
   /** A worker of a request run in parallel: the hidden conversation of its turn, and how that turn stands. */
   side_chat?: string
@@ -1041,8 +1041,8 @@ export const api = {
     post<{ ok: boolean; task: TaskSummary }>(`/api/chats/${id}/proof-offer/${index}`, options),
   /** Resume the paused turn of a request run in parallel, from its card. */
   resumeRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/resume`),
-  /** Start now a scheduled request held after a pause, a Stop or a restart. Refused (409) while other work of its
-   * conversation runs. */
+  /** Run now a scheduled request: as the conversation's next turn when nothing runs there, in parallel with the
+   * running work otherwise. Refused (409) when it cannot run beside other work (a Revision). */
   startQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/start`),
   /** A message sent while work runs: answered at once by the Assistant while the work goes on. Refused (409) while another one
    * is being answered, and (400) when nothing runs in the conversation. */

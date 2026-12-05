@@ -946,8 +946,8 @@ def queue_cancel(h, body, task):
 
 @route('POST', '/api/queue/(?P<task>[0-9a-f]{12})/start')
 def queue_start(h, body, task):
-    """Start a scheduled request now: one held because the work before it was paused or stopped, or the interface
-    restarted. Refused (409) while other work of its conversation runs."""
+    """Run a scheduled request now (Run now on its card): as the conversation's next turn when nothing runs there,
+    beside the running work otherwise. Refused (409) when it cannot run beside other work (a Revision)."""
     return {'task': h.server.hub.start_scheduled(task).summary()}
 
 

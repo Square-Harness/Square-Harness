@@ -1226,7 +1226,7 @@ prove. A card an earlier version made (`store.legacy_proof_offer`: proposed, pro
 keep their cards; cards saved with `agent_status` or `report_back` by the previous version of this branch are still
 drawn (`agent_views`), and `report_back` is no longer read.
 The page draws each scheduled request as an agent of status
-`scheduled` from the queue (`agents.ts`), under its `skill`, with Start now when `held`.
+`scheduled` from the queue (`agents.ts`), under its `skill`, with Run now (`Hub.start_scheduled`: the next turn when nothing runs, `run_parallel` otherwise).
 
 Conversation titles run after successful work, one at a time, at the lowest
 priority: the title waits (without registering as an inference owner) until

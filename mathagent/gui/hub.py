@@ -1018,22 +1018,51 @@ class Hub:
                             pass
 
     def start_scheduled(self, task_id):
-        """Start now a scheduled request (POST /api/queue/<task>/start): one held after a pause, a Stop or a restart.
-        Refused while other work of its conversation runs: it then starts when that work ends."""
+        """Run now a scheduled request (POST /api/queue/<task>/start, Run now on its card). When nothing of its
+        conversation runs (it was held after a pause, a Stop or a restart), it starts as the conversation's next
+        turn. While other work runs there, it starts at once beside that work, as a request run in parallel, and
+        sees nothing of it; a Revision, or a message with images attached, cannot and stays scheduled."""
         with self._lock:
             task = next((t for t in self._scheduled_tasks() if t.id == task_id), None)
             if task is None:
                 raise store.NotFound('That request is no longer scheduled.')
-            if self._busy(task.target):
-                raise Busy('Work is still running in this conversation: this request starts when it ends.')
-            waiting = self.followups[task.target]
+            chat_id, beside = task.target, self._busy(task.target)
+            content, files, mode, _, frozen, _, _ = task.followup
+            skill = task.skill or mode
+            if beside and (frozen or (skill is not None and not self._can_run_in_parallel(skill))):
+                raise Busy('This request cannot run beside other work of the conversation: it starts when that work ends.')
+            waiting = self.followups[chat_id]
+            place = waiting.index(task)
             waiting.remove(task)
             if not waiting:
-                del self.followups[task.target]
+                del self.followups[chat_id]
             task.unfinished = task.unfinished or task.held
-            self._save_scheduled(task.target)
-        self._start_scheduled(task)
-        return task
+            self._save_scheduled(chat_id)
+        if not beside:
+            self._start_scheduled(task)
+            return task
+        try:
+            side = self.run_parallel(chat_id, skill, content, model=task.model, reasoning_effort=task.reasoning_effort,
+                                     proposal=task.proposal, files=list(files) or None)
+        except BaseException:
+            with self._lock:  # it could not start: it is scheduled again, where it was
+                self.followups.setdefault(chat_id, []).insert(place, task)
+                self._save_scheduled(chat_id)
+            self._publish_queue()
+            raise
+        with self._lock:
+            task.state, task.finished = 'cancelled', time.time()
+            task.cancel.set()
+            task.ready.set()
+        if task.proposal:
+            try:
+                store.set_proposal(self.root, chat_id, task.proposal, 'parallel', expected='scheduled')
+            except (OSError, ValueError, store.NotFound):
+                pass
+        self._publish_queue()
+        self._publish_task(task)
+        self.bus.publish('chat_saved', chat=chat_id)
+        return side
 
     def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids=(),
                         button=None, skill=None, proposal=None):
@@ -1319,12 +1348,13 @@ class Hub:
     # where its workers are shown (store._side_lanes), and, once it has ended, one result item (an aside with
     # ``parallel_result``): the single source of what the Assistant is told of it.
 
-    def run_parallel(self, chat_id, skill, request, *, model=None, reasoning_effort=None, proposal=None):
+    def run_parallel(self, chat_id, skill, request, *, model=None, reasoning_effort=None, proposal=None, files=None):
         """Start a request now, beside the work of conversation ``chat_id``, as an Assistant turn of its own.
 
         It starts from the conversation's model context and sees nothing of the work still running. A manuscript
         the request names is found among the conversation's files. Returns its task."""
-        if not self._can_run_in_parallel(skill):
+        # ``skill`` None: a scheduled message that named no skill, run now; the Assistant of its turn chooses.
+        if skill is not None and not self._can_run_in_parallel(skill):
             raise ValueError('A Revision cannot run beside other work of the conversation: it can only be scheduled.')
         if not isinstance(request, str) or not request.strip():
             raise ValueError('The request cannot be empty')
@@ -1332,7 +1362,7 @@ class Hub:
         if chat['mode'] != 'free' or chat.get('side_of'):
             raise ValueError('Only Assistant conversations orchestrate workers.')
         model = self.selected_model(model)
-        files = [name for name in self._turn_sources(request, [], chat, mode=skill)
+        files = [name for name in (files if files is not None else self._turn_sources(request, [], chat, mode=skill))
                  if (self.root / name).is_file() and not images.is_image(name)]
         side = store.create_side_chat(self.root, chat_id, model)
         stamp = store._now()
@@ -1535,10 +1565,15 @@ class Hub:
                 if self._held() < TASK_SLOTS and not self.queue:
                     task.slot = True
                     task.granted.set()
-                    return
-                task.queued_at, task.resumed = time.time(), resumed
-                self.queue.insert(next((i for i, t in enumerate(self.queue) if resumed and not t.resumed),
-                                       len(self.queue)), task)
+                    queued = None  # granted at once
+                else:
+                    task.queued_at, task.resumed = time.time(), resumed
+                    self.queue.insert(next((i for i, t in enumerate(self.queue) if resumed and not t.resumed),
+                                           len(self.queue)), task)
+        if queued is None:
+            # The page counts the places in use from the tasks it was told of: say that this one now holds one.
+            self._publish_task(task)
+            return
         if queued:
             self._publish_queue()
             self._publish_task(task)

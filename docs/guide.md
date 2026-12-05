@@ -564,9 +564,12 @@ one with a message.
 
   A scheduled request starts by itself only when the work before it ended by
   itself. When you pause or stop that work, it waits: its card says so and
-  offers **Start now** and **Cancel**, and **Resume** lets it start again once
+  offers **Run now** and **Cancel**, and **Resume** lets it start again once
   the resumed work ends. Scheduled requests are kept when the interface
-  restarts; they then wait the same way, with **Start now** and **Cancel**.
+  restarts; they then wait the same way, with **Run now** and **Cancel**.
+  **Run now** is on every scheduled card: while other work is still running it
+  starts the request at once in parallel with that work (a Revision cannot, and
+  stays scheduled); when nothing runs it starts it as the next turn.
   **Pause**, **Resume** and **Stop** under the text box act on all the work of
   the conversation: the Assistant's turn and the requests run in parallel. A
   paused request run in parallel also has its own **Resume** on its card. Work

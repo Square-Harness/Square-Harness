@@ -27,7 +27,7 @@
   and the skill's name, and the Assistant has it during the run and in later turns. **Schedule it for later** keeps
   it for when all the work of the conversation ends: several requests can be scheduled and start one after the other,
   each told whether the work before it finished. A scheduled request starts by itself only after work that ended by
-  itself; after a pause, a Stop or a restart it waits on its card with **Start now** and **Cancel**, and Resume lets it
+  itself; after a pause, a Stop or a restart it waits on its card with **Run now** and **Cancel** (Run now is on every scheduled card: while other work runs it starts the request in parallel), and Resume lets it
   start once the resumed work ends. Scheduled requests are saved in the workspace and survive a restart. **Pause**,
   **Resume** and **Stop** under the text box act on all the work of the conversation and are never greyed out by a
   scheduled request; the Agents header counts paused work as paused. The Assistant is told what became of each
