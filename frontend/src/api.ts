@@ -218,9 +218,13 @@ export type StyleProfile = {
 export type TaskState = 'queued' | 'starting' | 'running' | 'pausing' | 'paused' | 'done' | 'error' | 'cancelled'
 
 export type TaskSummary = {
-  /** A message queued to run after its conversation's current turn, and the skill it is shown under while it waits. */
+  /** A request scheduled to run when its conversation's work ends (several, in order), and the skill it is shown under
+   * while it waits; `held`: it waits for Start now, because the work before it was paused or stopped by the user,
+   * or the interface restarted; `proposal`: the proposal it came from. */
   followup?: boolean
   skill?: string | null
+  held?: boolean
+  proposal?: string | null
   /** The user stopped this task for good: it pauses, then its Assistant turn is closed instead of awaiting Resume. */
   killed?: boolean
   waiting_model_calls?: number
@@ -275,8 +279,10 @@ export type Agent = {
   using?: { mode: string; role?: string | null } | null
   /** A job the user started beside other work of the conversation, and the task that runs it. */
   parallel?: boolean
-  /** The task of a parallel job, or the waiting task of a scheduled request (cancelled through the queue). */
+  /** The task of a parallel job, or the waiting task of a scheduled request (cancelled or started through the queue). */
   task?: string | null
+  /** A scheduled request that waits for Start now (the work before it was paused or stopped, or a restart). */
+  held?: boolean
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }
@@ -1013,6 +1019,9 @@ export const api = {
   reviewMarkdownUrl: (id: string) => `/api/research/${id}/download.md`,
   reviewBibtexUrl: (id: string) => `/api/research/${id}/download.bib`,
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
+  /** Start now a scheduled request held after a pause, a Stop or a restart. Refused (409) while other work of its
+   * conversation runs. */
+  startQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/start`),
   /** A message sent while work runs: answered at once by the Assistant while the work goes on. Refused (409) while another one
    * is being answered, and (400) when nothing runs in the conversation. */
   aside: (id: string, content: string) => post<{ ok: boolean; aside: string }>(`/api/chats/${id}/aside`, { content }),

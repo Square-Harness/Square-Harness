@@ -15,6 +15,7 @@ behind long jobs.
 import collections
 from contextlib import ExitStack, contextmanager
 import copy
+import json
 from pathlib import Path
 import re
 import socket
@@ -51,7 +52,8 @@ from ..source_tasks import excludes_external_sources, explore_sources, named_exp
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
 from ..router import EXPLICIT_MODES, JOB_MODES
-from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULED_NOTE, TALK_DESIGN,
+from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULED_NOTE, SCHEDULED_UNFINISHED,
+                            TALK_DESIGN,
                             WRITEUP_NEEDS, Orchestrator, WorkerInterrupted, assistant_transport, check_assistant_transport,
                             talk_step)
 from ..numerics import PythonSandbox
@@ -508,6 +510,11 @@ class Task:
         self.skill = None
         # The proposal a scheduled request came from (``p1``…), told what becomes of it (store.set_proposal).
         self.proposal = None
+        # A scheduled request held because the work before it was paused or stopped by the user, or the interface
+        # restarted: it starts only with Start now (or after Resume, once that work ends by itself).
+        self.held = False
+        # Whether the work a scheduled request waits for did not finish (paused, stopped, failed): its note says so.
+        self.unfinished = False
 
     def summary(self):
         return {'id': self.id, 'kind': self.kind, 'target': self.target, 'label': self.label,
@@ -516,7 +523,8 @@ class Task:
                 'origin_chat': self.origin_chat, 'waiting_model_calls': self.waiting_model_calls,
                 'queued_at': self.queued_at, 'slot': self.slot,
                 **({'killed': True} if self.killed else {}),
-                **({'followup': True, 'skill': self.skill} if self.followup is not None else {})}
+                **({'followup': True, 'skill': self.skill, 'held': self.held, 'proposal': self.proposal}
+                   if self.followup is not None else {})}
 
 
 class Approval:
@@ -632,7 +640,9 @@ class Hub:
         self.inference = InferencePool()
         self._closing = False
         self.queue = collections.deque()
-        # At most one queued follow-up message per conversation, started when its current turn ends.
+        # The requests scheduled in a conversation for when its work ends, in order (Hub._next_scheduled): a message
+        # sent with a file or a skill during a run, or a proposal the user scheduled. Saved in the workspace
+        # (store.save_scheduled) and restored, held, at start.
         self.followups = {}
         # The running Assistant turn of a conversation: (its task, a getter of its orchestrator, which a hand-off to an
         # investigation replaces mid-turn), and the question answered beside it (Ask now), at most one per conversation.
@@ -646,6 +656,7 @@ class Hub:
         self.uploads = PendingUploads()
         # DS4 default reasoning effort for new work; the interface's Thinking picker sets it.
         self.thinking = thinking.load(self.base)
+        self._restore_scheduled()
 
     def selected_model(self, model=None):
         """Resolve the model at admission. Only the OpenRouter profile offers a choice."""
@@ -722,7 +733,7 @@ class Hub:
     def _queue_summary(self):
         # Caller holds the lock. Follow-ups wait for their conversation, not for a task slot: listed last.
         return [{**t.summary(), 'position': position}
-                for position, t in enumerate([*self.queue, *self.followups.values()], 1)]
+                for position, t in enumerate([*self.queue, *self._scheduled_tasks()], 1)]
 
     def _capacity(self):
         return {'chats': TASK_SLOTS, 'requests': self.inference.capacity,
@@ -870,15 +881,10 @@ class Hub:
                     self.queue.remove(finished)
                     changed = True
                 chat = finished.origin_chat
-                # A turn the user paused keeps its follow-up waiting: Resume runs it afterwards, or cancel it.
-                # A turn that stopped by itself (finished, failed, provider pause) lets it start.
-                # A turn the user stopped for good is over too: nothing is left to resume before the follow-up.
-                ended = (finished.state in ('done', 'error') or finished.killed
-                         or finished.state == 'paused' and not finished.cancel.is_set())
-                if (chat in self.followups and ended and not self._closing
-                        and chat not in self.routing
-                        and not any(t.origin_chat == chat or t.target == chat for t in [*self._tasks.values(), *self.queue])):
-                    followup = self.followups.pop(chat)
+                if chat and self.followups.get(chat):
+                    # What the conversation's scheduled requests wait for has moved (Hub._next_scheduled).
+                    self._work_ended(chat, finished)
+                    followup = self._next_scheduled(chat)
                     changed = True
             while not self._closing and self._held() < TASK_SLOTS and self.queue:
                 task = self.queue.popleft()
@@ -900,10 +906,142 @@ class Hub:
         if finished is not None and finished.origin_chat and finished.state == 'done':
             self._schedule_title(self.root, finished.origin_chat)
 
+    # -- scheduled requests --------------------------------------------------------------------------------------
+    #
+    # A conversation's scheduled requests (``self.followups[chat]``, in order) start one after the other, by one rule
+    # (_next_scheduled), applied whenever a task of the conversation ends, pauses or is cancelled, and when the user
+    # resumes its work. Each is saved in the workspace (store.save_scheduled) until it starts or is cancelled.
+
+    def _scheduled_tasks(self):
+        # Caller holds the lock.
+        return [task for tasks in self.followups.values() for task in tasks]
+
+    def _busy(self, chat_id):
+        """Whether anything of the conversation is running or waiting for a slot: its own turn, a turn run in parallel
+        beside it, a job started from one of its cards, or a turn being admitted. Caller holds the lock."""
+        return chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id
+                                              for t in [*self._tasks.values(), *self.queue])
+
+    def _work_ended(self, chat_id, finished):
+        """A task of the conversation ended, paused or was cancelled: its scheduled requests learn how. The user paused
+        or stopped it (or the interface is stopping): they are held. It did not finish: their note will say so.
+        Caller holds the lock."""
+        by_user = finished.state == 'cancelled' or (finished.state == 'paused' and finished.cancel.is_set())
+        clean = finished.state == 'done' and finished.result_status not in ('failed', 'budget_exhausted', 'paused')
+        for task in self.followups.get(chat_id, ()):
+            task.held = task.held or by_user
+            task.unfinished = task.unfinished or not clean
+
+    def _next_scheduled(self, chat_id):
+        """The one rule that starts a conversation's first scheduled request: nothing of the conversation runs or
+        waits for a slot, and it is not held. Removes and returns it, or None. Caller holds the lock."""
+        waiting = self.followups.get(chat_id)
+        if self._closing or not waiting or waiting[0].held or self._busy(chat_id):
+            return None
+        task = waiting.pop(0)
+        if not waiting:
+            del self.followups[chat_id]
+        self._save_scheduled(chat_id)
+        return task
+
+    def _start_scheduled(self, task):
+        if task is not None:
+            self._publish_queue()
+            threading.Thread(target=self._start_followup, args=(task,), daemon=True, name='square-followup').start()
+
+    def _release_hold(self, chat_id):
+        """Resume clears the hold: the scheduled requests start once the resumed work ends by itself."""
+        with self._lock:
+            tasks = self.followups.get(chat_id, ())
+            changed = any(task.held for task in tasks)
+            for task in tasks:
+                task.held = False
+        if changed:
+            self._publish_queue()
+
+    @staticmethod
+    def _scheduled_record(task):
+        content, files, mode, effort, frozen, button, scheduled = task.followup
+        return {'id': task.id, 'request': content, 'skill': task.skill, 'mode': mode, 'effort': effort, 'files': list(files),
+                'images': list(frozen), 'button': button, 'assistant': bool(scheduled), 'model': task.model,
+                'reasoning_effort': task.reasoning_effort, 'proposal': task.proposal, 'time': task.queued_at}
+
+    def _save_scheduled(self, chat_id):
+        """Save the conversation's scheduled requests as they stand. Caller holds the lock."""
+        records = []
+        for task in self.followups.get(chat_id, ()):
+            try:
+                record = self._scheduled_record(task)
+                json.dumps(record)
+            except (TypeError, ValueError):
+                continue  # attachments that cannot be saved this way: this one waits in memory only
+            records.append(record)
+        try:
+            store.save_scheduled(self.root, chat_id, records)
+        except (OSError, ValueError) as exc:
+            print(f'Scheduled requests of conversation {chat_id} not saved: {exc}', file=sys.stderr, flush=True)
+
+    def _restore_scheduled(self):
+        """At start, or when another folder is opened: the scheduled requests saved there wait again, held, with
+        Start now and Cancel. One that cannot be restored is dropped, and its proposal marked lost."""
+        self.followups = {}
+        for chat_id, records in store.load_scheduled(self.root).items():
+            kept, lost = [], []
+            for record in records:
+                try:
+                    chat = store.load_chat(self.root, chat_id)
+                    if chat['mode'] != 'free':
+                        raise ValueError('Only Assistant conversations schedule requests.')
+                    request = record['request']
+                    if not isinstance(request, str) or not request.strip():
+                        raise ValueError('An empty request')
+                    task = Task('chat', chat_id, 'Assistant', request, model=self.selected_model(record.get('model')),
+                                reasoning_effort=record.get('reasoning_effort'))
+                    if isinstance(record.get('id'), str) and re.fullmatch(r'[0-9a-f]{12}', record['id']):
+                        task.id = record['id']
+                    task.followup = (request, list(record.get('files') or []), record.get('mode'), record.get('effort'),
+                                     list(record.get('images') or []), record.get('button'), bool(record.get('assistant')))
+                    task.skill, task.proposal = record.get('skill'), record.get('proposal')
+                    task.state = 'queued'
+                    task.queued_at = record['time'] if isinstance(record.get('time'), (int, float)) else time.time()
+                    task.held = task.unfinished = True
+                    kept.append(task)
+                except (KeyError, TypeError, ValueError, OSError, store.NotFound):
+                    lost.append(record)
+            if kept:
+                self.followups[chat_id] = kept
+            if lost:
+                self._save_scheduled(chat_id)
+                for record in lost:
+                    if isinstance(record.get('proposal'), str):
+                        try:
+                            store.set_proposal(self.root, chat_id, record['proposal'], 'lost', expected='scheduled')
+                        except (OSError, ValueError, store.NotFound):
+                            pass
+
+    def start_scheduled(self, task_id):
+        """Start now a scheduled request (POST /api/queue/<task>/start): one held after a pause, a Stop or a restart.
+        Refused while other work of its conversation runs: it then starts when that work ends."""
+        with self._lock:
+            task = next((t for t in self._scheduled_tasks() if t.id == task_id), None)
+            if task is None:
+                raise store.NotFound('That request is no longer scheduled.')
+            if self._busy(task.target):
+                raise Busy('Work is still running in this conversation: this request starts when it ends.')
+            waiting = self.followups[task.target]
+            waiting.remove(task)
+            if not waiting:
+                del self.followups[task.target]
+            task.unfinished = task.unfinished or task.held
+            self._save_scheduled(task.target)
+        self._start_scheduled(task)
+        return task
+
     def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids=(),
                         button=None, skill=None, proposal=None):
-        """Hold a message sent while the conversation is busy; None when it can start now. ``skill``: the request was
-        scheduled through the Assistant during the run, which named the skill that would do it."""
+        """Schedule a request for when the conversation's work ends, after those already scheduled; None when nothing
+        runs, and it can start now. ``skill``: the request was scheduled through the Assistant during the run, which
+        named the skill that would do it; ``proposal``: the proposal it came from."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
@@ -912,10 +1050,7 @@ class Hub:
         with self._lock:
             if self._closing:
                 raise Busy('The interface is shutting down.')
-            if chat_id in self.followups:
-                raise Busy('A request is already scheduled for this conversation. Cancel it to schedule another.')
-            if not (chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id
-                                                   for t in [*self._tasks.values(), *self.queue])):
+            if not self._busy(chat_id):
                 return None
             task = Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
             task.state, task.queued_at = 'queued', time.time()
@@ -925,7 +1060,8 @@ class Hub:
                 task.followup = (content, accepted, required_mode, required_effort, frozen, button, skill is not None)
                 task.skill = skill or required_mode
                 task.proposal = proposal
-                self.followups[chat_id] = task
+                self.followups.setdefault(chat_id, []).append(task)
+                self._save_scheduled(chat_id)
         if upload_ids:
             self.bus.publish('files')
         self._publish_queue()
@@ -1124,9 +1260,11 @@ class Hub:
     def _scheduled_view(self, chat_id):
         """What is scheduled in a conversation, in order, as the side call is told it."""
         with self._lock:
-            waiting = self.followups.get(chat_id)
-        return [{'skill': store.ROUTE_NAMES.get(waiting.skill, waiting.skill or 'the Assistant'),
-                 'request': waiting.title}] if waiting is not None else []
+            waiting = list(self.followups.get(chat_id, ()))
+        return [{'skill': store.ROUTE_NAMES.get(task.skill, task.skill or 'the Assistant'), 'request': task.title,
+                 **({'proposal': task.proposal} if task.proposal else {}),
+                 **({'held': 'waits for the user: the work before it was paused or stopped, or the interface restarted'}
+                    if task.held else {})} for task in waiting]
 
     def decide_proposal(self, chat_id, proposal_id, choice, *, model=None, reasoning_effort=None):
         """The user's answer to a proposal, given with a button or in words (decide_work): ``parallel`` starts it now
@@ -1153,7 +1291,9 @@ class Hub:
                 queued = self._queue_followup(chat_id, request, [], called, None, reasoning_effort, model, skill=skill,
                                               proposal=proposal_id)
                 if queued is None:
-                    self._assistant_turn(chat_id, request, required_mode=called, model=model, scheduled=True,
+                    ended = (store.load_chat(self.root, chat_id).get('assistant_state') or {}).get('status')
+                    self._assistant_turn(chat_id, request, required_mode=called, model=model,
+                                         scheduled='finished' if ended in (None, 'complete') else 'unfinished',
                                          reasoning_effort=reasoning_effort)
                     store.set_proposal(self.root, chat_id, proposal_id, 'started', expected=taken)
                     result = {'status': 'started', 'proposal': proposal_id,
@@ -1195,12 +1335,12 @@ class Hub:
             self.bus.publish('chat_saved', chat=chat_id)
             raise
 
-    def _proposal_status(self, task, status):
+    def _proposal_status(self, task, status, expected='scheduled'):
         """Record on the proposal a scheduled request came from (its own, never another) what became of it."""
         if not getattr(task, 'proposal', None):
             return
         try:
-            if store.set_proposal(self.root, task.target, task.proposal, status, expected='scheduled'):
+            if store.set_proposal(self.root, task.target, task.proposal, status, expected=expected):
                 self.bus.publish('chat_saved', chat=task.target)
         except (OSError, ValueError, store.NotFound):
             pass
@@ -1209,16 +1349,22 @@ class Hub:
         content, files, mode, effort, frozen, button, scheduled = task.followup
         task.followup = None  # from here on an ordinary Assistant turn with the same ID
         self._proposal_status(task, 'started')
+        # A request scheduled through the Assistant is told how the work it waited for ended.
+        note = ('unfinished' if task.unfinished else 'finished') if scheduled else False
         try:
             self._assistant_turn(task.target, content, files, required_mode=mode, required_effort=effort, task=task,
-                                 queued_images=frozen, button=button, scheduled=scheduled)
+                                 queued_images=frozen, button=button, scheduled=note)
         except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
             with self._lock:
                 task.state, task.error, task.finished = 'error', str(exc), time.time()
                 task.ready.set()
+            self._proposal_status(task, 'lost', expected='started')
             self._discarded(task.target, content, AgentError('The queued message could not start: ' + str(exc)),
                             files=files, attached_files=files)
             self._publish_task(task)
+            with self._lock:
+                following = self._next_scheduled(task.target)
+            self._start_scheduled(following)
 
     def _hold_slot(self, task, budget, waiting=None, resumed=False):
         """Give an Assistant turn a task slot before its first worker starts.
@@ -1342,10 +1488,14 @@ class Hub:
 
     def cancel_queued(self, task_id):
         with self._lock:
-            followup = next((t for t in self.followups.values() if t.id == task_id), None)
+            followup = next((t for t in self._scheduled_tasks() if t.id == task_id), None)
             if followup is not None:
                 # Never started: the message was not added to the conversation.
-                del self.followups[followup.target]
+                waiting = self.followups[followup.target]
+                waiting.remove(followup)
+                if not waiting:
+                    del self.followups[followup.target]
+                self._save_scheduled(followup.target)
                 followup.state, followup.finished = 'cancelled', time.time()
                 followup.cancel.set()
                 followup.ready.set()
@@ -1365,6 +1515,8 @@ class Hub:
                 task.finished = time.time()
                 task.cancel.set()
                 task.ready.set()
+                if task.origin_chat:
+                    self._work_ended(task.origin_chat, task)  # cancelled by the user: what is scheduled is held
         if running:
             # An Assistant turn waiting for a slot for its first worker: pause it, keeping its work.
             return self.pause(task_id)
@@ -1444,11 +1596,8 @@ class Hub:
             state = self._close_turn(chat_id)
             if state is None:
                 raise ValueError('This Assistant turn is not paused.')
-            followup = None if self._closing else self.followups.pop(chat_id, None)
+        # What is scheduled stays held: the user stopped the work it waited for (Start now or Cancel on its card).
         self.bus.publish('chat_saved', chat=chat_id)
-        if followup is not None:  # a message queued behind the paused turn starts now, as after any ended turn
-            self._publish_queue()
-            threading.Thread(target=self._start_followup, args=(followup,), daemon=True, name='square-followup').start()
         return {'status': state['status']}
 
     def shutdown(self, wait=20):
@@ -1460,7 +1609,8 @@ class Hub:
             queued = [t for t in self.queue if t.thread is None]
             waiting = bool(self.queue or self.followups)
             self.queue.clear()
-            for task in self.followups.values():
+            # The scheduled requests stay saved: the next start restores them, held.
+            for task in self._scheduled_tasks():
                 task.state, task.finished = 'cancelled', time.time()
                 task.cancel.set()
                 task.ready.set()
@@ -1509,7 +1659,7 @@ class Hub:
         route_tasks = {item.get('task') for item in chat['transcript']
                        if item.get('role') == 'route' and item.get('task')}
         tasks = (list(self._tasks.values()) + ([self.task] if self.task else []) + list(self.queue)
-                 + list(self.followups.values()))
+                 + self._scheduled_tasks())
         def belongs(task):
             return (getattr(task, 'origin_chat', None) == chat_id
                     or (task.kind == 'chat' and task.target == chat_id)
@@ -1590,6 +1740,9 @@ class Hub:
                 self.folder_lock = lock
             self.root = target
             self.args.workspace = target
+            # The requests scheduled in the folder left stay saved there; those of this one wait again, held.
+            self._restore_scheduled()
+        self._publish_queue()
         store.remember_folder(self.base, target.relative_to(self.base).as_posix())
         return target
 
@@ -2428,10 +2581,6 @@ class Hub:
         the button of the interface that sent this message (orchestrator.TURN_BUTTONS)."""
         model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
-        with self._lock:
-            waiting = self.followups.get(chat_id)
-        if waiting is not None:
-            raise Busy('A request is already scheduled for this conversation. Cancel it to schedule another.')
         if queue:
             task = self._queue_followup(chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids,
                                         button)
@@ -2441,7 +2590,9 @@ class Hub:
                                     reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model, button=button)
 
     def resume_assistant(self, chat_id):
-        return self._assistant_turn(chat_id, '', resume=True)
+        task = self._assistant_turn(chat_id, '', resume=True)
+        self._release_hold(chat_id)
+        return task
 
     def _check_legacy_child_endpoints(self, state, current):
         # A pending native child can have its own recorded destination even when its parent predates this field.
@@ -2683,7 +2834,8 @@ class Hub:
             if not resume:
                 # What happened outside the turns since the last one (messages answered beside a job, jobs that
                 # ended) joins the context this turn starts from; a scheduled request is told that it was.
-                store.settle_pairs(root, chat_id, SCHEDULED_NOTE if scheduled else None)
+                store.settle_pairs(root, chat_id, SCHEDULED_NOTE if scheduled == 'finished'
+                                   else SCHEDULED_UNFINISHED if scheduled else None)
             fresh = store.load_chat(root, chat_id)
             previous = fresh.get('assistant_state') if resume else None
             if previous:

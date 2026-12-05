@@ -772,6 +772,7 @@ def chat(h, body, id):
     result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)
     snapshot = hub.snapshot()
+    # The first request scheduled in this conversation (the page reads them all from the queue).
     result['queued_followup'] = next(({'task': task['id'], 'content': task['title']} for task in snapshot['queue']
                                       if task.get('followup') and task['target'] == id), None)
     # A job started in parallel whose task is gone without a last word (the interface was restarted) is not at work.
@@ -920,6 +921,13 @@ def route_dismiss(h, body, id, index):
 @route('POST', '/api/queue/(?P<task>[0-9a-f]{12})/cancel')
 def queue_cancel(h, body, task):
     return {'task': h.server.hub.cancel_queued(task).summary()}
+
+
+@route('POST', '/api/queue/(?P<task>[0-9a-f]{12})/start')
+def queue_start(h, body, task):
+    """Start a scheduled request now: one held because the work before it was paused or stopped, or the interface
+    restarted. Refused (409) while other work of its conversation runs."""
+    return {'task': h.server.hub.start_scheduled(task).summary()}
 
 
 @route('GET', '/api/folders')

@@ -453,11 +453,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const pausedInvestigation = paused && !!data?.investigation?.current
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
   const thinking = currentThinking(app)
-  const canQueue = free && !!id && (!!work.active || work.routing) && !work.queued
+  // Several requests can be scheduled, one after the other.
+  const canQueue = free && !!id && (!!work.active || work.routing)
   const queuedText = work.queued?.title || ''
   const send = async (text?: string, button?: TurnButton) => {
     // While work runs, a typed message goes to the Assistant at once (below); one with a file or a skill waits its turn.
     if (text === undefined && askable && typedQuestion) return ask()
+    // While the work is pausing, a message keeps its text: nothing is scheduled behind a pause by mistake.
+    if (text === undefined && free && task?.state === 'pausing') { setSendError('The work is pausing: send your message in a moment.'); return }
     const model = app.selectedModel?.id
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null

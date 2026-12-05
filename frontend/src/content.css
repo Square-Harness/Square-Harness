@@ -594,6 +594,7 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .skill-card-more { padding: 0 14px 12px 54px; }
 /* A request kept for when the running work ends: a card like a worker's, not yet at work, with what was asked. */
 .skill-card-scheduled { border-style: dashed; box-shadow: none; }
+.skill-card-actions { flex: none; display: flex; gap: 6px; }
 .skill-card-request { margin: 0; padding: 0 14px 12px 54px; font: var(--small); color: var(--text-2); }
 /* The model's messages: the logo beside them, at the height of the first line. */
 .chat-inner .model-mark { width: 22px; margin-top: 3px; }

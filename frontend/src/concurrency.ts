@@ -23,14 +23,18 @@ export const taskForJob = (snapshot: TaskSource, kind: TaskSummary['kind'], id: 
   activeTasks(snapshot).find((entry) => entry.task.kind === kind && entry.task.target === id)
 
 export function chatWork(snapshot: TaskSnapshot, id: string | null) {
-  if (!id) return { active: undefined, all: [] as TaskEntry[], queued: undefined, routing: false, blocked: false }
-  // The Assistant's own turn leads (Pause and Stop act on it); a job the user started beside it has its own page.
+  if (!id) return { active: undefined, all: [] as TaskEntry[], queued: undefined, scheduled: [] as TaskSummary[], routing: false, blocked: false }
+  // Every task at work in the conversation: its own turn, a turn run in parallel beside it (a hidden conversation's
+  // turn: `target` is not this conversation, `origin_chat` is), a job started from one of its cards.
   const mine = activeTasks(snapshot).filter((entry) => entry.task.target === id || entry.task.origin_chat === id || entry.live?.chat === id)
-  const active = (mine.find((entry) => entry.task.kind === 'chat') || mine[0]) as TaskEntry | undefined
-  const queued = snapshot.queue.find((task) => task.target === id || task.origin_chat === id)
+  // The conversation's own Assistant turn leads (its live steps, its Thinking line); else whatever is at work.
+  const active = (mine.find((entry) => entry.task.kind === 'chat' && entry.task.target === id) || mine[0]) as TaskEntry | undefined
+  // A turn or job waiting for a free slot blocks a new message; a request scheduled for when the work ends does not.
+  const queued = snapshot.queue.find((task) => !task.followup && (task.target === id || task.origin_chat === id))
+  const scheduled = snapshot.queue.filter((task) => task.followup && task.target === id)
   const routing = !!id && snapshot.routing.includes(id)
-  // `all`: every task at work in the conversation, the jobs run in parallel included (Pause and Stop reach them all).
-  return { active, all: mine, queued, routing, blocked: !!active || !!queued || routing }
+  // `all`: Pause reaches every task at work in the conversation.
+  return { active, all: mine, queued, scheduled, routing, blocked: !!active || !!queued || routing }
 }
 
 export const concurrencyLimits = (snapshot: TaskSnapshot, status?: { concurrency?: Concurrency } | null): Concurrency =>

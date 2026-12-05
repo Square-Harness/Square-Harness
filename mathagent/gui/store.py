@@ -30,7 +30,7 @@ import zipfile
 from urllib.parse import unquote, urlsplit
 
 from ..reporting import one_line
-from ..ledger import ProofStore, _ID, _ARTIFACT, _atomic_write, _directory, _read, _regular, _now, _sync_directory
+from ..ledger import LedgerError, ProofStore, _ID, _ARTIFACT, _atomic_write, _directory, _read, _regular, _now, _sync_directory
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
                               pdf_location_request, previous_markdown_request)
 from ..worker_errors import WorkerInputError
@@ -1576,6 +1576,46 @@ def set_proposal(root, chat_id, proposal_id, status, *, expected=None):
     plan['status'] = status
     _save_chat(root, chat)
     return True
+
+
+# -- requests scheduled for when a conversation's work ends (Hub.followups) ----------------------------------------
+
+_scheduled_lock = threading.Lock()
+
+
+def _scheduled_path(root, create=False):
+    base = Path(root) / '.mathagent'
+    if create:
+        _directory(base, create=True)
+        _directory(base / 'index', create=True)
+    return base / 'index' / 'scheduled.json'
+
+
+def load_scheduled(root):
+    """The scheduled requests saved in this workspace: {conversation id: [record, …]}, in the order they start. A
+    missing or unreadable file holds none."""
+    path = _scheduled_path(root)
+    try:
+        if not path.exists():
+            return {}
+        value = json.loads(_read(path))
+    except (OSError, ValueError, LedgerError):
+        return {}
+    return {key: [record for record in records if isinstance(record, dict)] for key, records in value.items()
+            if isinstance(key, str) and _ID.fullmatch(key) and isinstance(records, list)} if isinstance(value, dict) else {}
+
+
+def save_scheduled(root, chat_id, records):
+    """Save the scheduled requests of one conversation (none: forget it), under the file's own lock."""
+    with _scheduled_lock:
+        saved = load_scheduled(root)
+        if records:
+            saved[chat_id] = list(records)
+        else:
+            saved.pop(chat_id, None)
+        if not saved and not _scheduled_path(root).exists():
+            return
+        _atomic_write(_scheduled_path(root, create=True), json.dumps(saved, ensure_ascii=False, indent=1).encode('utf-8'))
 
 
 def job_receipt(root, card):

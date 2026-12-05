@@ -158,8 +158,8 @@ ASKED_STATUS = 'What is going on with the running work?'
 # What became of a proposal (``schedule`` on the reply that made it, with its ``id``), as said to the model.
 # 'proposed': not answered yet; 'scheduled': kept for when the running work ends; 'parallel': run beside it;
 # 'started': a scheduled request that has started; 'cancelled': scheduled, then cancelled; 'lost': scheduled, then
-# dropped when the interface restarted (it could not be restored); 'expired': the user sent a new request without
-# answering it. 'queued' is an older name of 'scheduled', in proposals saved before they had an id.
+# dropped because it could not be restored after a restart, or could not start; 'expired': the user sent a new
+# request without answering it. 'queued' is an older name of 'scheduled', in proposals saved before they had an id.
 STATUS_FACTS = {
     'proposed': 'the user has not answered it yet',
     'scheduled': 'the user scheduled it for when the running work ends',
@@ -167,7 +167,7 @@ STATUS_FACTS = {
     'parallel': 'the user had it run in parallel',
     'started': 'it was scheduled, and has started',
     'cancelled': 'the user scheduled it, then cancelled it: it will not start',
-    'lost': 'it was scheduled, then lost when the interface restarted: it will not start unless the user asks again',
+    'lost': 'it was scheduled, then could not be started or restored: it will not start unless the user asks again',
     'expired': 'the user sent a new request without answering it: it will not start',
 }
 
