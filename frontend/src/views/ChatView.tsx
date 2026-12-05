@@ -450,6 +450,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const awaitingProject = start && !!route.project && !missingProject && currentProject !== route.project
   const hasImages = attachments.some(isImagePath)
   const paused = free && assistantResumable(data)
+  // A request run in parallel whose turn is paused: Resume and Stop under the message box reach it too.
+  const pausedBeside = free && agentLanes.some((lane) => lane.side_status === 'paused')
+  const resumable = paused || pausedBeside
   const pausedInvestigation = paused && !!data?.investigation?.current
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
   const thinking = currentThinking(app)
@@ -615,15 +618,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failed) throw failed.reason
   }
-  // Stop for good: a running turn pauses and is then closed; a paused one is closed at once. Saved work is kept.
+  // Stop for good, all the work of the conversation (the server stops what runs and closes what is paused: its turn
+  // and the requests run in parallel). A running turn pauses and is then closed; saved work is kept.
   const stop = async () => {
     if (!id || resuming) return
     setSendError('')
-    try {
-      // Stop reaches all the work of the conversation: the Assistant's turn and the jobs run in parallel.
-      if (task) await everyTask((entry) => api.kill(entry))
-      else { setResuming(true); await api.stopAssistant(id) }
-    } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
+    if (!task) setResuming(true)
+    try { await api.stopAssistant(id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
   const transcript = data?.transcript || []
   // While paused, the last pause notice is said once, in the line under the conversation, with its time.
@@ -644,10 +645,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     transcript.some(item => item.role === 'route' && item.task === lastTask?.id && item.error === taskError))
   // Another conversation's work can be queued; this conversation has one active turn.
   const blocked = work.blocked
-  // Only an Assistant turn is closed by Stop; a job started from a card pauses and resumes from its own page.
-  const stoppable = free && task?.kind === 'chat'
+  // Only Assistant turns (the conversation's own, or a request run in parallel) are closed by Stop; a job started from
+  // a card pauses and resumes from its own page.
+  const stoppable = free && work.all.some((entry) => entry.task.kind === 'chat')
   // Nothing running, paused or queued: no Send button, only the Enter key at the end of the field.
-  const keyed = !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
+  const keyed = !ours && !(resumable && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
   const ready = !((blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support))
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
@@ -677,7 +679,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
-        {!start && <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours} queued={!!work.queued && !ours && !routing} />}
+        {!start && <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={resumable && !ours} queued={!!work.queued && !ours && !routing} />}
         <span className="chat-titlebar-space" />
         <div className="chat-actions">
           {actions}
@@ -709,9 +711,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
               <ThinkingLine word="Reading your request" since={task?.started} />
             </div>
           )}
-          {live && <LiveTurnView live={live} mode={mode} investigating={!!data?.investigation?.current} agentsWorking={agentLanes.some(activeAgent)} waitingForOutput={!!task?.waiting_model_calls}
+          {live && <LiveTurnView live={live} mode={mode} investigating={!!data?.investigation?.current} agentsWorking={agentLanes.some((lane) => activeAgent(lane) && !lane.parallel)} waitingForOutput={!!task?.waiting_model_calls}
             running={current === live} started={task?.started} />}
-          {free && data?.assistant_progress && !agentLanes.some(activeAgent) && <div className="entry">
+          {free && data?.assistant_progress && !agentLanes.some((lane) => activeAgent(lane) && !lane.parallel) && <div className="entry">
             <span className="in-margin" />
             <WorkProgressNote progress={data.assistant_progress} status={data.assistant_status || ''} running={ours} />
           </div>}
@@ -766,8 +768,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
               aria-label={free ? 'Pause' : 'Stop'} title={free ? 'Pause at the next checkpoint: the work is saved and can be resumed' : undefined}>
               {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : free ? 'Pause' : 'Stop'}</span>
             </button>
-            {stoppable && <StopButton disabled={!!task?.killed} investigation={!!data?.investigation?.current} onClick={stop} />}
-          </div> : paused && (pausedInvestigation || (!draft.trim() && !hasImages)) ? <>
+            {stoppable && <StopButton disabled={work.all.every((entry) => entry.task.killed)} investigation={!!data?.investigation?.current} onClick={stop} />}
+          </div> : resumable && (pausedInvestigation || (!draft.trim() && !hasImages)) ? <>
             <button type="button" className="btn btn-primary composer-send" disabled={work.blocked || resuming || sending || !!uploading} onClick={resume}>
               <PlayIcon size={16} /> {resuming ? 'Resuming…' : 'Resume'}
             </button>
@@ -1047,6 +1049,24 @@ function AsideExchange({ item, schedule }: { item: TranscriptItem; schedule?: Sc
   )
 }
 
+/** The end of a request run in parallel, in a turn of its own: that turn's reply, or that it stopped or failed. */
+function ParallelResult({ item }: { item: TranscriptItem }) {
+  const name = skillName(item.skill || '')
+  return (
+    <div className="entry message message-model message-aside">
+      <ModelMark />
+      <div className="message-body">
+        {item.outcome === 'finished' && item.content.trim() ? <div className="step">
+          <p className="parallel-result-label">Result of the parallel {name}</p>
+          <Markdown className="answer" mathProse>{item.content}</Markdown>
+          <div className="message-actions"><CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} /></div>
+        </div> : <p className="notice">{item.outcome === 'stopped' ? `The parallel ${name} was stopped before it finished.`
+          : `The parallel ${name} did not finish${item.error ? ': ' + item.error : '.'}`}</p>}
+      </div>
+    </div>
+  )
+}
+
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
@@ -1117,6 +1137,9 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
           )}
         </div>,
       )
+    } else if (item.role === 'aside' && item.parallel_result) {
+      flush(index)
+      out.push(<ParallelResult key={'aside' + index} item={item} />)
     } else if (item.role === 'aside') {
       flush(index)
       out.push(<AsideExchange key={'aside' + index} item={item} schedule={schedule} />)

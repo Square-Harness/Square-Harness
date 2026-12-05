@@ -595,6 +595,9 @@ div.queued-note > span > span { margin-left: 0.3em; }
 /* A request kept for when the running work ends: a card like a worker's, not yet at work, with what was asked. */
 .skill-card-scheduled { border-style: dashed; box-shadow: none; }
 .skill-card-actions { flex: none; display: flex; gap: 6px; }
+.skill-card-resume { display: flex; align-items: center; gap: 8px; margin: -4px 0 8px; }
+/* The end of a request run in parallel: its turn's reply, or that it stopped or failed. */
+.parallel-result-label { margin: 0 0 2px; font: 12px/18px var(--font-ui); color: var(--text-3); }
 .skill-card-request { margin: 0; padding: 0 14px 12px 54px; font: var(--small); color: var(--text-2); }
 /* The model's messages: the logo beside them, at the height of the first line. */
 .chat-inner .model-mark { width: 22px; margin-top: 3px; }

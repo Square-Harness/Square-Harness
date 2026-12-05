@@ -775,10 +775,17 @@ def chat(h, body, id):
     # The first request scheduled in this conversation (the page reads them all from the queue).
     result['queued_followup'] = next(({'task': task['id'], 'content': task['title']} for task in snapshot['queue']
                                       if task.get('followup') and task['target'] == id), None)
-    # A job started in parallel whose task is gone without a last word (the interface was restarted) is not at work.
-    live = {task['id'] for task in [entry['task'] for entry in snapshot['tasks']] + snapshot['queue']}
+    # Work run in parallel whose task is gone without a last word (the interface was restarted, or crashed) is not
+    # at work: a turn of its own is paused (Resume continues it), a job of an earlier version stopped.
+    tasks = [entry['task'] for entry in snapshot['tasks']] + snapshot['queue']
+    live, sides = {task['id'] for task in tasks}, {task['target'] for task in tasks}
     for lane in result['agents']:
-        if lane.get('parallel') and lane['status'] in ('running', 'waiting') and lane.get('task') not in live:
+        if lane.get('side_chat') and lane.get('side_status') == 'running' and lane['side_chat'] not in sides:
+            lane['side_status'] = 'paused'
+            if lane['status'] in ('running', 'waiting'):
+                lane['status'] = 'stopped'
+        elif (lane.get('parallel') and not lane.get('side_chat') and lane['status'] in ('running', 'waiting')
+              and lane.get('task') not in live):
             lane['status'] = 'stopped'
     if any(task['target'] == id and task['state'] == 'queued' and not task.get('followup') for task in snapshot['queue']):
         # A queued turn has not saved its state yet: the previous turn's status would show (B8).
@@ -906,6 +913,12 @@ def route_start(h, body, id, index):
     task = h.server.hub.start_route(id, int(index), body.get('mode'), _text(body, 'request'),
                                     _files(body, 'files'), limits, model=body.get('model'))
     return {'task': task.summary()}
+
+
+@route('POST', '/api/chats/' + UUID + r'/routes/(?P<index>\d{1,6})/resume')
+def route_resume(h, body, id, index):
+    """Resume the paused turn of a request run in parallel, from its card."""
+    return {'task': h.server.hub.resume_side(id, int(index)).summary()}
 
 
 @route('POST', '/api/chats/' + UUID + r'/routes/(?P<index>\d{1,6})/cancel')

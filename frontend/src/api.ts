@@ -283,6 +283,9 @@ export type Agent = {
   task?: string | null
   /** A scheduled request that waits for Start now (the work before it was paused or stopped, or a restart). */
   held?: boolean
+  /** A worker of a request run in parallel: the hidden conversation of its turn, and how that turn stands. */
+  side_chat?: string
+  side_status?: 'running' | 'paused' | 'stopped' | 'finished' | 'failed'
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }
@@ -653,8 +656,16 @@ export type TranscriptItem = AgentOrigin & {
   schedule?: { id?: string; request: string; skill?: string; parallel?: boolean; status: ProposalStatus }
   /** On an answered aside: the user's answer to a proposal this reply carried out. */
   decision?: { proposal: string; choice: 'parallel' | 'later' }
-  /** On a route card: a job the user started beside other work of the conversation, shown as a worker. */
+  /** On a route card: a request the user had run beside other work of the conversation, as a turn of its own in the
+   * hidden conversation `side_chat` (a job of its own in older conversations), shown as its workers. */
   parallel?: boolean
+  side_chat?: string
+  /** On an aside: the end of a request run in parallel, `outcome` 'finished' (its turn's reply is `content`),
+   * 'stopped' or 'failed' (with `error`); `card`: the index of its card. */
+  parallel_result?: boolean
+  card?: number
+  /** On the result of a request run in parallel: the skill it was run with. */
+  skill?: string
   /** On a route card of a job with its own task (run in parallel, or started from the card): how far that task is. */
   agent_status?: AgentStatus
   preset?: 'status'
@@ -1019,6 +1030,8 @@ export const api = {
   reviewMarkdownUrl: (id: string) => `/api/research/${id}/download.md`,
   reviewBibtexUrl: (id: string) => `/api/research/${id}/download.bib`,
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
+  /** Resume the paused turn of a request run in parallel, from its card. */
+  resumeRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/resume`),
   /** Start now a scheduled request held after a pause, a Stop or a restart. Refused (409) while other work of its
    * conversation runs. */
   startQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/start`),

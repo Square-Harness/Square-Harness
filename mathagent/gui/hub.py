@@ -52,8 +52,8 @@ from ..source_tasks import excludes_external_sources, explore_sources, named_exp
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
 from ..router import EXPLICIT_MODES, JOB_MODES
-from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULED_NOTE, SCHEDULED_UNFINISHED,
-                            TALK_DESIGN,
+from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULE_SKILLS, SCHEDULED_NOTE,
+                            SCHEDULED_UNFINISHED, TALK_DESIGN,
                             WRITEUP_NEEDS, Orchestrator, WorkerInterrupted, assistant_transport, check_assistant_transport,
                             talk_step)
 from ..numerics import PythonSandbox
@@ -67,9 +67,6 @@ from .inference import MAX_CAPACITY, InferencePool
 from .store import one_line
 
 TASK_SLOTS = 10
-# The skills that can run beside other work of their conversation: each is a job with its own saved state, which
-# writes nothing in the conversation but its card (Hub.run_parallel).
-PARALLEL_MODES = ('prove', 'literature', 'referee', 'typo_check', 'quick_review')
 RUNNING = ('starting', 'running', 'pausing')
 LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'tikz': 'TikZ figure', 'style': 'Writing style', 'check': 'Literature check',
           'quick_review': 'Proof check', 'explain': 'Review · explanation', 'typo_check': 'Typo'}
@@ -510,6 +507,8 @@ class Task:
         self.skill = None
         # The proposal a scheduled request came from (``p1``…), told what becomes of it (store.set_proposal).
         self.proposal = None
+        # A turn run in parallel beside the work of conversation ``origin_chat``: (that conversation, its card's index).
+        self.side = None
         # A scheduled request held because the work before it was paused or stopped by the user, or the interface
         # restarted: it starts only with Start now (or after Resume, once that work ends by itself).
         self.held = False
@@ -777,10 +776,11 @@ class Hub:
                 # of the chat does not authorize work after it was deleted.
                 store.load_chat(self.root, origin_chat)
             pending = list(self._tasks.values()) + list(self.queue)
-            # A job the user asked to run in parallel starts beside the other work of its conversation.
-            alone = origin_chat and not getattr(on_update, '_parallel', False)
+            # A job resumed from its own page, linked to the card it was started from, runs beside the other work of
+            # that conversation; a turn run in parallel does not hold the conversation either.
+            alone = origin_chat and not getattr(on_update, '_beside', False)
             if (alone and origin_chat in self.routing
-                    or any((alone and t.origin_chat == origin_chat)
+                    or any((alone and t.origin_chat == origin_chat and t.side is None)
                            or (target is not None and t.kind == kind and t.target == target)
                            for t in pending)):
                 raise Busy('This conversation or job already has running or queued work.')
@@ -1090,10 +1090,11 @@ class Hub:
                 raise Busy('The interface is shutting down.')
             running = [t for t in self._tasks.values() if t.origin_chat == chat_id and t.state in RUNNING
                        and not t.cancel.is_set()]
-            # The Assistant's own turn answers beside itself. Beside a job the user started from a card of this
-            # conversation (its turn is over), it answers from the saved conversation and what the job shows.
+            # The Assistant's own turn answers beside itself. Beside the other work of the conversation (a request
+            # run in parallel, a job or an Explore started from a card) once its turn is over, it answers from the
+            # saved conversation and what the interface shows of all that work.
             turn = next((t for t in running if t.kind == 'chat' and t.target == chat_id and t.label == 'Assistant'), None)
-            turn = turn or next((t for t in running if t.kind != 'chat'), None)
+            turn = turn or next(iter(running), None)
             if turn is None:
                 raise ValueError('Nothing is running in this conversation: send the message as usual.')
             if chat_id in self._asides:
@@ -1204,18 +1205,20 @@ class Hub:
                     result = {'status': 'refused', 'reason': str(exc)}
                 store.record_decision(root, chat_id, side.aside_id, {**arguments, 'result': result})
                 return result
+            own = turn.kind == 'chat' and turn.target == chat_id and turn.label == 'Assistant'
+            others = self._other_work(chat_id, chat, time.time())
             if state.get('status') == 'running':
-                status = {**aside.snapshot(chat, store.ROUTE_NAMES, time.time()), 'scheduled': kept, 'proposals': offered}
+                status = {**aside.snapshot(chat, store.ROUTE_NAMES, time.time(), others), 'scheduled': kept,
+                          'proposals': offered}
                 reply = parent.answer_aside(question, status, wait.watch(client), earlier=earlier, act=act)
-            elif turn.kind != 'chat':
-                # A job started from a card: no turn is running, so the Assistant answers on the saved conversation.
+            elif not own:
+                # Work the user started outside the turns: no turn is running, so the Assistant answers on the saved
+                # conversation, given every request run in parallel and every job of the conversation.
                 history = [{key: value for key, value in message.items() if key != 'images'}
                            for message in store.image_history(chat)]
                 history = history or [{'role': item['role'], 'content': item.get('content', '')} for item in chat['transcript']
                                       if item.get('role') in ('user', 'assistant') and not item.get('discarded')]
-                status = {**aside.job_snapshot(chat, turn.summary(), store.ROUTE_NAMES, time.time(),
-                                               self._job_details(root, turn), list(turn.activity)), 'scheduled': kept,
-                          'proposals': offered}
+                status = {**aside.work_snapshot(chat, others), 'scheduled': kept, 'proposals': offered}
                 parent = Orchestrator(agent, lambda *args: {})
                 parent.state = {'status': 'running', 'history': history, 'history_prefix_count': len(history),
                                 'messages': copy.deepcopy(history), 'pending_calls': [], 'children': []}
@@ -1255,7 +1258,9 @@ class Hub:
 
     @staticmethod
     def _can_run_in_parallel(skill):
-        return skill in PARALLEL_MODES
+        """Every skill can run in parallel, as a turn of its own, except Revision: it edits one of the user's files
+        while other work may be reading it."""
+        return skill in SCHEDULE_SKILLS and skill != 'revise'
 
     def _scheduled_view(self, chat_id):
         """What is scheduled in a conversation, in order, as the side call is told it."""
@@ -1282,7 +1287,8 @@ class Hub:
             reasoning_effort = reasoning_effort if reasoning_effort is not None else self._reasoning_effort(None)
             request, skill = plan['request'], plan['skill']
             if choice == 'parallel':
-                self.run_parallel(chat_id, skill, request, model=model)
+                self.run_parallel(chat_id, skill, request, model=model, reasoning_effort=reasoning_effort,
+                                  proposal=proposal_id)
                 result = {'status': 'started', 'proposal': proposal_id,
                           'note': 'It runs now, beside the other work, and sees nothing of it.'}
             else:
@@ -1308,32 +1314,170 @@ class Hub:
         self.bus.publish('chat_saved', chat=chat_id)
         return result
 
-    def run_parallel(self, chat_id, skill, request, *, model=None):
-        """Start a request now as a job of its own, beside the work running in its conversation.
+    # -- requests run in parallel -------------------------------------------------------------------------------
+    #
+    # A request run in parallel is an ordinary Assistant turn in a hidden conversation of its own (``side_of`` the
+    # parent), started with the skill called as with @. Its task belongs to the parent (``origin_chat``), so Pause,
+    # Stop, the start rule of scheduled requests and the page see it. In the parent it has one card (``side_chat``),
+    # where its workers are shown (store._side_lanes), and, once it has ended, one result item (an aside with
+    # ``parallel_result``): the single source of what the Assistant is told of it.
 
-        Only the skills that run as a job with its own saved state (``PARALLEL_MODES``): the job writes nothing in
-        the conversation but its card, shown as a worker's, and what it saved joins the Assistant's context once it
-        has ended (``aside.pending_pairs``). It sees nothing of the work still running."""
-        if skill not in PARALLEL_MODES:
-            raise ValueError('This skill cannot run beside other work of the conversation.')
+    def run_parallel(self, chat_id, skill, request, *, model=None, reasoning_effort=None, proposal=None):
+        """Start a request now, beside the work of conversation ``chat_id``, as an Assistant turn of its own.
+
+        It starts from the conversation's model context and sees nothing of the work still running. A manuscript
+        the request names is found among the conversation's files. Returns its task."""
+        if not self._can_run_in_parallel(skill):
+            raise ValueError('A Revision cannot run beside other work of the conversation: it can only be scheduled.')
         if not isinstance(request, str) or not request.strip():
             raise ValueError('The request cannot be empty')
         chat = store.load_chat(self.root, chat_id)
-        if chat['mode'] != 'free':
+        if chat['mode'] != 'free' or chat.get('side_of'):
             raise ValueError('Only Assistant conversations orchestrate workers.')
+        model = self.selected_model(model)
         files = [name for name in self._turn_sources(request, [], chat, mode=skill)
                  if (self.root / name).is_file() and not images.is_image(name)]
+        side = store.create_side_chat(self.root, chat_id, model)
         stamp = store._now()
         index = store.append_items(self.root, chat_id, [{
-            'role': 'route', 'status': 'proposed', 'mode': skill, 'request': request, 'files': files, 'effort': 'high',
-            'parallel': True, 'agent_status': 'waiting', 'report_back': 'waiting', 'time': stamp, 'status_time': stamp,
-            'reason': 'Started by the user in parallel with other work of this conversation.'}])
+            'role': 'route', 'status': 'starting', 'mode': skill, 'request': request, 'files': files, 'parallel': True,
+            'side_chat': side['id'], **({'proposal': proposal} if proposal else {}), 'time': stamp, 'status_time': stamp,
+            'reason': 'Run by the user in parallel with other work of this conversation, in a turn of its own.'}])
+        task = self._side_task(chat_id, index, side['id'], request, model, reasoning_effort)
         try:
-            return self.start_route(chat_id, index, skill, request, files, model=model, parallel=True)
-        except (Busy, ValueError, OSError, AgentError):
-            store.update_item(self.root, chat_id, index, agent_status='failed', report_back=None)
+            self._assistant_turn(side['id'], request, files, required_mode=skill, task=task)
+        except BaseException as exc:
+            store.update_item(self.root, chat_id, index, status='failed', error=str(exc) or type(exc).__name__,
+                              side_ended=True)
             self.bus.publish('chat_saved', chat=chat_id)
             raise
+        self.bus.publish('chat_saved', chat=chat_id)
+        return task
+
+    def _side_task(self, chat_id, index, side_id, title, model, reasoning_effort):
+        task = Task('chat', side_id, 'Assistant', title, model=model, reasoning_effort=reasoning_effort)
+        task.origin_chat, task.side = chat_id, (chat_id, index)
+        task.on_update = self._side_update
+        return task
+
+    def _side_update(self, task):
+        """The card of a request run in parallel follows its turn's task; once that turn has ended (finished, failed,
+        stopped), its result is added to the conversation, once. A pause is no end: Resume continues it."""
+        chat_id, index = task.side
+        ended = task.state in ('done', 'error') or (task.state == 'paused' and task.killed)
+        if not ended:
+            store.update_item(self.root, chat_id, index, task=task.id,
+                              status='queued' if task.state == 'queued' else 'started')
+            self.bus.publish('chat_saved', chat=chat_id)
+            return
+        outcome = ('finished' if task.state == 'done' and task.result_status == 'complete' else
+                   'stopped' if task.state == 'paused' else 'failed')
+        self._end_side(chat_id, index, outcome, task.error)
+
+    def _end_side(self, chat_id, index, outcome, error=None):
+        """Close the card of a request run in parallel and add its result item: the reply of its turn, or the fact that
+        it was stopped or failed. What its workers made that is valid everywhere is copied on the card."""
+        try:
+            card = store.load_chat(self.root, chat_id)['transcript'][index]
+            side = store.load_chat(self.root, card['side_chat'])
+        except (OSError, ValueError, KeyError, IndexError, store.NotFound):
+            return
+        items = side['transcript']
+        start = self._turn_start(self.root, card['side_chat'], transcript=items)
+        reply = next((item.get('content') or '' for item in reversed(items[start:]) if item.get('role') == 'assistant'
+                      and not item.get('discarded') and (item.get('content') or '').strip()), '') if outcome == 'finished' else ''
+        if outcome != 'finished' and not error:
+            error = next((item['content'] for item in reversed(items[start:]) if item.get('role') == 'notice'
+                          and item.get('content')), None)
+        worker = next((item for item in items[start:] if item.get('role') == 'route' and item.get('job_id')), {})
+        fields = {'status': {'finished': 'done', 'stopped': 'stopped'}.get(outcome, 'failed'), 'error': error,
+                  **{key: worker[key] for key in ('job_id', 'outputs', 'outcome') if worker.get(key)}}
+        result = {'role': 'aside', 'parallel_result': True, 'aside_id': uuid.uuid4().hex, 'skill': card.get('mode'),
+                  'request': card.get('request') or '', 'card': index, 'outcome': outcome, 'content': reply,
+                  'pending': False, 'time': store._now(),
+                  **({'proposal': card['proposal']} if card.get('proposal') else {}),
+                  **({'job_id': worker['job_id']} if worker.get('job_id') else {}),
+                  **({'error': str(error)[:2000]} if error and outcome != 'finished' else {})}
+        try:
+            store.finish_side(self.root, chat_id, index, fields, result)
+        except (OSError, ValueError, store.NotFound):
+            return
+        self.bus.publish('chat_saved', chat=chat_id)
+
+    def _paused_sides(self, chat_id, chat=None):
+        """The cards of this conversation whose turn run in parallel is paused (resumable, no task at work)."""
+        chat = chat or store.load_chat(self.root, chat_id)
+        with self._lock:
+            live = {t.target for t in [*self._tasks.values(), *self.queue] if t.side is not None}
+        found = []
+        for index, side_id in store.side_chats(chat):
+            if side_id in live or chat['transcript'][index].get('side_ended'):
+                continue
+            try:
+                state = store.load_chat(self.root, side_id).get('assistant_state') or {}
+            except (OSError, ValueError, store.NotFound):
+                continue
+            if state.get('status') in ('interrupted', 'running', 'incomplete'):
+                found.append((index, side_id, state))
+        return found
+
+    def resume_side(self, chat_id, index):
+        """Resume the paused turn of a request run in parallel (Resume on its card)."""
+        chat = store.load_chat(self.root, chat_id)
+        found = next((entry for entry in self._paused_sides(chat_id, chat) if entry[0] == index), None)
+        if found is None:
+            raise ValueError('This request is not paused.')
+        _, side_id, state = found
+        try:
+            model = self.selected_model(state.get('model'))
+        except ValueError:
+            model = self.selected_model()
+        card = chat['transcript'][index]
+        task = self._side_task(chat_id, index, side_id, card.get('request') or '', model, state.get('reasoning_effort'))
+        task = self._assistant_turn(side_id, '', resume=True, task=task)
+        self._release_hold(chat_id)
+        return task
+
+    def _other_work(self, chat_id, chat, now):
+        """Every request this conversation had run in parallel and every job started from one of its cards, running
+        or ended, as the Agents panel shows them: what the Assistant is given beside the work (findings 17, 20)."""
+        with self._lock:
+            live = [t for t in [*self._tasks.values(), *self.queue] if t.origin_chat == chat_id or t.target == chat_id]
+        work = []
+        for index, card in enumerate(chat['transcript']):
+            if card.get('role') != 'route' or card.get('orchestrated') or not (card.get('side_chat') or card.get('task')):
+                continue
+            side_id = card.get('side_chat')
+            task = next((t for t in live if (t.target == side_id if side_id else t.id == card.get('task'))), None)
+            if task is not None:
+                status = 'waiting' if task.state == 'queued' else 'running'
+            elif side_id:
+                try:
+                    state = store.load_chat(self.root, side_id).get('assistant_state') or {}
+                except (OSError, ValueError, store.NotFound):
+                    state = {}
+                status = store.SIDE_STATUS.get(state.get('status'), 'stopped')
+                status = 'paused' if status == 'running' else status
+            else:
+                status = {'done': 'finished', 'failed': 'failed', 'cancelled': 'cancelled'}.get(
+                    card.get('status'), card.get('agent_status') or 'stopped')
+                status = 'stopped' if status in ('running', 'waiting') else status
+            item = {'id': f'other-{index}', 'skill': store.ROUTE_NAMES.get(card.get('mode'), card.get('mode')),
+                    'objective': str(card.get('request') or '')[:600], 'status': status,
+                    'started_by': 'the user, in parallel with the other work, as a turn of its own' if side_id
+                    else 'the user, in parallel with the other work' if card.get('parallel')
+                    else 'the user, from the card proposed in this conversation'}
+            if card.get('job_id'):
+                item['job_id'] = card['job_id']
+            if task is not None and task.state in RUNNING:
+                item['seconds'] = int(max(0, now - task.started))
+                if task.kind != 'chat':
+                    item.update(self._job_details(self.root, task))
+                    recent = [str(entry.get('text') or '')[:240] for entry in list(task.activity) if entry.get('text')]
+                    if recent:
+                        item['recent_activity'] = recent[-aside.RECENT:]
+            work.append(item)
+        return work
 
     def _proposal_status(self, task, status, expected='scheduled'):
         """Record on the proposal a scheduled request came from (its own, never another) what became of it."""
@@ -1588,17 +1732,35 @@ class Hub:
         return closed
 
     def stop_assistant(self, chat_id):
-        """Stop a paused Assistant turn for good: it leaves the Resume state, as a new message would make it."""
+        """Stop under the message box: everything at work in the conversation stops for good (its own turn, the turns
+        run in parallel, the jobs started from its cards, which keep their saved state), and what is paused is closed:
+        the conversation's own turn, as a new message would set it aside, and each paused turn run in parallel, whose
+        result then says it was stopped. What is scheduled stays held (Start now or Cancel on its card)."""
         with self._lock:
-            if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id
-                                              for t in [*self._tasks.values(), *self.queue]):
-                raise Busy('The Assistant is still working on this conversation. Stop its running turn instead.')
-            state = self._close_turn(chat_id)
-            if state is None:
-                raise ValueError('This Assistant turn is not paused.')
-        # What is scheduled stays held: the user stopped the work it waited for (Start now or Cancel on its card).
+            if chat_id in self.routing:
+                raise Busy('The Assistant is still reading this request. Stop it in a moment.')
+            running = [t for t in self._tasks.values() if (t.origin_chat == chat_id or t.target == chat_id)
+                       and t.state in RUNNING]
+            for task in running:
+                task.killed = True
+                task.cancel.set()
+                task.state = 'pausing'
+            own = any(t.kind == 'chat' and t.target == chat_id for t in [*self._tasks.values(), *self.queue])
+            state = None if own else self._close_turn(chat_id)
+        if running:
+            self._cancel_aside(chat_id, 'The run was stopped before this question was answered.')
+        for task in running:
+            self._publish_task(task)
+        closed = []
+        for index, side_id, _ in self._paused_sides(chat_id):
+            with self._lock:
+                if self._close_turn(side_id) is not None:
+                    closed.append(index)
+            self._end_side(chat_id, index, 'stopped')
+        if state is None and not running and not closed:
+            raise ValueError('This Assistant turn is not paused.')
         self.bus.publish('chat_saved', chat=chat_id)
-        return {'status': state['status']}
+        return {'status': state['status'] if state else 'stopping' if running else 'set_aside'}
 
     def shutdown(self, wait=20):
         self.uploads.close()
@@ -1676,6 +1838,11 @@ class Hub:
             belongs, busy = self._chat_tasks(chat_id, chat)
             if busy:
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
+            for _, side_id in store.side_chats(chat):
+                try:  # the turns this conversation had run in parallel go with it
+                    store.delete_chat(self.root, side_id)
+                except (OSError, ValueError, store.NotFound):
+                    pass
             store.delete_chat(self.root, chat_id)
             for item in chat['transcript']:
                 if item.get('role') == 'route':
@@ -2129,7 +2296,7 @@ class Hub:
             result = runner.resume(proof_id, add_tokens=add_tokens, add_seconds=add_seconds, add_rounds=add_rounds)
             return complete_proof_evidence(runner, result)
         task = self._begin('proof', proof_id, 'Proof', state['goal'], work, queue=queue,
-                           model=self._saved_job_model(state))
+                           model=self._saved_job_model(state), on_update=self._linked_card(proof_id))
         task.ready.set()
         return task
 
@@ -2297,7 +2464,7 @@ class Hub:
         label = (LABELS['summarize'] if state.get('variant') == 'summary' else
                  VARIANT_LABELS.get(store._variant(state)) or LABELS.get(state['kind'], LABELS['writeup']))
         task = self._begin('research', job_id, label, state['goal'], work, queue=queue,
-                           model=self._saved_job_model(state))
+                           model=self._saved_job_model(state), on_update=self._linked_card(job_id))
         task.ready.set()
         return task
 
@@ -2590,9 +2757,24 @@ class Hub:
                                     reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model, button=button)
 
     def resume_assistant(self, chat_id):
-        task = self._assistant_turn(chat_id, '', resume=True)
+        """Resume under the message box: the conversation's own paused turn and every paused turn run in parallel.
+        Returns the first task resumed; refused when nothing is paused."""
+        chat = store.load_chat(self.root, chat_id)
+        resumed, refusal = [], None
+        if (chat.get('assistant_state') or {}).get('status') in ('interrupted', 'running', 'incomplete') or not store.side_chats(chat):
+            try:
+                resumed.append(self._assistant_turn(chat_id, '', resume=True))
+            except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
+                refusal = exc
+        for index, _, _ in self._paused_sides(chat_id, chat):
+            try:
+                resumed.append(self.resume_side(chat_id, index))
+            except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
+                refusal = refusal or exc
+        if not resumed:
+            raise refusal or ValueError('Nothing is paused in this conversation.')
         self._release_hold(chat_id)
-        return task
+        return resumed[0]
 
     def _check_legacy_child_endpoints(self, state, current):
         # A pending native child can have its own recorded destination even when its parent predates this field.
@@ -2697,8 +2879,9 @@ class Hub:
             # Caller holds the hub lock. Inputs assembled outside it are valid
             # only for the conversation snapshot that supplied them.
             pending = list(self._tasks.values()) + list(self.queue)
+            # A turn run in parallel beside this conversation's work is a turn of another (hidden) conversation.
             if (self._closing or chat_id in self.routing
-                    or any(t.origin_chat == chat_id or t.target == chat_id for t in pending)):
+                    or any((t.origin_chat == chat_id and t.side is None) or t.target == chat_id for t in pending)):
                 raise Busy('The Assistant is still working on this conversation.')
             current = store.load_chat(self.root, chat_id)
             latest = current.get('assistant_state') or {}
@@ -3200,26 +3383,18 @@ class Hub:
             return ''
         return ''
 
-    def start_route(self, chat_id, index, mode, request, files=(), limits=None, *, model=None, parallel=False):
-        model = self.selected_model(model)
-        chat = store.load_chat(self.root, chat_id)
-        if chat['mode'] != 'free':
-            raise ValueError('Only Default conversations have suggestions')
-        if type(index) is not int or not 0 <= index < len(chat['transcript']) or chat['transcript'][index].get('role') != 'route':
-            raise store.NotFound('Unknown suggestion')
-        if chat['transcript'][index].get('status') not in ('proposed', 'failed', 'cancelled'):
-            raise ValueError('This suggestion has already started')
-        if mode not in JOB_MODES or mode in ('document', 'revise', 'tikz'):  # written for the Assistant, or called by the user
-            raise ValueError('Choose one of these modes: ' + ', '.join(m for m in JOB_MODES if m not in ('document', 'revise', 'tikz')))
-        if not isinstance(request, str) or not request.strip():
-            raise ValueError('The request cannot be empty')
-        files = self.check_files(list(files), model=model)
+    def _card_updater(self, chat_id, index, mode, reports):
+        """What a card follows of the task started from it, from Start on the card or a resume from the job's own
+        page (store.job_card): its status, its job, and, for a card that reports back (the proof of an open problem),
+        that the job has ended (finished, failed or stopped), for the Assistant's context (aside.pending_pairs)."""
         root = self.root
 
         def on_update(task):
             fields = {'task': task.id}
             if task.target and task.kind != 'chat':
                 fields.update(job_id=task.target, status='started')
+                if reports:
+                    store.link_job_card(root, task.target, chat_id, index)
             elif task.kind == 'chat' and task.state in RUNNING + ('done',):
                 fields['status'] = 'started'
             if task.state == 'queued':
@@ -3235,22 +3410,52 @@ class Hub:
                     fields['outputs'] = store.research_state(root, task.target).get('outputs') or {}
                 except (store.NotFound, OSError, ValueError):
                     pass
-            if parallel or task.kind != 'chat':
-                # A job of its own (run in parallel, or started from its card) is shown as a worker of the
-                # conversation: its own task is what says how far it is.
+            if task.kind != 'chat':
+                # A job of its own started from its card is shown as a worker of the conversation: its own task is
+                # what says how far it is.
                 fields['agent_status'] = ('waiting' if task.state == 'queued' else 'running' if task.state in RUNNING
                                           else 'finished' if task.state == 'done' else 'failed' if task.state == 'error'
                                           else 'stopped')
-            if reports and task.state == 'done' and task.target:
-                fields['report_back'] = 'ready'  # what it saved joins the Assistant's context (aside.pending_pairs)
+            if reports and task.target:
+                ended = task.state in ('done', 'error') or (task.state == 'paused' and task.killed)
+                fields['report_back'] = 'ready' if ended else 'waiting'
             store.update_item(root, chat_id, index, **fields)
             self.bus.publish('chat_saved', chat=chat_id)
+        on_update._origin_chat = chat_id
+        return on_update
+
+    def _linked_card(self, job_id):
+        """The task follow-up of a job resumed from its own page: the card it was started from, if any, is updated
+        again and reports back (store.job_card); the conversation's held requests are released, as by Resume."""
+        link = store.job_card(self.root, job_id)
+        if link is None:
+            return None
+        chat_id, index = link
+        card = store.load_chat(self.root, chat_id)['transcript'][index]
+        on_update = self._card_updater(chat_id, index, card.get('mode'), bool(card.get('report_back')))
+        on_update._beside = True  # a job, not a turn: it runs beside whatever else the conversation does
+        self._release_hold(chat_id)
+        return on_update
+
+    def start_route(self, chat_id, index, mode, request, files=(), limits=None, *, model=None):
+        model = self.selected_model(model)
+        chat = store.load_chat(self.root, chat_id)
+        if chat['mode'] != 'free':
+            raise ValueError('Only Default conversations have suggestions')
+        if type(index) is not int or not 0 <= index < len(chat['transcript']) or chat['transcript'][index].get('role') != 'route':
+            raise store.NotFound('Unknown suggestion')
+        if chat['transcript'][index].get('status') not in ('proposed', 'failed', 'cancelled'):
+            raise ValueError('This suggestion has already started')
+        if mode not in JOB_MODES or mode in ('document', 'revise', 'tikz'):  # written for the Assistant, or called by the user
+            raise ValueError('Choose one of these modes: ' + ', '.join(m for m in JOB_MODES if m not in ('document', 'revise', 'tikz')))
+        if not isinstance(request, str) or not request.strip():
+            raise ValueError('The request cannot be empty')
+        files = self.check_files(list(files), model=model)
+        root = self.root
+        on_update = self._card_updater(chat_id, index, mode, bool(chat['transcript'][index].get('report_back')))
 
         limits = dict(limits or {})
-        on_update._origin_chat = chat_id
-        on_update._parallel = parallel
         item = chat['transcript'][index]
-        reports = bool(item.get('report_back'))
         downloads = list(item.get('previous_downloads') or [])
         if item.get('mode') in ('writeup', 'summarize') and item.get('job_id') and item['job_id'] not in downloads:
             downloads.append(item['job_id'])

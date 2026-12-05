@@ -11,7 +11,7 @@ import { useApp, useNow, useTick } from '../store'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
 import { candidateLook, proofLook, researchLook } from './Square'
-import { BackIcon, ChevronIcon } from './Icons'
+import { BackIcon, ChevronIcon, PlayIcon } from './Icons'
 import { Glyph } from './Glyph'
 import { changesId, RevisionActions } from './Changes'
 import { DocumentActions, hasDocument, JobDownloads, writeupFiles } from './JobDownloads'
@@ -281,8 +281,28 @@ export function notebookShowing(route: Route, lane: AgentLane) {
 export function AgentGroup({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) {
   return <>
     {lanes.length === 1 ? <SkillCard lane={lanes[0]} chatId={chatId} /> : <AgentBatch lanes={lanes} chatId={chatId} />}
+    {chatId && <ResumeBeside lanes={lanes} chatId={chatId} />}
     {lanes.map(lane => lane.hasPreliminary && lane.job_id && <FirstReading key={lane.job_id} job={lane.job_id} />)}
   </>
+}
+
+/** A request run in parallel whose turn is paused: Resume continues that turn alone (Resume under the message box
+ * continues all the paused work of the conversation). */
+function ResumeBeside({ lanes, chatId }: { lanes: AgentLane[]; chatId: string }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const lane = lanes.find((item) => item.side_status === 'paused' && item.card_index != null)
+  if (!lane) return null
+  const resume = () => {
+    setBusy(true)
+    setError('')
+    api.resumeRoute(chatId, lane.card_index!).catch((reason: Error) => setError(reason.message)).finally(() => setBusy(false))
+  }
+  return <div className="skill-card-resume">
+    <button type="button" className="btn btn-small" disabled={busy} onClick={resume}
+      title="Continue this request run in parallel from its saved work"><PlayIcon size={14} /> Resume</button>
+    {error && <span className="error-note">{error}</span>}
+  </div>
 }
 
 /** Read the checkpoint once when it becomes available. The card drops this view when the review finishes. */
@@ -510,7 +530,9 @@ export function AgentsTab({ chat, selected, onSelect }: { chat: Chat; selected: 
   const lanes = useMemo(() => deriveAgents(chat, app.proofs || [], app.research || [], app.snapshot.queue), [chat, app.proofs, app.research, app.snapshot.queue])
   const lane = selected ? lanes.find(l => l.id === selected || l.job_id === selected || l.answer_id === selected ||
     (l.card_index != null && ['card-' + l.card_index, 'c-' + l.card_index].includes(selected))) : undefined
-  const task = app.snapshot.tasks?.find(t => t.task.origin_chat === chat.id || t.task.target === chat.id)
+  // A card's own task: that of a request run in parallel or of a job started from a card; else the conversation's turn.
+  const task = lane?.task ? app.snapshot.tasks?.find(t => t.task.id === lane.task || (!!lane.side_chat && t.task.target === lane.side_chat))
+    : app.snapshot.tasks?.find(t => t.task.kind === 'chat' && t.task.target === chat.id)
   const backButton = useRef<HTMLButtonElement>(null)
   const inspector = useRef<HTMLDivElement>(null)
   const lastSelected = useRef<string | null>(selected)

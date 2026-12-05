@@ -62,10 +62,13 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const operational = status === 'failed' || status === 'stopped'
     let look = { label: agentLabels[status], variant: agentSquares[status] }
     // A worker stopped by pausing the Assistant waits for Resume: paused, not failed.
-    // A job run in parallel is no worker of the Assistant's turn: paused, it resumes from its own page.
+    // A worker of a request run in parallel follows that turn of its own (`side_status`): paused with it, it resumes
+    // with it. A job run in parallel by an earlier version resumes from its own page.
     const pausedHere = !agent.parallel && status === 'stopped' && chat.assistant_status === 'paused' && chat.assistant_resumable !== false
+    const pausedBeside = agent.side_status === 'paused' && status !== 'finished'
+    const pausedJob = agent.parallel && !agent.side_chat && status === 'stopped'
     if (pausedHere && agent.error?.code !== 'worker_budget_exhausted') look = { label: 'Paused', variant: 'paused' }
-    else if (agent.parallel && status === 'stopped') look = { label: 'Paused', variant: 'paused' }
+    else if (pausedBeside || pausedJob) look = { label: 'Paused', variant: 'paused' }
     else if (operational && agent.error?.code) {
       if (agent.error.code === 'worker_budget_exhausted') look = { label: 'Work limit reached', variant: 'spent' }
     } else if (status === 'finished') {
@@ -85,7 +88,8 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const nested = status === 'running' && agent.using ? 'Using ' + skillName(agent.using.mode) : ''
     const step = status === 'scheduled' ? scheduledStep(!!agent.held) : status === 'waiting' ? 'Waiting to start'
       : pausedHere && look.variant === 'paused' ? 'Paused with the Assistant; Resume continues it'
-      : agent.parallel && status === 'stopped' ? 'Paused: its work is saved, and it resumes from its own page'
+      : pausedBeside ? 'Paused, run in parallel; Resume continues it'
+      : pausedJob ? 'Paused: its work is saved, and it resumes from its own page'
       : operational ? (agent.error?.code === 'worker_budget_exhausted' ? '' : taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || []))
       : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : phase || latest || 'Starting work')
       : workNotice(agent.outcome || '')

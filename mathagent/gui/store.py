@@ -947,6 +947,47 @@ def create_chat(root, mode, think=True, model='', *, project_id=None):
 
 
 @_locked_chat
+def create_side_chat(root, parent_id, model=''):
+    """The hidden conversation of a request run in parallel with the work of conversation ``parent_id``: a turn of its
+    own, which starts from the parent's model context (its saved history, and what was answered beside the running
+    work, as later turns read it). It is listed, searched and titled nowhere; its card and its result stand in the
+    parent, whose deletion deletes it."""
+    parent = load_chat(root, parent_id)
+    try:
+        chat = create_chat(root, 'free', think=parent['settings'].get('think', True), model=model or '',
+                           project_id=parent.get('project_id'))
+    except (NotFound, ValueError, OSError):  # the parent's project is gone
+        chat = create_chat(root, 'free', think=parent['settings'].get('think', True), model=model or '')
+    history = [{key: value for key, value in message.items() if key != 'images'} for message in parent.get('history') or []]
+    beside = aside.pending_pairs(copy.deepcopy(parent['transcript']), lambda card: job_receipt(root, card), ROUTE_NAMES)
+    chat.update(side_of=parent_id, history=history + beside)
+    _save_chat(root, chat)
+    return chat
+
+
+def side_chats(chat):
+    """The hidden conversations of the requests a conversation had run in parallel, with the index of each card."""
+    return [(index, item['side_chat']) for index, item in enumerate(chat.get('transcript') or [])
+            if item.get('role') == 'route' and isinstance(item.get('side_chat'), str) and _ID.fullmatch(item['side_chat'])]
+
+
+@_locked_chat
+def finish_side(root, chat_id, index, card, result):
+    """A request run in parallel has ended: update its card (``card``) and append its result to the conversation
+    (``result``, an aside item), once per run of its turn (a card already ended is left as it is). Returns whether
+    the result was added."""
+    chat = load_chat(root, chat_id)
+    item = chat['transcript'][index] if type(index) is int and 0 <= index < len(chat['transcript']) else {}
+    if item.get('role') != 'route' or item.get('side_ended'):
+        return False
+    stamp = _now()
+    item.update(card, side_ended=True, status_time=stamp, ended_at=stamp)
+    chat['transcript'].append(result)
+    _save_chat(root, chat)
+    return True
+
+
+@_locked_chat
 def set_chat_project(root, chat_id, project_id):
     if project_id is not None:
         projects.read_project(root, project_id)
@@ -1279,6 +1320,8 @@ def list_chats(root, templates_root=None, *, query=None, search=None):
             chat = view.read(lambda: load(path))
         except (OSError, ValueError, NotFound):
             continue
+        if chat.get('side_of'):
+            continue  # a request run in parallel: it stands in the conversation it served
         match = _chat_match(path, chat, view.file_version, folded_query, search) if folded_query else None
         if folded_query and match is None:
             continue
@@ -1618,6 +1661,37 @@ def save_scheduled(root, chat_id, records):
         _atomic_write(_scheduled_path(root, create=True), json.dumps(saved, ensure_ascii=False, indent=1).encode('utf-8'))
 
 
+# -- the card a job was started from (a proof of an open problem), found again by the job's id ------------------------
+
+def _job_cards_path(root, create=False):
+    return _scheduled_path(root, create).with_name('job_cards.json')
+
+
+def link_job_card(root, job_id, chat_id, index):
+    """Remember that job ``job_id`` was started from card ``index`` of conversation ``chat_id``: a resume from the
+    job's own page updates that card again and reports back to the conversation."""
+    with _scheduled_lock:
+        try:
+            links = json.loads(_read(_job_cards_path(root))) if _job_cards_path(root).exists() else {}
+        except (OSError, ValueError, LedgerError):
+            links = {}
+        if not isinstance(links, dict) or links.get(job_id) == [chat_id, index]:
+            return
+        links[job_id] = [chat_id, index]
+        _atomic_write(_job_cards_path(root, create=True), json.dumps(links).encode('utf-8'))
+
+
+def job_card(root, job_id):
+    """(conversation, card index) of the card job ``job_id`` was started from, when that card still names it; else None."""
+    try:
+        links = json.loads(_read(_job_cards_path(root))) if _job_cards_path(root).exists() else {}
+        chat_id, index = links[job_id]
+        card = load_chat(root, chat_id)['transcript'][index]
+    except (OSError, ValueError, LedgerError, KeyError, TypeError, IndexError, NotFound):
+        return None
+    return (chat_id, index) if card.get('role') == 'route' and card.get('job_id') == job_id else None
+
+
 def job_receipt(root, card):
     """What a job started outside the Assistant's turns saved, and its status, for the model context of later turns:
     a proof's selected answer and its report, a review's or a literature review's text."""
@@ -1836,6 +1910,41 @@ def _agent_receipts(root, chat, lanes):
             continue
 
 
+# How a request run in parallel stands, from its own turn's saved status (Hub.run_parallel).
+SIDE_STATUS = {'running': 'running', 'interrupted': 'paused', 'incomplete': 'paused', 'paused': 'paused',
+               'complete': 'finished', 'set_aside': 'stopped', 'failed': 'failed', 'budget_exhausted': 'failed'}
+_SIDE_LANE = {'running': 'running', 'paused': 'stopped', 'finished': 'finished', 'stopped': 'stopped', 'failed': 'failed'}
+
+
+def _side_lanes(root, chat, lanes):
+    """A request run in parallel is a turn of its own, in a hidden conversation (``side_chat`` on its card): its
+    workers stand at its card, read from that conversation each time, with the turn's own status (``side_status``:
+    running, paused, stopped, finished, failed). Returns the lanes and the usage of those turns."""
+    result, usage = [], []
+    for lane in lanes:
+        side_id = lane.get('side_chat')
+        if not side_id:
+            result.append(lane)
+            continue
+        try:
+            side = load_chat(root, side_id)
+        except (NotFound, OSError, ValueError):
+            result.append({**lane, 'status': 'stopped', 'side_status': 'stopped'})
+            continue
+        state = side.get('assistant_state') or {}
+        status = SIDE_STATUS.get(state.get('status'), 'failed') if state else 'running'
+        usage.append(usage_total(side, assistant_accounting(root, state, side['transcript'])))
+        inner = agent_views.agents(side)
+        _agent_receipts(root, side, inner)
+        for worker in inner:
+            worker.update(card_index=lane['card_index'], turn_id=lane['turn_id'], batch_id=lane['batch_id'], parallel=True,
+                          side_chat=side_id, task=lane.get('task'), side_status=status)
+            if status != 'running' and worker['status'] in ('running', 'waiting'):
+                worker['status'] = 'stopped'
+        result.extend(inner or [{**lane, 'status': _SIDE_LANE[status], 'side_status': status}])
+    return result, usage
+
+
 def budget_view(budget, running=False):
     reserved = budget.get('reserved_tokens', 0) if running else 0
     return {'tokens': output_totals(budget.get('tokens', 0), budget.get('max_tokens'),
@@ -1869,9 +1978,10 @@ def assistant_view(chat, root=None):
             progress = None
     last_call = state.get('last_call') or {}
     context = _live_context(last_call) if status == 'running' and last_call.get('status') == 'running' else {}
-    lanes = agent_views.agents(chat)
+    lanes, side_usage = agent_views.agents(chat), []
     if root is not None:
         _agent_receipts(root, chat, lanes)
+        lanes, side_usage = _side_lanes(root, chat, lanes)
     from ..mode_calls import waiting_routed_tasks
     waiting = [{'mode': t['mode'], 'objective': t['request']} for t in waiting_routed_tasks(state)] if status == 'running' else []
     return {'agents': lanes, 'waiting_for_results': waiting, 'agent_concurrency': (state.get('limits') or {}).get('concurrency'),
@@ -1879,7 +1989,18 @@ def assistant_view(chat, root=None):
             'assistant_resumable': status in ('paused', 'running'),
             'assistant_progress': progress,
             'assistant_budget': {**budget_view(budget, status == 'running'), **context},
-            'usage_total': usage_total(chat, budget)}
+            'usage_total': _add_usage(usage_total(chat, budget), side_usage)}
+
+
+def _add_usage(total, others):
+    """A conversation's usage with that of the turns it had run in parallel."""
+    for usage in others:
+        for key in total:
+            value = usage.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                total[key] += value
+    total['seconds'] = round(total['seconds'], 1)
+    return total
 
 
 # -- workspace settings, folders, uploads and templates -------------------------------
@@ -2853,6 +2974,13 @@ def saved_chat_answer(root, chat_id, answer_id):
     chat = load_chat(root, chat_id)
     card = next((item for item in chat['transcript'] if item.get('role') == 'route'
                  and item.get('status') in ('done', 'failed') and item.get('answer_id') == answer_id), None)
+    if card is None and not chat.get('side_of'):
+        # A worker of a request run in parallel: its answer is kept in that turn's own conversation.
+        for _, side_id in side_chats(chat):
+            try:
+                return saved_chat_answer(root, side_id, answer_id)
+            except (NotFound, ValueError, OSError):
+                continue
     if card is None:
         raise NotFound('Unknown answer in this chat')
     return _card_answer(root, chat, card)

@@ -55,8 +55,10 @@ function AgentList({ chat }: { chat: Chat }) {
   const working = lanes.filter((lane) => lane.status === 'running').length
   const waiting = lanes.filter((lane) => lane.status === 'waiting').length
   const scheduled = lanes.filter((lane) => lane.status === 'scheduled').length
-  const finished = lanes.length - working - waiting - scheduled
-  const counts = [working ? working + ' working' : '', waiting ? waiting + ' waiting' : '', scheduled ? scheduled + ' scheduled' : '', finished ? finished + ' finished' : ''].filter(Boolean).join(', ')
+  // A paused worker (with its turn, or run in parallel) is counted as paused, not as finished.
+  const paused = lanes.filter((lane) => lane.status === 'stopped' && lane.stateLabel === 'Paused').length
+  const finished = lanes.length - working - waiting - scheduled - paused
+  const counts = [working ? working + ' working' : '', waiting ? waiting + ' waiting' : '', paused ? paused + ' paused' : '', scheduled ? scheduled + ' scheduled' : '', finished ? finished + ' finished' : ''].filter(Boolean).join(', ')
   // Two workers of the same skill are told apart by the question each was given.
   const repeated = new Set(lanes.filter((lane, i) => lanes.findIndex((other) => other.mode === lane.mode) !== i).map((lane) => lane.mode))
   return <Section title="Agents" aside={counts || undefined}>

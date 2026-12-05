@@ -162,10 +162,14 @@ def agents(chat, *, current_only=False):
                 if card.get('role') == 'route' and (card.get('parallel') or (
                         not card.get('orchestrated') and card.get('agent_status')
                         and card.get('status') in ('starting', 'queued', 'started', 'stopped', 'done'))):
-                    # A job the user started (beside other work, or from its card): its own task keeps its status on
-                    # the card. A card that never started, or was cancelled, stays a card with its Start button.
+                    # A request the user had run in parallel, or a job started from its card (its own task keeps its
+                    # status on the card). A card that never started, or was cancelled, stays a card with its Start
+                    # button.
                     lane = _lane({}, card, index, f'parallel-{index}', f'parallel-{index}')
                     lane.update(parallel=True, task=card.get('task'))
+                    if card.get('side_chat'):
+                        # A request run in parallel, as a turn of its own: store._side_lanes puts its workers here.
+                        lane['side_chat'] = card['side_chat']
                     lanes.append(lane)
                     seen.add(lane['id'])
                     continue

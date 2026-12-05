@@ -59,12 +59,12 @@ def _seconds(started, now):
     return max(0, int(now - then.timestamp()))
 
 
-def snapshot(chat, names, now):
+def snapshot(chat, names, now, others=()):
     """What the conversation's Agents panel shows of the running turn, and nothing more.
 
     Each worker carries its lane ``id`` (the child id), which ``answer_aside`` matches to its delegation. Until the
     running turn saves its first checkpoint, the saved state is the previous turn's: its workers are not shown, and
-    the turn is ``starting``."""
+    the turn is ``starting``. ``others``: the rest of the conversation's work (Hub._other_work), after the workers."""
     state = chat.get('assistant_state') or {}
     request = next((item.get('content', '') for item in reversed(chat.get('transcript') or [])
                     if item.get('role') == 'user' and not item.get('discarded')), '')
@@ -94,49 +94,15 @@ def snapshot(chat, names, now):
         if recent and lane['status'] == 'running':
             worker['recent_activity'] = recent[-RECENT:]
         workers.append(worker)
-    return {'turn': {'request': request[:2000], 'status': 'running'}, 'workers': workers + parallel_workers(chat, names, now)}
+    return {'turn': {'request': request[:2000], 'status': 'running'}, 'workers': workers + list(others)}
 
 
-def parallel_workers(chat, names, now, skip=None):
-    """The jobs the user started in parallel that are still at work (their cards say so), as the Agents panel shows
-    them. ``skip``: the job already described."""
-    workers = []
-    for card in chat.get('transcript') or []:
-        if (card.get('role') != 'route' or not card.get('parallel') or card.get('agent_status') not in ('running', 'waiting')
-                or (skip is not None and card.get('task') == skip)):
-            continue
-        worker = {'skill': names.get(card.get('mode'), card.get('mode')), 'objective': str(card.get('request') or '')[:600],
-                  'status': card['agent_status'], 'started_by': 'the user, in parallel with the other work'}
-        elapsed = _seconds(card.get('started_at'), now)
-        if elapsed is not None and card['agent_status'] == 'running':
-            worker['seconds'] = elapsed
-        workers.append(worker)
-    return workers
-
-
-def job_snapshot(chat, task, names, now, details=None, activity=()):
-    """What the interface shows of a job the user started from a card of this conversation (``task``: its summary).
-
-    The Assistant's own turn is over: the job is the one worker, tied to no delegation."""
-    transcript = chat.get('transcript') or []
-    request = next((item.get('content', '') for item in reversed(transcript)
+def work_snapshot(chat, others):
+    """The state given beside work the user started outside the Assistant's turns, once its own turn is over: every
+    request run in parallel and every job started from a card, running or ended (``others``, Hub._other_work)."""
+    request = next((item.get('content', '') for item in reversed(chat.get('transcript') or [])
                     if item.get('role') == 'user' and not item.get('discarded')), '')
-    card = next((item for item in reversed(transcript) if item.get('role') == 'route'
-                 and (item.get('task') == task.get('id') or (task.get('target') and item.get('job_id') == task['target']))), {})
-    mode = card.get('mode') or task.get('kind')
-    worker = {'skill': names.get(mode, mode), 'objective': str(card.get('request') or task.get('title') or '')[:600],
-              'status': 'running', 'started_by': 'the user, in parallel with the other work' if card.get('parallel')
-              else 'the user, from the card proposed in this conversation'}
-    if card.get('effort'):
-        worker['effort'] = card['effort']
-    if type(task.get('started')) in (int, float):
-        worker['seconds'] = int(max(0, now - task['started']))
-    worker.update(details or {})
-    recent = [str(item.get('text') or '')[:240] for item in activity if isinstance(item, dict) and item.get('text')]
-    if recent:
-        worker['recent_activity'] = recent[-RECENT:]
-    return {'turn': {'request': request[:2000], 'status': 'complete'},
-            'workers': [worker] + parallel_workers(chat, names, now, skip=task.get('id'))}
+    return {'turn': {'request': request[:2000], 'status': 'complete'}, 'workers': list(others)}
 
 
 def fallback_messages(chat, question, names, now):
