@@ -4,6 +4,10 @@
 
 - Backgrounds: Odd numbers and Quarters turn slowly as a whole while the assistant or its agents work, as the
   plain square does, and swing back to their own tilt by the shorter way when the work stops.
+- A proof full of formulas opens without the half-second freeze: any text over 3,000 characters now arrives in
+  small sections, what is on screen first and the rest over the next frames at a pace set by the machine, while what
+  you are reading stays in place. In Firefox, on a proof with 78 formulas: the longest freeze on reopening went from
+  about 0.19 s to about 0.08 s.
 - A browser where no theme was ever chosen opens in Black (it used to follow the system: Blue when dark, Paper when
   light). Follow the system is still in Personalization, and a browser that chose it keeps it. Opening the app no
   longer saves the theme it shows, only choosing one does.
