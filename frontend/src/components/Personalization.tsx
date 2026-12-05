@@ -7,7 +7,7 @@ import { href } from '../router'
 import { applyTheme, INKS, readInk, readTheme, resolvedTheme, type Ink, type Theme } from '../store'
 import { ErrorNote, Loading, Modal, Toggle, useLoad } from './common'
 import { Glyph } from './Glyph'
-import { applyBackdrop, BACKGROUNDS, FigureMark, isFigure, PaperPreview, readBackdrop, type Backdrop, type BackgroundChoice, type FigureName, type Movement, type Place } from './Figures'
+import { applyBackdrop, backgroundOf, EDGE_CHOICES, FigureMark, isFigure, PaperPreview, readBackdrop, StillMark, UNDER_CHOICES, type Backdrop, type BackgroundChoice, type EdgeChoice, type Place, type Thinking, type UnderChoice } from './Figures'
 import { SlidersIcon } from './Icons'
 
 // Each card shows the side pane, the page and a message in that theme's colours.
@@ -18,10 +18,10 @@ const THEMES: { id: Exclude<Theme, 'system'>; name: string; text: string }[] = [
   { id: 'paper', name: 'Paper', text: 'Neutral white.' },
 ]
 
-// The backgrounds (Figures.tsx), in the order of the chooser: the square, three small theorems on it, the squared paper
-// of the first interface, nothing.
+// The backgrounds (Figures.tsx): off the edge the square or Archimedes; under the text a static theorem (Square: one
+// per conversation); in either place the squared paper of the first interface, or nothing.
 const BACKGROUND_INFO: Record<BackgroundChoice, { name: string; title: string }> = {
-  square: { name: 'Square', title: 'A square in front of a light' },
+  square: { name: 'Square', title: 'A square, only its edge drawn' },
   odd: { name: 'Odd numbers', title: '1 + 3 + 5 + … = n²' },
   quarters: { name: 'Quarters', title: '¼ + 1⁄16 + 1⁄64 + … = ⅓' },
   disc: { name: 'Archimedes', title: 'The disc takes π/4 of the square' },
@@ -29,20 +29,25 @@ const BACKGROUND_INFO: Record<BackgroundChoice, { name: string; title: string }>
   none: { name: 'None', title: 'Nothing behind the text' },
 }
 const PLACES: { id: Place; name: string }[] = [{ id: 'edge', name: 'Off the edge' }, { id: 'under', name: 'Under the text' }]
-const MOVEMENTS: { id: Movement; name: string }[] = [{ id: 'work', name: 'While thinking' }, { id: 'none', name: 'Never' }]
-/** What thinking does to each figure (the assistant working alone counts as one agent). */
-const AT_WORK: Record<FigureName, string> = {
-  square: 'the square turns slowly, and each agent at work after the first adds a turned copy that peels off it',
-  odd: 'the square turns slowly, and one more band is drawn on it for each agent at work, or for the assistant alone',
-  quarters: 'the square turns slowly, and the next quarter is drawn on it for each agent at work, or for the assistant alone, towards the corner',
-  disc: 'a polygon closes in on the circle, as Archimedes closed in on π: a triangle for the assistant alone, one side more for each other agent at work',
+const THINKING: { id: Thinking; name: string }[] = [{ id: 'on', name: 'On' }, { id: 'off', name: 'Off' }]
+/** What a background is, in the place it is shown. */
+function backgroundHint(place: Place, background: BackgroundChoice) {
+  if (background === 'paper') return 'A school notebook’s small squares and red margin, the interface’s first look. It does not move.'
+  if (background === 'none') return 'Nothing is drawn behind the text.'
+  if (place === 'edge') return (background === 'disc' ? 'A faint square with the disc in it' : 'A faint square, only its edge drawn')
+    + ', large on the start page, then in the right margin of a conversation, clear of the text.'
+    + (background === 'disc' ? ' Between the start page and a conversation, polygons run once through the disc, from the triangle to the circle.' : '')
+  return (background === 'square' ? 'A small theorem in its square, a different one for each conversation (Pythagoras on the start page),'
+    : 'A small theorem in its square,') + ' faint and centred behind the text. It never moves with the work.'
+    + (background === 'disc' ? ' Between the start page and a conversation, polygons run once through the disc, from the triangle to the circle.' : '')
 }
 
 type Look = { theme: Theme; ink: Ink } & Backdrop
 
 /** Theme, ink and background: applied and remembered in this browser as soon as they are chosen. */
 function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => void }) {
-  const { theme, ink, background, place, movement } = look
+  const { theme, ink, place, thinking } = look
+  const background = backgroundOf(look)
   const shown = resolvedTheme(theme)
   const following = theme === 'system'
   const choose = (theme: Theme, ink: Ink) => onChoose({ ...look, theme, ink })
@@ -79,45 +84,36 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
     </fieldset>
     <fieldset className="appearance-group">
       <legend className="field-label">Background</legend>
-      <div className="figure-choices">
-        {BACKGROUNDS.map((item) => <label key={item} className={'figure-choice' + (background === item ? ' figure-choice-on' : '')} title={BACKGROUND_INFO[item].title}>
-          <input type="radio" name="background" className="sr-only" value={item} checked={background === item} onChange={() => onChoose({ ...look, background: item })} />
+      <div className="figure-choices figure-choices-two">
+        {PLACES.map((item) => <label key={item.id} className={'figure-choice' + (place === item.id ? ' figure-choice-on' : '')}>
+          <input type="radio" name="background-place" className="sr-only" value={item.id} checked={place === item.id} onChange={() => onChoose({ ...look, place: item.id })} />
+          <span>{item.name}</span>
+        </label>)}
+      </div>
+      <div className="figure-choices figure-choices-below">
+        {(place === 'edge' ? EDGE_CHOICES : UNDER_CHOICES).map((item: BackgroundChoice) => <label key={item} className={'figure-choice' + (background === item ? ' figure-choice-on' : '')} title={BACKGROUND_INFO[item].title}>
+          <input type="radio" name="background" className="sr-only" value={item} checked={background === item}
+            onChange={() => onChoose(place === 'edge' ? { ...look, edge: item as EdgeChoice } : { ...look, under: item as UnderChoice })} />
           <span className={'figure-choice-mark' + (item === 'none' ? ' figure-choice-none' : '')} aria-hidden="true">
-            {isFigure(item) ? <FigureMark name={item} /> : item === 'paper' ? <PaperPreview /> : null}</span>
+            {item === 'paper' ? <PaperPreview /> : item === 'none' ? null
+              : place === 'edge' ? <FigureMark name={item as 'square' | 'disc'} /> : <StillMark choice={item as 'square' | 'odd' | 'quarters' | 'disc'} />}</span>
           <span>{BACKGROUND_INFO[item].name}</span>
         </label>)}
       </div>
-      <p className="field-hint">{isFigure(background)
-        ? 'A square in the colour of the page, in front of a soft light in the ink. Odd numbers, Quarters and Archimedes draw a small theorem on it.'
-        : background === 'paper' ? 'A school notebook’s small squares and red margin, the interface’s first look. It does not move.'
-          : 'Nothing is drawn behind the text.'}</p>
+      <p className="field-hint">{backgroundHint(place, background)}</p>
     </fieldset>
-    {isFigure(background) && <>
-      <fieldset className="appearance-group">
-        <legend className="field-label">Place</legend>
-        <div className="figure-choices figure-choices-two">
-          {PLACES.map((item) => <label key={item.id} className={'figure-choice' + (place === item.id ? ' figure-choice-on' : '')}>
-            <input type="radio" name="background-place" className="sr-only" value={item.id} checked={place === item.id} onChange={() => onChoose({ ...look, place: item.id })} />
-            <span>{item.name}</span>
-          </label>)}
-        </div>
-        <p className="field-hint">{place === 'edge'
-          ? 'In a conversation, most of the square lies beyond the right edge and fades towards the text.'
-          : 'In a conversation, the whole square lies behind the text, faint.'} The start page shows it large on the right.</p>
-      </fieldset>
-      <fieldset className="appearance-group">
-        <legend className="field-label">Movement</legend>
-        <div className="figure-choices figure-choices-two">
-          {MOVEMENTS.map((item) => <label key={item.id} className={'figure-choice' + (movement === item.id ? ' figure-choice-on' : '')}>
-            <input type="radio" name="background-movement" className="sr-only" value={item.id} checked={movement === item.id} onChange={() => onChoose({ ...look, movement: item.id })} />
-            <span>{item.name}</span>
-          </label>)}
-        </div>
-        <p className="field-hint">{movement === 'work'
-          ? `While the assistant or one of its agents thinks, ${AT_WORK[background]}. The figure comes back to rest when the work stops, and the light flares once when a piece of work finishes.`
-          : 'The figure stays as it is at rest.'}</p>
-      </fieldset>
-    </>}
+    {place === 'edge' && isFigure(background) && <fieldset className="appearance-group">
+      <legend className="field-label">Thinking animations</legend>
+      <div className="figure-choices figure-choices-two">
+        {THINKING.map((item) => <label key={item.id} className={'figure-choice' + (thinking === item.id ? ' figure-choice-on' : '')}>
+          <input type="radio" name="background-thinking" className="sr-only" value={item.id} checked={thinking === item.id} onChange={() => onChoose({ ...look, thinking: item.id })} />
+          <span>{item.name}</span>
+        </label>)}
+      </div>
+      <p className="field-hint">{thinking === 'on'
+        ? `While the assistant or one of its agents thinks, ${background === 'disc' ? 'a polygon closes in on the circle: a triangle for the assistant alone, one side more for each other agent at work' : 'the square turns slowly, and each agent at work after the first adds a turned copy that peels off it'}. The figure comes back to rest when the work stops.`
+        : 'Off by default: the figure stays as it is at rest while the work runs.'}</p>
+    </fieldset>}
   </div>
 }
 
@@ -137,7 +133,7 @@ export function PersonalizationSettings({ onClose }: { onClose: () => void }) {
   const chooseLook = (next: Look) => {
     setLook(next)
     applyTheme(next.theme, next.ink)
-    applyBackdrop({ background: next.background, place: next.place, movement: next.movement })
+    applyBackdrop({ place: next.place, edge: next.edge, under: next.under, thinking: next.thinking })
   }
   // What is saved and what is typed, read at the moment of saving (a field's blur and the dialog's close can come in
   // the same click, before React has drawn the first save's result).

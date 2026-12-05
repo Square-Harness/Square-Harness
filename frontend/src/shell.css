@@ -891,6 +891,7 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
 /* Personalization: the background as small figures at rest in the ink, then its place and its movement. */
 .figure-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
 .figure-choices-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.figure-choices-below { margin-top: 8px; }
 .figure-choice {
   display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 44px; padding: 6px 10px 6px 6px;
   border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet); font: var(--label); cursor: pointer;
@@ -902,6 +903,7 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
 .figure-choice-mark { flex: none; display: grid; place-items: center; width: 30px; height: 30px; color: var(--ink); }
 .figure-choice-mark .backlit { position: static; width: 30px; height: 30px; overflow: hidden; border-radius: 3px; }
 .figure-choice-mark .backlit-base { fill: var(--sheet); }
+.figure-choice-mark .square-figure { width: 30px; height: 30px; overflow: visible; }
 .figure-choice-none { border: 1px dashed var(--line-strong); border-radius: 3px; width: 26px; height: 26px; }
 /* Squared paper, small: squares of 5px in the ink and the red margin rule, as the page draws them larger. */
 .paper-preview {
