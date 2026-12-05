@@ -9,7 +9,7 @@ import {
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
 } from './api'
-import { activeTasks, reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
+import { activeTasks, parallelFor, reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
 import { announceEnd } from './attention'
 import { iconWorking, paintIcon } from './tabIcon'
 import { chatDeleteBlocked, deletedChatDestination, withoutDeletedChat } from './chatDeletion'
@@ -333,10 +333,10 @@ function handle(event: ServerEvent) {
       if (['done', 'paused', 'error'].includes(event.task.state)) {
         announceEnd(event.task)
         refreshLists(150)
-        bump(event.task.target)
+        bump(parallelFor(event.task) || event.task.target)
         if (event.task.state === 'error') refreshStatus()
       } else if (event.task.target) {
-        bump(event.task.target)
+        bump(parallelFor(event.task) || event.task.target)
         refreshLists(300)
       }
       break

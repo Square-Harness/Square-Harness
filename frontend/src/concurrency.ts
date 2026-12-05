@@ -22,6 +22,11 @@ export const taskById = (snapshot: TaskSource, id: string | null | undefined) =>
 export const taskForJob = (snapshot: TaskSource, kind: TaskSummary['kind'], id: string | null) =>
   activeTasks(snapshot).find((entry) => entry.task.kind === kind && entry.task.target === id)
 
+/** The conversation a turn run in parallel works for (its own conversation is hidden and listed nowhere), or null
+ * for any other task. */
+export const parallelFor = (task: TaskSummary) =>
+  task.kind === 'chat' && !!task.origin_chat && task.origin_chat !== task.target ? task.origin_chat : null
+
 export function chatWork(snapshot: TaskSnapshot, id: string | null) {
   if (!id) return { active: undefined, all: [] as TaskEntry[], queued: undefined, scheduled: [] as TaskSummary[], routing: false, blocked: false }
   // Every task at work in the conversation: its own turn, a turn run in parallel beside it (a hidden conversation's

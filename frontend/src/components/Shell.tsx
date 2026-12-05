@@ -4,7 +4,7 @@
 import { readAhead } from '../chatAhead'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type Account, type ChatListItem, type TaskSummary, type TesterAllowance } from '../api'
-import { activeTasks, chatWork, concurrencyLimits } from '../concurrency'
+import { activeTasks, chatWork, concurrencyLimits, parallelFor } from '../concurrency'
 import { chatDeleteBlocked } from '../chatDeletion'
 import { ago, count, elapsed, findFolded, plural } from '../format'
 import { MODES } from '../modes'
@@ -36,13 +36,14 @@ export function taskMode(task: TaskSummary | null, app: AppState): Mode | null {
     const job = app.research?.find((item) => item.id === task.target)
     return job ? job.kind : /^(Review|Proof check|Typo)\b/.test(task.label) ? 'referee' : task.label.startsWith('Writing style') ? 'style' : /^(Write-up|Summary)/.test(task.label) ? 'writeup' : 'literature'
   }
-  const chat = app.chats?.find((item) => item.id === task.target)
+  const chat = app.chats?.find((item) => item.id === (parallelFor(task) || task.target))
   return chat ? chat.kind : null
 }
 
 export function taskHref(task: TaskSummary, app: AppState) {
   const mode = taskMode(task, app) || (task.kind === 'proof' ? 'prove' : 'free')
-  return href(mode, task.target)
+  // A turn run in parallel is opened in the conversation it works for.
+  return href(mode, parallelFor(task) || task.target)
 }
 
 function ReviewTally({ reviews }: { reviews: Partial<Record<string, number>> }) {
@@ -574,7 +575,8 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
     : ollama ? `Run ollama pull ${status.model}.` : `Serve ${status.model}, or restart with --model.`
   // A conversation that is only answering (no specialist yet) holds no place.
   const active = activeTasks(app.snapshot).filter((entry) => entry.task.slot !== false).length
-  const queued = app.snapshot.queue.length
+  // Waiting for a free slot. A request scheduled for when its conversation's work ends waits for no slot.
+  const queued = app.snapshot.queue.filter((task) => !task.followup).length
   return (
     <footer className="workspace">
       <div className="model-card">
@@ -626,7 +628,7 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const pausing = task.state === 'pausing'
-  const label = queued ? 'Cancel queued work' : pausing ? 'Pausing…' : 'Pause'
+  const label = queued ? (task.followup ? 'Cancel' : 'Cancel queued work') : pausing ? 'Pausing…' : 'Pause'
   async function act() {
     setPending(true)
     setError('')
@@ -641,16 +643,19 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
   // Named as the sidebar and the notebook name them: a conversation's turn by the conversation's title (not by the
   // message it answers), a skill by its name and its task, with the conversation it works for.
   const chatTitle = (id?: string | null) => id ? app.chats?.find((chat) => chat.id === id)?.title : undefined
-  const conversation = task.kind === 'chat' ? chatTitle(task.target) : undefined
-  const origin = task.kind !== 'chat' ? chatTitle(task.origin_chat) : undefined
+  // A turn run in parallel is named by its request, with the conversation it works for.
+  const beside = parallelFor(task)
+  const conversation = task.kind === 'chat' && !beside ? chatTitle(task.target) : undefined
+  const origin = task.kind !== 'chat' || beside ? chatTitle(task.origin_chat) : undefined
   const title = conversation || task.title
   // The skills at work in this conversation, as its notebook lists them.
-  const working = task.kind === 'chat' ? runningSkills(app, task.target) : []
+  const working = task.kind === 'chat' && !beside ? runningSkills(app, task.target) : []
+  const scheduled = queued && !!task.followup
   return (
     <li className="work-row">
       {mode ? <span className={`route-cover mode-${mode}`} aria-hidden="true"><Glyph mode={mode} /></span> : <Square variant={queued ? 'ready' : 'running'} size={16} />}
       <div className="work-name">
-        <span className="work-kind">{!queued && <Square variant="running" size={11} />}{task.kind === 'chat' ? 'Assistant' : task.label}{queued && ' · queued'}</span>
+        <span className="work-kind">{!queued && <Square variant="running" size={11} />}{beside ? 'Run in parallel' : task.kind === 'chat' ? 'Assistant' : task.label}{queued && (scheduled ? ' · scheduled' : ' · queued')}</span>
         {task.target
           ? <a href={taskHref(task, app)} onClick={onOpen}><Inline mathProse limit={90}>{title}</Inline></a>
           : <span><Inline mathProse limit={90}>{title}</Inline></span>}
@@ -681,12 +686,14 @@ function ParallelWork({ onClose }: { onClose: () => void }) {
   const app = useApp()
   const limits = concurrencyLimits(app.snapshot, app.status)
   const active = activeTasks(app.snapshot)
-  const queue = app.snapshot.queue
+  // Waiting for a free slot; and, apart, the requests scheduled for when their conversation's work ends.
+  const queue = app.snapshot.queue.filter((task) => !task.followup)
+  const scheduled = app.snapshot.queue.filter((task) => task.followup)
   // Counted as the notebook counts: conversations at work, and the skills working (those of a conversation once,
-  // whether they run inside its turn or as their own job).
-  const conversations = active.filter(({ task }) => task.kind === 'chat').map(({ task }) => task.target)
+  // whether they run inside its turn or as their own job). A turn run in parallel counts as a skill at work.
+  const conversations = active.filter(({ task }) => task.kind === 'chat' && !parallelFor(task)).map(({ task }) => task.target)
   const skills = conversations.reduce((sum, chat) => sum + runningSkills(app, chat).length, 0)
-    + active.filter(({ task }) => task.kind !== 'chat' && !conversations.includes(task.origin_chat ?? null)).length
+    + active.filter(({ task }) => parallelFor(task) || (task.kind !== 'chat' && !conversations.includes(task.origin_chat ?? null))).length
   return (
     <Modal title="Parallel work" icon={<StackIcon />} onClose={onClose}>
       <p className="modal-lede">Jobs and conversations using workers share {limits.chats} slots. When all slots are in use, additional work waits in the queue. Conversations and their workers can make up to {limits.requests} model requests at once.</p>
@@ -702,6 +709,12 @@ function ParallelWork({ onClose }: { onClose: () => void }) {
         <h3 className="work-heading" id="parallel-queue">Waiting in the queue <span className="aside-count">{queue.length}</span></h3>
         <ul className="work-list" role="list">
           {queue.map((task) => <WorkRow key={task.id} task={task} app={app} queued onOpen={onClose} />)}
+        </ul>
+      </section>}
+      {scheduled.length > 0 && <section aria-labelledby="parallel-scheduled">
+        <h3 className="work-heading" id="parallel-scheduled">Scheduled for when their conversation's work ends <span className="aside-count">{scheduled.length}</span></h3>
+        <ul className="work-list" role="list">
+          {scheduled.map((task) => <WorkRow key={task.id} task={task} app={app} queued onOpen={onClose} />)}
         </ul>
       </section>}
       <div className="modal-actions">

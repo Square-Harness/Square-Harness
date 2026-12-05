@@ -1388,7 +1388,11 @@ class Hub:
         if outcome != 'finished' and not error:
             error = next((item['content'] for item in reversed(items[start:]) if item.get('role') == 'notice'
                           and item.get('content')), None)
-        worker = next((item for item in items[start:] if item.get('role') == 'route' and item.get('job_id')), {})
+        # The worker whose files or job the card stands for: the last one that made a file (a figure, a document: such
+        # workers have no job), else the last one with a job of its own.
+        cards = [item for item in items[start:] if item.get('role') == 'route']
+        worker = next((item for item in reversed(cards) if item.get('outputs')),
+                      next((item for item in reversed(cards) if item.get('job_id')), {}))
         fields = {'status': {'finished': 'done', 'stopped': 'stopped'}.get(outcome, 'failed'), 'error': error,
                   **{key: worker[key] for key in ('job_id', 'outputs', 'outcome') if worker.get(key)}}
         result = {'role': 'aside', 'parallel_result': True, 'aside_id': uuid.uuid4().hex, 'skill': card.get('mode'),
