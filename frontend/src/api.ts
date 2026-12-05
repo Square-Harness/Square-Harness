@@ -621,6 +621,8 @@ export type ToolCall = { id?: string; function: { name: string; arguments: Recor
 export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize' | 'document' | 'revise' | 'tikz'
   | 'python_lab' | 'sanity_check' | 'web_research'
 
+export type ProposalStatus = 'proposed' | 'scheduled' | 'parallel' | 'started' | 'cancelled' | 'lost' | 'expired' | 'queued'
+
 export type TranscriptItem = AgentOrigin & {
   investigation_id?: string
   synthesis?: string
@@ -637,10 +639,14 @@ export type TranscriptItem = AgentOrigin & {
   pending?: boolean
   /** On a pending aside: its call has had no output from the model for 12 s (queued behind the work, or slow to start). */
   waiting_model?: boolean
-  /** On an answered aside: the new work the Assistant proposed ('proposed': two buttons, the first only when the
-   * `skill` can run in `parallel`), and what became of it: kept for when the running work ends ('scheduled';
-   * 'queued' in older conversations) or started beside it ('parallel'). */
-  schedule?: { request: string; skill?: string; parallel?: boolean; status: 'proposed' | 'scheduled' | 'parallel' | 'queued' }
+  /** On an answered aside: the new work the Assistant proposed, `id` p1, p2… ('proposed': two buttons until it is
+   * answered, the first only when the `skill` can run in `parallel`), and what became of it: kept for when the
+   * running work ends ('scheduled'), started beside it ('parallel'), started once that work ended ('started'),
+   * 'cancelled', 'lost' in a restart, or 'expired' (a new request was sent instead). Older conversations have
+   * proposals without `id` ('queued' meant 'scheduled'): they have no buttons. */
+  schedule?: { id?: string; request: string; skill?: string; parallel?: boolean; status: ProposalStatus }
+  /** On an answered aside: the user's answer to a proposal this reply carried out. */
+  decision?: { proposal: string; choice: 'parallel' | 'later' }
   /** On a route card: a job the user started beside other work of the conversation, shown as a worker. */
   parallel?: boolean
   /** On a route card of a job with its own task (run in parallel, or started from the card): how far that task is. */
@@ -1010,8 +1016,9 @@ export const api = {
   /** A message sent while work runs: answered at once by the Assistant while the work goes on. Refused (409) while another one
    * is being answered, and (400) when nothing runs in the conversation. */
   aside: (id: string, content: string) => post<{ ok: boolean; aside: string }>(`/api/chats/${id}/aside`, { content }),
-  /** The user's choice for the work a reply proposed: now, beside the running work, or when that work ends. */
-  asideSchedule: (id: string, aside: string, when: 'parallel' | 'later') => post<{ ok: boolean }>(`/api/chats/${id}/aside/${aside}/schedule`, { when }),
+  /** The user's answer to a proposal (p1, p2…): now, beside the running work, or when that work ends. Refused once
+   * it was answered. */
+  decideProposal: (id: string, proposal: string, choice: 'parallel' | 'later') => post<{ ok: boolean; status: string }>(`/api/chats/${id}/proposals/${proposal}`, { choice }),
   route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, queue = false) =>
     post<{ ok: boolean; task?: TaskSummary }>(`/api/chats/${id}/route`, { ...message, mode_call, queue }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),

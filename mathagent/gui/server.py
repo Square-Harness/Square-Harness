@@ -865,12 +865,12 @@ def chat_aside(h, body, id):
     return {'ok': True, 'aside': h.server.hub.ask_now(id, _text(body, 'content'))}
 
 
-@route('POST', '/api/chats/' + UUID + r'/aside/(?P<aside>[0-9a-f]{32})/schedule')
-def chat_aside_schedule(h, body, id, aside):
-    """The user's choice for the request that reply proposed: ``when`` is "parallel" (start it now, as a job of its
-    own beside the running work) or "later" (when the running work ends; at once when nothing runs any more)."""
-    h.server.hub.schedule_proposed(id, aside, body.get('when'))
-    return {'ok': True}
+@route('POST', '/api/chats/' + UUID + r'/proposals/(?P<proposal>p\d{1,6})')
+def chat_proposal(h, body, id, proposal):
+    """The user's answer to proposal ``p1``, ``p2``… of a reply given during a run: ``choice`` is "parallel" (start
+    it now, beside the running work) or "later" (when the running work ends; at once when nothing runs any more).
+    Refused (400) when it was answered already."""
+    return {'ok': True, **h.server.hub.decide_proposal(id, proposal, body.get("choice"))}
 
 
 @route('POST', '/api/chats/' + UUID + '/investigation/stop')

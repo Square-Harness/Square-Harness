@@ -555,14 +555,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       pinned.current = true
     } catch (reason) { setSendError((reason as Error).message) } finally { setAsking(false) }
   }
-  // A typed question that got no answer comes back to an empty message box, to be asked again.
-  // The choice made with a button under a reply that proposed new work: false when the server refused it.
-  const choose = async (aside: string, when: 'parallel' | 'later') => {
+  // The answer given with a button under a reply that proposed new work: false when the server refused it.
+  const choose = async (proposal: string, choice: 'parallel' | 'later') => {
     if (!id) return false
     setSendError('')
-    try { await api.asideSchedule(id, aside, when); pinned.current = true; return true }
+    try { await api.decideProposal(id, proposal, choice); pinned.current = true; return true }
     catch (reason) { setSendError((reason as Error).message); return false }
   }
+  // A typed question that got no answer comes back to an empty message box, to be asked again.
   useEffect(() => {
     const item = asked.current && data?.transcript.find((entry) => entry.role === 'aside' && entry.aside_id === asked.current)
     if (!item || item.pending) return
@@ -937,7 +937,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hidde
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} schedule={index === turns.length - 1 ? schedule : undefined} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} schedule={schedule} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -998,17 +998,18 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   )
 }
 
-type Schedule = { now: boolean; choose: (aside: string, when: 'parallel' | 'later') => Promise<boolean> }
+type Schedule = { now: boolean; choose: (proposal: string, choice: 'parallel' | 'later') => Promise<boolean> }
 
 /** A message sent while work was running, and the reply the Assistant gave beside it
  * (mathagent/gui/aside.py). It stands where it was asked and is no part of the turn's answer. */
 function AsideExchange({ item, schedule }: { item: TranscriptItem; schedule?: Schedule }) {
   const status = item.preset === 'status'
   const [chosen, setChosen] = useState(false)
-  const plan = item.schedule?.status === 'proposed' && item.schedule.skill && item.aside_id ? item.schedule : null
-  const choose = (when: 'parallel' | 'later') => {
+  // Every proposal not answered yet keeps its buttons, whatever was written since; each acts on its own proposal.
+  const plan = item.schedule?.status === 'proposed' && item.schedule.id && item.schedule.skill ? item.schedule : null
+  const choose = (choice: 'parallel' | 'later') => {
     setChosen(true)
-    void schedule!.choose(item.aside_id!, when).then((done) => { if (!done) setChosen(false) })
+    void schedule!.choose(plan!.id!, choice).then((done) => { if (!done) setChosen(false) })
   }
   const since = item.time ? new Date(item.time).getTime() / 1000 : NaN
   return (
@@ -1050,8 +1051,6 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; schedule?: Schedule
 }) {
-  // Only the last proposal of the conversation's last turn keeps its button.
-  const proposal = steps.filter(({ item }) => item.role === 'aside' && !item.pending && !item.discarded).at(-1)
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
   const designed = routes.some(item => item.talk_design && item.status === 'done') && !routes.some(item => item.mode === 'writeup')
@@ -1117,7 +1116,7 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
       )
     } else if (item.role === 'aside') {
       flush(index)
-      out.push(<AsideExchange key={'aside' + index} item={item} schedule={index === proposal?.index ? schedule : undefined} />)
+      out.push(<AsideExchange key={'aside' + index} item={item} schedule={schedule} />)
     } else if (item.role === 'review') {
       blocks.push(
         <div key={index} className="review-note">

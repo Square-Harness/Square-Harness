@@ -1406,9 +1406,14 @@ def record_discarded(root, chat_id, content, reason, *, files=(), attached_files
 
 
 @_locked_chat
-def append_items(root, chat_id, items, *, images=None, assistant_state=None):
-    """Append display items (Default mode messages and route cards); returns the first index."""
+def append_items(root, chat_id, items, *, images=None, assistant_state=None, expire=False):
+    """Append display items (Default mode messages and route cards); returns the first index. With ``expire``, a new
+    request the user typed: the proposals still open (``aside.open_proposals``) will not be answered any more."""
     chat = load_chat(root, chat_id)
+    if expire:
+        for plan in aside.open_proposals(chat['transcript']):
+            plan['status'] = 'expired'
+
     if images is not None:
         chat['images'] = [dict(ref) for ref in images]
     if assistant_state is not None:
@@ -1507,21 +1512,70 @@ def aside_waiting(root, chat_id, aside_id, waiting):
     return True
 
 
+def _aside_item(chat, aside_id):
+    return next((entry for entry in chat['transcript'] if entry.get('role') == 'aside'
+                 and entry.get('aside_id') == aside_id), None)
+
+
 @_locked_chat
-def set_aside_schedule(root, chat_id, aside_id, expected, **fields):
-    """Record what became of the request an aside proposed (``schedule``), if it is still in the ``expected`` status.
-    Without ``aside_id``: the last aside of the conversation in that status. Returns the item, or None when nothing
-    changed."""
+def add_proposal(root, chat_id, aside_id, request, skill, parallel):
+    """Record the new work a reply proposes (``schedule`` on its aside, still pending): returns its id, ``p1``, ``p2``,
+    … counted per conversation. It can be answered once the reply has reached the user."""
     chat = load_chat(root, chat_id)
-    item = next((entry for entry in reversed(chat['transcript']) if entry.get('role') == 'aside'
-                 and (entry.get('aside_id') == aside_id if aside_id is not None else
-                      isinstance(entry.get('schedule'), dict) and entry['schedule'].get('status') == expected)), None)
-    plan = item.get('schedule') if item is not None else None
-    if not isinstance(plan, dict) or plan.get('status') != expected:
-        return None
-    plan.update(fields)
+    item = _aside_item(chat, aside_id)
+    if item is None or not item.get('pending'):
+        raise NotFound('This reply is no longer being written.')
+    ident = aside.next_proposal_id(chat['transcript'])
+    item['schedule'] = {'id': ident, 'request': request, 'skill': skill, 'parallel': bool(parallel), 'status': 'proposed'}
     _save_chat(root, chat)
-    return item
+    return ident
+
+
+@_locked_chat
+def record_decision(root, chat_id, aside_id, decision):
+    """Record on a reply being written the user's answer it carried out (``decision``: proposal, choice, result)."""
+    chat = load_chat(root, chat_id)
+    item = _aside_item(chat, aside_id)
+    if item is not None and item.get('pending'):
+        item['decision'] = decision
+        _save_chat(root, chat)
+
+
+@_locked_chat
+def take_proposal(root, chat_id, proposal_id, choice):
+    """Check that a proposal is open and mark it answered, in one step: two presses, two tabs, or a press and a reply
+    in words cannot both act on it. ``choice``: 'parallel' or 'later'. Returns a copy of the proposal and the model of
+    the reply that made it; raises ValueError, in words the model can relay, when it cannot be answered."""
+    chat = load_chat(root, chat_id)
+    found = next(((item, plan) for item, plan in aside.proposals(chat['transcript']) if plan['id'] == proposal_id), None)
+    shown = ', '.join(plan['id'] for plan in aside.open_proposals(chat['transcript'])) or 'none'
+    if found is None:
+        raise ValueError(f'There is no proposal {proposal_id} in this conversation. Open proposals: {shown}.')
+    item, plan = found
+    if item.get('pending') or item.get('discarded'):
+        raise ValueError(f'Proposal {proposal_id} has not reached the user: it cannot be answered.')
+    if plan.get('status') != 'proposed':
+        raise ValueError(f'Proposal {proposal_id} has already been answered ({aside.STATUS_FACTS.get(plan.get("status"), plan.get("status"))}). '
+                         f'Open proposals: {shown}.')
+    if choice == 'parallel' and not plan.get('parallel'):
+        raise ValueError(f'Proposal {proposal_id} cannot run in parallel: it can only be scheduled for when the running '
+                         'work ends.')
+    plan['status'] = 'parallel' if choice == 'parallel' else 'scheduled'
+    _save_chat(root, chat)
+    return dict(plan), item.get('model')
+
+
+@_locked_chat
+def set_proposal(root, chat_id, proposal_id, status, *, expected=None):
+    """Record what became of a proposal (``aside.STATUS_FACTS``), if it is still in the ``expected`` status (any, when
+    None). Returns whether it changed."""
+    chat = load_chat(root, chat_id)
+    plan = next((plan for _, plan in aside.proposals(chat['transcript']) if plan['id'] == proposal_id), None)
+    if plan is None or (expected is not None and plan.get('status') != expected) or plan.get('status') == status:
+        return False
+    plan['status'] = status
+    _save_chat(root, chat)
+    return True
 
 
 def job_receipt(root, card):

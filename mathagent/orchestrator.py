@@ -310,25 +310,30 @@ Report only what this conversation, the finished results and those stand-ins sho
 nothing yet, so never state or guess its findings, a verdict or the time remaining. You cannot start, change or
 stop work here: delegate nothing.
 A question, a remark or anything you can answer from the conversation, the finished results or the guide: answer it.
-A message that asks for new work (a proof, a check, a review, a document, a search, a long computation) or for a
-change to the running work cannot be done by you beside the run. Then, every time, first call schedule_request with
-the request, the skill that would do it and when="ask". Its result says whether that skill can run in parallel
+A message that asks for new work (a proof, a check, a review, a document, a figure, a search, a long computation)
+or for a change to the running work cannot be done by you beside the run. Then call propose_work with the request
+and the skill that would do it. Its result gives the proposal's id and says whether that skill can run in parallel
 with the work in progress. After it, ask the user in one or two sentences: when it can, whether to run it in
 parallel now or to schedule it for when the running work ends; when it cannot, whether to schedule it for then.
 The proposal exists only through that call: a reply that offers it without the call offers nothing. Nothing starts
-and nothing is scheduled before the user has answered that question: only when a later message of the user answers
-it do you call schedule_request with when="parallel" or when="later", and say what was done. A request run in
-parallel starts at once as a job of its own and sees nothing of the work still running; one scheduled for later
-starts when that work ends and is given its results: say so when the choice matters. Write the request so that it
-stands alone, in the user's words, with what the earlier messages of this exchange add.
+and nothing is scheduled before the user has answered it.
+When the user's message answers an open proposal (the controller lists them, with their ids), call decide_work with
+that proposal's id and the user's choice, "parallel" or "later", then say what was done, or say plainly that it was
+refused and why. Call it only for a proposal the user has answered: never for work the user was not asked about.
+Make at most one of these two calls in a reply. A request run in parallel starts at once beside the running work and
+sees nothing of it; one scheduled for later starts when that work ends and is given its results: say so when the
+choice matters. Write the request so that it stands alone, in the user's words, with what the earlier messages of
+this exchange add.
 A message that asks again for the work already running (the same request, sent a second time) asks for nothing new:
-say that it is running, and propose nothing. The controller's line about what is kept for when the work ends is the
-truth of the moment: a request scheduled earlier and absent from it was cancelled by the user or has started. Never
-start or schedule what the user has not asked for, and say nothing of buttons or of the interface.
+say that it is running, and propose nothing. The controller's lines about open proposals and about what is
+scheduled are the truth of the moment: an earlier reply may say otherwise. Never start or schedule what the user
+has not asked for, and say nothing of buttons or of the interface.
 This answer is no part of your turn's reply.
 """
-ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')  # and schedule_request, when the caller can schedule
-SCHEDULE_WHEN = ('ask', 'later', 'parallel')
+ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')  # and ASIDE_ACTIONS, when the caller can act
+# The two calls a message answered beside a run can act through: one proposes, the other carries out the user's answer.
+ASIDE_ACTIONS = ('propose_work', 'decide_work')
+DECIDE_CHOICES = ('parallel', 'later')
 # What can be proposed during a run: the modes of delegate, and the skills the user alone calls (a TikZ figure), which
 # a scheduled request then runs as if called with @.
 SCHEDULE_SKILLS = OFFERED_MODES + EXPLICIT_MODES
@@ -336,14 +341,23 @@ ASIDE_ROUNDS = 2
 ASIDE_PREDICT = 800
 # How an answered aside enters the model context of later turns (gui/aside.py). Model context, never shown to the user.
 ASIDE_ASKED = 'Asked while the previous request was still running, and answered beside it: '
-# How a job the user started outside the Assistant's turns (from a card, or in parallel with other work) enters the
-# model context once it has ended, followed by what it saved (gui/aside.py). Model context, never shown to the user.
+# How a job the user started outside the Assistant's turns (from a card) enters the model context once it has ended,
+# followed by what it saved (gui/aside.py). Model context, never shown to the user.
 JOB_ENDED = ('CONTROLLER: a job the user started in this conversation outside your turns has ended. What it saved '
              'follows, cut when long: read_result with its job_id returns the whole text. ')
-# What a turn scheduled during earlier work is told when it starts (gui/hub.py). Model context, never shown.
+# How the end of a request the user had run in parallel (a turn of its own, in a hidden conversation) enters the model
+# context, followed by that turn's reply (gui/aside.py). Model context, never shown to the user.
+PARALLEL_ENDED = ('CONTROLLER: a request the user had run in parallel with other work of this conversation, in a turn '
+                  'of its own, has ended. Its outcome follows, then the reply of that turn, cut when long. ')
+# What a turn scheduled during earlier work is told when it starts (gui/hub.py), worded from how that work ended.
+# Model context, never shown.
 SCHEDULED_NOTE = ('CONTROLLER: the user scheduled the next request while the work above was still running. That work '
                   'has ended and what it returned is above: take it into account. A worker sees only its brief, so '
                   'put in the brief what the worker needs from those results.')
+SCHEDULED_UNFINISHED = ('CONTROLLER: the user scheduled the next request while the work above was still running. That '
+                        'work did not finish: it was paused or stopped, or it failed, and it returned only what is '
+                        'above. Take that into account, and do not count on results it did not give. A worker sees '
+                        'only its brief, so put in the brief what the worker needs from those results.')
 
 NUMERICS_POLICY = """
 Before relying on a nontrivial claim (an inequality, positivity, a matrix or spectral
@@ -1143,33 +1157,59 @@ class Orchestrator:
                 return True
         return False
 
-    def answer_aside(self, question, status, client, *, beside='turn', earlier=(), schedule=None):
+    @staticmethod
+    def aside_action_schemas():
+        """propose_work and decide_work: what a message answered beside a run can set going (ASIDE_ACTIONS)."""
+        return [schema('propose_work', 'Propose new work the user asked for while work is running. Nothing starts: '
+                       'the result gives the proposal\'s id and whether it can run in parallel, and you then ask the '
+                       'user whether to run it in parallel or to schedule it for when the running work ends.',
+                       {'request': {'type': 'string', 'description': 'The request, standing alone, in the user\'s words.'},
+                        'skill': {'type': 'string', 'enum': list(SCHEDULE_SKILLS), 'description':
+                                  'The skill that would do the work: a mode of delegate, or tikz for a figure drawn in '
+                                  'TikZ (a drawing, a diagram, a plot), which no other skill makes.'}},
+                       ['request', 'skill']),
+                schema('decide_work', 'Carry out the user\'s answer to an open proposal: "parallel" starts it now beside '
+                       'the running work, "later" schedules it for when that work ends. Only for a proposal the user '
+                       'has answered.',
+                       {'proposal': {'type': 'string', 'description': 'The id of the open proposal the user answered.'},
+                        'choice': {'type': 'string', 'enum': list(DECIDE_CHOICES)}}, ['proposal', 'choice'])]
+
+    @staticmethod
+    def _aside_action(name, arguments, act, acted):
+        """One propose_work or decide_work call: checked here, carried out by ``act`` (the hub), at most one a reply."""
+        if acted:
+            return {'status': 'refused', 'reason': 'Only one proposal or decision per reply: this call was not carried '
+                                                   'out. Say so; the user can ask again.'}
+        if name == 'propose_work':
+            if (not isinstance(arguments, dict) or set(arguments) != {'request', 'skill'}
+                    or not isinstance(arguments['request'], str) or not arguments['request'].strip()
+                    or arguments['skill'] not in SCHEDULE_SKILLS):
+                return {'status': 'invalid_action', 'error': 'propose_work requires a nonempty request and a skill '
+                                                             'among ' + ', '.join(SCHEDULE_SKILLS)}
+            return act(name, {'request': arguments['request'].strip(), 'skill': arguments['skill']})
+        if (not isinstance(arguments, dict) or set(arguments) != {'proposal', 'choice'}
+                or not isinstance(arguments['proposal'], str) or arguments['choice'] not in DECIDE_CHOICES):
+            return {'status': 'invalid_action', 'error': 'decide_work requires the id of an open proposal and a choice: '
+                                                         'parallel or later'}
+        return act(name, {'proposal': arguments['proposal'].strip(), 'choice': arguments['choice']})
+
+    def answer_aside(self, question, status, client, *, beside='turn', earlier=(), act=None):
         """Answer one question while this turn is still running, as the same Assistant.
 
         A second call to the model with this Assistant's own policy and its context as of now: the conversation,
         this turn's messages and returned results, and a stand-in result for every delegation still running
-        (``status`` is what the interface shows of the workers, ``aside.snapshot``, each with its child id). Its only
-        tools are the three reads of ``ASIDE_TOOLS``, for at most ``ASIDE_ROUNDS`` rounds. It calls the model through
-        ``client``, never through the turn's own client, changes nothing in ``self.state`` and emits nothing: the
-        running turn never sees the question.
+        (``status`` is what the interface shows of the workers, ``aside.snapshot``, each with its child id). Its
+        tools are the three reads of ``ASIDE_TOOLS`` and, when ``act`` is given, the two calls of ``ASIDE_ACTIONS``
+        (``act(name, arguments)`` carries one out and returns its result; at most one takes effect in a reply), for
+        at most ``ASIDE_ROUNDS`` rounds. It calls the model through ``client``, never through the turn's own client,
+        changes nothing in ``self.state`` and emits nothing: the running turn never sees the question.
         """
         if not isinstance(question, str) or not question.strip():
             raise ValueError('Ask a nonempty question')
         # The guide is always offered here, even in a turn of a skill picked with @: the question is not that turn.
         tools = self._read_schemas() + [tool for tool in (self._guide_schema(),) if tool is not None]
-        if schedule is not None:
-            # The one thing a message sent during the run can set going: a request kept for when the work ends, or
-            # started beside it as a job of its own.
-            tools.append(schema('schedule_request', 'Propose, schedule or start a request for new work made while work '
-                                'is running. when="ask": it is only proposed, and you ask the user. when="later": it is '
-                                'scheduled now and starts as a new turn when the running work ends. when="parallel": it '
-                                'starts now as a job of its own beside the running work. "later" and "parallel" only '
-                                'in answer to the user\'s reply to a proposal: without one, the call only proposes.',
-                                {'request': {'type': 'string', 'description': 'The request, standing alone, in the user\'s words.'},
-                                 'skill': {'type': 'string', 'enum': list(SCHEDULE_SKILLS), 'description':
-                                           'The skill that would do the work: a mode of delegate, or tikz for a figure '
-                                           'drawn in TikZ (a drawing, a diagram, a plot), which no other skill makes.'},
-                                 'when': {'type': 'string', 'enum': list(SCHEDULE_WHEN)}}, ['request', 'skill', 'when']))
+        if act is not None:
+            tools += self.aside_action_schemas()
         for attempt in range(3):
             try:
                 with self._state_lock:
@@ -1225,29 +1265,34 @@ class Orchestrator:
         messages = framed
         # What was already asked and answered beside this run, so that "yes, schedule it" has its question.
         messages = messages + [copy.deepcopy(message) for message in earlier]
-        if workers and beside == 'job':
-            # A job the user started from a card: no turn of this Assistant is running (the hub gives the saved
-            # conversation as the context), and POLICY_ASIDE's delegations are that one job.
-            messages.append({'role': 'user', 'content': 'CONTROLLER: here your own turn is over. The work running now '
-                             'is made of jobs the user started in this conversation (from a card you proposed, or in '
-                             'parallel with earlier work); they are no delegations of yours and have returned nothing '
-                             'yet. What the interface shows of them: '
+        if beside == 'job':
+            # No turn of this Assistant is running (the hub gives the saved conversation as the context): the work of
+            # the conversation is what the user started outside the turns, and POLICY_ASIDE's delegations are that.
+            messages.append({'role': 'user', 'content': 'CONTROLLER: here your own turn is over. The work of this '
+                             'conversation is made of what the user started outside your turns (requests run in '
+                             'parallel, each in a turn of its own, and jobs started from a card you proposed): no '
+                             'delegations of yours. Those still at work have returned nothing yet; what those that '
+                             'ended gave is above. What the interface shows of each: '
                              + json.dumps(list(workers.values()), ensure_ascii=False)})
         elif workers:
-            # Workers not tied to a delegation of this context (an investigation's tasks): shown as the interface does.
-            messages.append({'role': 'user', 'content': 'CONTROLLER: what the interface shows of the other work '
-                             'running in this conversation (workers of this turn tied to no delegation above, and jobs '
-                             'the user started in parallel): ' + json.dumps(list(workers.values()), ensure_ascii=False)})
+            # Workers not tied to a delegation of this context (an investigation's tasks, requests run in parallel,
+            # jobs started from a card): shown as the interface does.
+            messages.append({'role': 'user', 'content': 'CONTROLLER: what the interface shows of the other work of '
+                             'this conversation (workers of this turn tied to no delegation above, requests the user '
+                             'had run in parallel, each in a turn of its own, and jobs started from a card; what those '
+                             'that ended gave is above): ' + json.dumps(list(workers.values()), ensure_ascii=False)})
         elif not placed and not children:
             # Asked while the turn chooses its workflow (the routing step) or writes a direct reply: POLICY_ASIDE speaks
             # of delegated workers, and there are none yet.
             messages.append({'role': 'user', 'content': 'CONTROLLER: no worker of this turn has started yet: the turn '
                              'is still choosing what to do, or writing its reply.'})
-        kept = (status or {}).get('scheduled')
-        if kept is not None:
-            # What waits for the end of the work right now: an earlier reply may say otherwise (the user cancels a
+        kept, offered_now = (status or {}).get('scheduled'), (status or {}).get('proposals')
+        if kept is not None or offered_now is not None:
+            # The truth of the moment: an earlier reply may say otherwise (the user answers a proposal or cancels a
             # scheduled request with a button, and one that started is no longer waiting).
-            messages.append({'role': 'user', 'content': 'CONTROLLER: kept for when the running work ends, as of now: '
+            messages.append({'role': 'user', 'content': 'CONTROLLER, as of now. Open proposals, not answered yet: '
+                             + (json.dumps(offered_now, ensure_ascii=False) if offered_now else 'none')
+                             + '. Scheduled for when the running work ends, in this order: '
                              + (json.dumps(kept, ensure_ascii=False) if kept else 'nothing') + '.'})
         messages.append({'role': 'user', 'content': question.strip()})
         context = [value for value in (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
@@ -1255,6 +1300,7 @@ class Orchestrator:
                    if value]
         messages = ([{'role': 'system', 'content': system}] + [{'role': 'user', 'content': value} for value in context]
                     + messages)
+        acted = False  # one proposal or decision takes effect in a reply, whatever the round
         for round_index in range(ASIDE_ROUNDS + 1):
             offered = tools if round_index < ASIDE_ROUNDS else []
             payload = {'model': self.agent.model, 'stream': True, 'think': False, 'messages': messages,
@@ -1291,14 +1337,9 @@ class Orchestrator:
                 call_id = call.get('id') if isinstance(call.get('id'), str) else f'aside_{round_index}_{index}'
                 assistant['tool_calls'].append({'id': call_id, 'type': 'function', 'function':
                                                 {'name': function['name'], 'arguments': arguments if isinstance(arguments, dict) else {}}})
-                if function['name'] == 'schedule_request' and schedule is not None:
-                    if (not isinstance(arguments, dict) or set(arguments) != {'request', 'skill', 'when'}
-                            or not isinstance(arguments['request'], str) or not arguments['request'].strip()
-                            or arguments['skill'] not in SCHEDULE_SKILLS or arguments['when'] not in SCHEDULE_WHEN):
-                        result = {'status': 'invalid_action', 'error': 'schedule_request requires a nonempty request, '
-                                  'a skill among ' + ', '.join(SCHEDULE_SKILLS) + ', and when: ask, later or parallel'}
-                    else:
-                        result = schedule(arguments['request'].strip(), arguments['skill'], arguments['when'])
+                if function['name'] in ASIDE_ACTIONS and act is not None:
+                    result = self._aside_action(function['name'], arguments, act, acted)
+                    acted = acted or result.get('status') not in ('invalid_action', 'refused')
                 else:
                     result = self._aside_read(function['name'], arguments, history, children)
                 results.append({'role': 'tool', 'tool_name': function['name'], 'tool_call_id': call_id,

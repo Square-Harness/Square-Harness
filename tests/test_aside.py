@@ -228,7 +228,7 @@ class AskNowTests(GuiCase):
         self.assertIn('ASIDE.', side['messages'][0]['content'])
         self.assertIn(self.REQUEST, json.dumps(side['messages']))
         self.assertEqual(side['messages'][-1], {'role': 'user', 'content': QUESTION})
-        self.assertEqual({tool['function']['name'] for tool in side['tools']}, {*orchestrator.ASIDE_TOOLS, 'schedule_request'})
+        self.assertEqual({tool['function']['name'] for tool in side['tools']}, {*orchestrator.ASIDE_TOOLS, *orchestrator.ASIDE_ACTIONS})
         # While the turn runs, its saved context never holds the question.
         saved = store.load_chat(self.root, chat)
         self.assertNotIn(QUESTION, json.dumps([store.image_history(saved), saved['assistant_state']['messages']]))

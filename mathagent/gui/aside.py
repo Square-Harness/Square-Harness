@@ -10,8 +10,10 @@ policy and context, and a stand-in for each worker still running, built from
 what the Agents panel shows (``snapshot``). Before the turn has an Assistant
 context (its first moments), one small call answers from that panel view and
 the user guide instead (``fallback_messages``). New work is not done there: the
-Assistant proposes it (``schedule_request``), and the user has it run in
-parallel, as a job of its own, or scheduled for when the running work ends.
+Assistant proposes it (``propose_work``: a proposal with an id, saved on the
+reply), and once the user has answered it, with a button or in words
+(``decide_work``), it runs in parallel or is scheduled for when the running work
+ends (``Hub.decide_proposal``).
 
 The exchange is shown in the conversation as a ``role: 'aside'`` item. The
 running turn never sees it. Answered asides, and what a job started outside the
@@ -33,6 +35,8 @@ OUTPUT_TOKENS = 600
 # The whole side call: queueing behind the workers' model calls on a single local GPU included.
 SECONDS = 300
 RECENT = 6
+# The exchanges of the run given again to the next side call (open proposals are listed apart, whatever their age).
+EARLIER = 6
 # What an ended job's saved text adds to the model context of later turns; read_result returns the rest.
 RECEIPT_CHARS = 6000
 
@@ -151,75 +155,164 @@ def fallback_messages(chat, question, names, now):
 # conversations keep such items: ``preset: 'status'``, no typed question). Never shown to the user.
 ASKED_STATUS = 'What is going on with the running work?'
 
+# What became of a proposal (``schedule`` on the reply that made it, with its ``id``), as said to the model.
+# 'proposed': not answered yet; 'scheduled': kept for when the running work ends; 'parallel': run beside it;
+# 'started': a scheduled request that has started; 'cancelled': scheduled, then cancelled; 'lost': scheduled, then
+# dropped when the interface restarted (it could not be restored); 'expired': the user sent a new request without
+# answering it. 'queued' is an older name of 'scheduled', in proposals saved before they had an id.
+STATUS_FACTS = {
+    'proposed': 'the user has not answered it yet',
+    'scheduled': 'the user scheduled it for when the running work ends',
+    'queued': 'the user scheduled it for when the running work ends',
+    'parallel': 'the user had it run in parallel',
+    'started': 'it was scheduled, and has started',
+    'cancelled': 'the user scheduled it, then cancelled it: it will not start',
+    'lost': 'it was scheduled, then lost when the interface restarted: it will not start unless the user asks again',
+    'expired': 'the user sent a new request without answering it: it will not start',
+}
+
 
 def without_asides(chat):
     """A conversation's transcript without its asides: what a new turn's admission compares."""
     return [item for item in chat.get('transcript') or [] if item.get('role') != 'aside']
 
 
-# What the reply of an answered proposal did, as the when of its schedule_request call ('queued': an older name;
-# 'cancelled': scheduled, then taken off by the user).
-_WHEN = {'proposed': 'ask', 'scheduled': 'later', 'queued': 'later', 'parallel': 'parallel', 'cancelled': 'later'}
-CANCELLED = '[CONTROLLER: the user later cancelled this scheduled request: it will not start.]'
+def proposals(transcript):
+    """The proposals of a conversation, as (the reply that made it, its ``schedule``), oldest first. Proposals saved
+    before they had an id are left out: nothing can act on them any more."""
+    return [(item, item['schedule']) for item in transcript if item.get('role') == 'aside'
+            and isinstance(item.get('schedule'), dict) and isinstance(item['schedule'].get('id'), str)]
 
 
-def earlier_pairs(transcript):
-    """The asides already answered beside the work still running (not yet in the model context of a turn), as
-    user/assistant pairs for the next side call: a reply to "shall I schedule it?" needs its question."""
+def open_proposals(transcript):
+    """The proposals the user can still answer: made in a reply that reached the user, and not answered yet."""
+    return [plan for item, plan in proposals(transcript)
+            if plan.get('status') == 'proposed' and not item.get('pending') and not item.get('discarded')]
+
+
+def next_proposal_id(transcript):
+    """``p1``, ``p2``, …: counted per conversation."""
+    numbers = [int(plan['id'][1:]) for _, plan in proposals(transcript) if plan['id'][1:].isdigit()]
+    return f'p{max(numbers, default=0) + 1}'
+
+
+def _named(skill, names):
+    return (names or {}).get(skill, skill)
+
+
+def _proposal_fact(plan, names):
+    status = plan.get('status')
+    return (f'this reply proposed {plan["id"]}, {_named(plan.get("skill"), names)}: '
+            f'{json.dumps(str(plan.get("request") or ""), ensure_ascii=False)}; {STATUS_FACTS.get(status, status)}.')
+
+
+def _exchange(item, names, tools):
+    """One answered aside as the model sees it: the question, what the reply did (as the call it made, with its result,
+    when ``tools``; as a controller note otherwise: later turns have no such tools), and the reply."""
     from ..orchestrator import ASIDE_ASKED  # the store imports this module: no orchestrator import at load time
+    question = ASKED_STATUS if item.get('preset') == 'status' else str(item.get('question') or '')
+    messages, facts = [{'role': 'user', 'content': ASIDE_ASKED + question}], []
+    plan = item.get('schedule') if isinstance(item.get('schedule'), dict) else None
+    decision = item.get('decision') if isinstance(item.get('decision'), dict) else None
+    call = None
+    if plan and isinstance(plan.get('id'), str):
+        result = {'status': 'proposed', 'proposal': plan['id'], 'can_run_in_parallel': bool(plan.get('parallel'))}
+        if plan.get('status') != 'proposed':
+            result['now'] = STATUS_FACTS.get(plan.get('status'), plan.get('status'))
+        call = ('propose_work', {'request': str(plan.get('request') or ''), 'skill': plan.get('skill')}, result)
+        facts.append(_proposal_fact(plan, names))
+    elif decision:
+        call = ('decide_work', {'proposal': str(decision.get('proposal') or ''), 'choice': decision.get('choice')},
+                decision.get('result') or {})
+        facts.append(f'this reply carried out the user\'s answer to {decision.get("proposal")} '
+                     f'({decision.get("choice")}); the result was {json.dumps(decision.get("result") or {}, ensure_ascii=False)}.')
+    elif plan and plan.get('skill'):
+        # A proposal saved before proposals had an id.
+        facts.append(f'this reply proposed {_named(plan.get("skill"), names)}: '
+                     f'{json.dumps(str(plan.get("request") or ""), ensure_ascii=False)}; '
+                     f'{STATUS_FACTS.get(plan.get("status"), plan.get("status"))}.')
+    if tools and call is not None:
+        ident = 'aside_' + str(item.get('aside_id') or '')[:12]
+        name, arguments, result = call
+        messages += [{'role': 'assistant', 'content': '', 'tool_calls': [{'id': ident, 'type': 'function', 'function': {
+                         'name': name, 'arguments': arguments}}]},
+                     {'role': 'tool', 'tool_name': name, 'tool_call_id': ident, 'content': json.dumps(result, ensure_ascii=False)}]
+        facts = []
+    messages.append({'role': 'assistant', 'content': item['content'] + (
+        '\n\n[CONTROLLER: ' + ' '.join(facts) + ']' if facts else '')})
+    return messages
+
+
+def _result_pair(item, names):
+    """The end of a request run in parallel in a turn of its own: its outcome, then that turn's reply."""
+    from ..orchestrator import PARALLEL_ENDED
+    receipt = {'skill': _named(item.get('skill'), names), 'request': str(item.get('request') or '')[:1500],
+               'outcome': item.get('outcome'), **({'proposal': item['proposal']} if item.get('proposal') else {}),
+               **({'job_id': item['job_id']} if item.get('job_id') else {}),
+               **({'error': str(item['error'])[:600]} if item.get('error') else {})}
+    text = str(item.get('content') or '').strip()
+    return [{'role': 'user', 'content': PARALLEL_ENDED + json.dumps(receipt, ensure_ascii=False)},
+            {'role': 'assistant', 'content': (text[:RECEIPT_CHARS] + ('\n\n[cut]' if len(text) > RECEIPT_CHARS else ''))
+             or 'That turn gave no reply.'}]
+
+
+def _receipt_pair(item, saved, names):
+    """What a job the user started from a card saved, once it has ended (``saved(card)``: its text and status)."""
+    from ..orchestrator import JOB_ENDED
+    text, status = saved(item)
+    receipt = {'skill': _named(item.get('mode'), names), 'mode': item.get('mode'), 'job_id': item['job_id'],
+               'status': status, 'request': str(item.get('request') or '')[:1500]}
+    text = str(text or '').strip()
+    return [{'role': 'user', 'content': JOB_ENDED + json.dumps(receipt, ensure_ascii=False)},
+            {'role': 'assistant', 'content': (text[:RECEIPT_CHARS] + ('\n\n[cut: read_result returns the whole text]'
+                                                                    if len(text) > RECEIPT_CHARS else ''))
+             or 'The job saved no text.'}]
+
+
+def _answered(item):
+    return (item.get('role') == 'aside' and not item.get('pending') and not item.get('discarded')
+            and isinstance(item.get('content'), str) and (item['content'].strip() or item.get('parallel_result')))
+
+
+def earlier_pairs(transcript, saved=None, names=None):
+    """What happened beside the work still running and is not yet in the model context of a turn, as user/assistant
+    pairs for the next side call: the asides already answered, with the calls they made (a reply to "shall I
+    schedule it?" needs its question), the requests run in parallel that ended, and the jobs started from a card that
+    ended (``saved``, as for ``pending_pairs``). Nothing is marked."""
     pairs = []
     for item in transcript:
-        if (item.get('role') == 'aside' and not item.get('pending') and not item.get('discarded') and not item.get('in_history')
-                and isinstance(item.get('content'), str) and item['content'].strip()):
-            question = ASKED_STATUS if item.get('preset') == 'status' else str(item.get('question') or '')
-            pairs.append([{'role': 'user', 'content': ASIDE_ASKED + question}])
-            plan = item.get('schedule') if isinstance(item.get('schedule'), dict) else None
-            if plan and plan.get('status') in _WHEN and plan.get('skill'):
-                # The call is shown as it was made: a reply that offers to schedule comes after schedule_request. A
-                # proposal the user settled with a button shows what they chose, as the result of that call.
-                call = 'aside_' + str(item.get('aside_id') or len(pairs))[:12]
-                asked = 'ask' if plan.get('asked') else _WHEN[plan['status']]
-                pairs[-1] += [{'role': 'assistant', 'content': '', 'tool_calls': [{'id': call, 'type': 'function', 'function': {
-                                   'name': 'schedule_request', 'arguments': {'request': str(plan.get('request') or ''),
-                                                                             'skill': plan['skill'], 'when': asked}}}]},
-                              {'role': 'tool', 'tool_name': 'schedule_request', 'tool_call_id': call,
-                               'content': json.dumps({'status': 'proposed' if asked == 'ask' else 'scheduled'
-                                                      if asked == 'later' else plan['status'],
-                                                      **({'the_user_then_chose': _WHEN[plan['status']]}
-                                                         if asked == 'ask' and plan['status'] != 'proposed' else {}),
-                                                      **({'the_user_then': 'cancelled it: it will not start'}
-                                                         if plan['status'] == 'cancelled' else {})})}]
-            pairs[-1].append({'role': 'assistant', 'content': item['content']})
-    return [message for exchange in pairs[-6:] for message in exchange]
+        if item.get('role') == 'route' and item.get('report_back') == 'ready' and item.get('job_id') and saved is not None:
+            pairs.append(_receipt_pair(item, saved, names))
+        elif _answered(item) and not item.get('in_history'):
+            pairs.append(_result_pair(item, names) if item.get('parallel_result') else _exchange(item, names, True))
+    return [message for exchange in pairs[-EARLIER:] for message in exchange]
 
 
 def pending_pairs(transcript, saved=None, names=None):
     """What happened outside the Assistant's turns and is not yet in the model context, as user/assistant pairs in the
     order of the conversation; marks each as given.
 
-    The answered asides, and the jobs the user started outside a turn (from a card, or in parallel) that have ended:
-    ``saved(card)`` returns the text such a job saved and its status. Called by the store when a turn commits, after
-    the turn's own messages (the running turn never sees them), and before a new turn starts."""
-    from ..orchestrator import ASIDE_ASKED, JOB_ENDED  # the store imports this module: no orchestrator import at load time
-    pairs = []
+    The answered asides, the requests run in parallel that ended, and the jobs the user started from a card that have
+    ended (``saved(card)`` returns the text such a job saved and its status). A proposal whose fate changed after its
+    reply was given (answered with a button, cancelled, lost) is told once, in a controller line before them. Called by
+    the store when a turn commits, after the turn's own messages (the running turn never sees them), and before a new
+    turn starts."""
+    pairs, facts = [], []
     for item in transcript:
         if item.get('role') == 'route' and item.get('report_back') == 'ready' and item.get('job_id') and saved is not None:
-            text, status = saved(item)
-            receipt = {'skill': (names or {}).get(item.get('mode'), item.get('mode')), 'mode': item.get('mode'),
-                       'job_id': item['job_id'], 'status': status, 'request': str(item.get('request') or '')[:1500]}
-            text = str(text or '').strip()
-            pairs += [{'role': 'user', 'content': JOB_ENDED + json.dumps(receipt, ensure_ascii=False)},
-                      {'role': 'assistant', 'content': (text[:RECEIPT_CHARS] + ('\n\n[cut: read_result returns the whole text]'
-                                                                                if len(text) > RECEIPT_CHARS else ''))
-                       or 'The job saved no text.'}]
+            pairs += _receipt_pair(item, saved, names)
             item['report_back'] = 'given'
-            continue
-        if (item.get('role') != 'aside' or item.get('pending') or item.get('discarded') or item.get('in_history')
-                or not isinstance(item.get('content'), str) or not item['content'].strip()):
-            continue
-        question = ASKED_STATUS if item.get('preset') == 'status' else str(item.get('question') or '')
-        cancelled = isinstance(item.get('schedule'), dict) and item['schedule'].get('status') == 'cancelled'
-        pairs += [{'role': 'user', 'content': ASIDE_ASKED + question},
-                  {'role': 'assistant', 'content': item['content'] + ('\n\n' + CANCELLED if cancelled else '')}]
-        item['in_history'] = True
-    return pairs
+        elif _answered(item) and not item.get('in_history'):
+            pairs += _result_pair(item, names) if item.get('parallel_result') else _exchange(item, names, False)
+            item['in_history'] = True
+            if isinstance(item.get('schedule'), dict) and item['schedule'].get('id'):
+                item['schedule']['told'] = item['schedule'].get('status')
+        elif item.get('role') == 'aside' and item.get('in_history') and isinstance(item.get('schedule'), dict):
+            plan = item['schedule']
+            if plan.get('id') and plan.get('status') != plan.get('told'):
+                if plan.get('status') != 'started':  # a scheduled request that starts is told so by its own note
+                    facts.append(f'proposal {plan["id"]} ({_named(plan.get("skill"), names)}: '
+                                 f'{json.dumps(str(plan.get("request") or ""), ensure_ascii=False)}): '
+                                 f'{STATUS_FACTS.get(plan.get("status"), plan.get("status"))}.')
+                plan['told'] = plan.get('status')
+    return ([{'role': 'user', 'content': 'CONTROLLER: since an earlier reply, ' + ' '.join(facts)}] if facts else []) + pairs
