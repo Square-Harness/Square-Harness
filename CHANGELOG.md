@@ -2,15 +2,17 @@
 
 ## Unreleased
 
-- **Ask now**: while the Assistant works, type a question and click **Ask now** above the text box (Ctrl+Enter, or
-  ⌘+Enter on a Mac); the Assistant itself answers at once, from the conversation, the results returned so far and
-  what the Agents panel shows of the running skills, and the work goes on. With an empty box the same place offers
-  **What's going on?** in one click. The reply is marked **Answered during the run**; later turns see the exchange,
-  the running one does not. Enter alone still queues the message for after the turn.
-  API: `POST /api/chats/<id>/aside` with `content` or `preset: "status"`. A question still waiting for the model
-  after 12 seconds carries `waiting_model: true`; one left unanswered by an interface that stopped is marked as not
-  answered when its conversation is opened again. Conversation search finds answered questions and their replies.
-  Ask now also works while a job started from a card runs; **Queue for after** stands beside it while you type.
+- While work runs in a conversation (the Assistant's turn, or a job started from a card), a message sent with Enter goes
+  to the Assistant at once: it answers from the conversation, the results returned so far and what the Agents panel
+  shows of the running skills, and the work goes on. **What's going on?**, above an empty text box, asks for the state
+  of the run in one click. The reply is marked **Answered during the run**. When the message asks for new work, the
+  Assistant asks whether to schedule it for when the run ends: **Schedule it for after** under its reply, or a plain
+  yes, queues it. A message with a file or an `@` skill is queued directly, as before. Later turns see these
+  exchanges; the running work does not.
+  API: `POST /api/chats/<id>/aside` with `content` or `preset: "status"`; the answered item may carry
+  `schedule: {request, status: "proposed" | "queued"}`. A message still waiting for the model after 12 seconds carries
+  `waiting_model: true`; one left unanswered by an interface that stopped is marked as not answered when its
+  conversation is opened again.
 - The Assistant answers questions about Square Harness itself ("what can you do?", "how does the review work?") from
   the user guide, which it reads section by section.
 - A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,

@@ -134,6 +134,29 @@ def without_asides(chat):
     return [item for item in chat.get('transcript') or [] if item.get('role') != 'aside']
 
 
+def earlier_pairs(transcript):
+    """The asides already answered beside the work still running (not yet in the model context of a turn), as
+    user/assistant pairs for the next side call: a reply to "shall I schedule it?" needs its question."""
+    from ..orchestrator import ASIDE_ASKED  # the store imports this module: no orchestrator import at load time
+    pairs = []
+    for item in transcript:
+        if (item.get('role') == 'aside' and not item.get('pending') and not item.get('discarded') and not item.get('in_history')
+                and isinstance(item.get('content'), str) and item['content'].strip()):
+            question = ASKED_STATUS if item.get('preset') == 'status' else str(item.get('question') or '')
+            pairs.append([{'role': 'user', 'content': ASIDE_ASKED + question}])
+            plan = item.get('schedule') if isinstance(item.get('schedule'), dict) else None
+            if plan and plan.get('status') in ('proposed', 'queued'):
+                # The call is shown as it was made: a reply that offers to schedule comes after schedule_request.
+                call = 'aside_' + str(item.get('aside_id') or len(pairs))[:12]
+                pairs[-1] += [{'role': 'assistant', 'content': '', 'tool_calls': [{'id': call, 'type': 'function', 'function': {
+                                   'name': 'schedule_request', 'arguments': {'request': str(plan.get('request') or ''),
+                                                                             'confirmed': plan['status'] == 'queued'}}}]},
+                              {'role': 'tool', 'tool_name': 'schedule_request', 'tool_call_id': call,
+                               'content': json.dumps({'status': plan['status']})}]
+            pairs[-1].append({'role': 'assistant', 'content': item['content']})
+    return [message for exchange in pairs[-6:] for message in exchange]
+
+
 def history_pairs(transcript):
     """Answered asides not yet in the model context, as user/assistant pairs; marks them ``in_history``.
 

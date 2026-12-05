@@ -281,7 +281,7 @@
   .skill-advanced-toggle { height: 44px; }
   .skill-card-more { padding-left: 12px; }
   .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
-  .composer-top > .project-selector, .composer .composer-long-label, .composer-top .reasoning-label, .composer-ask > kbd { display: none; }
+  .composer-top > .project-selector, .composer .composer-long-label, .composer-top .reasoning-label { display: none; }
   .composer-top .workspace-open, .composer-top .composer-chip, .composer-top .attach-menu > .btn, .composer-top .reasoning-button { height: 44px; min-height: 44px; }
   .composer-top .attach-menu > .btn { width: 44px; padding: 0; justify-content: center; }
   .composer-top .attach-menu > .btn .attach-chevron { display: none; }

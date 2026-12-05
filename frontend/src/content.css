@@ -587,7 +587,7 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .message-aside .message-actions { margin-top: 4px; }
 .composer-top .composer-ask { flex: none; cursor: pointer; }
 .composer-top .composer-ask:disabled { color: var(--text-3); cursor: default; }
-.composer-ask > kbd { font: 11px/16px var(--font-ui); color: var(--text-3); }
+.aside-schedule { margin-top: 8px; }
 .chat-inner .intro { margin-top: 8px; }
 
 /* A delegated skill: icon, name, one status sentence and one way into the notebook; Advanced folds the figures. */

@@ -451,6 +451,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const canQueue = free && !!id && (!!work.active || work.routing) && !work.queued
   const queuedText = work.queued ? data?.queued_followup?.content || work.queued.title || '' : ''
   const send = async (text?: string) => {
+    // While work runs, a typed message goes to the Assistant at once (below); one with a file or a skill waits its turn.
+    if (text === undefined && askable && typedQuestion) return ask()
     const model = app.selectedModel?.id
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
@@ -524,16 +526,17 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     }
   }
   const submit = (event: FormEvent) => { event.preventDefault(); send() }
-  // Ask now (mathagent/gui/aside.py): while work runs in this conversation (the Assistant's turn, or a job started
-  // from a card), a question is answered at once by the Assistant, beside the work, which goes on. One at a time;
-  // plain text, no file and no skill call.
+  // While work runs in this conversation (the Assistant's turn, or a job started from a card), every typed message
+  // goes to the Assistant at once (mathagent/gui/aside.py): it answers beside the work, which goes on, and proposes to
+  // schedule what is new work. One at a time; plain text: a message with a file or a skill call is queued instead.
   const answering = !!data?.transcript.some((item) => item.role === 'aside' && item.pending)
   const askable = free && !!id && !!task && task.state !== 'pausing'
   const typedQuestion = !!draft.trim() && !attachments.length && !validCall(draft, selectedCall)
   const [asking, setAsking] = useState(false)
   const asked = useRef<string | null>(null)
   const ask = async (preset?: 'status') => {
-    if (!id || !askable || answering || asking || (!preset && !typedQuestion)) return
+    if (!id || !askable || asking || (!preset && !typedQuestion)) return
+    if (answering) { setSendError('Your previous message is still being answered.'); return }
     const sent = draft
     setAsking(true)
     setSendError('')
@@ -609,15 +612,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSelectedCall(free ? typedCall(text, true) : null)
   })
   // Esc in the message box closes a menu only; pausing is a click on Pause.
-  // Ctrl+Enter (⌘ on a Mac) asks now while a turn runs; Enter alone still queues the message for after it.
-  const boxKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (askable && event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
-      event.preventDefault()
-      void ask()
-      return true
-    }
-    return recall(event)
-  }
+  const boxKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => recall(event)
   const lastTask = app.snapshot.task
   const taskError = lastTask?.target === id && lastTask.state === 'error' ? lastTask.error : ''
   const last = transcript.at(-1)
@@ -644,13 +639,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
     {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
     <span className="composer-top-space" />
-    {askable && typedQuestion && <button type="button" className="composer-chip composer-ask" disabled={answering || asking} onClick={() => { void ask() }}
-      title="The assistant answers at once and the work goes on. Enter alone keeps your message for after this turn.">
-      Ask now <kbd>{MAC ? '⌘' : 'Ctrl'}+Enter</kbd></button>}
-    {/* The two ways to send while work runs stand side by side as soon as something is typed. */}
-    {askable && canQueue && (!!draft.trim() || hasImages) && <button type="button" className="composer-chip composer-ask" disabled={!ready} onClick={() => { void send() }}
-      title="Your message waits and starts as a new turn when the current work ends.">
-      Queue for after <kbd>Enter</kbd></button>}
     {askable && !draft.trim() && !hasImages && <button type="button" className="composer-chip composer-ask" disabled={answering || asking} onClick={() => { void ask('status') }}
       title="The assistant says what is running, on what, and what has already come back. The work goes on.">
       What’s going on?</button>}
@@ -695,7 +683,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
-            onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text) => send(text) : undefined} />}
+            onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text) => send(text) : undefined}
+            schedule={free && !sending && !work.queued && !routing ? { now: !work.blocked, run: (text) => send(text) } : undefined} />}
           {routing && !live && (
             <div className="entry message message-model">
               <ModelMark thinking />
@@ -745,7 +734,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.'
-              : askable ? 'Ask about the running work, or write your next message.' : undefined}
+              : askable ? 'Write to the assistant: it answers now, and the work goes on.' : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
@@ -874,11 +863,13 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hiddenPause, running, office, onAnswer }: {
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hiddenPause, running, office, onAnswer, schedule }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
   onAnswer?: (text: string) => Promise<void>
+  /** Sends the request the Assistant proposed to keep for after the run: queued while work runs, started `now` otherwise. */
+  schedule?: Schedule
 }) {
   const turns = group(items)
   const officeByTurn = new Map<number, OfficeOutput[]>()
@@ -928,7 +919,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hidde
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} prompt={turn.user?.content}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} schedule={index === turns.length - 1 ? schedule : undefined} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} prompt={turn.user?.content} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -986,12 +977,13 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   )
 }
 
-const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+type Schedule = { now: boolean; run: (text: string) => Promise<void> | void }
 
-/** A question asked with Ask now while the turn was running, and the reply the Assistant gave beside it
+/** A message sent while work was running, and the reply the Assistant gave beside it
  * (mathagent/gui/aside.py). It stands where it was asked and is no part of the turn's answer. */
-function AsideExchange({ item }: { item: TranscriptItem }) {
+function AsideExchange({ item, schedule }: { item: TranscriptItem; schedule?: Schedule }) {
   const status = item.preset === 'status'
+  const [scheduled, setScheduled] = useState(false)
   const since = item.time ? new Date(item.time).getTime() / 1000 : NaN
   return (
     <>
@@ -1009,6 +1001,11 @@ function AsideExchange({ item }: { item: TranscriptItem }) {
             : <div className="step">
               <p className="aside-label">Answered during the run</p>
               <Markdown className="interim">{item.content}</Markdown>
+              {item.schedule?.status === 'proposed' && schedule && !scheduled && <div className="aside-schedule">
+                <button type="button" className="btn btn-small" title={item.schedule.request}
+                  onClick={() => { setScheduled(true); void schedule.run(item.schedule!.request) }}>
+                  {schedule.now ? 'Start it now' : 'Schedule it for after'}</button>
+              </div>}
               <div className="message-actions"><CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} /></div>
             </div>}
         </div>
@@ -1020,10 +1017,12 @@ function AsideExchange({ item }: { item: TranscriptItem }) {
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-function ModelSteps({ steps, mode, chatId, groups, prompt, hiddenPause, running, office, onAnswer }: {
+function ModelSteps({ steps, mode, chatId, groups, prompt, hiddenPause, running, office, onAnswer, schedule }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; prompt?: string; hiddenPause: number; running: boolean; office?: OfficeOutput[]
-  onAnswer?: (text: string) => Promise<void>
+  onAnswer?: (text: string) => Promise<void>; schedule?: Schedule
 }) {
+  // Only the last proposal of the conversation's last turn keeps its button.
+  const proposal = steps.filter(({ item }) => item.role === 'aside' && !item.pending && !item.discarded).at(-1)
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
   const designed = routes.some(item => item.talk_design && item.status === 'done') && !routes.some(item => item.mode === 'writeup')
@@ -1087,7 +1086,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, hiddenPause, running,
       )
     } else if (item.role === 'aside') {
       flush(index)
-      out.push(<AsideExchange key={'aside' + index} item={item} />)
+      out.push(<AsideExchange key={'aside' + index} item={item} schedule={index === proposal?.index ? schedule : undefined} />)
     } else if (item.role === 'review') {
       blocks.push(
         <div key={index} className="review-note">

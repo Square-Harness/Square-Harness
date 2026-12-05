@@ -300,20 +300,28 @@ mathematical task: answer it yourself and delegate nothing.
 
 # Added to the Assistant's own policy for a question asked while its turn is running (answer_aside).
 POLICY_ASIDE = """
-ASIDE. Your turn is still running: the workers you delegated to are at work. Each delegation that has not
-returned shows a stand-in result with status "running" and what the interface shows of that worker (skill,
-phase, counts, time, recent activity). Meanwhile the user asks the question below. Answer it now, briefly,
-in the language the user writes in, in plain prose. Report only what this conversation, the finished results
-and those stand-ins show: a running worker has returned nothing yet, so never state or guess its findings, a
-verdict or the time remaining. You cannot start, change or stop work here: delegate nothing and promise no
-work. When the question asks for new work, or for a change to the running work, say that it cannot be done
-beside the run, and that the user can queue the message for after the run, or pause the run and send it.
+ASIDE. Work is still running in this conversation: the workers you delegated to are at work. Each delegation that
+has not returned shows a stand-in result with status "running" and what the interface shows of that worker (skill,
+phase, counts, time, recent activity). Meanwhile the user writes the message below. Every message the user sends
+during the run comes to you here. Answer it now, briefly, in the language the user writes in, in plain prose.
+Report only what this conversation, the finished results and those stand-ins show: a running worker has returned
+nothing yet, so never state or guess its findings, a verdict or the time remaining. You cannot start, change or
+stop work here: delegate nothing.
+A question, a remark or anything you can answer from the conversation, the finished results or the guide: answer it.
+A message that asks for new work (a proof, a check, a review, a document, a search, a long computation) or for a
+change to the running work cannot be done beside the run. Then, every time, first call schedule_request with
+the request and confirmed=false, and after its result ask the user in one or two sentences whether to schedule it
+for when the running work ends (the user can also pause the run to do it now). The proposal exists only through
+that call: a reply that offers to schedule without it offers nothing. When the user has agreed to schedule it, or
+asked outright that it be done after the run, call schedule_request with confirmed=true and say that it is
+scheduled. Write the request so that it stands alone, in the user's words, with what the earlier messages of this
+exchange add. Never schedule what the user has not asked for, and say nothing of buttons or of the interface.
 This answer is no part of your turn's reply.
 """
 ASIDE_STATUS = ('CONTROLLER: the user pressed "What\'s going on?". Say what is running now in this conversation: which '
                 'skills are running and on what, the phase and the counts each one reports, how long each has '
                 'run, and what has already come back. At most five sentences, in the language of the conversation.')
-ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')
+ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')  # and schedule_request, when the caller can queue
 ASIDE_ROUNDS = 2
 ASIDE_PREDICT = 800
 # How an answered aside enters the model context of later turns (gui/aside.py). Model context, never shown to the user.
@@ -1055,7 +1063,7 @@ class Orchestrator:
                 return True
         return False
 
-    def answer_aside(self, question, status, client, *, preset=None, beside='turn'):
+    def answer_aside(self, question, status, client, *, preset=None, beside='turn', earlier=(), schedule=None):
         """Answer one question while this turn is still running, as the same Assistant.
 
         A second call to the model with this Assistant's own policy and its context as of now: the conversation,
@@ -1069,6 +1077,13 @@ class Orchestrator:
             raise ValueError('Ask a nonempty question')
         # The guide is always offered here, even in a turn of a skill picked with @: the question is not that turn.
         tools = self._read_schemas() + [tool for tool in (self._guide_schema(),) if tool is not None]
+        if schedule is not None:
+            # The one thing a message sent during the run can set going: a request kept for when the work ends.
+            tools.append(schema('schedule_request', 'Keep a request for new work for when the running work ends. With '
+                                'confirmed=false it is only proposed, and you ask the user. With confirmed=true it is scheduled now and starts as a new turn when '
+                                'the running work ends: only after the user agreed or asked for exactly that.',
+                                {'request': {'type': 'string', 'description': 'The request, standing alone, in the user\'s words.'},
+                                 'confirmed': {'type': 'boolean'}}, ['request', 'confirmed']))
         for attempt in range(3):
             try:
                 with self._state_lock:
@@ -1122,6 +1137,8 @@ class Orchestrator:
                 framed.append({'role': 'tool', 'tool_name': name, 'tool_call_id': call.get('id'),
                                'content': json.dumps(stand_in, ensure_ascii=False)})
         messages = framed
+        # What was already asked and answered beside this run, so that "yes, schedule it" has its question.
+        messages = messages + [copy.deepcopy(message) for message in earlier]
         if workers and beside == 'job':
             # A job the user started from a card: no turn of this Assistant is running (the hub gives the saved
             # conversation as the context), and POLICY_ASIDE's delegations are that one job.
@@ -1180,7 +1197,15 @@ class Orchestrator:
                 call_id = call.get('id') if isinstance(call.get('id'), str) else f'aside_{round_index}_{index}'
                 assistant['tool_calls'].append({'id': call_id, 'type': 'function', 'function':
                                                 {'name': function['name'], 'arguments': arguments if isinstance(arguments, dict) else {}}})
-                result = self._aside_read(function['name'], arguments, history, children)
+                if function['name'] == 'schedule_request' and schedule is not None:
+                    if (not isinstance(arguments, dict) or set(arguments) != {'request', 'confirmed'}
+                            or not isinstance(arguments['request'], str) or not arguments['request'].strip()
+                            or type(arguments['confirmed']) is not bool):
+                        result = {'status': 'invalid_action', 'error': 'schedule_request requires a nonempty request and a boolean confirmed'}
+                    else:
+                        result = schedule(arguments['request'].strip(), arguments['confirmed'])
+                else:
+                    result = self._aside_read(function['name'], arguments, history, children)
                 results.append({'role': 'tool', 'tool_name': function['name'], 'tool_call_id': call_id,
                                 'content': json.dumps(result, ensure_ascii=False)})
             messages = messages + [assistant] + results

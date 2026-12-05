@@ -626,6 +626,9 @@ export type TranscriptItem = AgentOrigin & {
   pending?: boolean
   /** On a pending aside: its call has had no output from the model for 12 s (queued behind the work, or slow to start). */
   waiting_model?: boolean
+  /** On an answered aside: the request the Assistant proposed to keep for after the run ('proposed': a button), or
+   * queued itself once the user agreed ('queued'). */
+  schedule?: { request: string; status: 'proposed' | 'queued' }
   preset?: 'status'
   content: string
   time: string
@@ -988,7 +991,7 @@ export const api = {
   reviewMarkdownUrl: (id: string) => `/api/research/${id}/download.md`,
   reviewBibtexUrl: (id: string) => `/api/research/${id}/download.bib`,
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
-  /** Ask now: a question answered at once by the Assistant while its turn goes on. Refused (409) while another one
+  /** A message sent while work runs: answered at once by the Assistant while the work goes on. Refused (409) while another one
    * is being answered, and (400) when nothing runs in the conversation. */
   aside: (id: string, question: { content: string } | { preset: 'status' }) => post<{ ok: boolean; aside: string }>(`/api/chats/${id}/aside`, question),
   route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, queue = false) =>

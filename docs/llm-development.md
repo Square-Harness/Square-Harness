@@ -1143,7 +1143,12 @@ look for a turn's own items skip asides (`aside.without_asides`: admission, the 
 item that no thread of this process answers (the interface stopped) is settled as discarded when its conversation
 is read (`Hub.settle_stale_asides`). Answered asides join the model history after the next committed turn
 (`aside.history_pairs`, prefixed `orchestrator.ASIDE_ASKED`, which `_slides_design` does not count as an answer to a design);
-search indexes answered ones; a shared copy leaves all of them out.
+search indexes answered ones; a shared copy leaves all of them out. In the web app every typed message sent while work
+runs takes this path (one with a file or an `@` skill is queued). The side call has one tool that acts,
+`schedule_request(request, confirmed)`: unconfirmed, it records `schedule: {request, status: 'proposed'}` on the item
+(a button under the reply); confirmed, the hub queues the request as the conversation's follow-up
+(`Hub._queue_followup`) and records `status: 'queued'`. Earlier exchanges of the same run are given to the next side
+call with their `schedule_request` calls shown (`aside.earlier_pairs`), so that an agreement finds its question.
 
 Conversation titles run after successful work, one at a time, at the lowest
 priority: the title waits (without registering as an inference owner) until

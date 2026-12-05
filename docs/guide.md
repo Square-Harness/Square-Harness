@@ -523,31 +523,30 @@ one with a message.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
-- **While the Assistant works**, you can type your next message and press Enter:
-  it is queued and starts when the current turn ends, and **Cancel** removes it.
-- **Ask now** answers a question during the work, without touching it ("is the
-  review still reading?", "what does the typo check look at?"). While a turn
-  runs, type the question and click **Ask now** above the text box, or press
-  Ctrl+Enter (⌘+Enter on a Mac); **Queue for after** (Enter) stands beside it
-  and keeps the message for when the work ends. With an empty box the same place offers
-  **What's going on?**: one click, and the Assistant says which skills are
-  running, on what, the phase and counts each one reports, how long each has
-  run and what has already come back.
+- **While work runs**, keep writing to the Assistant: a message sent with Enter
+  goes to it at once, and the work goes on ("is the review still reading?",
+  "what does the typo check look at?"). With an empty box, **What's going on?**
+  above it asks in one click which skills are running, on what, the phase and
+  counts each one reports, how long each has run and what has already come back.
 
   The answer comes from the Assistant itself, with the conversation and the
   results returned so far; a skill still running has given nothing yet, so the
   answer holds none of its findings and never guesses the time left. It is
-  marked **Answered during the run**. Ask now starts, changes and stops nothing:
-  a question that needs new work is answered with a suggestion to queue it.
-  It takes text only (no file, no `@` skill), one question at a time; **Pause**
-  and **Stop** also cancel a question still waiting for its answer, and a
-  question that gets no answer comes back to the text box. The running turn
-  does not see the exchange, but later turns do, so "ok, run that" works once
-  the turn is over. An answer takes one model call on the whole conversation,
-  which counts in the conversation's usage; with a single local GPU it waits
-  for the skills' calls. It works the same while a job you started from a card
-  runs (a proof the Assistant proposed, for example). The conversation search
-  finds answered questions and their answers.
+  marked **Answered during the run**. It starts, changes and stops nothing.
+  When your message asks for new work (another proof, a literature check, a
+  document), the Assistant says so and asks whether to schedule it for when the
+  running work ends: click **Schedule it for after** under its reply, or just
+  answer yes. A scheduled request is shown under the text box as **Queued**,
+  with **Cancel**; to have it done now instead, **Pause** the run and send it.
+  A message with an attached file or a skill picked with `@` is not sent to the
+  Assistant during the run: it is queued directly. One message is answered at a
+  time; **Pause** and **Stop** also cancel one still waiting for its answer, and
+  a message that gets no answer comes back to the text box. The running work
+  does not see these exchanges, but later turns do. Each answer takes one model
+  call on the whole conversation, which counts in the conversation's usage;
+  with a single local GPU it waits for the skills' calls. It works the same
+  while a job you started from a card runs (a proof the Assistant proposed, for
+  example). The conversation search finds these messages and their answers.
 - **Ask the Assistant about Square Harness** ("what can you do?", "how does the
   review work?", "what happens to my files?"): it reads the matching section of
   this guide and answers from it.

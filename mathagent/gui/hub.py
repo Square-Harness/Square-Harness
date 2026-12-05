@@ -1034,9 +1034,27 @@ class Hub:
             parent = entry[1]() if entry is not None and entry[0] is turn else None
             state = getattr(parent, 'state', None) or {}
             chat = store.load_chat(root, chat_id)
+            earlier = aside.earlier_pairs(chat['transcript'])
+            plan = {}
+
+            def schedule(request, confirmed):
+                # The Assistant proposes (a button under its reply), or, once the user agreed, queues the request.
+                if not confirmed:
+                    plan.update(request=request, status='proposed')
+                    return {'status': 'proposed', 'note': 'Now ask the user whether to schedule it.'}
+                try:
+                    queued = self._queue_followup(chat_id, request, [], None, None, turn.reasoning_effort, turn.model)
+                except (Busy, ValueError, OSError, store.NotFound) as exc:
+                    return {'status': 'refused', 'reason': str(exc)}
+                if queued is None:
+                    plan.update(request=request, status='proposed')
+                    return {'status': 'refused', 'reason': 'The work has just ended: the user can send the request now.'}
+                plan.update(request=request, status='queued')
+                return {'status': 'queued', 'note': 'It starts as a new turn when the running work ends.'}
             if state.get('status') == 'running':
                 status = aside.snapshot(chat, store.ROUTE_NAMES, time.time())
-                reply = parent.answer_aside(question, status, wait.watch(client), preset=preset)
+                reply = parent.answer_aside(question, status, wait.watch(client), preset=preset, earlier=earlier,
+                                            schedule=schedule)
             elif turn.kind != 'chat':
                 # A job started from a card: no turn is running, so the Assistant answers on the saved conversation.
                 history = [{key: value for key, value in message.items() if key != 'images'}
@@ -1048,7 +1066,8 @@ class Hub:
                 parent = Orchestrator(agent, lambda *args: {})
                 parent.state = {'status': 'running', 'history': history, 'history_prefix_count': len(history),
                                 'messages': copy.deepcopy(history), 'pending_calls': [], 'children': []}
-                reply = parent.answer_aside(question, status, wait.watch(client), preset=preset, beside='job')
+                reply = parent.answer_aside(question, status, wait.watch(client), preset=preset, beside='job', earlier=earlier,
+                                            schedule=schedule)
             else:
                 payload = {'model': agent.model, 'think': False, 'stream': True,
                            'messages': aside.fallback_messages(chat, question, store.ROUTE_NAMES, time.time(), preset=preset),
@@ -1061,7 +1080,7 @@ class Hub:
                 reply = ''.join(parts).strip()
                 if not done or not reply:
                     raise AgentError('The model returned no complete reply.')
-            fields = {'content': reply}
+            fields = {'content': reply, **({'schedule': dict(plan)} if plan else {})}
         except KeyboardInterrupt:
             fields = {'discarded': True, 'error': side.stop_reason or 'The question was cancelled.'}
         except Exception as exc:
