@@ -14,8 +14,8 @@
 // turns slowly, Archimedes adds a side to the polygon in the disc; both come back to rest when the work stops.
 //
 // Under the text: the first, static figures of the redesign (2026-12-04), a small theorem in its square, tilted, as tall
-// as the pane and centred, faint (--still), fainter in a conversation. They never move with the work. With Square chosen,
-// each conversation draws one of six, Pythagoras on the start page.
+// as the pane and centred, faint (--still), fainter in a conversation. They never move with the work. With Square chosen
+// (the default in both places), each conversation draws one of six, Pythagoras on the start page.
 //
 // Archimedes, in either place, unless Thinking animations are No: going from the start page to a conversation or back,
 // the polygons run once through the disc, from the triangle to the twelve-sided one, which fades into the circle. With
@@ -196,7 +196,7 @@ export function readBackdrop(): Backdrop {
   const old = read(OLD_KEY) === 'series' ? 'quarters' : read(OLD_KEY) === 'circle' ? 'disc' : read(OLD_KEY)
   const oldPlain = old === 'paper' || old === 'none' ? old : null
   const edge = among(EDGE_CHOICES, read(EDGE_KEY)) || oldPlain || (place === 'edge' && among(EDGE_CHOICES, old)) || 'square'
-  const under = among(UNDER_CHOICES, read(UNDER_KEY)) || oldPlain || (place === 'under' || old === 'odd' || old === 'quarters' ? among(UNDER_CHOICES, old) : null) || 'disc'
+  const under = among(UNDER_CHOICES, read(UNDER_KEY)) || oldPlain || (place === 'under' || old === 'odd' || old === 'quarters' ? among(UNDER_CHOICES, old) : null) || 'square'
   const thinking = read(THINKING_KEY)
   return { place, edge, under, thinking: thinking === 'on' || thinking === 'none' ? thinking : 'off' }
 }

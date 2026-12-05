@@ -30,22 +30,26 @@ const BACKGROUND_INFO: Record<BackgroundChoice, { name: string; title: string }>
 }
 const PLACES: { id: Place; name: string }[] = [{ id: 'edge', name: 'Off the edge' }, { id: 'under', name: 'Under the text' }]
 const THINKING: { id: Thinking; name: string }[] = [{ id: 'on', name: 'Yes' }, { id: 'off', name: 'Not while thinking' }, { id: 'none', name: 'No' }]
+const RUN = ' Between the start page and a conversation, polygons run once through the disc, from the triangle to the circle.'
 /** What a background is, in the place it is shown. */
-function backgroundHint(place: Place, background: BackgroundChoice) {
+function backgroundHint(place: Place, background: BackgroundChoice, thinking: Thinking) {
   if (background === 'paper') return 'A school notebook’s small squares and red margin, the interface’s first look. It does not move.'
   if (background === 'none') return 'Nothing is drawn behind the text.'
   if (place === 'edge') return (background === 'disc' ? 'A faint square with the disc in it' : 'A faint square, only its edge drawn')
     + ', large on the start page, then in the right margin of a conversation, clear of the text.'
   return (background === 'square' ? 'A small theorem in its square, a different one for each conversation (Pythagoras on the start page),'
-    : 'A small theorem in its square,') + ' faint and centred behind the text.'
+    : 'A small theorem in its square,') + ' faint and centred behind the text. It never moves with the work.'
+    + (background === 'disc' && thinking !== 'none' ? RUN : '')
 }
-const RUN = ' Between the start page and a conversation, polygons run once through the disc, from the triangle to the circle.'
-/** What each choice of Thinking animations does to the figure shown. */
-function thinkingHint(place: Place, background: BackgroundChoice, thinking: Thinking) {
+/** The choices of Thinking animations for a figure off the edge: Not while thinking only for Archimedes, the one figure
+ * that moves between pages; for the square it would be the same as No, which is then shown as chosen. */
+const thinkingChoices = (background: BackgroundChoice) => background === 'disc' ? THINKING : THINKING.filter((item) => item.id !== 'off')
+const shownThinking = (background: BackgroundChoice, thinking: Thinking): Thinking => background !== 'disc' && thinking === 'off' ? 'none' : thinking
+/** What each choice of Thinking animations does to the figure shown off the edge. */
+function thinkingHint(background: BackgroundChoice, thinking: Thinking) {
   const run = background === 'disc' ? RUN : ''
-  if (thinking === 'none') return 'Nothing moves inside the figure' + (place === 'edge' ? ': between the start page and a conversation it only glides to its place.' : '.')
+  if (thinking === 'none') return 'Nothing moves inside the figure: between the start page and a conversation it only glides to its place.'
   if (thinking === 'off') return 'The default. The figure stays at rest while the work runs.' + run
-  if (place === 'under') return 'Under the text the figure stays at rest while the work runs.' + run
   return `While the assistant or one of its agents thinks, ${background === 'disc' ? 'a polygon closes in on the circle: a triangle for the assistant alone, one side more for each other agent at work' : 'the square turns slowly, and each agent at work after the first adds a turned copy that peels off it'}. The figure comes back to rest when the work stops.` + run
 }
 
@@ -107,17 +111,17 @@ function Appearance({ look, onChoose }: { look: Look; onChoose: (look: Look) => 
           <span>{BACKGROUND_INFO[item].name}</span>
         </label>)}
       </div>
-      <p className="field-hint">{backgroundHint(place, background)}</p>
+      <p className="field-hint">{backgroundHint(place, background, thinking)}</p>
     </fieldset>
-    {isFigure(background) && <fieldset className="appearance-group">
+    {place === 'edge' && isFigure(background) && <fieldset className="appearance-group">
       <legend className="field-label">Thinking animations</legend>
-      <div className="figure-choices figure-choices-three">
-        {THINKING.map((item) => <label key={item.id} className={'figure-choice' + (thinking === item.id ? ' figure-choice-on' : '')}>
-          <input type="radio" name="background-thinking" className="sr-only" value={item.id} checked={thinking === item.id} onChange={() => onChoose({ ...look, thinking: item.id })} />
+      <div className={'figure-choices ' + (background === 'disc' ? 'figure-choices-three' : 'figure-choices-two')}>
+        {thinkingChoices(background).map((item) => <label key={item.id} className={'figure-choice' + (shownThinking(background, thinking) === item.id ? ' figure-choice-on' : '')}>
+          <input type="radio" name="background-thinking" className="sr-only" value={item.id} checked={shownThinking(background, thinking) === item.id} onChange={() => onChoose({ ...look, thinking: item.id })} />
           <span>{item.name}</span>
         </label>)}
       </div>
-      <p className="field-hint">{thinkingHint(place, background, thinking)}</p>
+      <p className="field-hint">{thinkingHint(background, shownThinking(background, thinking))}</p>
     </fieldset>}
   </div>
 }
