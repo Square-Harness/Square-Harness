@@ -623,6 +623,15 @@ one with a message.
   source opens the PDF there, and ⌘+click (Ctrl+click) the PDF opens the source
   at that line, in an `\input` file of the same folder when the text comes from
   one. The place you land on flashes. The buttons appear only for such a pair.
+  A LaTeX source that starts a document can be compiled from the viewer, with or
+  without a PDF beside it: **Compile** (or Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘S
+  on a Mac) saves
+  your changes, then builds the PDF of the same name in the same folder, creating
+  it the first time, and shows it at the place you were editing. If the build fails,
+  the viewer lists the errors: click one to go to its line (in an `\input` file,
+  that file opens), and the line is marked in red in the margin. A PDF already
+  beside the source that was not compiled here is replaced only after you
+  confirm (the dialog offers to download it first). Nothing is rebuilt when neither the source nor its inputs changed.
   **View PDF** uses SyncTeX to match a source line to its page. For a PDF
   previously built here, changing the saved source or a local input triggers
   a new compile. An imported or externally replaced PDF opens as it stands,

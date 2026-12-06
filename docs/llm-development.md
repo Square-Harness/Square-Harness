@@ -913,6 +913,15 @@ The source of truth for the machine-readable version is
     passes `rebuild: true` only after confirmation. Unsaved source drafts
     stay in the editor. A failed build keeps the existing PDF. Source and
     input digests are rechecked before replacing a PDF after a build.
+    `compile_source` (`POST /api/files/compile`, the viewer's **Compile** and
+    Ctrl/⌘+Enter or Ctrl/⌘+S) builds any source that starts a document (`target_pdf`,
+    reported as `compilable` by `/api/files/view`) into the PDF of its name,
+    creating it when missing. It shares `_build` with the forward lookup, so
+    the same rules hold; it skips the build when the recorded map is current,
+    asks `rebuild` for a PDF not built here, and returns every error with its
+    file named from the interface root. The viewer saves a draft before
+    compiling and, after a successful build, switches to the PDF through the
+    forward lookup (whose map is then current, so it does not build again). `COMPILE_SLOTS` bounds builds to two at once per server.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the

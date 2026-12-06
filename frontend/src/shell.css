@@ -731,6 +731,10 @@ select {
 .file-view-title h1 { margin: 0; font: 600 20px/28px var(--font-text); overflow-wrap: anywhere; }
 .file-view-title p { margin: 2px 0 0; }
 .file-view-state { min-width: 96px; text-align: right; }
+.file-view-compile { margin: 10px 0; font-size: 14px; }
+.file-view-compile p { margin: 0; }
+.file-view-compile ul { margin: 6px 0 0; padding-left: 20px; }
+.file-view-compile li { margin: 2px 0; }
 .file-view-frame { flex: 1 1 0; width: 100%; min-height: 320px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .file-view-image { flex: 1; display: grid; place-items: start center; }
 .file-view-image img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }

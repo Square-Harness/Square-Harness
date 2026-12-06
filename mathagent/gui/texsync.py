@@ -26,6 +26,7 @@ from ..writeup import compile_latex
 from .store import VIEW_RAW_BYTES, VIEW_TEXT_BYTES, root_file
 
 COMPILE_SECONDS = 90
+COMPILE_SLOTS = threading.BoundedSemaphore(2)  # LaTeX builds at once in this server; others wait
 QUERY_SECONDS = 10
 NEARBY = 25  # lines tried after, then before, a line SyncTeX places nowhere (a blank line, a comment)
 _HEAD = 200_000  # bytes read to see whether a .tex file starts a document
@@ -191,6 +192,92 @@ def _first_error(result):
     return 'see the LaTeX log'
 
 
+def _build(root, tex, pdf_rel, source, pdf, text, meta, pdf_sha):
+    """Compile `text`, the saved bytes of `source` (with SyncTeX), and replace the PDF whose digest is `pdf_sha` with
+    the build, or create it (pdf_sha None). The PDF is kept when the build leaves citations or references undefined
+    that it resolves, or when the source, an input or the PDF changed meanwhile. Under the caller's lock of `tex`.
+    Returns (compile_latex's result, the build's SyncTeX data or None when the PDF was not written, a note)."""
+    decoded, encoding = decode_text(text, source.name)
+    assets = revisions.assets(source.parent, exclude=(source, pdf)) + revisions.job_files(source)
+    with COMPILE_SLOTS:
+        result = compile_latex(unicode_source(decoded, encoding), assets=assets, timeout=COMPILE_SECONDS, synctex=True)
+    # A first PDF replaces nothing, so no reference it resolved can be lost.
+    lost = _lost(revisions.unresolved(result), meta, pdf_sha) if result.get('ok') and pdf_sha is not None else []
+    if lost:
+        return result, None, ('The existing PDF was kept: compiled here, the source leaves these citations or '
+                              f'references undefined: {", ".join(lost[:5])}{", ..." if len(lost) > 5 else ""}.')
+    if not (result.get('ok') and result.get('synctex')):
+        return result, None, ''
+    try:
+        if text != source.read_bytes() or not _inputs_current(source, result['input_digests']):
+            raise FileExistsError('The source or one of its inputs changed during compilation.')
+        revisions.replace_file(pdf, result['pdf'], pdf_sha)
+    except FileExistsError:
+        return result, None, 'The source, its inputs, or the PDF changed during compilation. Showing the existing PDF.'
+    _store_map(root, tex, pdf_rel, _sha(text), _sha(result['pdf']), result)
+    return result, result['synctex'], ''
+
+
+def target_pdf(base, relative):
+    """The PDF a LaTeX source that starts a document compiles to (the same name, beside it), whether it exists or
+    not; None for any other file."""
+    try:
+        path = root_file(base, relative)
+        if path.suffix.lower() != '.tex' or not _starts_document(path):
+            return None
+    except (ValueError, LookupError, OSError):
+        return None
+    folder = relative.strip('/').rsplit('/', 1)[0] + '/' if '/' in relative.strip('/') else ''
+    return folder + path.stem + '.pdf'
+
+
+def _located(errors, tex):
+    """compile_latex's errors with their files named from the interface root: the scratch document.tex is `tex`,
+    another file (an \\input) is in the source's folder."""
+    folder = tex.strip('/').rsplit('/', 1)[0] + '/' if '/' in tex.strip('/') else ''
+    return [{**error, 'file': None if not error.get('file') else tex if error['file'] == 'document.tex'
+             else folder + error['file'].removeprefix('./')} for error in errors]
+
+
+def compile_source(base, root, tex, rebuild=False):
+    """Compile a saved LaTeX source that starts a document into the PDF of the same name beside it, created when there
+    is none. A PDF not built here (or replaced since) is replaced only with `rebuild`; nothing is compiled when the
+    PDF was built here from this source and these inputs. Returns {'pdf', 'ok' (the PDF is a build of the saved
+    source), 'compiled', 'errors' ([{'file', 'line', 'message'}]), 'note', 'needs_rebuild'}."""
+    pdf_rel = target_pdf(base, tex)
+    if pdf_rel is None:
+        raise ValueError('Only a LaTeX source that starts a document (\\documentclass) can be compiled here')
+    source = root_file(base, tex)
+    pdf = source.with_name(Path(pdf_rel).name)
+    if source.stat().st_size > VIEW_TEXT_BYTES:
+        raise ValueError('This source exceeds the viewer file size limit.')
+    answer = {'pdf': pdf_rel, 'ok': False, 'compiled': False, 'errors': [], 'note': '', 'needs_rebuild': False}
+    with _lock(tex):
+        text = source.read_bytes()
+        meta = _record(root, tex)[0]
+        try:
+            existing = root_file(base, pdf_rel)
+        except LookupError:
+            pdf_sha = None
+        else:
+            if existing.stat().st_size > VIEW_RAW_BYTES:
+                raise ValueError('The PDF beside this source exceeds the viewer file size limit.')
+            pdf_sha = _sha(existing.read_bytes())
+        owned = pdf_sha is not None and meta is not None and meta.get('pdf_sha') == pdf_sha
+        if pdf_sha is not None and not owned and not rebuild:
+            return {**answer, 'needs_rebuild': True,
+                    'note': f'{pdf.name} was not compiled here. Confirm to replace it with a new build.'}
+        if owned and meta.get('tex_sha') == _sha(text) and _inputs_current(source, meta.get('inputs')):
+            return {**answer, 'ok': True, 'note': 'The PDF is already up to date.'}
+        result, built, note = _build(root, tex, pdf_rel, source, pdf, text, meta, pdf_sha)
+    if not result.get('available'):
+        note = 'LaTeX is not installed here, so nothing was compiled.'
+    elif not result.get('ok') and pdf_sha is not None:
+        note = 'The previous PDF stays.'
+    return {**answer, 'ok': built is not None, 'compiled': built is not None, 'note': note,
+            'errors': [] if result.get('ok') else _located(result.get('errors') or [], tex)}
+
+
 def forward(base, root, tex, line, unsaved=False, rebuild=False):
     """The PDF of a source and where line `line` is in it. The saved source is compiled first when its SyncTeX data
     does not describe the PDF and that source, unless `unsaved` (the editor holds changes not saved): then nothing is
@@ -217,28 +304,12 @@ def forward(base, root, tex, line, unsaved=False, rebuild=False):
         elif not owned and not rebuild:
             note = 'Showing the existing PDF at an approximate position. Recompile for exact source links.'
         elif not known:
-            decoded, encoding = decode_text(text, source.name)
-            assets = revisions.assets(source.parent, exclude=(source, pdf)) + revisions.job_files(source)
-            result = compile_latex(unicode_source(decoded, encoding), assets=assets, timeout=COMPILE_SECONDS, synctex=True)
-            lost = _lost(revisions.unresolved(result), meta, pdf_sha) if result.get('ok') else []
-            if lost:
-                note = ('The existing PDF was kept: compiled here, the source leaves these citations or references '
-                        f'undefined: {", ".join(lost[:5])}{", ..." if len(lost) > 5 else ""}.')
-            elif result.get('ok') and result.get('synctex'):
-                try:
-                    inputs = result['input_digests']
-                    if text != source.read_bytes() or not _inputs_current(source, inputs):
-                        raise FileExistsError('The source or one of its inputs changed during compilation.')
-                    revisions.replace_file(pdf, result['pdf'], pdf_sha)
-                except FileExistsError:
-                    note = 'The source, its inputs, or the PDF changed during compilation. Showing the existing PDF.'
-                else:
-                    data, known, compiled = result['synctex'], True, True
-                    needs_rebuild = False
-                    _store_map(root, tex, pdf_rel, _sha(text), _sha(result['pdf']), result)
+            result, built, note = _build(root, tex, pdf_rel, source, pdf, text, meta, pdf_sha)
+            if built is not None:
+                data, known, compiled, needs_rebuild = built, True, True, False
             elif not result.get('available'):
                 note = 'LaTeX is not installed here, so the PDF was not recompiled: it is the last compiled version.'
-            else:
+            elif not note:
                 note = f'The PDF could not be recompiled ({_first_error(result)}): it is the last compiled version.'
     count = decode_text(text, source.name)[0].count('\n') + 1
     place = _place(data, min(line, count), count) if known else None

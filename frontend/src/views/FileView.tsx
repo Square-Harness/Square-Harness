@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { createContext, useCallback, useContext, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { api, fileDownloadUrl, fileRawUrl, PDF_FIT, REFRESH_CITATIONS, type CitedDocument, type ViewedFile } from '../api'
+import { createContext, useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { api, fileDownloadUrl, fileRawUrl, PDF_FIT, REFRESH_CITATIONS, type CitedDocument, type CompileError, type FileCompile, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { ErrorNote, Loading, Modal, modalOpen } from '../components/common'
@@ -239,29 +239,68 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     return () => window.removeEventListener(REVEAL_LINES, reveal)
   }, [docId, inFront])
 
+  /** Whether the draft is now the saved file. */
   const save = useCallback(async () => {
-    if (!file || !file.sha256 || !dirty || saving) return
+    if (!file || !file.sha256 || !dirty || saving) return false
     setSaving(true); setError('')
     try {
       const result = await api.saveFile(path, draft, file.sha256)
       setFile({ ...file, text: draft, sha256: result.sha256, size: result.size, updated_at: new Date().toISOString() })
       setSaved('Saved')
       window.dispatchEvent(new Event(REFRESH_CITATIONS))
+      return true
     } catch (reason) {
       setError((reason as Error).message)
+      return false
     } finally {
       setSaving(false)
     }
   }, [file, path, draft, dirty, saving])
 
+  // Compiling a LaTeX source that starts a document (file.compilable) into the PDF beside it: unsaved changes are
+  // saved first, since only the saved source is compiled. A build that succeeds opens the PDF at the place being
+  // edited; a failed one lists its errors here. One compile at a time per viewer; the server bounds the rest.
+  const toPdfLatest = useRef<(line: number, rebuildFrom?: string, unsaved?: boolean) => Promise<void>>(async () => {})
+  const [compiling, setCompiling] = useState(false)
+  const [compiled, setCompiled] = useState<FileCompile | null>(null)
+  const [replacing, setReplacing] = useState(false)
+  useEffect(() => { setCompiled(null); setReplacing(false) }, [path])
+  const compile = useCallback(async (rebuild = false) => {
+    if (!file?.compilable || compiling || saving) return
+    if (dirty && !(await save())) return
+    setCompiling(true); setError('')
+    try {
+      const result = await api.compileFile(path, rebuild)
+      setCompiled(result.ok ? null : result)
+      if (result.needs_rebuild) setReplacing(true)
+      else if (result.ok) void toPdfLatest.current(currentLine(), undefined, false)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setCompiling(false)
+    }
+  }, [file?.compilable, compiling, saving, dirty, save, path])
+  const errorLines = useMemo(() => new Set((compiled?.errors || []).filter((e) => e.file === path && e.line).map((e) => e.line as number)), [compiled, path])
+  /** An error's line: in this source, selected in the editor; in an \input file, opened in its own tab. */
+  const showError = (error: CompileError) => {
+    if (!error.file || !error.line) return
+    const range = { start: error.line, end: error.line }
+    if (error.file !== path) { openViewer({ kind: 'file', path: error.file, lines: range }, { keep: true }); return }
+    setLines(range)
+    window.dispatchEvent(new Event(REVEAL_LINES))
+  }
+
   useEffect(() => {
     if (!inFront) return
     const keys = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && file?.editable) { event.preventDefault(); void save() }
+      const command = event.ctrlKey || event.metaKey, key = event.key.toLowerCase()
+      // A LaTeX source that compiles: Ctrl+S, like Ctrl+Enter, saves and compiles; elsewhere Ctrl+S only saves.
+      if (command && (key === 'enter' || key === 's') && file?.compilable && !modalOpen()) { event.preventDefault(); void compile() }
+      else if (command && key === 's' && file?.editable) { event.preventDefault(); void save() }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [save, file?.editable, inFront])
+  }, [save, compile, file?.editable, file?.compilable, inFront])
   useEffect(() => { if (dirty) setSaved('') }, [dirty])
   // Unsaved changes: kept for a reopening, announced to whatever would replace the viewer.
   useEffect(() => {
@@ -307,15 +346,15 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   }
   /** From the source to its PDF at `line`: the saved source is compiled first when needed, never with unsaved changes
    * (they stay as a draft for the switch back). `rebuildFrom` (the reader confirmed it) replaces the PDF with a new build. */
-  const toPdf = async (line: number, rebuildFrom?: string) => {
-    if (!file?.pair || switching) return
+  const toPdf = async (line: number, rebuildFrom?: string, unsaved = dirty) => {
+    if (!(file?.pair || file?.compilable) || switching) return
     const location = window.location.href
     setSwitching(rebuildFrom ? 'Compiling…' : 'Opening…'); setError('')
     try {
       const tex = rebuildFrom ?? path
-      const found = await api.syncForward(tex, line, dirty, !!rebuildFrom)
+      const found = await api.syncForward(tex, line, unsaved, !!rebuildFrom)
       if (window.location.href !== location) return
-      const message = { text: found.note, rebuild: found.needs_rebuild && !dirty ? { tex, line } : undefined }
+      const message = { text: found.note, rebuild: found.needs_rebuild && !unsaved ? { tex, line } : undefined }
       if (rebuildFrom) {
         setNote(found.note ? message : undefined)
         setRecheck((value) => value + 1)
@@ -330,6 +369,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
       setSwitching('')
     }
   }
+  toPdfLatest.current = toPdf
   /** From the PDF to its source at the line of `point` (an estimate without SyncTeX data for this PDF). */
   const toSource = async (point: PdfPoint | null | undefined) => {
     if (!file?.pair || switching) return
@@ -347,6 +387,21 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
       setSwitching('')
     }
   }
+  const saveTitle = file?.compilable ? `Save without compiling (${MOD_KEY}+S saves and compiles)` : `Save (${MOD_KEY}+S)`
+  const compileButton = file?.compilable && <button type="button" className="btn btn-quiet btn-small" disabled={compiling || saving}
+    onClick={() => void compile()} title={`Compile into ${file.name.replace(/\.tex$/i, '.pdf')} (${MOD_KEY}+Enter or ${MOD_KEY}+S)${dirty ? '; your changes are saved first' : ''}`}>
+    {compiling ? 'Compiling…' : 'Compile'}</button>
+  const pdfName = compiled?.pdf.split('/').pop() || ''
+  const compileNote = compiled && !compiled.needs_rebuild && !compiled.ok && (
+    <div className="error-note file-view-compile" role="alert">
+        <p>The document did not compile.{compiled.note ? ' ' + compiled.note : ''}{' '}
+          <button type="button" className="link-btn" onClick={() => setCompiled(null)}>Dismiss</button></p>
+        {compiled.errors.length > 0 && <ul>{compiled.errors.map((error, index) => <li key={index}>
+          {error.file && error.line
+            ? <button type="button" className="link-btn" onClick={() => showError(error)}>
+                {error.file === path ? '' : error.file.split('/').pop() + ', '}line {error.line}</button>
+            : null}{error.file && error.line ? ': ' : ''}{error.message}</li>)}</ul>}
+      </div>)
   const switchButton = file?.pair && (file.kind === 'text'
     ? <button type="button" className="btn btn-quiet btn-small" disabled={!!switching} onClick={() => void toPdf(currentLine())}
         title={`Show the PDF at this place (or ${MOD_KEY}+click a line)${dirty ? '. Unsaved changes are not compiled' : '; the source is compiled first if needed'}`}>
@@ -401,12 +456,13 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     {file && <a className="btn btn-quiet btn-small" href={fileDownloadUrl(path)} download={file.name}
       title={dirty ? 'Download the file as last saved; save first to include your changes' : 'Download this file'}>
       <DownloadIcon size={14} /> Download</a>}
+    {compileButton}
     {switchButton}
     {deletable && <button type="button" className="btn btn-quiet btn-small" onClick={() => { setDeleteError(''); setDeleting('ask') }}
       title="Delete this file from its folder"><TrashIcon size={14} /> Delete</button>}
     {file?.editable && <>
       <span className="muted small file-view-state" role="status">{state}</span>
-      <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>
+      <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title={saveTitle}>Save</button>
     </>}
   </>
   return (
@@ -416,8 +472,9 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         tools={<>
           {workingFile}
           {file?.kind === 'markdown' && <button type="button" className="btn btn-quiet btn-small" onClick={() => setEditing((on) => !on)}>{editing ? 'Preview' : 'Edit'}</button>}
+          {compileButton}
           {switchButton}
-          {file?.editable && <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>}
+          {file?.editable && <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title={saveTitle}>Save</button>}
           {deletable && <button type="button" className="icon-btn" aria-label={'Delete ' + name} title="Delete this file from its folder"
             onClick={() => { setDeleteError(''); setDeleting('ask') }}><TrashIcon size={17} /></button>}
         </>}
@@ -432,6 +489,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           </header>
         )}
         {!conflict && <ErrorNote>{error}</ErrorNote>}
+        {compileNote}
         {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
           {note.rebuild && <button type="button" className="btn btn-small" disabled={!!switching}
             onClick={() => setRebuilding(note.rebuild!)}>Recompile PDF</button>}{' '}
@@ -457,7 +515,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
               onClick={() => setEditing(true)} onKeyDown={(event) => { if (event.key === 'Enter') setEditing(true) }}>
               {draft.trim() ? <Markdown>{draft}</Markdown> : <p className="muted">This file is empty. Click to write.</p>}
             </div>)}
-        {file?.kind === 'text' && <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines}
+        {file?.kind === 'text' && <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} errorLines={errorLines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} />}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}
         {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'}</p>}
@@ -471,6 +529,14 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           <button type="button" className="btn" disabled={deleting === 'busy'} onClick={() => setDeleting(null)}>Cancel</button>
           <button type="button" className="btn btn-delete" disabled={deleting === 'busy'} onClick={() => void remove()}>
             <TrashIcon size={15} /> {deleting === 'busy' ? 'Deleting…' : 'Delete file'}</button>
+        </div>
+      </Modal>}
+      {replacing && file && compiled && <Modal title="Replace this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setReplacing(false)}>
+        <p><strong>{pdfName}</strong> was not compiled here. It is replaced with a PDF compiled from the saved source. If the compilation fails, it stays.</p>
+        <p><a href={fileDownloadUrl(compiled.pdf)} download={pdfName}>Download it first</a> if you want to keep this version.</p>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={() => setReplacing(false)}>Cancel</button>
+          <button type="button" className="btn btn-primary" onClick={() => { setReplacing(false); void compile(true) }}>Replace PDF</button>
         </div>
       </Modal>}
       {rebuilding && file && <Modal title="Recompile this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setRebuilding(null)}>
