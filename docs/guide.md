@@ -523,6 +523,9 @@ one with a message.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
+- **Files of the turn**: the files that the workers of a turn wrote or revised in
+  your folder are offered again under the final answer, each with its name,
+  **View file**, **View the PDF** and its downloads.
 - **While the Assistant works**, you can type your next message and press Enter:
   it is queued and starts when the current turn ends, and **Cancel** removes it.
 - **Call a skill yourself** by typing `@` in the text box: `@prove`, `@literature_check`,
@@ -609,7 +612,8 @@ one with a message.
   files up to the 20 MiB per-file upload allowance. To edit Markdown or text, click in the text
   (on a Markdown page, click the rendered text or **Edit**), type, then **Save**
   or Ctrl+S (⌘S on a Mac). The viewer's header holds these buttons, then
-  **Download** (the file as last saved) and the close button, on one line. The file
+  **Copy** (the whole text, unsaved changes included), **Download** (the file as
+  last saved) and the close button, on one line. The file
   keeps its encoding. If the file changed on disk after you opened it (the model
   edited it, for example), it is not overwritten: reload it, or copy your text
   first. Text files (code, TeX, Markdown being edited) show line numbers in the
@@ -626,7 +630,8 @@ one with a message.
   A LaTeX source that starts a document can be compiled from the viewer, with or
   without a PDF beside it: **Compile** (or Ctrl+Enter, ⌘+Enter on a Mac) saves
   your changes, then builds the PDF of the same name in the same folder, creating
-  it the first time, and shows it at the place you were editing. If the build fails,
+  it the first time, and shows it at the place you were editing. On such a
+  source, Ctrl+S (⌘S) does the same: it saves, compiles and shows the PDF. If the build fails,
   the viewer lists the errors: click one to go to its line (in an `\input` file,
   that file opens), and the line is marked in red in the margin. A PDF already
   beside the source that was not compiled here is replaced only after you
@@ -1551,7 +1556,8 @@ What it uses:
   attach. With nothing else to work from, notes pasted in the message under the
   request (after a blank line, or a message longer than 400 characters) are the
   material: `@writeup a short note from these notes:`, a blank line, then the
-  notes. A complete `.tex` file (with `\begin{document}`) is used as a
+  notes. When there is no material at all, only the request, the Assistant
+  writes the file as a LaTeX Document instead. A complete `.tex` file (with `\begin{document}`) is used as a
   **template**: its preamble and layout, not its text, and the reply says so. To
   write from a draft, attach it without `\begin{document}`, or as `.md` or `.pdf`.
   `.sty`, `.cls` and `.bib` files are templates too.
@@ -1786,10 +1792,17 @@ How it works:
    uses, a citation outside your bibliography, and a command or environment your
    paper does not define each keep it a draft.
 
-From a conversation, the card has three actions. **View** opens the compiled
+From a conversation, the card has four actions. **View** opens the compiled
 PDF in a notebook tab (download it from the viewer's toolbar); a write-up that
 did not compile has no View. **.tex** opens the main LaTeX file in a notebook
-tab, read-only: it is kept with the job, not in your folder. **Download all
+tab, read-only: it is kept with the job, not in your folder. **Edit in folder**
+copies it into your folder (the project's folder in a project's conversation),
+under a name from its title, builds its PDF there and opens it in the file
+viewer, where you edit and compile it like any file of the folder. The copy
+joins the conversation's files: "my changes" or "the tex" then mean it, and the
+Assistant sees what you changed. Once the copy exists the button reads **View
+file** and opens it as you left it; if you delete it, **Edit in folder** makes a
+new one. **Download all
 (.zip)** gives the LaTeX and the exact code, figures and template files it
 needs, and the body alone as `document-body.tex`; extract it into a folder to
 compile it yourself. The notebook's **Contents** also lists, under Files

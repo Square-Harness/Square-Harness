@@ -1321,6 +1321,19 @@ def research_tex(h, body, id):
     return Streamed
 
 
+@route('GET', '/api/research/' + UUID + '/to-folder')
+def research_copy(h, body, id):
+    """The copy of a write-up made with Edit in folder, while it is still in the folder."""
+    return {'tex': h.server.hub.writeup_copy(id)}
+
+
+@route('POST', '/api/research/' + UUID + '/to-folder')
+def research_to_folder(h, body, id):
+    """Copy a write-up kept with its job into the folder, to edit and compile it there."""
+    chat = body.get('chat')
+    return h.server.hub.writeup_to_folder(id, chat if isinstance(chat, str) and chat else None)
+
+
 @route('POST', '/api/research/' + UUID + '/needs')
 def research_needs(h, body, id):
     action = body.get('action')

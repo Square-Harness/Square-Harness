@@ -15,6 +15,8 @@ behind long jobs.
 import collections
 from contextlib import ExitStack, contextmanager
 import copy
+import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -574,6 +576,7 @@ class Hub:
             raise ValueError('The workspace must be inside --gui-root')
         self.bus = bus or EventBus()
         self._lock = threading.Lock()
+        self._copies_lock = threading.Lock()  # .mathagent/writeup-copies.json (writeup_to_folder)
         self.task = None
         self._tasks = collections.OrderedDict()
         self.inference = InferencePool()
@@ -1807,6 +1810,74 @@ class Hub:
         """The author's answer, on its page, to a write-up waiting for material: write it anyway, or stop it."""
         WriteupRunner.decide_needs(self.root, job_id, action)
         return self.resume_research(job_id) if action == 'waive' else None
+
+    def _writeup_copies(self):
+        """The copy of each write-up made with Edit in folder: {job id: path relative to the interface root}."""
+        try:
+            copies = json.loads((self.root / '.mathagent' / 'writeup-copies.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return {}
+        return copies if isinstance(copies, dict) else {}
+
+    def writeup_copy(self, job_id):
+        """The copy of this write-up in the folder, while it is still there (edited or not): its path, or None."""
+        store.research_state(self.root, job_id)
+        earlier = self._writeup_copies().get(job_id)
+        if not isinstance(earlier, str):
+            return None
+        try:
+            store.root_file(self.base, earlier)
+        except (LookupError, ValueError, OSError):
+            return None
+        return earlier
+
+    def writeup_to_folder(self, job_id, chat_id=None):
+        """Copy a write-up kept with its job (a conversation's write-up is not written into the folder) into the
+        folder, under a name from its title, where the file viewer edits and compiles it: the folder of the
+        conversation's project, otherwise the open folder. The copy made earlier for this job, while it is still
+        there (edited or not), is opened again instead of a second one (.mathagent/writeup-copies.json). The PDF is
+        built here, so that SyncTeX and Compile treat it as their own; when that build fails, the job's PDF is put
+        beside the source. The copy joins the files of the conversation (revisions), as a Document's file does: the
+        router, the Assistant (file_changes) and Revise then see it and the user's changes to it. Returns {'tex',
+        'pdf' (or None), 'compiled'}, relative to the interface root."""
+        from ..documents import available_path
+        from ..writeup import _slug, create_new
+        from . import texsync
+        state = store.research_state(self.root, job_id)
+        if state.get('kind') != 'writeup' or not state.get('document'):
+            raise store.NotFound('This write-up has no document yet')
+        project_id = store.load_chat(self.root, chat_id).get('project_id') if chat_id else None
+        folder = self.root / (projects.read_project(self.root, project_id)['folder'] if project_id else '')
+        text = state['document'].encode('utf-8')
+        stem = _slug(state.get('title'))[:60].rstrip('-') or 'writeup'
+        relative = lambda path: path.relative_to(self.base).as_posix()
+        with self._copies_lock:
+            earlier = self.writeup_copy(job_id)
+            if earlier is not None:
+                pdf = store.root_file(self.base, earlier).with_suffix('.pdf')
+                return {'tex': earlier, 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': False}
+            tex = create_new(available_path(folder, stem + '.tex', with_pdf=True), text)
+            copies = {**self._writeup_copies(), job_id: relative(tex)}
+            record = self.root / '.mathagent' / 'writeup-copies.json'
+            temporary = record.with_name(record.name + '.tmp')
+            temporary.write_text(json.dumps(copies, ensure_ascii=False, indent=1), encoding='utf-8')
+            os.replace(temporary, record)
+        self.bus.publish('files', path=relative(tex))
+        built = texsync.compile_source(self.base, self.root, relative(tex))
+        pdf = tex.with_suffix('.pdf')
+        if not built['ok'] and not pdf.exists() and (state.get('outputs') or {}).get('pdf'):
+            create_new(pdf, store.research_pdf(self.root, job_id))
+        if pdf.is_file():
+            self.bus.publish('files', path=relative(pdf))
+        if chat_id:
+            after_pdf = pdf.read_bytes() if pdf.is_file() else None
+            revisions.save_version(self.root, chat_id, {
+                'id': str(uuid.uuid4()), 'kind': 'create', 'origin': 'writeup', 'job_id': job_id, 'chat_id': chat_id,
+                'path': tex.relative_to(self.root).as_posix(), 'format': 'tex', 'created': store._now(),
+                'request': 'Copied into the folder from a write-up of the conversation (Edit in folder).',
+                'after_sha': revisions.sha256(text), 'after_pdf_sha': revisions.sha256(after_pdf) if after_pdf else None,
+                'warnings': []}, after=text, after_pdf=after_pdf)
+        return {'tex': relative(tex), 'pdf': relative(pdf) if pdf.is_file() else None, 'compiled': built['ok']}
 
     def writeup_review(self, job_id, action):
         """The author's answer to the review offered with a delivered write-up: run it now, or leave the document."""

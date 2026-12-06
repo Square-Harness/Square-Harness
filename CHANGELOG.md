@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A conversation's write-up keeps its files with the job, out of the folder: its card now has **Edit in folder**,
+  which copies the `.tex` into the folder under a name from its title, builds its PDF there and opens it in the file
+  viewer, to edit and compile it. The copy joins the conversation's files: "my changes" or "the tex" then mean
+  it, and the Assistant sees what you changed. Once it exists the button is **View file**, which opens it as you
+  left it.
 - A write-up asked for with nothing to write up (no notes, draft, file or earlier result) no longer fails: the same
   request is written as a LaTeX document instead.
 - The files that the workers of a turn wrote or revised are offered again under the final reply (View, View the

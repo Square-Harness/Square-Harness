@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { api, fileDownloadUrl, type TranscriptItem } from '../api'
-import { openFile, openResult } from '../router'
-import { useApp } from '../store'
+import { citationChat, openFile, openResult, useRoute } from '../router'
+import { useApp, useTick } from '../store'
 import { DownloadIcon } from './Icons'
 
 type Outputs = NonNullable<TranscriptItem['outputs']>
@@ -16,7 +16,7 @@ export const writeupFiles = (outputs?: TranscriptItem['outputs'] | null) =>
 /** A write-up's, summary's or review's actions on its card. A write-up or a summary has three, each shown when it has
  * something to open: View the PDF (its compiled PDF), .tex (its main LaTeX file) and Download all (.zip) (its sources
  * archive), the first two in notebook tabs. Its files are kept with the job, not in the folder, so the .tex is shown
- * read-only. A review keeps its own downloads after View. `lead`: the first action is the card's filled button; while
+ * read-only; Edit in folder copies it into the folder to edit and compile it. A review keeps its own downloads after View. `lead`: the first action is the card's filled button; while
  * the work runs it is not (Open in notebook is). */
 export function JobDownloads({ job, outputs, partial = false, view, lead = true }: {
   job: string; outputs: Outputs
@@ -33,6 +33,7 @@ export function JobDownloads({ job, outputs, partial = false, view, lead = true 
       {outputs.pdf && <button type="button" className={button(true)} onClick={() => openResult(job)} title="Open the compiled PDF">View the PDF</button>}
       {outputs.download && <button type="button" className={button(!outputs.pdf)} onClick={() => openResult(job + ':tex')}
         title={'Open ' + outputs.download} aria-label={'Open ' + outputs.download}>.tex</button>}
+      {outputs.download && <EditInFolder job={job} />}
       {outputs.source && <a className={button(!outputs.pdf && !outputs.download)} href={api.researchSourceUrl(job)} download={outputs.source}
         title={(outputs.pdf ? 'The PDF, the LaTeX' : 'The LaTeX') + ' and the code, figures and template files it needs, to compile it yourself'}>Download all (.zip)</a>}
     </>
@@ -41,6 +42,40 @@ export function JobDownloads({ job, outputs, partial = false, view, lead = true 
     {view && <button type="button" className={button(true)} onClick={() => openResult(view)}>View</button>}
     {outputs.review && <a className={button(!view)} href={api.reviewMarkdownUrl(job)} download>{partial ? 'Download partial review (.md)' : 'Download review (.md)'}</a>}
     {outputs.bib && <a className={button(!view && !outputs.review)} href={outputs.review ? api.reviewBibtexUrl(job) : api.researchBibDownloadUrl(job)} download>BibTeX (.bib)</a>}
+  </>
+}
+
+/** A write-up's files are kept with its job: Edit in folder copies its LaTeX into the folder (its PDF built there),
+ * joins it to the conversation's files and opens it in the file viewer, where it is edited, compiled and revised like
+ * any file of the folder. Once the copy exists the button is View file, which opens it as the user left it. */
+function EditInFolder({ job }: { job: string }) {
+  const chat = citationChat(useRoute())
+  const files = useTick('files')
+  const [copy, setCopy] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    api.writeupCopy(job).then(({ tex }) => { if (live) setCopy(tex) }, () => {})
+    return () => { live = false }
+  }, [job, files])
+  const open = async () => {
+    setBusy(true); setError('')
+    try {
+      const result = await api.writeupToFolder(job, chat)
+      setCopy(result.tex)
+      openFile(result.tex)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <>
+    <button type="button" className="btn btn-small" disabled={busy} onClick={() => void open()}
+      title={copy ? 'Open ' + copy.split('/').pop() + ', the copy of this write-up in the folder' : 'Copy the LaTeX into the folder, then edit and compile it there'}>
+      {busy ? 'Copying…' : copy ? 'View file' : 'Edit in folder'}</button>
+    {error && <span className="small" style={{ color: 'var(--red)' }} role="alert">{error}</span>}
   </>
 }
 

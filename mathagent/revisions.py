@@ -1385,7 +1385,8 @@ class Versions:
         for record in self.latest()[:limit]:
             which, digest = self._baseline(record)
             current = self._current(record)
-            made = ('created by a worker' if record.get('kind') == 'create' else 'modified by a worker')
+            made = ('copied by the user from a write-up of the conversation' if record.get('origin') == 'writeup'
+                    else 'created by a worker' if record.get('kind') == 'create' else 'modified by a worker')
             if record.get('kind') == 'revise' and record.get('reverted'):
                 made += ', and the user reverted that change'
             elif record.get('kind') == 'revise' and record.get('reverted_blocks'):

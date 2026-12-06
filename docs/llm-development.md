@@ -931,6 +931,20 @@ The source of truth for the machine-readable version is
     and the Document worker's rule make a LaTeX source a `\cite` plus a
     `thebibliography` entry, never an itemize (the worker changes no other
     file, so no `.bib`). `TEX_ITERATE` ends the reply that delivers a `.tex`.
+  - A conversation's write-up is delivered by download (kept in
+    `.mathagent/research/<job>/`, outside the folder). `Hub.writeup_to_folder`
+    (`POST /api/research/<job>/to-folder`, the card's **Edit in folder**) copies
+    its `.tex` into the folder with `writeup.create_new` (never replaces a name),
+    builds the PDF there through `texsync.compile_source` (so the viewer owns
+    it), records the copy in `.mathagent/writeup-copies.json` (one per job,
+    reopened while it exists) and saves a `kind: 'create'`, `origin: 'writeup'`
+    revision in the chat, so that `Versions.listing`, `file_changes` and Revise
+    see it. `GET` on the same path tells the card whether the copy exists.
+  - A write-up with no material raises `WorkerInputError` with
+    `details.missing = 'material'`; `orchestrator._no_material` reruns the same
+    request as a `document` in format `tex` (a new child; the pending call then
+    points to it, so a resume does not run it again). Not when the write-up had
+    files.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
