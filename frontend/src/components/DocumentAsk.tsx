@@ -378,7 +378,7 @@ export function SelectionLayer({ lines, active, value, onChange, bubble, asked =
     if (box.bottom > view.bottom - 8) scroller.scrollTop += Math.min(box.bottom - view.bottom + 12, box.top - view.top - 40)
   }, [anchor, showBubble])
 
-  // Once less than half of the bubble is in the editor's visible part, and nothing has happened for BUBBLE_IDLE_MS (no
+  // Once none of the bubble is in the editor's visible part, and nothing has happened for BUBBLE_IDLE_MS (no
   // passage made or changed, no scrolling), it moves under the lowest passage whose end is on screen with room for it
   // below (the lowest whose end is on screen, when none has room). It stays when no passage ends on screen, and its
   // move scrolls nothing.
@@ -389,7 +389,7 @@ export function SelectionLayer({ lines, active, value, onChange, bubble, asked =
     const frame = scroller.getBoundingClientRect()
     const top = Math.max(frame.top, 0), bottom = Math.min(frame.bottom, window.innerHeight)
     const box = element.getBoundingClientRect()
-    if (Math.min(box.bottom, bottom) - Math.max(box.top, top) >= box.height / 2) return
+    if (Math.min(box.bottom, bottom) - Math.max(box.top, top) > 0) return  // some of it is still on screen
     const origin = layer.getBoundingClientRect().top
     const ends = shapes.passages.map((shape) => ({ id: shape.id, end: origin + shape.last.top + shape.last.height }))
       .filter((item) => item.end - 2 > top && item.end <= bottom + 2)

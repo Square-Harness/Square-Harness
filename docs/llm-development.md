@@ -2595,8 +2595,7 @@ and the bubble drawn above the text would distort (`posFromPoint`: the line's bo
 then a binary search over its characters' boxes, a screen row being a line box;
 `domPoint` and `Range.getClientRects` draw them). A handle keeps the pointer's
 offset from its end at the grab, so grabbing its knob moves nothing. The bubble
-sits under the `focus` passage; once less than half of it is visible in the
-editor and `BUBBLE_IDLE_MS` (2 s) pass without a passage made or changed or any
+sits under the `focus` passage; once none of it is visible in the editor and `BUBBLE_IDLE_MS` (2 s) pass without a passage made or changed or any
 `scroll` event (captured on the document), `settle` moves `focus` to the lowest
 passage ending on screen with room for the bubble below (else the lowest ending
 on screen), without the scroll into view that a new passage gets; with none, it

@@ -2258,7 +2258,7 @@ the gestures:
 A bubble under the passage you made or changed last takes your question or
 request about the passages ("is this step right?", "fix this function",
 "rewrite these two sentences"): Enter asks, Shift+Enter starts a new line. When
-you scroll it out of view, it moves under the lowest passage that ends on screen
+you scroll it entirely out of view, it moves under the lowest passage that ends on screen
 (one with room for it below, when there is one) once 2 seconds have passed
 without scrolling or selecting; it stays where it is when no passage ends on
 screen, and its move scrolls nothing. While you hold Ctrl or
