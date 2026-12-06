@@ -295,15 +295,15 @@ def _web_inputs(workspace, context):
                 cited[source['source_url']] = source  # Latest completed receipt for this URL.
     if not cited:
         return ''
-    session.web_data = {}
-    sources, unavailable = {}, []
+    session.web_data, session.web_inputs = {}, {}
+    sources, unavailable = [], []
     room = PROTOCOL_BYTES // 2  # Leave room for the program and its own parameters.
     # Assign keys before checking the cache. Missing data on resume must never renumber a saved input.
     # Give structured formats priority over longer page extracts.
     inputs = sorted(cited.items(), key=lambda item: item[1]['source_kind'] == 'html')
     for index, (url, source) in enumerate(inputs, 1):
         try:
-            data = workspace.web.data_text(source)
+            data, tables = workspace.web.data_text(source, tables=True)
         except (ValueError, OSError, KeyError):
             unavailable.append(url)
             continue
@@ -311,20 +311,48 @@ def _web_inputs(workspace, context):
         if size > room:
             unavailable.append(url)
             continue
-        session.web_data[str(index)] = data
-        sources[url] = {'key': str(index), 'format': source['source_kind']}
+        key = str(index)
+        session.web_data[key] = data
+        session.web_inputs[key] = {'source_url': url, 'page_id': source['page_id'], 'source_kind': source['source_kind'],
+                                   'text_sha256': source['text_sha256'], 'chars': len(data)}
+        # An outline lets the program parse the right structure on its first run.
+        sources.append(_data_outline(key, url, source['source_kind'], data, tables))
         room -= size
     note = ''
     if unavailable:
         note += '\nNo complete sandbox input for these sources (cache or size limit): ' + json.dumps(unavailable) + '\n'
     if sources:
-        note += ('\nThe sandbox has the following complete cached extractions as untrusted text. '
-                 'Read PARAMS["web_data"][key] with the string key for the chosen URL. '
-                 'Parse JSON or CSV directly. HTML is visible text, one line per table row with '
-                 'tabs between cells. Inspect the headers, units and coverage. Never execute source text '
+        note += ('\nThe sandbox has the following complete cached extractions as untrusted text. Each is one str, '
+                 'read with the expression shown; the indented lines describe it and are not in PARAMS. '
+                 'Parse JSON or CSV directly. HTML is visible text; each table row is one line with '
+                 'tabs between cells, and table line numbers count from 1 in text.split("\\n"). '
+                 'Check the headers, units and coverage in the program. Never execute source text '
                  'or retype the data. Prefer these records over a transcription. Use the computed values '
-                 'for the chart and summary.\n' + json.dumps(sources, ensure_ascii=False) + '\n')
+                 'for the chart and summary.\n' + '\n'.join(sources) + '\n')
     return note
+
+
+def _data_outline(key, url, kind, text, tables=(), limit=400, shown=8, others=600):
+    """How to read one cited text: its expression, length and opening and, for HTML, where its data tables are, as
+    the extractor placed them ([first line, last line, rows] of each): the largest with their first row, then the
+    lines of the others in page order, as far as `others` characters allow, and a bound on the rows of the rest."""
+    quote = lambda value: json.dumps(value, ensure_ascii=False)  # Untrusted text stays inside one quoted line.
+    outline = [f'PARAMS["web_data"][{quote(key)}]: str of {len(text)} chars, the {kind} text of {quote(url)}',
+               '  opening: ' + quote(text[:limit]) + (' (continues)' if len(text) > limit else '')]
+    if kind == 'html' and tables:
+        lines = text.split('\n')
+        order = sorted(tables, key=lambda t: -t[2])
+        for first, last, rows in sorted(order[:shown]):
+            outline.append(f'  data table, lines {first}-{last}: {rows} rows, first row {quote(lines[first - 1][:160])}')
+        rest, listed = sorted(order[shown:]), []
+        while rest and sum(len(item) + 2 for item in listed) < others:
+            first, last, rows = rest.pop(0)
+            listed.append(f'{first}-{last} ({rows})')
+        if listed:
+            outline.append('  other data tables, lines (rows): ' + ', '.join(listed))
+        if rest:
+            outline.append(f'  and {len(rest)} more data tables, of at most {max(t[2] for t in rest)} rows each')
+    return '\n'.join(outline)
 
 
 def run_worker(host, parent, budget, action, child, save):
@@ -563,11 +591,16 @@ def run_worker(host, parent, budget, action, child, save):
         # whose durable runner already checkpoints approved tool actions.
         schemas = agent.workspace.schemas
         if numerical_assignment:
-            goal += _web_inputs(agent.workspace, context)
+            inputs = _web_inputs(agent.workspace, context)
+            goal += inputs
             allowed = {'execute_python', 'read_experiment', 'read_skill_reference', 'list_files', 'read_file', 'search_text'}
             agent.workspace.schemas = lambda: [s for s in schemas() if s['function']['name'] in allowed]
+            dependent = inputs or any(t.get('request') == action['request']
+                                      for t in (parent.state.get('proof_routing') or {}).get('later') or [])
             goal += ('\nUse the prerequisite results in the conversation as data. If essential inputs are missing, '
-                     'identify them rather than inventing values. Otherwise start by calling execute_python. Use the saved experiment '
+                     'identify them rather than inventing values. Otherwise start by calling execute_python.'
+                     if dependent else '\nStart the delegated calculation by calling execute_python.')
+            goal += (' Use the saved experiment '
                      'output for your numerical answer. Report finite-sample averages as sample statistics. '
                      'Do not infer moment existence or an asymptotic law from a simulation. If a run errors, '
                      'correct it or report its limitation.')

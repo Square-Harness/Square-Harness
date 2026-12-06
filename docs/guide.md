@@ -2156,7 +2156,7 @@ The experiment record identifies a selected skill as `explicit`, a requested Pyt
 Each run is saved under `.mathagent/experiments/<id>/`. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
 The model can page through a record using `read_experiment` and the returned `next_offset`. A structured `RESULT` that fits the per-run output allowance is returned in full. A larger one shares the available artifact bytes with plots and files. If the value exceeds both allowances, the record says so and the experiment can return it in separate runs.
 Manage runs with `python -m mathagent.numerics list`,
-`show <id>`, `rerun <id>` (same code, seed, parameters and limits) and `clean`
+`show <id>`, `rerun <id>` (same code, seed, parameters, limits and cited web data) and `clean`
 (remove stopped containers and those left by a server that is no longer
 running; a live run of another interface is never touched), adding
 `--workspace <folder>` to `list`, `show` and `rerun`. `--no-python-sandbox`

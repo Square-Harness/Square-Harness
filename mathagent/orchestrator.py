@@ -320,6 +320,8 @@ EXCERPT_NOTE = ('This archived worker result is an excerpt of longer sandbox out
 # as the user reads it on the card and above the reviewed text. Other values are unclassified.
 # Budget stops of a worker (Proof and the research runners): the selected skill ended without its result.
 BUDGET_STOPS = ('budget_exhausted', 'budget_violation', 'attempts_exhausted')
+# The result statuses with which each worker reports that it did what was asked.
+WORKER_SUCCESS = ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
 PROOF_OUTCOMES = {'proved': 'Model-reviewed proof', 'refuted': 'Model-reviewed refutation (counterexample)'}
 # The project's earlier records go to the system message under this label, never as a user
 # message before the request: a model took an earlier record there for the current request.
@@ -2282,9 +2284,12 @@ class Orchestrator:
             run = self.state.get('web_lookups', {}).get(pending['call']['id'])
             if run is None:
                 run = next((c.get('web_run') for c in self.state['children'] if c['id'] == pending['child_id']), None)
-            keys = (run or {}).get('web_evidence') or [digest(p['source_url']) for p in outcome['web_sources']]
-        elif outcome.get('status') == 'incomplete':
-            return False
+            keys = list((run or {}).get('web_evidence') or [digest(p['source_url']) for p in outcome['web_sources']])
+            if outcome.get('status') == 'complete':
+                # The first complete public answer is progress even when a retry re-read the same pages.
+                keys.append(digest(['complete', fn['name'], result.get('mode')]))
+        elif outcome.get('status') == 'incomplete' and (fn['name'] == 'web_lookup' or result.get('mode') == 'web_research'):
+            return False  # A public lookup that returned no sources. Other workers' partial answers are new work.
         elif fn['name'] in WEB_TOOLS and result.get('page_id'):
             # URLs can vary while returning identical text. Conversely, two consecutive
             # chunks of a long record can have identical text at different positions.
@@ -2469,8 +2474,7 @@ class Orchestrator:
             dependent_document = (len(tasks) == 1 and len(later) == 1 and len(children) == 2
                                   and later[0]['mode'] == last['action']['mode']
                                   and tasks[0]['mode'] == children[0]['action']['mode']
-                                  and (children[0].get('result') or {}).get('status') in
-                                      ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
+                                  and (children[0].get('result') or {}).get('status') in WORKER_SUCCESS
                                   and children[0].get('batch_id') != last.get('batch_id'))
             if ((document_only or dependent_document) and last['action']['mode'] in ('writeup', 'summarize')
                     and last['status'] == 'complete' and value.get('status') == 'partial' and value.get('answer')

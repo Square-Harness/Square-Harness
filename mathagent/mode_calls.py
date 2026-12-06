@@ -11,7 +11,7 @@ from .agent import AgentError
 from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
-from .orchestrator import TURN_BUTTONS, Orchestrator
+from .orchestrator import TURN_BUTTONS, WORKER_SUCCESS, Orchestrator
 from .proof_routing import route_request, writer_needs_proof, writer_proof_objective
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
@@ -179,35 +179,97 @@ def _routed_tasks(decision):
     return [*decision.get('tasks', ()), *decision.get('later', ())]
 
 
-def waiting_routed_tasks(state):
-    """Deferred objectives without an admitted delegate in this turn, including a delegate still working."""
-    remaining = list((state.get('proof_routing') or {}).get('later') or [])
-    if not remaining:
-        return []
+def routed_attempts(state):
+    """This turn's delegations matched to the routing plan, as the Assistant knew the results when it made each.
+
+    Returns three lists. The children of each planned task, in the order of _routed_tasks: a task started at once
+    has its routed delegate first, a deferred task the delegate that took it; then at most one retry, None when
+    the retry cannot be identified. The deferred tasks that no delegate took, including one still working. The
+    deferred tasks that a reworded delegate may have taken.
+
+    A call is never matched by its wording, since a retry and a deferred task's start are both reworded. A call
+    the controller answered with an existing child (a repeat) is no attempt. A call with a task's exact mode and
+    request takes it. In one reply, the reworded calls of a mode are read as doing what the Assistant was asked:
+    - with no task of that mode unsettled (begun without a result that reports success; a partial or failed one
+      may be redone), they start its waiting tasks in order, unless there are fewer calls than those tasks (which
+      ones started is then unknown);
+    - with exactly one such task, whose only attempt the Assistant saw incomplete, and no waiting task of the mode,
+      one call is the retry it was offered;
+    - otherwise nothing is settled: each incomplete task's retry is spent unidentified, and its waiting tasks of
+      the mode may have started.
+    A reworded call that does something else instead (another lookup) is read the same way; the Assistant still
+    sees every call and result.
+    """
+    decision = state.get('proof_routing') or {}
+    planned = _routed_tasks(decision)
+    tasks = len(decision.get('tasks') or ())
+    attempts = [[] for _ in planned]
+    waiting, unsure = list(range(tasks, len(planned))), set()
     messages = state.get('messages', [])[state.get('history_prefix_count', 0):]
     routed = state['id'] + '_routed_'
-    admitted = {p['call']['id'] for p in state.get('pending_calls', []) if p.get('child_id')}
+    children = {p['call']['id']: p['child_id'] for p in state.get('pending_calls', []) if p.get('child_id')}
     for message in messages:
         if message.get('role') == 'tool' and message.get('tool_name') == 'delegate':
-            try:
-                receipt = json.loads(message['content'])
-            except (TypeError, ValueError):
-                continue
-            if isinstance(receipt, dict) and receipt.get('child_id'):
-                admitted.add(message.get('tool_call_id'))
+            receipt = _receipt(message)
+            if receipt.get('child_id'):
+                children[message.get('tool_call_id')] = receipt['child_id']
+    key = lambda task: (task.get('mode'), task.get('request'))
+    seen = {}  # Child id -> the result status in its receipt, once the Assistant has read it.
+    known = set()  # Children of earlier calls: a call answered with one of them ran nothing.
     for message in messages:
-        for call in message.get('tool_calls', []):
-            if call['id'] not in admitted or call['id'].startswith(routed):
+        if message.get('role') == 'tool' and message.get('tool_name') == 'delegate':
+            receipt = _receipt(message)
+            if receipt.get('child_id') and isinstance(receipt.get('result'), dict):
+                seen[receipt['child_id']] = receipt['result'].get('status')
+            continue
+        reworded = {}
+        for call in message.get('tool_calls', ()):
+            child, args = children.get(call['id']), call['function'].get('arguments')
+            if not child or not isinstance(args, dict) or child in known:
                 continue
-            args = call['function'].get('arguments')
-            if not isinstance(args, dict):
+            known.add(child)
+            if call['id'].startswith(routed):
+                index = next((i for i in range(tasks) if not attempts[i] and key(planned[i]) == key(args)), None)
+                if index is not None:
+                    attempts[index].append(child)
                 continue
-            same_mode = [t for t in remaining if t.get('mode') == args.get('mode')]
-            if same_mode:
-                # The Assistant may extend the planned wording with a prerequisite's result.
-                match = next((t for t in same_mode if t.get('request') == args.get('request')), same_mode[0])
-                remaining.remove(match)
-    return remaining
+            index = next((i for i in waiting if key(planned[i]) == key(args)), None)
+            if index is not None:
+                waiting.remove(index)
+                unsure.discard(index)
+                attempts[index].append(child)
+            elif not any(key(task) == key(args) for task in planned):
+                reworded.setdefault(args.get('mode'), []).append(child)
+        for mode, calls in reworded.items():
+            unsettled = [i for i, task in enumerate(planned) if task.get('mode') == mode and attempts[i]
+                         and seen.get(attempts[i][-1]) not in WORKER_SUCCESS]
+            incomplete = [i for i in unsettled if len(attempts[i]) == 1 and seen.get(attempts[i][0]) == 'incomplete']
+            pending = [i for i in waiting if planned[i].get('mode') == mode]
+            if not unsettled and len(calls) >= len(pending):
+                for index, child in zip(pending, calls):
+                    waiting.remove(index)
+                    unsure.discard(index)
+                    attempts[index].append(child)
+            elif len(calls) == len(unsettled) == len(incomplete) == 1 and not pending:
+                attempts[incomplete[0]].append(calls[0])
+            else:
+                for index in incomplete:
+                    attempts[index].append(None)
+                unsure.update(pending)
+    return attempts, [planned[i] for i in waiting if i not in unsure], [planned[i] for i in waiting if i in unsure]
+
+
+def _receipt(message):
+    try:
+        receipt = json.loads(message['content'])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    return receipt if isinstance(receipt, dict) else {}
+
+
+def waiting_routed_tasks(state):
+    """Deferred objectives no delegate of this turn took, as far as the controller can tell (see routed_attempts)."""
+    return routed_attempts(state)[1]
 
 
 def _recap_proof_target(state, args, selected):
@@ -407,7 +469,13 @@ class ModeOrchestrator(Orchestrator):
         if mode in USER_MODES:
             if (mode != (self.required_mode or (self.state or {}).get('required_mode'))
                     and not routed_python_task(self.state, args)):
-                raise ValueError('Unknown worker mode')
+                decision = (self.state or {}).get('proof_routing') or {}
+                planned = [t['request'] for t in _routed_tasks(decision) if t.get('mode') == mode]
+                if planned and routed_python_task(self.state, {'mode': mode, 'request': planned[0]}):
+                    raise ValueError(f'@{mode} is authorized in this turn only for the requests the routing step planned. '
+                                     'Delegate one with its request copied unchanged; the worker receives the earlier '
+                                     'results: ' + json.dumps(planned, ensure_ascii=False))
+                raise ValueError(f'@{mode} runs only when the user selects it or the routing step plans it for this request.')
             return super()._validate_delegate({**args, 'mode': 'explore'})
         super()._validate_delegate(args)
 
@@ -735,8 +803,9 @@ class ModeOrchestrator(Orchestrator):
                 if decision.get('assignment_recovery'):
                     instruction += (' Some proposed assignments could not be validated. Read the original request '
                                     'and use the available ordinary tools for its remaining objectives.')
-                waiting = waiting_routed_tasks(self.state)
-                startable = waiting if tools and not self.state.get('force_final') else []
+                attempts, waiting, unsure = routed_attempts(self.state)
+                can_start = bool(tools) and not self.state.get('force_final')
+                startable = waiting if can_start else []
                 if startable:
                     instruction += (
                         '\nThese objectives of the current request needed an earlier result and have not started. '
@@ -748,10 +817,20 @@ class ModeOrchestrator(Orchestrator):
                 elif waiting:
                     instruction += ('\nThese objectives of the current request were not started. Say so plainly.\n'
                                     + json.dumps(waiting, ensure_ascii=False))
+                if unsure:
+                    # A reworded delegation above may have carried these out: the parent knows which, the controller does not.
+                    instruction += ('\nThese objectives may already have been delegated above in other words. '
+                                    + ('Delegate one only if no call above carried it out.\n' if can_start else
+                                       'Say plainly which of them no call above carried out.\n')
+                                    + json.dumps(unsure, ensure_ascii=False))
                 retry = self._write_up_waiting(tools)
-                modes_to_start = [task['mode'] for task in startable]
-                if any(c['action']['mode'] == 'web_research' and (c.get('result') or {}).get('status') == 'incomplete'
-                       for c in self.state['children']):
+                modes_to_start = [task['mode'] for task in (startable + unsure if can_start else [])]
+                # One retry for each planned web task whose attempt was incomplete. A failed task does not change
+                # on a retry; the final answer has no tools.
+                status = {c['id']: (c.get('result') or {}).get('status') for c in self.state['children']}
+                if (can_start and not self._blocked('web_research', None)
+                        and any(t.get('mode') == 'web_research' and len(tried) == 1 and status.get(tried[0]) == 'incomplete'
+                                for t, tried in zip(_routed_tasks(decision), attempts))):
                     modes_to_start.append('web_research')
                     instruction += (' An incomplete web task can be retried with a different approach before '
                                     'starting work that needs its result. Reuse any verified material.')
@@ -770,7 +849,7 @@ class ModeOrchestrator(Orchestrator):
                     # test showed it then redoes the worker's reading (110 reads beside a quick review).
                     looked = sum(message.get('role') == 'tool' and message.get('tool_name') in FILE_TOOLS
                                  for message in self.state['messages'])
-                    if (startable or retry) and looked < FILE_LOOKUPS:
+                    if (startable or retry or can_start and unsure) and looked < FILE_LOOKUPS:
                         allowed |= FILE_TOOLS
                     if retry:
                         allowed.add('read_conversation')
@@ -1020,14 +1099,15 @@ class ModeOrchestrator(Orchestrator):
             return
         if any(decision.get(k) for k in ('unrunnable', 'question', 'assignment_recovery')):
             return
-        # Only automate the original, fully completed plan. The parent handles retries and partial results.
-        tasks = decision['tasks']
-        if not tasks or len(state['children']) != len(tasks):
+        tasks, children = decision['tasks'], state['children']
+        attempts, waiting, _ = routed_attempts(state)
+        if not tasks or later[0] not in waiting or any(c['status'] != 'complete' for c in children):
             return
-        for child, task in zip(state['children'], tasks):
-            if (child['status'] != 'complete' or (child.get('result') or {}).get('status') != 'complete'
-                    or any(child['action'][k] != task[k] for k in ('mode', 'request'))):
-                return
+        # Every planned prerequisite needs a complete result: its own, or its retry's after an incomplete one.
+        # A retry that cannot be told apart, and partial results, stay with the parent.
+        status = {c['id']: (c.get('result') or {}).get('status') for c in children}
+        if not all(tried and status.get(tried[-1]) == 'complete' for tried in attempts[:len(tasks)]):
+            return
         call_id = state['id'] + '_dependent'
         if any(call.get('id') == call_id for m in state['messages'] for call in m.get('tool_calls', ())):
             return

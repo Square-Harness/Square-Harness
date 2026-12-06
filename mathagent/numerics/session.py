@@ -111,6 +111,7 @@ class NumericsSession:
         self.runs = 0
         self.reached = {}  # Limits a run of this session ran into: a reason to approve a larger one.
         self.web_data = None  # Pinned public text from this calculation's prerequisites only.
+        self.web_inputs = None  # Its provenance, {key: url, page_id, kind, text_sha256, chars}, saved with each run.
         self.on_run_change = None
         self.on_record = None  # Set by the interface to show each saved run in the conversation.
         self._lock = threading.Lock()
@@ -219,9 +220,13 @@ class NumericsSession:
             return {'status': 'syntax_error', 'error': detail, 'runs_left': self.runs_left,
                     'message': 'The code does not compile, so it was not run (no sandbox run was used). Fix it and '
                                'send the complete script again, with real line breaks.'}
+        recorded = parameters
         if self.web_data is not None:
             if parameters is not None and not isinstance(parameters, dict):
                 raise ValueError('parameters must be a JSON object')
+            # The run receives the pinned text. Its record keeps only the model's own parameters and a
+            # reference to each verified cache entry, so later readers never reload the data itself.
+            recorded = {k: v for k, v in (parameters or {}).items() if k != 'web_data'}
             parameters = {**(parameters or {}), 'web_data': self.web_data}
         limits = resolve(self.policy, {'timeout_seconds': timeout_seconds, 'memory_mb': memory_mb, 'cpus': cpus},
                          self.approve, purpose=purpose, code=code, reached=self.reached)
@@ -251,8 +256,9 @@ class NumericsSession:
             return {'status': 'sandbox_unavailable',
                     'message': f'{exc} Continue without numerical evidence and say that no computation was run.'}
         record = self.store.save(code=code, result=result, limits=limits, policy=self.policy.name, image=image,
-                                 seed=seed, parameters=parameters, purpose=purpose, invocation=self.invocation,
-                                 harness_version=__version__, experiment_id=_experiment_id)
+                                 seed=seed, parameters=recorded, purpose=purpose, invocation=self.invocation,
+                                 harness_version=__version__, experiment_id=_experiment_id,
+                                 web_inputs=self.web_inputs if self.web_data is not None else None)
         hit = {'timeout': 'timeout_seconds', 'memory': 'memory_mb'}.get(result.status)
         if hit:
             with self._lock:
