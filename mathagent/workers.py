@@ -522,6 +522,7 @@ def run_worker(host, parent, budget, action, child, save):
             pass  # An unsupported or escaping path was never readable.
     agent.workspace.pin_files(local_files, selected_only=selected_only)
     sandbox_error, unanswered = None, False
+    explore_summary = False  # written once the answer is saved, so a pause during that call loses nothing
     numerical_assignment = routed_python_task(parent.state, action)
     if mode in USER_MODES:
         # Failures are raised inside the worker's try below, so the card reports them.
@@ -1074,9 +1075,8 @@ def run_worker(host, parent, budget, action, child, save):
                 result['source_excerpt'] = legacy_packet
             outcome = ('Worker finished.' if complete else 'Numerical results saved.' if result['status'] == 'partial'
                        else result['warnings'][-1])
-            if (kind == 'explore' and whole and complete and result['status'] == 'complete'
-                    and summary.wanted(host.args, mode, result['answer'])):
-                _summarize(child, agent, mode, context['query'], result['answer'], state_lock, save)
+            explore_summary = (kind == 'explore' and whole and complete and result['status'] == 'complete'
+                               and summary.wanted(host.args, mode, result['answer']))
         if result['status'] == 'paused' and not host.cancel.is_set():
             result.setdefault('error', {'code': 'worker_operation_failed', 'message': outcome,
                                         'retryable': True, 'scope': 'operation', 'details': {'mode': mode}})
@@ -1088,6 +1088,8 @@ def run_worker(host, parent, budget, action, child, save):
         answered = kind in ANSWER_MODES and not unanswered
         if answered:
             _save_answer(root, host.chat_id, child, result, agent, answer_id)
+            if explore_summary:  # after the save: a pause during this optional call keeps the finished answer
+                _summarize(child, agent, mode, context['query'], result['answer'], state_lock, save)
         failed = result['status'] in FAILED or bool(result.get('error'))
         host.update_card(child, status='stopped' if result['status'] == 'paused' else 'failed' if failed else 'done',
                           **({'answer_id': answer_id, 'answer_sha256': hashlib.sha256(result['answer'].encode()).hexdigest()}

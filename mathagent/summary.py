@@ -12,6 +12,7 @@ the caller passes the reason, and ``skills/summary/incomplete.md`` (shared rules
 The summary is optional: a failed, skipped or unusable call leaves the reply exactly as it was.
 """
 import hashlib
+import math
 from importlib.resources import files
 import re
 
@@ -148,7 +149,11 @@ def write(agent, mode, request, reply, limits=None, facts=None):
                            'top_p': agent.top_p}}
     if agent.seed is not None:
         payload['options']['seed'] = agent.seed % (2 ** 31)
-    payload, _ = allocate_call(agent.client, payload, CALL_TOKENS, minimum=2048)
+    # The worker's remaining allowance caps the call: a reply whose budget ran out still gets its summary when the
+    # few tokens it needs are left, instead of a refusal of the whole default allowance.
+    remaining = getattr(agent.client, 'remaining_tokens', None)
+    cap = int(remaining) if isinstance(remaining, (int, float)) and math.isfinite(remaining) else None
+    payload, _ = allocate_call(agent.client, payload, CALL_TOKENS, minimum=2048, explicit_cap=cap)
     content, done = [], None
     stream = agent.client.stream(payload)
     try:
