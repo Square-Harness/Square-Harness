@@ -8,6 +8,7 @@ import { count, duration, elapsed, plural } from '../format'
 import { coverOf, MODE_CALLS } from '../modeCalls'
 import { fileTabKey, openFile, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
 import { useApp, useNow, useTick } from '../store'
+import { chatWork } from '../concurrency'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
 import { candidateLook, proofLook, researchLook } from './Square'
@@ -89,6 +90,9 @@ export function LaneMark({ lane }: { lane: AgentLane }) {
   return <Square variant={lane.status === 'stopped' ? lane.result.variant : lane.status === 'finished' ? lane.result.variant : agentSquares[lane.status]} size={12} />
 }
 
+// Skills a request cannot run under beside other work of its conversation (Hub._can_run_in_parallel).
+const NOT_IN_PARALLEL = ['revise', 'writeup', 'summarize']
+
 /** One skill the assistant delegated: its icon, its name, one status line with its state square, and one way into
  * the notebook (plus the document buttons a write-up has). The figures (time, tokens, attempts) are in the skill's
  * notebook tab. */
@@ -98,6 +102,11 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const open = () => openLane(lane)
   const [error, setError] = useState('')
   const scheduled = lane.status === 'scheduled'
+  const app = useApp()
+  // Whether anything of the conversation runs or waits for a free place (Hub._busy): Run now then starts the request
+  // beside that work, which only a known skill allowed in parallel can do; otherwise it starts as the next turn.
+  const busy = scheduled && !!chatId && chatWork(app.snapshot, chatId).blocked
+  const beside = !!lane.mode && !NOT_IN_PARALLEL.includes(lane.mode)
   return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '') + (scheduled ? ' skill-card-scheduled' : '')} aria-label={skillName(lane.mode) + (scheduled ? ', scheduled' : ' activity')}>
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
@@ -106,10 +115,11 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
         <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span></span>
       </span>
       {scheduled ? <span className="skill-card-actions">
-          {/* Run now: as the conversation's next turn when it is held (after a pause, a Stop or a restart: nothing
-              runs), beside the work in progress otherwise. A Revision, a Write-up or a Summary cannot run beside other work. */}
-          {(lane.held || !['revise', 'writeup', 'summarize'].includes(lane.mode)) && <button type="button" className="btn skill-card-open"
-            title={lane.held ? 'Run it now, as a new turn' : 'Run it now, in parallel with the work in progress: it sees nothing of that work'}
+          {/* Run now: as the conversation's next turn when nothing of it runs, beside the work in progress otherwise. A
+              Revision, a Write-up, a Summary or a message that names no skill cannot run beside other work: their card
+              has Run now only once nothing runs, and then always. */}
+          {(!busy || beside) && <button type="button" className="btn skill-card-open"
+            title={busy ? 'Run it now, in parallel with the work in progress: it sees nothing of that work' : 'Run it now, as a new turn'}
             onClick={() => { if (lane.task) api.startQueued(lane.task).catch((reason: Error) => setError(reason.message)) }}>Run now</button>}
           <button type="button" className="btn btn-quiet skill-card-open" title="Take it off: it will not start"
             onClick={() => { if (lane.task) api.cancelQueued(lane.task).catch((reason: Error) => setError(reason.message)) }}>Cancel</button>

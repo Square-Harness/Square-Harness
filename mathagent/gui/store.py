@@ -1698,6 +1698,52 @@ def set_proposal(root, chat_id, proposal_id, status, *, expected=None):
     return True
 
 
+@_locked_chat
+def _settle_lost(root, chat_id, kept):
+    chat = load_chat(root, chat_id)
+    transcript, changed = chat['transcript'], False
+    for index, item in enumerate(transcript):
+        plan = item.get('schedule') if item.get('role') == 'aside' else None
+        if not isinstance(plan, dict) or not isinstance(plan.get('id'), str):
+            continue
+        if plan.get('status') == 'scheduled' and plan['id'] not in kept:
+            lost = True
+        elif plan.get('status') == 'started':
+            # Its turn starts with the request as the user's message, after the reply that proposed it.
+            lost = not any(entry.get('role') == 'user' and entry.get('content') == plan.get('request')
+                           for entry in transcript[index + 1:])
+        else:
+            continue
+        if lost:
+            plan['status'], changed = 'lost', True
+    if changed:
+        _save_chat(root, chat)
+    return changed
+
+
+def settle_lost_proposals(root, kept):
+    """At start, or when a folder is opened: a proposal marked scheduled with no scheduled request restored behind
+    it, or marked started with no turn behind it (the interface stopped between the two steps), is marked lost.
+    ``kept``: {conversation id: ids of the proposals whose scheduled requests were restored}. Returns the
+    conversations changed."""
+    base = _chats(root)
+    if base is None:
+        return []
+    changed = []
+    for path in base.iterdir():
+        chat_id = path.name[:-5]
+        if not path.name.endswith('.json') or not _ID.fullmatch(chat_id) or path.is_symlink():
+            continue
+        try:
+            if b'"schedule"' not in path.read_bytes():
+                continue  # no proposal in this conversation: not parsed
+            if _settle_lost(root, chat_id, kept.get(chat_id, set())):
+                changed.append(chat_id)
+        except (OSError, ValueError, NotFound, LedgerError):
+            continue
+    return changed
+
+
 # -- requests scheduled for when a conversation's work ends (Hub.followups) ----------------------------------------
 
 _scheduled_lock = threading.Lock()
@@ -1743,15 +1789,16 @@ def _pending_pairs(root, chat):
 
 
 @_locked_chat
-def settle_pairs(root, chat_id, note=None):
+def settle_pairs(root, chat_id):
     """Before a new turn starts: put in the model context what happened outside the turns since the last one (the
-    messages answered beside the work, the requests run in parallel and the jobs that ended), then ``note``, a line of
-    the controller about the request that follows. A conversation with no saved context gets the messages of its
+    messages answered beside the work, the requests run in parallel and the jobs that ended). The line that tells a
+    scheduled request that it was (orchestrator.SCHEDULED_NOTE) is not saved here: it enters the context with that
+    turn, when it commits (Hub._assistant_turn). A conversation with no saved context gets the messages of its
     transcript first only when it is an old one (it has an answer: saved before the context was kept), as a turn that
     starts in it would read them, without the message of the turn about to start. One whose only turns were stopped
     starts from nothing: a stopped request does not come back."""
     chat = load_chat(root, chat_id)
-    pairs = _pending_pairs(root, chat) + ([{'role': 'user', 'content': note}] if note else [])
+    pairs = _pending_pairs(root, chat)
     if not pairs:
         return
     base = list(chat.get('history') or [])

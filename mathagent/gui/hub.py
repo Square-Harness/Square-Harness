@@ -647,6 +647,10 @@ class Hub:
         # sent with a file or a skill during a run, or a proposal the user scheduled. Saved in the workspace
         # (store.save_scheduled) and restored, held, at start.
         self.followups = {}
+        # The conversations whose scheduled requests wait for the user (one wait per conversation, not per request):
+        # the work before them was paused or stopped, its own turn is paused, or the interface restarted. Cleared by
+        # Resume, by Run now on the first one and by a new message (Hub._set_hold).
+        self.schedule_held = set()
         # The running Assistant turn of a conversation: (its task, a getter of its orchestrator, which a hand-off to an
         # investigation replaces mid-turn), and the question answered beside it (Ask now), at most one per conversation.
         self._parents = {}
@@ -926,29 +930,49 @@ class Hub:
 
     def _work_ended(self, chat_id, finished):
         """A task of the conversation ended, paused or was cancelled: its scheduled requests learn how. The user paused
-        or stopped it (or the interface is stopping): they are held. It did not finish: their note will say so.
-        Caller holds the lock."""
+        or stopped it (or the interface is stopping): the conversation's schedule is held. It did not finish: their
+        note will say so. Caller holds the lock."""
         by_user = finished.state == 'cancelled' or (finished.state == 'paused' and finished.cancel.is_set())
         clean = finished.state == 'done' and finished.result_status not in ('failed', 'budget_exhausted', 'paused')
         for task in self.followups.get(chat_id, ()):
-            task.held = task.held or by_user
             task.unfinished = task.unfinished or not clean
+        if by_user:
+            self._set_hold(chat_id, True)
+
+    def _set_hold(self, chat_id, held):
+        """Hold the conversation's scheduled requests, or lift that wait: one flag for the whole schedule, mirrored on
+        each request for the page (``held`` in its summary). A schedule that is empty holds nothing. Returns whether it
+        changed. Caller holds the lock."""
+        tasks = self.followups.get(chat_id) or []
+        held = bool(held and tasks)
+        changed = (chat_id in self.schedule_held) != held or any(task.held != held for task in tasks)
+        if held:
+            self.schedule_held.add(chat_id)
+        else:
+            self.schedule_held.discard(chat_id)
+        for task in tasks:
+            task.held = held
+        return changed
+
+    def _drop_schedule(self, chat_id):
+        """The conversation's schedule is empty: forget it and its wait. Caller holds the lock."""
+        self.followups.pop(chat_id, None)
+        self.schedule_held.discard(chat_id)
 
     def _next_scheduled(self, chat_id):
         """The one rule that starts a conversation's first scheduled request: nothing of the conversation runs or
         waits for a slot, and it is not held. Removes and returns it, or None. Caller holds the lock."""
         waiting = self.followups.get(chat_id)
-        if self._closing or not waiting or waiting[0].held or self._busy(chat_id):
+        if self._closing or not waiting or chat_id in self.schedule_held or self._busy(chat_id):
             return None
         if self._resumable_turn(chat_id) is not None:
             # The conversation's own turn is paused (by the user, or by itself on a provider error) and can be resumed:
             # a new turn would set it aside. They wait for Resume, or for Run now on their card.
-            for task in waiting:
-                task.held = True
+            self._set_hold(chat_id, True)
             return None
         task = waiting.pop(0)
         if not waiting:
-            del self.followups[chat_id]
+            self._drop_schedule(chat_id)
         self._save_scheduled(chat_id)
         return task
 
@@ -969,10 +993,7 @@ class Hub:
     def _release_hold(self, chat_id):
         """Resume clears the hold: the scheduled requests start once the resumed work ends by itself."""
         with self._lock:
-            tasks = self.followups.get(chat_id, ())
-            changed = any(task.held for task in tasks)
-            for task in tasks:
-                task.held = False
+            changed = self._set_hold(chat_id, False)
         if changed:
             self._publish_queue()
 
@@ -1001,7 +1022,7 @@ class Hub:
     def _restore_scheduled(self):
         """At start, or when another folder is opened: the scheduled requests saved there wait again, held, with
         Start now and Cancel. One that cannot be restored is dropped, and its proposal marked lost."""
-        self.followups = {}
+        self.followups, self.schedule_held = {}, set()
         for chat_id, records in store.load_scheduled(self.root).items():
             kept, lost = [], []
             for record in records:
@@ -1027,6 +1048,7 @@ class Hub:
                     lost.append(record)
             if kept:
                 self.followups[chat_id] = kept
+                self.schedule_held.add(chat_id)
             if lost:
                 self._save_scheduled(chat_id)
                 for record in lost:
@@ -1035,12 +1057,16 @@ class Hub:
                             store.set_proposal(self.root, chat_id, record['proposal'], 'lost', expected='scheduled')
                         except (OSError, ValueError, store.NotFound):
                             pass
+        # A proposal taken with nothing saved behind it (the interface stopped between the two steps) is lost too.
+        store.settle_lost_proposals(self.root, {chat_id: {task.proposal for task in tasks if task.proposal}
+                                                for chat_id, tasks in self.followups.items()})
 
     def start_scheduled(self, task_id):
         """Run now a scheduled request (POST /api/queue/<task>/start, Run now on its card). When nothing of its
         conversation runs (it was held after a pause, a Stop or a restart), it starts as the conversation's next
         turn. While other work runs there, it starts at once beside that work, as a request run in parallel, and
-        sees nothing of it; a Revision, or a message with images attached, cannot and stays scheduled."""
+        sees nothing of it; a Revision, a Write-up, a Summary, a message that names no skill or one with images
+        attached cannot, and stays scheduled. Run now on the first one lifts the conversation's wait (Hub._set_hold)."""
         with self._lock:
             task = next((t for t in self._scheduled_tasks() if t.id == task_id), None)
             if task is None:
@@ -1048,17 +1074,23 @@ class Hub:
             chat_id, beside = task.target, self._busy(task.target)
             content, files, mode, _, frozen, _, _ = task.followup
             skill = task.skill or mode
-            if beside and (frozen or (skill is not None and not self._can_run_in_parallel(skill))):
+            # Beside running work only a request with a known skill that may run in parallel: a message with no skill
+            # would be a turn free to choose any skill, Revision included.
+            if beside and (frozen or skill is None or not self._can_run_in_parallel(skill)):
                 raise Busy('This request cannot run beside other work of the conversation: it starts when that work ends.')
             if not beside and ((self._resumable_turn(chat_id) or {}).get('investigation')):
                 raise Busy('Resume the investigation, or choose Stop and report, before running this request: it stays '
                            'scheduled.')
             waiting = self.followups[chat_id]
             place = waiting.index(task)
+            held = chat_id in self.schedule_held
+            task.unfinished = task.unfinished or held
+            if place == 0:
+                # Run now on the first one lifts the conversation's wait: those behind it start once it ends.
+                self._set_hold(chat_id, False)
             waiting.remove(task)
             if not waiting:
-                del self.followups[chat_id]
-            task.unfinished = task.unfinished or task.held
+                self._drop_schedule(chat_id)
             self._save_scheduled(chat_id)
         if not beside:
             self._start_scheduled(task)
@@ -1067,8 +1099,9 @@ class Hub:
             side = self.run_parallel(chat_id, skill, content, model=task.model, reasoning_effort=task.reasoning_effort,
                                      proposal=task.proposal, files=list(files) or None)
         except BaseException:
-            with self._lock:  # it could not start: it is scheduled again, where it was
+            with self._lock:  # it could not start: it is scheduled again, where it was, with the wait it had
                 self.followups.setdefault(chat_id, []).insert(place, task)
+                self._set_hold(chat_id, held)
                 self._save_scheduled(chat_id)
             self._publish_queue()
             raise
@@ -1109,6 +1142,7 @@ class Hub:
                 task.followup = (content, accepted, required_mode, required_effort, frozen, button, skill is not None)
                 task.skill = skill or required_mode
                 task.proposal = proposal
+                task.held = chat_id in self.schedule_held  # it waits with the others: one wait per conversation
                 self.followups.setdefault(chat_id, []).append(task)
                 self._save_scheduled(chat_id)
         if upload_ids:
@@ -1400,10 +1434,10 @@ class Hub:
 
         It starts from the conversation's model context and sees nothing of the work still running. A manuscript
         the request names is found among the conversation's files. Returns its task."""
-        # ``skill`` None: a scheduled message that named no skill, run now; the Assistant of its turn chooses.
-        if skill is not None and not self._can_run_in_parallel(skill):
-            raise ValueError(f'{store.ROUTE_NAMES.get(skill, skill)} cannot run beside other work of the conversation: '
-                             'it can only be scheduled.')
+        # Only a known skill that may run in parallel: a turn without one could choose any skill, Revision included.
+        if not self._can_run_in_parallel(skill):
+            raise ValueError(f'{store.ROUTE_NAMES.get(skill, skill) if skill else "A request without a skill"} cannot run '
+                             'beside other work of the conversation: it can only be scheduled.')
         if not isinstance(request, str) or not request.strip():
             raise ValueError('The request cannot be empty')
         chat = store.load_chat(self.root, chat_id)
@@ -1586,8 +1620,9 @@ class Hub:
             # The conversation was taken meanwhile (a message sent in the instant before this start, an investigation
             # to resume first): the request is not lost. It is scheduled again, first, and waits for Run now.
             with self._lock:
-                task.followup, task.state, task.held = kept, 'queued', True
+                task.followup, task.state = kept, 'queued'
                 self.followups.setdefault(task.target, []).insert(0, task)
+                self._set_hold(task.target, True)
                 self._save_scheduled(task.target)
             self._proposal_status(task, 'scheduled', expected='started')
             self._publish_queue()
@@ -1737,15 +1772,18 @@ class Hub:
                 waiting = self.followups[followup.target]
                 waiting.remove(followup)
                 if not waiting:
-                    del self.followups[followup.target]
+                    self._drop_schedule(followup.target)
                 self._save_scheduled(followup.target)
                 followup.state, followup.finished = 'cancelled', time.time()
                 followup.cancel.set()
                 followup.ready.set()
+                # The start rule again: the next one may start now (nothing runs and the schedule is not held).
+                following = self._next_scheduled(followup.target)
         if followup is not None:
             self._proposal_status(followup, 'cancelled')
             self._publish_queue()
             self._publish_task(followup)
+            self._start_scheduled(following)
             return followup
         with self._lock:
             task = next((t for t in self.queue if t.id == task_id), None)
@@ -1834,7 +1872,8 @@ class Hub:
         """Stop under the message box: everything at work in the conversation stops for good (its own turn, the turns
         run in parallel, the jobs started from its cards, which keep their saved state), and what is paused is closed:
         the conversation's own turn, as a new message would set it aside, and each paused turn run in parallel, whose
-        result then says it was stopped. What is scheduled stays held (Start now or Cancel on its card)."""
+        result then says it was stopped; the jobs still waiting for a free place are taken off. What is scheduled stays
+        held (Run now or Cancel on its card)."""
         with self._lock:
             if chat_id in self.routing:
                 raise Busy('The Assistant is still reading this request. Stop it in a moment.')
@@ -1844,19 +1883,27 @@ class Hub:
                 task.killed = True
                 task.cancel.set()
                 task.state = 'pausing'
+            # Jobs of the conversation still waiting for a free place have done nothing: they are taken off, as Pause
+            # does (their card can start them again).
+            waiting = [t.id for t in self.queue if t.thread is None and (t.origin_chat == chat_id or t.target == chat_id)]
             own = any(t.kind == 'chat' and t.target == chat_id for t in [*self._tasks.values(), *self.queue])
             state = None if own else self._close_turn(chat_id)
         if running:
             self._cancel_aside(chat_id, 'The run was stopped before this question was answered.')
         for task in running:
             self._publish_task(task)
+        for task_id in waiting:
+            try:
+                self.cancel_queued(task_id)
+            except (store.NotFound, ValueError):
+                pass  # it started or left the queue meanwhile
         closed = []
         for index, side_id, _ in self._paused_sides(chat_id):
             with self._lock:
                 if self._close_turn(side_id) is not None:
                     closed.append(index)
             self._end_side(chat_id, index, 'stopped')
-        if state is None and not running and not closed:
+        if state is None and not running and not closed and not waiting:
             raise ValueError('This Assistant turn is not paused.')
         self.bus.publish('chat_saved', chat=chat_id)
         return {'status': state['status'] if state else 'stopping' if running else 'set_aside'}
@@ -1876,6 +1923,7 @@ class Hub:
                 task.cancel.set()
                 task.ready.set()
             self.followups.clear()
+            self.schedule_held.clear()
             for task in queued:
                 task.state, task.finished = 'cancelled', time.time()
                 task.cancel.set()
@@ -2954,6 +3002,10 @@ class Hub:
             raise ValueError('Only Assistant conversations orchestrate workers.')
         saved = chat.get('assistant_state') or {}
         resumable = ('interrupted', 'running', 'incomplete')
+        # A message the user sends now (neither resumed, scheduled, nor run in parallel) lifts the wait of the
+        # conversation's scheduled requests: they start once its turn ends (Hub._set_hold).
+        typed = not resume and task is None and not scheduled
+        released = False
         if resume:
             if saved.get('status') not in resumable:
                 raise ValueError('This Assistant turn is not paused or recoverable.')
@@ -3105,9 +3157,12 @@ class Hub:
                 task = task or Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
                 task.state = 'starting'
                 self._register(task)
+                released = typed and self._set_hold(chat_id, False)
             except BaseException:
                 self.routing.pop(chat_id, None)
                 raise
+        if released:
+            self._publish_queue()
         if upload_ids:
             self.bus.publish('files')
         root = self.root
@@ -3117,9 +3172,8 @@ class Hub:
         def run_turn(task):
             if not resume:
                 # What happened outside the turns since the last one (messages answered beside a job, jobs that
-                # ended) joins the context this turn starts from; a scheduled request is told that it was.
-                store.settle_pairs(root, chat_id, SCHEDULED_NOTE if scheduled == 'finished'
-                                   else SCHEDULED_UNFINISHED if scheduled else None)
+                # ended) joins the context this turn starts from.
+                store.settle_pairs(root, chat_id)
             fresh = store.load_chat(root, chat_id)
             previous = fresh.get('assistant_state') if resume else None
             if previous:
@@ -3306,6 +3360,11 @@ class Hub:
                 history = store.legacy_history(fresh, images=True)
                 if not resume and history and history[-1]['role'] == 'user':
                     history.pop()  # the current message is added by the controller
+            if not resume and scheduled:
+                # A scheduled request is told that it was, and how the work before it ended. The line enters the saved
+                # context with this turn, when it commits: a turn that fails or is stopped leaves no such line behind.
+                history = history + [{'role': 'user', 'content': SCHEDULED_NOTE if scheduled == 'finished'
+                                      else SCHEDULED_UNFINISHED}]
             try:
                 result = parent.run(content, files=files, history=history, state=previous)
                 if result.get('status') == 'handoff' and result['mode'] == 'investigate':
