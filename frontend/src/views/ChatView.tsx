@@ -454,6 +454,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const pausedBeside = free && agentLanes.some((lane) => lane.side_status === 'paused')
   const resumable = paused || pausedBeside
   const pausedInvestigation = paused && !!data?.investigation?.current
+  // The conversation's own turn is paused while other work of the conversation runs (a request run in parallel resumed
+  // from its card, or still going after the turn paused by itself).
+  const pausedBesideWork = paused && !pausedInvestigation && work.all.length > 0
+    && !work.all.some((entry) => entry.task.kind === 'chat' && entry.task.target === id)
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
   const thinking = currentThinking(app)
   // Several requests can be scheduled, one after the other.
@@ -741,6 +745,17 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
                   : (pausedAt ? 'Resume its saved work, stop it for good, or send a new message to set this turn aside.' : 'The assistant is paused. Resume its saved work, stop it for good, or send a new message to set this turn aside.')}</p>
                 {pausedInvestigation && <button type="button" className="btn btn-quiet btn-small" disabled={resuming || work.blocked}
                   onClick={stopInvestigation}>Stop and report</button>}
+              </div>
+            </div>
+          )}
+          {pausedBesideWork && (
+            <div className="entry message message-model">
+              <ModelMark />
+              <div>
+                {/* The Assistant's own turn is paused while a request run in parallel is at work: the buttons under the
+                    message box act on that work, so the turn has its own Resume here. */}
+                <p className="notice">The assistant's own turn is paused; the request run in parallel goes on.</p>
+                <button type="button" className="btn btn-quiet btn-small" disabled={resuming} onClick={resume}>Resume the assistant's turn</button>
               </div>
             </div>
           )}

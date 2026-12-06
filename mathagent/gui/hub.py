@@ -428,6 +428,10 @@ class InterruptibleLlamaCpp(Interruptible, LlamaCpp):
 INTERRUPTIBLE = {'ollama': InterruptibleOllama, 'openai': InterruptibleOpenAI, 'llamacpp': InterruptibleLlamaCpp}
 
 
+# Skills a request cannot run under beside other work of its conversation (Hub._can_run_in_parallel).
+NOT_IN_PARALLEL = ('revise', 'writeup', 'summarize')
+
+
 class _ModelWait:
     """Whether a question asked during a run (Ask now) still waits for its model's first output after
     FIRST_OUTPUT_NOTICE_SECONDS: queued behind the workers' calls (a single local GPU serves one at a time), or a
@@ -936,11 +940,26 @@ class Hub:
         waiting = self.followups.get(chat_id)
         if self._closing or not waiting or waiting[0].held or self._busy(chat_id):
             return None
+        if self._resumable_turn(chat_id) is not None:
+            # The conversation's own turn is paused (by the user, or by itself on a provider error) and can be resumed:
+            # a new turn would set it aside. They wait for Resume, or for Run now on their card.
+            for task in waiting:
+                task.held = True
+            return None
         task = waiting.pop(0)
         if not waiting:
             del self.followups[chat_id]
         self._save_scheduled(chat_id)
         return task
+
+    def _resumable_turn(self, chat_id):
+        """The saved state of the conversation's own turn when Resume can continue it, else None. Caller holds the
+        lock (or needs no more than a reading)."""
+        try:
+            state = store.load_chat(self.root, chat_id).get('assistant_state') or {}
+        except (OSError, ValueError, store.NotFound):
+            return None
+        return state if state.get('status') in ('interrupted', 'running', 'incomplete') else None
 
     def _start_scheduled(self, task):
         if task is not None:
@@ -1031,6 +1050,9 @@ class Hub:
             skill = task.skill or mode
             if beside and (frozen or (skill is not None and not self._can_run_in_parallel(skill))):
                 raise Busy('This request cannot run beside other work of the conversation: it starts when that work ends.')
+            if not beside and ((self._resumable_turn(chat_id) or {}).get('investigation')):
+                raise Busy('Resume the investigation, or choose Stop and report, before running this request: it stays '
+                           'scheduled.')
             waiting = self.followups[chat_id]
             place = waiting.index(task)
             waiting.remove(task)
@@ -1284,9 +1306,10 @@ class Hub:
 
     @staticmethod
     def _can_run_in_parallel(skill):
-        """Every skill can run in parallel, as a turn of its own, except Revision: it edits one of the user's files
-        while other work may be reading it."""
-        return skill in SCHEDULE_SKILLS and skill != 'revise'
+        """Every skill can run in parallel, as a turn of its own, except Revision (it edits one of the user's files
+        while other work may be reading it) and Write-up and Summary (they write from the conversation's record, which
+        a turn of its own, in its hidden conversation, does not have: writeup_inputs)."""
+        return skill in SCHEDULE_SKILLS and skill not in NOT_IN_PARALLEL
 
     def _scheduled_view(self, chat_id):
         """What is scheduled in a conversation, in order, as the side call is told it."""
@@ -1355,7 +1378,8 @@ class Hub:
         the request names is found among the conversation's files. Returns its task."""
         # ``skill`` None: a scheduled message that named no skill, run now; the Assistant of its turn chooses.
         if skill is not None and not self._can_run_in_parallel(skill):
-            raise ValueError('A Revision cannot run beside other work of the conversation: it can only be scheduled.')
+            raise ValueError(f'{store.ROUTE_NAMES.get(skill, skill)} cannot run beside other work of the conversation: '
+                             'it can only be scheduled.')
         if not isinstance(request, str) or not request.strip():
             raise ValueError('The request cannot be empty')
         chat = store.load_chat(self.root, chat_id)
@@ -1524,7 +1548,8 @@ class Hub:
             pass
 
     def _start_followup(self, task):
-        content, files, mode, effort, frozen, button, scheduled = task.followup
+        kept = task.followup
+        content, files, mode, effort, frozen, button, scheduled = kept
         task.followup = None  # from here on an ordinary Assistant turn with the same ID
         self._proposal_status(task, 'started')
         # A request scheduled through the Assistant is told how the work it waited for ended.
@@ -1532,7 +1557,17 @@ class Hub:
         try:
             self._assistant_turn(task.target, content, files, required_mode=mode, required_effort=effort, task=task,
                                  queued_images=frozen, button=button, scheduled=note)
-        except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
+        except Busy:
+            # The conversation was taken meanwhile (a message sent in the instant before this start, an investigation
+            # to resume first): the request is not lost. It is scheduled again, first, and waits for Run now.
+            with self._lock:
+                task.followup, task.state, task.held = kept, 'queued', True
+                self.followups.setdefault(task.target, []).insert(0, task)
+                self._save_scheduled(task.target)
+            self._proposal_status(task, 'scheduled', expected='started')
+            self._publish_queue()
+            self._publish_task(task)
+        except (ValueError, OSError, AgentError, store.NotFound) as exc:
             with self._lock:
                 task.state, task.error, task.finished = 'error', str(exc), time.time()
                 task.ready.set()

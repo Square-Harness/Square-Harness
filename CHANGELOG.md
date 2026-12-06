@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Requests during a run, four repairs. A Write-up or a Summary can no longer be run in parallel, nor with **Run now**
+  beside running work: it writes from the conversation's record, which a turn of its own does not have, and it failed
+  at once; like Revision it is scheduled (`hub.NOT_IN_PARALLEL`). A scheduled request no longer starts while the
+  Assistant's own turn is paused and can be resumed (paused by the user or by a provider error): it waits for Resume or
+  for **Run now**, instead of setting that turn aside; and when only a request run in parallel is resumed, the page
+  offers **Resume the assistant's turn** under the conversation. After the offer of the Proof of a famous open
+  problem, a request to prove another open problem is offered in its turn instead of starting: the statement prepared
+  for Proof is compared with the one offered (`ModeOrchestrator._another_open_problem`). **Run now** over a paused
+  investigation is refused and the request stays scheduled; a scheduled request whose start finds the conversation
+  taken is scheduled again, first, instead of being lost.
 - The Proof of a famous open problem is offered under the reply that says it is open: a button **Start the proof**,
   with one line stating the rounds, tokens and time a run may use, replaces the Proof card. It starts an ordinary
   turn with Proof selected, as `@prove` with the same request and effort would: its Proof card and agent show in the

@@ -107,8 +107,8 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
       </span>
       {scheduled ? <span className="skill-card-actions">
           {/* Run now: as the conversation's next turn when it is held (after a pause, a Stop or a restart: nothing
-              runs), beside the work in progress otherwise. A Revision cannot run beside other work. */}
-          {(lane.held || lane.mode !== 'revise') && <button type="button" className="btn skill-card-open"
+              runs), beside the work in progress otherwise. A Revision, a Write-up or a Summary cannot run beside other work. */}
+          {(lane.held || !['revise', 'writeup', 'summarize'].includes(lane.mode)) && <button type="button" className="btn skill-card-open"
             title={lane.held ? 'Run it now, as a new turn' : 'Run it now, in parallel with the work in progress: it sees nothing of that work'}
             onClick={() => { if (lane.task) api.startQueued(lane.task).catch((reason: Error) => setError(reason.message)) }}>Run now</button>}
           <button type="button" className="btn btn-quiet skill-card-open" title="Take it off: it will not start"

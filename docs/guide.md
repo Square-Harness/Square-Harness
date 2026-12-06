@@ -547,8 +547,9 @@ one with a message.
   - **Run in parallel** starts it now, as a turn of its own beside the work in
     progress, with the conversation as it stood before that work: it sees
     nothing of the work still running. Every skill can run this way except
-    Revision, which edits one of your files while other work may read it: it
-    can only be scheduled. Its card appears in the conversation and its agents
+    three, which can only be scheduled: Revision, which edits one of your
+    files while other work may read it, and Write-up and Summary, which write
+    from what the conversation obtained and would not have it. Its card appears in the conversation and its agents
     in the notebook's **Agents**, like any other work. When it ends, its reply
     is added to the conversation as **Result of the parallel** followed by the
     skill's name (or a line saying it was stopped or did not finish), and the
@@ -565,14 +566,21 @@ one with a message.
   A scheduled request starts by itself only when the work before it ended by
   itself. When you pause or stop that work, it waits: its card says so and
   offers **Run now** and **Cancel**, and **Resume** lets it start again once
-  the resumed work ends. Scheduled requests are kept when the interface
+  the resumed work ends. It also waits while the Assistant's own turn is
+  paused and can be resumed, whoever paused it (you, or a provider error): a
+  scheduled request never sets a paused turn aside by itself. **Run now** on
+  the card does, as a new message would; over a paused investigation it is
+  refused until you resume the investigation or stop it with a report.
+  Scheduled requests are kept when the interface
   restarts; they then wait the same way, with **Run now** and **Cancel**.
   **Run now** is on every scheduled card: while other work is still running it
-  starts the request at once in parallel with that work (a Revision cannot, and
-  stays scheduled); when nothing runs it starts it as the next turn.
+  starts the request at once in parallel with that work (a Revision, a Write-up or a Summary cannot,
+  and stays scheduled); when nothing runs it starts it as the next turn.
   **Pause**, **Resume** and **Stop** under the text box act on all the work of
   the conversation: the Assistant's turn and the requests run in parallel. A
-  paused request run in parallel also has its own **Resume** on its card. Work
+  paused request run in parallel also has its own **Resume** on its card;
+  when you resume only that request, the Assistant's turn stays paused and a
+  line under the conversation offers **Resume the assistant's turn**. Work
   still waiting for a free place when you press **Pause** is cancelled, since
   it has done nothing yet; its card can start it again. What a request run in
   parallel produced (its files, its checks, its reply) opens from the
@@ -1045,7 +1053,9 @@ lets you run it anyway. It starts Proof as if you had sent `@prove` with your
 request: an ordinary turn of the Assistant, whose Proof card and agent show in
 the conversation and in **Agents** and which pauses, resumes and stops with the
 turn. You can also answer the reply in words ("yes, start it"): the request is
-then not offered a second time, and Proof starts. The offer lasts until you use
+then not offered a second time, and Proof starts. A request to prove another
+famous open problem instead is offered in its turn, and does not start. The
+offer lasts until you use
 it or send another request. Selecting **@prove** always starts Proof.
 
 Preparation is charged to the shared Assistant budget and uses the existing

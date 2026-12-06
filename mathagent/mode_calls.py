@@ -867,6 +867,9 @@ class ModeOrchestrator(Orchestrator):
             try:
                 self._validate_delegate(function['arguments'])
                 offer = self.state.get('proof_offer') or {}
+                if self._another_open_problem(function['arguments']['request'], offer):
+                    # Not the Proof that was offered: this one is offered in its turn, and nothing starts.
+                    return self._offer_instead(function['arguments']['request'])
                 if (_unrelated_proof_task(function['arguments']['request'], self.state['query'])
                         and not (offer.get('request') and not _unrelated_proof_task(function['arguments']['request'],
                                                                                    offer['request']))):
@@ -882,6 +885,27 @@ class ModeOrchestrator(Orchestrator):
         assistant.pop('thinking', None)
         self._save()
         return assistant, ''
+
+    def _another_open_problem(self, request, offer):
+        """Whether the Proof task prepared after an offer is the Proof of another famous open problem: the routing step
+        flagged this request as one, and the prepared statement shares no content word with the offered request. (A
+        "yes, start it" prepares the offered statement; a request for another conjecture prepares that one.)"""
+        decision = self.state.get('proof_routing') or {}
+        if not offer.get('request') or not decision.get('open_problem') or decision.get('effort') not in ('medium', 'high'):
+            return False
+        return not (_content(request) & _content(offer['request']))
+
+    def _offer_instead(self, request):
+        """The open-problem gate, applied to the prepared statement: Proof is not started, the reply says the problem
+        is open, and the hub offers its Proof under that reply (state['open_problem_suggestion'])."""
+        decision = self.state.get('proof_routing') or {}
+        self.state['open_problem_suggestion'] = {'mode': 'prove', 'request': request, 'files': list(self.state['files']),
+                                                 'effort': decision.get('effort') or 'high',
+                                                 'reason': decision.get('reason', '')}
+        self.state.pop('proof_routing_required', None)
+        self._preparation().update(status='offered')
+        self._save()
+        return super()._stream(self._payload([]))
 
     def _writer_proof_action(self, files, target=None):
         refs = list(files)

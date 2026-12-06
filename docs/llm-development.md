@@ -1119,8 +1119,8 @@ task the user paused, stopped or cancelled (or that the shutdown paused) holds
 them; one that did not finish marks them `unfinished`, and the turn then starts
 after `orchestrator.SCHEDULED_UNFINISHED` instead of `SCHEDULED_NOTE` (only for a
 request scheduled through the Assistant). A held request starts with
-`POST /api/queue/<task>/start` (`Hub.start_scheduled`, refused while the
-conversation is busy) or after Resume (`Hub._release_hold`) once the resumed work
+`POST /api/queue/<task>/start` (`Hub.start_scheduled`: the next turn when nothing
+runs, `run_parallel` beside running work; refused over a paused investigation) or after Resume (`Hub._release_hold`) once the resumed work
 ends by itself. It starts through `_assistant_turn(task=...)` so the queued task
 keeps its ID; `/api/queue/<task>/cancel` removes it. Start, cancel and a start
 that fails update the proposal named on the task (`Hub._proposal_status`), never
