@@ -3422,8 +3422,11 @@ class WriteupRunner(ResearchRunner):
             if pasted and not (found and self._inferred_sources(goal)):
                 self._inline_material = goal.strip()
             elif not found:
-                raise ValueError('Nothing to summarize yet: the conversation has no results.' if variant == 'summary' else
-                                 'Give the write-up something to work from: pin notes, a draft or a PDF, or paste rough notes')
+                if variant == 'summary':
+                    raise ValueError('Nothing to summarize yet: the conversation has no results.')
+                # Marked so that the Assistant can write the file as a document instead (orchestrator._no_material).
+                raise WorkerInputError('Give the write-up something to work from: pin notes, a draft or a PDF, or paste rough notes',
+                                       details={'mode': 'writeup', 'missing': 'material'})
         self._templates, self._template_texts = list(template_files), texts
         self._notes, self._output, self._conversation = notes, output, conversation
         self._variant, self._scoped, self._deliver = variant, bool(scoped or variant), deliver

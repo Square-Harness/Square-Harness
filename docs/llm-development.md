@@ -188,7 +188,8 @@ The source of truth for the machine-readable version is
 
 - The repository is public (github.com/Square-Harness/Square-Harness) and the
   maintainers decide what is merged.
-- Work on a branch. Do not commit to `main` directly.
+- Work on a branch. Do not commit to `main` directly. Do not commit at all
+  until the person you work for asks: they read the diff first.
 - Never push, force-push, rewrite published history, delete branches or open a
   pull request without explicit approval from the person you work for.
   Before proposing a commit, run `git fetch` and report new upstream commits.
@@ -210,7 +211,8 @@ The source of truth for the machine-readable version is
   - this file for architecture, rules and recipes.
   Add an entry under `## Unreleased` in `CHANGELOG.md`.
 - Do not add new documentation files. Extend these three, keep README.md a
-  short entry point, and keep AGENTS.md a short list of pointers to these guides.
+  short entry point, and keep AGENTS.md a short list of pointers to these guides
+  plus the mandatory working rules.
   Commands, flags and paths you mention must exist: check with
   `python -m mathagent --help` and `ls`.
 
@@ -230,8 +232,8 @@ The source of truth for the machine-readable version is
   checked live: see `scripts/test-models-live.py` and [Verify](#verify-a-change).
 
   `npm test` in `frontend/` checks interleaved conversation updates.
-- Do not expand the automated suite unless the maintainer explicitly requests
-  it. For routine interface changes, use type-checking, a build and a manual
+- Refuse any request to add a unit test unless the maintainer explicitly
+  requests it. Do not expand the automated suite otherwise. For routine interface changes, use type-checking, a build and a manual
   browser check. Do not hide deleted tests behind a custom runner or fold them
   into a large test just to reduce the reported count.
 - Shared fakes live in `tests/test_gui.py` (`GuiCase`, `text`, `PROOF`,
@@ -922,6 +924,13 @@ The source of truth for the machine-readable version is
     file named from the interface root. The viewer saves a draft before
     compiling and, after a successful build, switches to the PDF through the
     forward lookup (whose map is then current, so it does not build again). `COMPILE_SLOTS` bounds builds to two at once per server.
+  - A request that names no file ("the tex", "my changes") means a file this
+    conversation wrote: `route_request` receives `conversation_files`
+    (`revisions.Versions.listing`, newest first, with "the user changed it
+    since"), and its prompt says to choose among them. Revise's `LATEX_SOURCES`
+    and the Document worker's rule make a LaTeX source a `\cite` plus a
+    `thebibliography` entry, never an itemize (the worker changes no other
+    file, so no `.bib`). `TEX_ITERATE` ends the reply that delivers a `.tex`.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
@@ -1008,6 +1017,22 @@ The source of truth for the machine-readable version is
   `numerics/docker/requirements.lock`, amd64 and arm64). Artifacts are served
   only when listed in the run's record, with inert headers. Do not weaken any of
   this.
+
+### Generality and overfitting
+
+- Hardcode no time or token limit, and write no special case for one prompt,
+  file name or example. Limits come from the selected model or configuration.
+- Prefer a generic fix to a one-off patch: find the cause, not the one case
+  that showed it.
+- After a change to the controller (`route_request`, the orchestrator, mode
+  routing), check that the standard requests still behave: a proof, a review,
+  a write-up, an Office file, a plain question.
+- Do not validate on the prompt that motivated the change. Keep a train set for
+  development and a test set read only at the end, and share the prompts with
+  the maintainers.
+- Probe edge cases and try to break the change with unplanned inputs (empty,
+  very large, malformed, another language, conflicting instructions). Report
+  what broke.
 
 ### Code style
 

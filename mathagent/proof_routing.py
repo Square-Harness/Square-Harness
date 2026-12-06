@@ -171,6 +171,10 @@ document (notes.md and notes-old.md, numbered or dated drafts), the newest is me
 request is about the earlier state (undo a change, restore the old version); clarify which file
 only when different documents could be meant. A question about the user's own recent edits to a
 file ("check what I just changed") is route direct: the Assistant compares the versions.
+When the request speaks of "the tex", "my file", "my changes", "my comments" or "the next version" without naming a
+file, the file is one of conversation_files (the newest first; above all one the user changed since), never another
+file of the workspace, even one that holds text looking like comments; only a request that names another file means
+that one.
 A request to summarize a whole attached PDF or give its main results calls for explore with that file, and a
 request to explain it calls for explain, even if its title, subject and contents are unknown. Explain gives a step-by-step explanation of a file or of a part the
 request names (a result and its proof, a page, a section); summarize
@@ -697,7 +701,7 @@ def _inspection(inspect, request):
 
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
-                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False):
+                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, conversation_files=()):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -706,7 +710,8 @@ that refused or could not serve the call (deepinfra.provider_busy): the controll
 Assistant can still delegate, and the routing is tried again if the turn resumes before its first answer call.
 
 `overview` lists the workspace's files (tools.workspace_overview) and `known_files` their paths, which a task
-may name like attachments. `inspect(tool, arguments)` runs search_text or read_file for the routing step when
+may name like attachments. `conversation_files` lists, one line each, the files this conversation's workers wrote and
+whether the user changed them since (revisions.Versions.listing). `inspect(tool, arguments)` runs search_text or read_file for the routing step when
 it asks to look at files before deciding (route "inspect"), while inspections supply new evidence.
 """
     timeout = getattr(client, 'timeout', None)
@@ -726,6 +731,8 @@ it asks to look at files before deciding (route "inspect"), while inspections su
     material = {'current_user_request': query, 'attachment_references': list(files), 'recognized_source_objectives': reading,
                 'prior_reference_excerpts': prior, 'suggested_specialist': suggested_mode,
                 'workspace_files': overview or '(no listing)'}
+    if conversation_files:
+        material['conversation_files'] = '\n'.join(conversation_files)
     if web_context is not None:
         material['public_web'] = web_context
     if office_context:

@@ -1990,8 +1990,17 @@ When several files are versions of one document (`notes.md` and
 `notes-old.md`, `report.tex` and `report-2.tex`), "my notes" means the newest
 version, unless you ask about the earlier state (undo a change, go back to the
 old version); the Assistant asks which file only when different documents could
-be meant. Any text format can be revised: code, LaTeX, data and settings,
-Markdown and plain text.
+be meant. When you say "the tex", "my file", "my changes" or "my comments" without
+naming a file, it is a file this conversation wrote or revised (the newest
+first, above all one you changed since), never another file of the folder. Any
+text format can be revised: code, LaTeX, data and settings, Markdown and plain
+text.
+
+A `.tex` file the conversation delivers (a write-up, a summary or a Document) is
+yours to edit: change it, write remarks in the text where you want a change,
+save it, and ask for the next version; the reply ends with a sentence that says
+so. The sources a worker adds to a LaTeX file are cited with `\cite` and listed
+in the file's own `thebibliography` environment, not as a list of links.
 
 The worker edits a working copy of the file and changes only what you asked
 for; the rest of the file is kept as it is, with its encoding and each line's

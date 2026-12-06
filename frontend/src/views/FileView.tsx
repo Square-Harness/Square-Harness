@@ -293,7 +293,10 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   useEffect(() => {
     if (!inFront) return
     const keys = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && file?.editable) { event.preventDefault(); void save() }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && file?.editable) {
+        // On a TeX source, the save also compiles it and shows the PDF, as Compile does.
+        event.preventDefault(); void (file.compilable ? compile() : save())
+      }
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && file?.compilable && !modalOpen()) { event.preventDefault(); void compile() }
     }
     window.addEventListener('keydown', keys)
@@ -411,6 +414,12 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   // Deleting the file shown: asked for here, confirmed in a dialog, and the viewer closes with the file.
   const [deleting, setDeleting] = useState<'ask' | 'busy' | null>(null)
   const [deleteError, setDeleteError] = useState('')
+  const [copied, setCopied] = useState(false)
+  const copyText = file?.kind === 'markdown' || file?.kind === 'text'
+    ? <button type="button" className="btn btn-quiet btn-small" title="Copy the whole text of this file"
+      onClick={() => { void navigator.clipboard.writeText(draft).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500) }) }}>
+      {copied ? 'Copied' : 'Copy'}</button>
+    : null
   const remove = async () => {
     setDeleting('busy'); setDeleteError(''); leaving.current = true
     try {
@@ -450,6 +459,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     {workingFile}
     {file?.kind === 'markdown' && <button type="button" className="btn btn-quiet btn-small file-view-mode" onClick={() => setEditing((on) => !on)}>
       {editing ? 'Preview' : 'Edit'}</button>}
+    {copyText}
     {file && <a className="btn btn-quiet btn-small" href={fileDownloadUrl(path)} download={file.name}
       title={dirty ? 'Download the file as last saved; save first to include your changes' : 'Download this file'}>
       <DownloadIcon size={14} /> Download</a>}
@@ -469,6 +479,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         tools={<>
           {workingFile}
           {file?.kind === 'markdown' && <button type="button" className="btn btn-quiet btn-small" onClick={() => setEditing((on) => !on)}>{editing ? 'Preview' : 'Edit'}</button>}
+          {copyText}
           {compileButton}
           {switchButton}
           {file?.editable && <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>}

@@ -1000,6 +1000,8 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
           {index === officeIndex && officeCard}
           {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
             .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
+          {final && item.content && deliveredFiles(steps).map(outputs => <div key={outputs.document} className="message-actions delivered-file">
+            <span className="muted small">{outputs.document!.split('/').pop()}</span><RevisionActions outputs={outputs} /></div>)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
@@ -1044,6 +1046,14 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
 }
 
 /** What the model started for a message, at which effort, with a way to cancel it. */
+/** The files the Document and Revise workers of this turn wrote, once each (the last version), to offer them again
+ * under the final answer, where the reader is. */
+function deliveredFiles(steps: { item: TranscriptItem }[]) {
+  const files = new Map<string, NonNullable<TranscriptItem['outputs']>>()
+  for (const { item } of steps) if (item.role === 'route' && item.outputs?.document) files.set(item.outputs.document, item.outputs)
+  return [...files.values()]
+}
+
 function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode: ChatMode; index: number; item: TranscriptItem }) {
   const app = useApp()
   const [error, setError] = useState('')

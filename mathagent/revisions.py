@@ -774,6 +774,15 @@ class Checker:
 
 # -- what the worker is asked, and the list of changes ------------------------------------------------------------
 
+# How a source the objective gives is added to a LaTeX file: cited where it supports a sentence and listed in the file's
+# own bibliography. The worker changes no other file, so it cannot start a .bib; a list of links is not a bibliography.
+LATEX_SOURCES = ('SOURCES IN LATEX: cite a source the objective gives with \\cite{key} in the sentence it supports, and '
+                 'list it in a thebibliography environment before \\end{document}: one \\bibitem{key} with the authors, '
+                 'the title, the year and, when given, the address as \\url{...} (add \\usepackage{url} if the file does '
+                 'not load it or hyperref). If the file already has a bibliography, add to it in its own form. Never '
+                 'list sources in an itemize or enumerate list.')
+
+
 def instructions(name, lines, check_note='', look=False, slides=''):
     """What the Revise worker is asked to do, appended to its goal: first the table of the frames of a presentation
     (`slides`, from frame_table), then the rules."""
@@ -783,7 +792,7 @@ def instructions(name, lines, check_note='', look=False, slides=''):
         check += (' When the change is visual (a figure, the layout of a page or a slide, a table), call look_document on '
                   'a line of it before you change it, and again after your change: judge the result from the image, and '
                   'do not work a drawing out in your head when you can look at it.')
-    return (('\n\n' + slides if slides else '') +
+    return (('\n\n' + slides if slides else '') + ('\n\n' + LATEX_SOURCES if name.lower().endswith('.tex') else '') +
             '\n\nFILE TO MODIFY: ' + name + f' ({lines} lines). The user asked for a modification of this existing file. '
             'You work on a copy of it: read_document and search_document read your copy, edit_document and '
             'write_document change it; the harness saves it in place when you finish and shows the user every change. '
@@ -1369,8 +1378,9 @@ class Versions:
         except (OSError, ValueError):
             return None
 
-    def context(self, limit=20):
-        """A short account of the conversation's files for the main agent's instructions; '' when there is none."""
+    def listing(self, limit=20):
+        """One line for each file the conversation wrote, newest first: how it was written and whether the user
+        changed it since; [] when there is none."""
         lines = []
         for record in self.latest()[:limit]:
             which, digest = self._baseline(record)
@@ -1383,6 +1393,11 @@ class Versions:
             state = ('it no longer exists' if current is None else 'unchanged since' if sha256(current) == digest
                      else 'the user changed it since: file_changes shows how')
             lines.append(f"- {record['path']}: {made} ({record.get('created', '')[:16].replace('T', ' ')} UTC); {state}.")
+        return lines
+
+    def context(self, limit=20):
+        """A short account of the conversation's files for the main agent's instructions; '' when there is none."""
+        lines = self.listing(limit)
         if not lines:
             return ''
         return ('\nFILES THIS CONVERSATION WROTE (paths in the open folder; the latest version of each):\n'

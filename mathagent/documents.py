@@ -52,7 +52,10 @@ def instructions(fmt):
               'removes that line. ')
     latex = ('For LaTeX, write a complete document that compiles on its own, from \\documentclass to \\end{document}, '
              'with standard packages (amsmath, amssymb, amsthm, ...) and a definition for every command you use; '
-             'the harness compiles it and repairs reported errors. ') if fmt in (None, 'tex') else ''
+             'the harness compiles it and repairs reported errors. Cite a source the objective gives with \\cite{key} '
+             'where it supports a sentence and list it in a thebibliography environment before \\end{document} '
+             '(one \\bibitem{key} with the authors, the title, the year and the address as \\url{...} when given, '
+             'with \\usepackage{url}); never list sources in an itemize or enumerate list. ') if fmt in (None, 'tex') else ''
     return ('\n\nDOCUMENT TO WRITE: the user asked for a document. Write it as a file that the harness saves in their '
             'folder. The controller handles names and preserves existing files by numbering new ones. An existing output '
             'filename is not an input source or an obstacle. Never put file-management notes in the file. '

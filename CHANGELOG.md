@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A write-up asked for with nothing to write up (no notes, draft, file or earlier result) no longer fails: the same
+  request is written as a LaTeX document instead.
+- The files that the workers of a turn wrote or revised are offered again under the final reply (View, View the
+  PDF, Download).
+- The file viewer has a **Copy** button that copies the whole text of the file, unsaved changes included. On a
+  `.tex` file, Ctrl+S (⌘+S) also compiles it and shows the PDF, as Compile does.
+- "The tex", "my file", "my changes" or "my comments", said without a file name, now mean a file the conversation
+  wrote or revised (the router is given that list), not another file of the folder.
+- The sources that Revise and Document add to a LaTeX file are cited with `\cite` and listed in a `thebibliography`
+  environment of the file, instead of a bulleted list of links.
+- A reply that delivers a `.tex` file ends with a sentence saying that you can edit it, write remarks in the text and
+  save it, and that you go on with it together.
 - A LaTeX source can be compiled from the file viewer: **Compile** (Ctrl+Enter, ⌘+Enter on a Mac) saves your
   changes, builds the PDF of the same name beside it (even when there is none yet) and shows it at the place you
   were editing. A failed build lists its

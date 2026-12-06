@@ -1047,6 +1047,7 @@ class ModeOrchestrator(Orchestrator):
                                              overview=state.get('workspace_overview', ''),
                                              notebook_inspection=bool(state.get('notebook_source')),
                                              known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
+                                             conversation_files=(versions.listing() if (versions := getattr(self.agent, 'file_versions', None)) is not None else ()),
                                              web_context={'as_of_utc': state.get('as_of'),
                                                           'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
                                              **({'office_context': True} if office is not None and office.offered else {}))

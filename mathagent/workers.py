@@ -991,8 +991,11 @@ def run_worker(host, parent, budget, action, child, save):
     except (AgentError, ValueError, OSError) as exc:
         clear_progress()
         error = worker_error(exc, mode)
+        # A write-up with nothing to write up is written as a document instead (orchestrator._no_material).
+        instead = (error.get('details') or {}).get('missing') == 'material' and not action.get('files')
         host.update_card(child, status='stopped' if error['retryable'] else 'failed',
-                          outcome=str(exc), error=str(exc), error_code=error['code'],
+                          outcome='Nothing to write up: the file is written as a document instead.' if instead else str(exc),
+                          error=str(exc), error_code=error['code'],
                           agent_error={k: error[k] for k in ('code', 'message', 'scope', 'retryable') if k in error})
         host.saved()
         # Only a native job that exists is named: Resume reloads the job a child points to.

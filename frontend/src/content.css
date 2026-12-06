@@ -685,3 +685,7 @@ div.queued-note > span > span { margin-left: 0.3em; }
 /* A long conversation's last turns, drawn first (ChatView): held at the bottom, where they stay once the earlier
    turns are drawn above them. */
 .chat-scroll .sheet-inner.chat-inner.chat-inner-tail { justify-content: flex-end; }
+/* A file a worker wrote, offered again under the final answer. */
+.message-actions.delivered-file { flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 4px; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 10px; width: fit-content; max-width: 100%; }
+.message-actions.delivered-file > .muted { font-weight: 600; margin-right: 6px; overflow-wrap: anywhere; }
