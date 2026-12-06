@@ -2639,7 +2639,9 @@ class Hub:
             self.bus.publish('memory')
         return memory.Memory(self.base, root, project, chat_id=chat_id, on_change=changed,
                              instructions=personalization.load(self.base)['instructions'],
-                             notebook=(project_snapshot or {}).get('notes', ''))
+                             notebook=(project_snapshot or {}).get('notes', ''),
+                             others=lambda: [other for other in projects.list_projects(self.root)
+                                             if other['id'] != (project_snapshot or {}).get('id')])
 
     def _open_problem_card(self, suggestion, model=None):
         """A Proof the user starts (Start on the card), never the Assistant, with its cost stated."""
