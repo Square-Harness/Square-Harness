@@ -999,6 +999,8 @@ class ModeOrchestrator(Orchestrator):
             if child is not None and child['status'] == 'complete':
                 answer = (child.get('result') or {}).get('answer')
                 if isinstance(answer, str) and answer.strip():
+                    if mode == 'typo_check':  # its box, counted by code, under its headline (summary.py)
+                        answer = summary.above(child.get('summary'), answer, after=summary.TYPO_HEADLINE)
                     return self._worker_reply(child, answer)
         return super()._document_answer()
 

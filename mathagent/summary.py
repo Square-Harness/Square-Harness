@@ -32,6 +32,9 @@ TITLE = re.compile(r'^#\s+\S')
 # Where the box goes in a referee report: after the paragraph that opens with the report's own recommendation
 # (the box does not repeat it); above the report when there is none.
 RECOMMENDATION = re.compile(r'^\s*\*\*\s*(?:Recommendation|Recommandation)\b', re.I)
+# Where the box goes in a typo check: after its headline ("Typo check: N remark(s)..."). That box is written by
+# code (review.typo_summary), not by a model call.
+TYPO_HEADLINE = re.compile(r'^\s*\*\*Typo check:')
 # Output allowance of the call (reasoning included), not a length: what is not generated is not charged. On 60
 # measured summary calls (DeepSeek V4.1 Flash) the output was 26 to 3341 tokens, median about 550; the margin
 # is for models that reason longer. A low cap would cut the call, and the reply would have no summary.
@@ -110,7 +113,7 @@ def parse(text, limits=None):
 
 def render(value):
     """The summary as shown above the reply: a quotation starting with a light bulb, each labelled line its own
-    paragraph, a list kept together; its line of limits, if any, in a second quotation starting with a warning sign."""
+    paragraph, a list or a table kept together; its line of limits, if any, in a second quotation starting with a warning sign."""
     lines = [l.rstrip() for l in value.split('\n') if l.strip()]
     limits = [l.lstrip() for l in lines if l.lstrip().startswith(WARNING[0])]
     box = _quote([l for l in lines if not l.lstrip().startswith(WARNING[0])], BULB)
@@ -123,12 +126,16 @@ def render(value):
 def _quote(lines, sign):
     out = []
     for line in lines:
-        bullet = bool(re.match(r'\s*[-*]\s', line))
-        if out and not (bullet and out[-1][1]):
-            out.append(('', False))
-        out.append((line, bullet))
+        # A list, or a table, keeps its lines together; any other line is its own paragraph.
+        kind = 'list' if re.match(r'\s*[-*]\s', line) else 'table' if line.lstrip().startswith('|') else None
+        if out and not (kind and out[-1][1] == kind):
+            out.append(('', None))
+        out.append((line, kind))
     lines = [text for text, _ in out]
-    lines[0] = f'{sign} {lines[0]}'
+    if out[0][1] == 'table':
+        lines[:0] = [sign, '']  # a table cannot start with the sign: the sign gets its own line, hidden by the box
+    else:
+        lines[0] = f'{sign} {lines[0]}'
     return '\n'.join('> ' + line if line else '>' for line in lines)
 
 

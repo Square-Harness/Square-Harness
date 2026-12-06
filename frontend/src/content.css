@@ -95,6 +95,11 @@
   border: 1px solid var(--ink-soft-strong); border-radius: 50%; box-shadow: var(--shadow-sm);
 }
 .prose blockquote.summary-box > :last-child { margin-bottom: 0.7em; }
+.prose blockquote.summary-box > p:empty { display: none; }  /* the sign of a box that starts with a table */
+/* A table in a box (the typo check's) is centred, as wide as its content. */
+.prose blockquote.summary-box table { display: table; width: auto; max-width: 100%; margin: 2px auto 10px; }
+.prose blockquote.summary-box :is(th, td) { padding-right: 28px; }
+.prose blockquote.summary-box :is(th, td):last-child { padding-right: 0; }
 /* The limits of a reply whose work stopped early, right under its summary. */
 .prose blockquote.summary-warning {
   background: color-mix(in srgb, #f5c518 20%, var(--sheet)); border-color: #d9a514;

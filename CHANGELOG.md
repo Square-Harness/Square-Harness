@@ -27,6 +27,9 @@
   the interface shows as it is.
 - Skill pages: "counted under Usage" and "Saved model requests in Files" named places that no longer exist; they now
   point to Details.
+- A Typo check shows, under its first line, a light-bulb box with a small
+  table of its remarks (kind of remark, lines), or "All clear!" for a clean paper.
+  It is counted from the report, with no model call.
 - A Review report or a literature review shown although its work stopped early
   (written with gaps, or a review whose budget ran out) now gets its summary
   too, followed by a yellow box with a warning sign that says what is missing

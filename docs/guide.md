@@ -1162,10 +1162,10 @@ is unchanged, and `proof.md` holds only the proof. The sketch is kept in the
 job's report.
 
 **Summaries above long replies.** Some skills open a long reply with a few
-labelled lines that say what it concludes; today Explain, Explore, Review and
-Literature review do (more skills will follow). The format of each summary is a
-plain text file in
-`mathagent/skills/summary/` (for example `explain.md`): edit it to change what
+labelled lines that say what it concludes; today Explain, Explore, Review,
+Literature review and Typo check do (the Typo check's box is counted by the
+harness, with no model call). The format of each other summary is a plain text
+file in `mathagent/skills/summary/` (for example `explain.md`): edit it to change what
 the summary says, empty it to turn that summary off. Start the harness with
 `--no-summary` to show no summary at all. A reply shorter than 300 words gets
 none. A Review report or a literature review that is shown although its work
@@ -1494,7 +1494,11 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   suggested correction is then checked against the paper (a formula change with
   its computation; names and bibliography entries are never "corrected"). No
   proof is checked and there is no recommendation. About 16 calls and 2.5
-  minutes with DS4 for a 3,000-line paper.
+  minutes with DS4 for a 3,000-line paper. Under its first line, a box marked
+  with a light bulb holds a small centred table: one row per heading of the
+  report, with its count and the lines it names (each place once); a clean
+  paper gets "All clear! No typo or presentation problem found." The harness
+  counts it from the report, with no model call; `--no-summary` hides it.
 
 - **Explain**: an explanation of a text for a mathematician from another field:
   a result and its proof, a page, a section, a whole paper, a screenshot, or a

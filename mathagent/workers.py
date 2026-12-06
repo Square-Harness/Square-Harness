@@ -879,6 +879,15 @@ def run_worker(host, parent, budget, action, child, save):
                 if mode == 'literature':
                     facts = summary_facts(runner.state)
                 _summarize(child, agent, shown[0], context['query'], result['answer'], state_lock, save, limits, facts)
+            if (REVIEW_MODES.get(kind) == 'typos' and not getattr(host.args, 'no_summary', False)
+                    and not (result_error or {}).get('retryable') and hasattr(runner, 'typo_summary')):
+                # A typo check's box is counted by code from its remarks (review.typo_summary): no model call.
+                value = runner.typo_summary()
+                if value:
+                    with state_lock:
+                        child['summary'] = {'mode': 'typo_check', 'source': 'code', 'status': 'complete', 'value': value,
+                                            'reply_sha256': summary.digest(result['answer'])}
+                        save()
             if runner.state.get('progress'):
                 result['progress'] = copy.deepcopy(runner.state['progress'])
             if mode in ('writeup', 'summarize') and runner.state:

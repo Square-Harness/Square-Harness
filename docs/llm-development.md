@@ -470,7 +470,16 @@ The source of truth for the machine-readable version is
   box under its title line (`summary.TITLE`); `review.md`, the download and the
   job's `draft` stay without it. A failure only saves the reason; the answer is
   never changed. To add a skill, add its file and its entry in `FILES`, and
-  place the summary where that skill's reply is built.
+  place the summary where that skill's reply is built. A Typo check has no
+  instruction file and makes no call: `review.typo_summary` counts the remarks
+  from the same `_presentation_groups` as the report (`typocheck.py` overrides
+  them for its lanes), and `workers` saves it as a `child['summary']` with
+  `source: 'code'`; `_document_answer` shows it under the headline
+  (`summary.TYPO_HEADLINE`). Its counts are the report's, duplicates included;
+  its table (kind of remark, lines) names each place once, at most
+  `review.TYPO_SUMMARY_LINES` per row, and `summary.render` keeps a table's
+  lines together inside the box (a box that starts with a table gets its sign on
+  a line of its own, which the frontend hides).
 - **Saved jobs stay readable.**
   - Old proof jobs (v0.4) remain inspectable but cannot resume.
   - Old Critique chats continue as ordinary mathematical chats. Saved Critique
