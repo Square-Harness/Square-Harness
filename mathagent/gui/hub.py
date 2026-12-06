@@ -513,8 +513,8 @@ class Task:
         self.proposal = None
         # A turn run in parallel beside the work of conversation ``origin_chat``: (that conversation, its card's index).
         self.side = None
-        # A scheduled request held because the work before it was paused or stopped by the user, or the interface
-        # restarted: it starts only with Start now (or after Resume, once that work ends by itself).
+        # Whether this scheduled request waits for the user: a mirror of its conversation's hold (Hub.schedule_held,
+        # Hub._set_hold), shown on its card.
         self.held = False
         # Whether the work a scheduled request waits for did not finish (paused, stopped, failed): its note says so.
         self.unfinished = False
@@ -1034,7 +1034,7 @@ class Hub:
 
     def _restore_scheduled(self):
         """At start, or when another folder is opened: the scheduled requests saved there wait again, held, with
-        Start now and Cancel. One that cannot be restored is dropped, and its proposal marked lost."""
+        Run now and Cancel. One that cannot be restored is dropped, and its proposal marked lost."""
         self.followups, self.schedule_held = {}, set()
         for chat_id, records in store.load_scheduled(self.root).items():
             kept, lost = [], []
@@ -1407,7 +1407,11 @@ class Hub:
         plan, made_with = store.take_proposal(self.root, chat_id, proposal_id, choice)
         taken = plan['status']
         try:
-            model = self.selected_model(model or made_with)
+            try:
+                model = self.selected_model(model or made_with)
+            except ValueError:
+                # The model of an old proposal is gone (another model after a restart): the current one, as resume_side.
+                model = self.selected_model()
             reasoning_effort = reasoning_effort if reasoning_effort is not None else self._reasoning_effort(None)
             request, skill = plan['request'], plan['skill']
             if choice == 'parallel':

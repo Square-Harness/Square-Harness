@@ -19,7 +19,7 @@ from ..investigation import load_record
 from ..numerics.artifacts import ExperimentStore
 from ..style import macro_definitions
 from ..tools import decode_text, is_project_notebook
-from . import store
+from . import aside, store
 
 MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_SNAPSHOT = 32 * 1024 * 1024
@@ -199,6 +199,21 @@ class _Snapshot:
             elif role == 'experiment':
                 title = 'Numerical experiment'
                 text = _paragraphs(item.get('purpose'), item.get('run_status'))
+            elif role == 'aside' and item.get('parallel_result'):
+                # The end of a request run in parallel: its turn's reply, or how it ended (read-only: no buttons).
+                name = _label(item.get('skill'))
+                role, title = 'parallel_result', 'Result of the parallel ' + name
+                if item.get('outcome') != 'finished' or not text.strip():
+                    text = (f'The parallel {name} was stopped before it finished.' if item.get('outcome') == 'stopped'
+                            else f'The parallel {name} finished, with no reply.' if item.get('outcome') == 'finished'
+                            else f'The parallel {name} did not finish' + (': ' + item['error'] if item.get('error') else '.'))
+            elif role == 'aside':
+                # A message sent during a run and the reply given beside the work; one that got no answer is left out.
+                if item.get('pending') or item.get('discarded') or not text.strip():
+                    continue
+                question = aside.ASKED_STATUS if item.get('preset') == 'status' else str(item.get('question') or '')
+                self.entry(self.messages, 'Chat author', question, role='aside_question', time=item.get('time'))
+                role, title = 'aside_answer', 'Square Harness'
             elif role == 'tool':
                 tool = item.get('tool_name') or 'tool'
                 call = calls.pop(0) if calls else {}
@@ -350,6 +365,14 @@ class _Snapshot:
         # Assign a separate scope to this chat even when its private Findings tab spans a project.
         chat_id = self.chat['id']
         owned = store._chat_evidence(self.chat) | self.plan_jobs
+        # The results of the requests run in parallel, each in its hidden conversation: they belong to this one.
+        for _, side_id in store.side_chats(self.chat):
+            try:
+                side = store._chat_evidence(store.load_chat(self.root, side_id))
+                # Its turn's saved state names a worker's saved answer as that worker's job too: read it once, as an answer.
+                owned |= {(folder, job) for folder, job in side if folder != 'research' or ('answers', job) not in side}
+            except _UNAVAILABLE:
+                self.warn('The results of a request run in parallel are unavailable.')
         if not owned:
             return
         entries = [row for row in project_index.collect(self.root) if row.get('chat_id') in (None, chat_id)]

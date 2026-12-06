@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Requests during a run, the remaining repairs. The reply given during a run has the main reply's output cap
+  (`orchestrator.ASIDE_PREDICT = MAIN_PREDICT`, also for the fallback call) and up to eight rounds of reads
+  (`ASIDE_ROUNDS`); a reply that reaches its cap is kept with a line saying it was cut at the length limit (item
+  `cut: true`). It has no total time limit (the transport's own guard still ends a dead stream), and a message still
+  waiting for its answer has **Cancel** (`POST /api/chats/<id>/aside/<aside>/cancel`); its text comes back to the box.
+  It sees each worker's last 20 activity lines of 600 characters, objectives and requests whole, and the last 20
+  exchanges of the run; each call is fitted to the context as the turn's own calls are, the oldest exchanges dropped
+  first, and a plain failure says when the conversation is too long to answer beside the run. Later turns read the
+  reply, request and error of a request run in parallel whole. Scheduled requests wait as one per conversation:
+  **Run now** on the first, **Resume** or a new message lets every one start in turn, and Cancel applies the start
+  rule again. Beside running work, **Run now** starts only a request with a known skill allowed in parallel (409
+  otherwise); a Revision, Write-up or Summary card has **Run now** whenever nothing runs. The line telling a scheduled
+  request that it was scheduled enters the context with its turn, when it commits. **Stop** also cancels the
+  conversation's work still waiting for a free place. After a restart, a proposal marked scheduled or started with
+  nothing behind it is marked lost. A request run in parallel that could not start or has ended is never drawn as
+  paused (the parent card is read first), and one that ended "incomplete" stays resumable. A finished parallel
+  Exploration's card names its answer, so **Open in notebook** finds it. The card of a request run in parallel
+  refreshes while it alone runs. Job pages, approvals and the hidden conversation's address lead to the conversation
+  the request serves (the chat view gives `side_of`; an approval gives `origin_chat`). Pausing one request run in
+  parallel cancels the question being answered only when nothing else of the conversation runs. A parallel turn with
+  an empty reply says it finished with no reply, and one whose requested worker failed is recorded as failed. A
+  scheduled request alone no longer makes the page say the conversation or the folder is busy; deleting the
+  conversation asks to cancel it first, and opening another folder is refused while a scheduled request could not be
+  saved. The Parallel work panel names each scheduled request by its skill and request. Keyboard focus follows a
+  proposal button, **Start the proof** and **Run now** to the card or turn that replaces them; at phone width a
+  scheduled card's buttons take their own row. A Proof proposal states what a high-effort Proof may use. **Run now**
+  and **Start it now** say in their tooltip when they set a paused turn aside. An old proposal whose model is gone
+  starts with the current model. Shared copies include the messages answered during a run and the results of
+  requests run in parallel.
 - Requests during a run, four repairs. A Write-up or a Summary can no longer be run in parallel, nor with **Run now**
   beside running work: it writes from the conversation's record, which a turn of its own does not have, and it failed
   at once; like Revision it is scheduled (`hub.NOT_IN_PARALLEL`). A scheduled request no longer starts while the

@@ -531,7 +531,13 @@ one with a message.
   results returned so far; a skill still running has given nothing yet, so the
   answer holds none of its findings and never guesses the time left. It is
   marked **Answered during the run**, and it changes nothing in the running
-  work.
+  work. It can be as long as an ordinary reply, and the Assistant may read this
+  guide, finished results and earlier parts of the conversation in several
+  steps before answering; an answer that reaches the length limit is shown as
+  it is, with a line saying so. In a very long conversation the oldest
+  exchanges of the run are left out of what it reads, and when even that does
+  not fit, the message gets no answer and says the conversation is too long to
+  answer beside the run.
 
   When your message asks for new work (another proof, a literature review, a
   figure, a document), the Assistant does not do it on the spot: it proposes
@@ -549,11 +555,16 @@ one with a message.
     nothing of the work still running. Every skill can run this way except
     three, which can only be scheduled: Revision, which edits one of your
     files while other work may read it, and Write-up and Summary, which write
-    from what the conversation obtained and would not have it. Its card appears in the conversation and its agents
-    in the notebook's **Agents**, like any other work. When it ends, its reply
-    is added to the conversation as **Result of the parallel** followed by the
-    skill's name (or a line saying it was stopped or did not finish), and the
-    Assistant has it for your later messages.
+    from what the conversation obtained and would not have it. A proof run
+    this way runs at high effort: under the buttons of a Proof proposal, a line
+    says what that may use. Its card appears in the conversation and its agents
+    in the notebook's **Agents**, like any other work, and follows its progress.
+    When it ends, its reply is added to the conversation as **Result of the
+    parallel** followed by the skill's name (or a line saying it was stopped,
+    finished with no reply, or did not finish, as when its skill failed), and the
+    Assistant has it, whole, for your later messages. A request run in parallel
+    that could not start, or ended, is never shown as paused; one whose reply
+    was cut at its length limit can be resumed.
   - **Schedule it for later** keeps it for when all the work of the
     conversation ends, requests run in parallel included. Until then it stands
     in the conversation as a card of its skill marked **Scheduled**, with
@@ -564,40 +575,54 @@ one with a message.
     was paused, stopped or failed before finishing.
 
   A scheduled request starts by itself only when the work before it ended by
-  itself. When you pause or stop that work, it waits: its card says so and
-  offers **Run now** and **Cancel**, and **Resume** lets it start again once
-  the resumed work ends. It also waits while the Assistant's own turn is
-  paused and can be resumed, whoever paused it (you, or a provider error): a
-  scheduled request never sets a paused turn aside by itself. **Run now** on
-  the card does, as a new message would; over a paused investigation it is
+  itself. When you pause or stop that work, the conversation's scheduled
+  requests wait together: their cards say so. They also wait while the
+  Assistant's own turn is paused and can be resumed, whoever paused it (you,
+  or a provider error): a scheduled request never sets a paused turn aside by
+  itself. **Resume**, **Run now** on the first one, or a new message you send
+  ends that wait: the requests then start one after the other as the work
+  before each ends. **Run now** as a new turn sets a paused turn aside, as a
+  new message would (its tooltip says so); over a paused investigation it is
   refused until you resume the investigation or stop it with a report.
-  Scheduled requests are kept when the interface
-  restarts; they then wait the same way, with **Run now** and **Cancel**.
-  **Run now** is on every scheduled card: while other work is still running it
-  starts the request at once in parallel with that work (a Revision, a Write-up or a Summary cannot,
-  and stays scheduled); when nothing runs it starts it as the next turn.
+  Scheduled requests are kept when the interface restarts; they then wait the
+  same way. **Run now**: when nothing of the conversation runs, every
+  scheduled card has it and it starts the request as the next turn; while
+  other work is still running, it starts the request at once in parallel with
+  that work, which only a request of a skill that can run in parallel can do
+  (a Revision, a Write-up, a Summary or a message that names no skill has
+  **Cancel** only, until the work ends). A scheduled request alone does not
+  make the conversation busy: you can still move it to another project, open
+  another folder (the request stays saved in its own) and start other jobs;
+  to delete the conversation, cancel its scheduled requests first.
   **Pause**, **Resume** and **Stop** under the text box act on all the work of
   the conversation: the Assistant's turn and the requests run in parallel. A
   paused request run in parallel also has its own **Resume** on its card;
   when you resume only that request, the Assistant's turn stays paused and a
   line under the conversation offers **Resume the assistant's turn**. Work
-  still waiting for a free place when you press **Pause** is cancelled, since
-  it has done nothing yet; its card can start it again. What a request run in
-  parallel produced (its files, its checks, its reply) opens from the
-  conversation, and a later write-up of the conversation includes it. The
-  **↑** key in an empty text box also recalls the messages you sent during a
-  run. A message with an attached file or a skill picked with `@` is not sent
-  to the Assistant during the run: it is scheduled as it is, and shown the
-  same way. A message sent while the work is pausing stays in the text box:
-  send it once the work has paused. One message is answered at a time, up to
-  12,000 characters; **Pause** and **Stop** also cancel one still waiting for
-  its answer, and a message that gets no answer comes back to the text box.
-  The running work does not see these exchanges, but later turns do. Each
-  answer takes one model call on the whole conversation, which counts in the
-  conversation's usage, as the requests run in parallel do; with a single
-  local GPU it waits for the skills' calls. It works the same while only a
-  request run in parallel, or a job you started from a card, is at work. The
-  conversation search finds these messages and their answers.
+  still waiting for a free place when you press **Pause** or **Stop** is
+  cancelled, since it has done nothing yet; its card can start it again. What
+  a request run in parallel produced (its files, its checks, its reply, an
+  exploration's answer) opens from the conversation, its job pages and the
+  approvals it asks for lead to this conversation, and a later write-up of the
+  conversation includes it. After a button under a reply (a proposal, **Start
+  the proof**) or **Run now**, the keyboard focus moves to the card or the turn
+  that replaces it. The **↑** key in an empty text box also recalls the
+  messages you sent during a run. A message with an attached file or a skill
+  picked with `@` is not sent to the Assistant during the run: it is scheduled
+  as it is, and shown the same way. A message sent while the work is pausing
+  stays in the text box: send it once the work has paused. One message is
+  answered at a time, up to 12,000 characters. An answer has no time limit:
+  with a single local GPU it may wait a long time behind the skills' model
+  calls, so a message still waiting for its answer has **Cancel**; **Pause**
+  and **Stop** also cancel it when they stop all the work (pausing a single
+  request run in parallel leaves it), and a message that gets no answer comes
+  back to the text box. The running work does not see these exchanges, but
+  later turns do. Each answer takes model calls on the whole conversation,
+  which count in the conversation's usage, as the requests run in parallel
+  do. It works the same while only a request run in parallel, or a job you
+  started from a card, is at work. The conversation search finds these
+  messages and their answers, and a shared copy of the conversation includes
+  them and the results of the requests run in parallel.
 - **Ask the Assistant about Square Harness** ("what can you do?", "how does the
   review work?", "what happens to my files?"): it reads the matching section of
   this guide and answers from it.
@@ -759,7 +784,9 @@ one with a message.
     starts its first worker: a direct answer never waits behind long jobs, and
     a turn that needs a worker waits in the queue (in order of request) for a
     place; a turn you resume goes ahead of new work. Cancelling that wait
-    pauses the turn, which keeps its work.
+    pauses the turn, which keeps its work. Requests scheduled for when their
+    conversation's work ends are listed apart, each with its skill and the
+    start of its request; they take no place.
   - **Personalization** chooses the theme (Blue, Black, White or Paper, Black by
     default, or following the system: Blue when it is dark, Paper when it is light) and one of eight inks
     for buttons, links, your messages and the logo, and the **Background**: a

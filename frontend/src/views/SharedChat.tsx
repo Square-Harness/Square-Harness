@@ -174,6 +174,10 @@ function conversationMessages(messages: Message[]) {
     if (message.role === 'user' || message.role === 'review') {
       finishReply()
       visible.push(message)
+    } else if (message.role === 'aside_question' || message.role === 'aside_answer' || message.role === 'parallel_result') {
+      // What was said during a run, and the result of a request run in parallel, stand where they happened.
+      finishReply()
+      if (message.text.trim() || message.files?.length) visible.push(message)
     } else if (message.role === 'assistant' && messages[index + 1]?.role !== 'tool') {
       if (message.text.trim() || message.files?.length) reply = message
     } else if (message.role === 'route' && message.title === 'Question') {
@@ -279,8 +283,10 @@ function Reader({ snapshot }: { snapshot: Snapshot }) {
       <a key={key} href={'#' + key} aria-current={tab === key ? 'page' : undefined}><Icon size={17} />{name}</a>)}</nav>
     {tab === 'conversation' && <section aria-label="Conversation">
       {messages.length ? messages.map((message, index) =>
-        <article className={'shared-message shared-' + message.role} key={index}>
-          <header><h2>{message.role === 'user' ? 'User' : message.role === 'review' ? 'Review' : 'Square Harness'}</h2><MessageTime value={message.time} /></header>
+        <article className={'shared-message shared-' + (message.role === 'aside_question' ? 'user' : message.role === 'aside_answer' || message.role === 'parallel_result' ? 'assistant' : message.role)} key={index}>
+          <header><h2>{message.role === 'user' ? 'User' : message.role === 'aside_question' ? 'User, during the run'
+            : message.role === 'aside_answer' ? 'Square Harness, during the run' : message.role === 'parallel_result' ? message.title || 'Result run in parallel'
+            : message.role === 'review' ? 'Review' : 'Square Harness'}</h2><MessageTime value={message.time} /></header>
           <EntryBody entry={message} files={files} />
         </article>)
         : <p className="shared-empty">No messages in this snapshot.</p>}
