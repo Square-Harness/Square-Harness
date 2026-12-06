@@ -2391,12 +2391,13 @@ class Hub:
             main.unavailable_source_files = unavailable_sources
             main.personal_context = personal_context
             main.project_context = projects.context(project_snapshot)
-            # The Assistant's notes. The list is frozen for the turn; a turn resumes with the list it started with,
-            # and a turn saved without one (before notes existed, or with them switched off) resumes without them.
-            main.memory = self._memory(root, chat_id, project_snapshot) if previous is None or 'memory_context' in previous else None
-            main.memory_context = '' if main.memory is None else (
-                previous['memory_context'] if previous is not None else
-                main.memory.context(memory.context_chars(main.workspace.result_chars)))
+            # The standing context: the user's instructions, the project notebook and the list of the
+            # Assistant's notes, in one message frozen for the turn. A turn resumes with the message it started
+            # with; one saved before that message existed resumes with the two separate ones it had, without notes.
+            main.memory = self._memory(root, chat_id, project_snapshot) if previous is None or previous.get('memory_tool') else None
+            main.standing_context = previous.get('standing_context', '') if previous is not None else memory.standing(
+                personal_context, main.project_context,
+                main.memory.context(memory.context_chars(main.workspace.result_chars)) if main.memory is not None else '')
             main.notebook_source = notebook_source
             main.notebook_answer = notebook_answer
             images.bind(main, image_refs)
@@ -2443,8 +2444,8 @@ class Hub:
                         state['reasoning_effort'] = task.reasoning_effort
                     if personal_context:
                         state['personal_context'] = personal_context
-                    if main.memory is not None:
-                        state['memory_context'] = main.memory_context
+                    if main.standing_context:
+                        state['standing_context'], state['memory_tool'] = main.standing_context, main.memory is not None
                     if state.get('investigation'):
                         task.investigation_id = state['investigation']['id']
                         task.investigation_phase = state['investigation']['phase']
@@ -2636,7 +2637,9 @@ class Hub:
                            'revision': event['revision'], 'project': project if event['scope'] == 'project' else None}}])
             self.bus.publish('chat_saved', chat=chat_id)
             self.bus.publish('memory')
-        return memory.Memory(self.base, root, project, chat_id=chat_id, on_change=changed)
+        return memory.Memory(self.base, root, project, chat_id=chat_id, on_change=changed,
+                             instructions=personalization.load(self.base)['instructions'],
+                             notebook=(project_snapshot or {}).get('notes', ''))
 
     def _open_problem_card(self, suggestion, model=None):
         """A Proof the user starts (Start on the card), never the Assistant, with its cost stated."""

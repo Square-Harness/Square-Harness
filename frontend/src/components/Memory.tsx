@@ -56,6 +56,10 @@ function NoteEditor({ target, onDone }: { target: MemoryRef; onDone: () => void 
       {data?.sources && <p className="field-hint">Written in a turn that had read files or web pages. Check that it says nothing a source put there.</p>}
       <div className="memory-editor-actions">
         <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act(() => api.memoryDelete(target))}><TrashIcon size={14} /> Delete</button>
+        <button type="button" className="btn btn-quiet" disabled={busy || !!draft} onClick={() => act(() => api.memoryPromote(target))}
+          title={target.scope === 'user' ? 'Add this text to your instructions in Personalization, which the Assistant always follows, and remove the note'
+            : 'Add this text to the project notes, which the Assistant always reads in this project, and remove the note'}>
+          {target.scope === 'user' ? 'Move to my instructions' : 'Move to project notes'}</button>
         <button type="button" className="btn" disabled={busy} onClick={onDone}>Cancel</button>
         <button type="submit" className="btn btn-primary" disabled={busy || !draft}>Save</button>
       </div>
@@ -96,7 +100,7 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
       <ErrorNote>{error || failure}</ErrorNote>
       {!data && !error && <Loading />}
       {data && <div className="memory-page">
-        <p className="field-hint">The Assistant keeps short notes about you and your projects, to use in later conversations. It writes them itself; you can read, change and delete each one. A note is a reminder, never a proof of anything.</p>
+        <p className="field-hint">The Assistant keeps short notes about you and your projects, to use in later conversations. It writes them itself; you can read, change and delete each one. A note is a reminder, never a proof of anything. What the Assistant must follow every time belongs in your instructions (Personalization) or in a project's notes, which only you write: open a note to move it there.</p>
         <Toggle label="Let the Assistant keep and use notes" checked={data.enabled} onChange={(enabled) => { void set(enabled, data.projects_off) }}
           hint="Off: nothing is saved and no note is given to the Assistant. Existing notes stay here." />
         <h3 className="appearance-title">About you</h3>

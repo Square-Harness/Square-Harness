@@ -1017,6 +1017,32 @@ def memory_delete(h, body):
     return {'deleted': True}
 
 
+@route('POST', '/api/memory/promote')
+def memory_promote(h, body):
+    """The user moves a note into the file they write themselves: their standing instructions for a note about
+    them, the project notebook for a project's note. Only the user does this; the Assistant never writes those files."""
+    hub = h.server.hub
+    scope, project = body.get('scope'), body.get('project')
+    folder = _notes_folder(hub, scope, project)
+    try:
+        note = memory.read(folder, body.get('name'))
+    except FileNotFoundError as exc:
+        raise store.NotFound(str(exc)) from None
+    if scope == 'user':
+        current = personalization.load(hub.base)
+        personalization.save(hub.base, macros=current['macros'], revision=current['revision'],
+                             instructions='\n\n'.join(part for part in (current['instructions'].rstrip(), note['text'].strip()) if part))
+        hub.bus.publish('personalization')
+    else:
+        current = projects.read_project(hub.root, project)
+        hub.update_project(project, revision=current['revision'],
+                           notes='\n\n'.join(part for part in (current['notes'].rstrip(), note['text'].strip()) if part))
+        hub.bus.publish('projects')
+    memory.remove(folder, body.get('name'))
+    hub.bus.publish('memory')
+    return {'moved': True}
+
+
 @route('POST', '/api/memory/undo')
 def memory_undo(h, body):
     """Put back what the last change of this note replaced (the Undo of a "Saved to memory" line)."""

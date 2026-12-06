@@ -1143,10 +1143,12 @@ class Orchestrator:
                 'exists and any unresolved references the worker reports. The card carries the files. '
                 'Do not restate the mathematics or imply that the document received a mathematical review.\n'
                 if self._document_delivered() else '') + self._slides_note(tools)}]
+                # One message of standing context (memory.standing); a turn without it (the terminal, a turn
+                # saved before it existed) has the user's instructions and the project notebook as two messages.
                 + [{'role': 'user', 'content': value} for value in
-                   (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
-                    WORKSPACE_FILES + self.state['workspace_overview'] if self.state.get('workspace_overview') else '',
-                    getattr(self.agent, 'memory_context', '') if getattr(self.agent, 'memory', None) is not None else '')
+                   ((getattr(self.agent, 'standing_context', ''),) if getattr(self.agent, 'standing_context', '') else
+                    (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', '')))
+                   + (WORKSPACE_FILES + self.state['workspace_overview'] if self.state.get('workspace_overview') else '',)
                    if value]
                 + self._model_messages(),
             'options': {'num_ctx': self.agent.ctx, 'num_predict': predict,

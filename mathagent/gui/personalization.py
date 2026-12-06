@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""Private preferences shared by conversations under one authenticated GUI root."""
+"""Private preferences shared by conversations under one authenticated GUI root.
+
+The standing instructions are a file, /memories/user/INSTRUCTIONS.md of the Assistant's tree (memory.py).
+`personalization.json` keeps the LaTeX macros and a copy of the instructions, which an installation from
+before the file existed is read from, once."""
 import fcntl
 import json
 import os
@@ -9,6 +13,7 @@ from pathlib import Path
 import re
 import uuid
 
+from .. import memory
 from ..ledger import _atomic_write, _directory, _read
 from ..style import _group, strip_comments
 
@@ -55,8 +60,13 @@ def load(root):
     if base.exists() or base.is_symlink():
         _directory(base)
         path = base / _FILE
-        if path.exists() or path.is_symlink():
-            return json.loads(_read(path, limit=64000))
+        value = json.loads(_read(path, limit=64000)) if path.exists() or path.is_symlink() else None
+        text = memory.read_instructions(root)
+        if value is not None and text is None and value['instructions']:
+            memory.write_instructions(root, value['instructions'])  # Saved before the instructions were a file.
+        if value is not None or text is not None:
+            return {'macros': '', 'revision': '', **(value or {}),
+                    'instructions': (value or {}).get('instructions', '') if text is None else text}
     return {'instructions': '', 'macros': '', 'revision': ''}
 
 
@@ -71,6 +81,7 @@ def save(root, *, instructions, macros, revision):
         if previous['revision'] != revision:
             raise StalePersonalization('Personalization changed in another session. Reopen settings to load the saved version.')
         value = {'instructions': instructions, 'macros': macros, 'revision': uuid.uuid4().hex}
+        memory.write_instructions(root, instructions)
         _atomic_write(base / _FILE, json.dumps(value, ensure_ascii=False).encode())
         return value
     finally:

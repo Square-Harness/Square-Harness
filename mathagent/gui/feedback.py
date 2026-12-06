@@ -164,7 +164,7 @@ def _text(value):
 
 def _redact(value):
     if isinstance(value, dict):
-        value = {key: item for key, item in value.items() if key not in ('index_view', 'dependency_entries', 'memory_context')}
+        value = {key: item for key, item in value.items() if key not in ('index_view', 'dependency_entries', 'standing_context')}
         for key in ('brief', 'solver_leads'):
             if isinstance(value.get(key), dict):
                 value[key] = {k: v for k, v in value[key].items() if k in ('entries', 'omitted', 'sha256')}
@@ -191,9 +191,10 @@ def _redact(value):
             except (ValueError, RecursionError):
                 pass
         from ..briefs import LEAD_START, LEAD_END
-        from ..memory import CONTEXT
-        if value.startswith(CONTEXT):
-            return '[Assistant notes omitted]'  # the list of notes, wherever a request that carried it was saved
+        from ..memory import CONTEXT, STANDING
+        if value.startswith((CONTEXT, STANDING)):
+            # The standing context (the user's preferences and the list of notes), wherever a request carrying it was saved.
+            return '[Assistant notes omitted]'
         value = re.sub(re.escape(LEAD_START) + '.*?' + re.escape(LEAD_END), '[Prior research record omitted]', value, flags=re.S)
         return _text(value)
     return value
