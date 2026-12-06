@@ -2391,7 +2391,8 @@ class Orchestrator:
 
     def _reviews(self):
         """This turn's finished literature reviews, as (child, review), in delegation order."""
-        return [(child, child['result']['answer']) for child in self.state['children']
+        return [(child, summary.above(child.get('summary'), child['result']['answer'], after=summary.TITLE))
+                for child in self.state['children']
                 if child['action']['mode'] == 'literature' and child['status'] == 'complete'
                 and not child.get('companion')  # the one beside a review feeds the reply; its card holds it
                 and isinstance(child.get('result'), dict) and child['result'].get('status') in ('complete', 'partial')
@@ -2451,7 +2452,8 @@ class Orchestrator:
             value = child.get('result') or {}
             if mode == 'literature' and self._reviews():
                 # A second summary of a finished review can strengthen a theorem beyond its sources.
-                return self._worker_reply(child, value['answer'])
+                review = next((text for owner, text in self._reviews() if owner is child), value['answer'])
+                return self._worker_reply(child, review)
             if mode == 'web_research' and child['status'] == 'complete' and value.get('answer'):
                 return self._worker_reply(child, value['answer'])
         if (decision.get('route') == 'web_lookup' or not decision and not self.state['children']):

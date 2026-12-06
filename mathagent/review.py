@@ -4072,3 +4072,19 @@ def export_evidence(state):
     return [{'kind': 'review', 'mode': 'detailed_review', 'status': 'detailed review', 'qualifiers': quals, 'links': links,
              'summary': f'{len(valid)} re-check(s) judged valid; {len(unchecked)} unchecked unit(s)',
              'evidence': {'valid_rechecks': valid, 'unchecked': unchecked}}]
+
+
+def summary_limits(state):
+    """Why a report was shown before its review was finished, in plain words, for the summary's line of limits
+    (summary.INCOMPLETE). The job's own stop reason is worded for the card ("Generated-token budget exhausted
+    before a final answer."); the summary needs what it means for the reader. None when the reason is not a known one."""
+    reason = str(state.get('stop_reason') or '')
+    low = reason.lower()
+    if any(word in low for word in ('token', 'allowance', 'budget', 'output limit')):
+        return ('The review ran out of its token allowance before it was finished. The report is a preliminary '
+                'reading, written from the work done up to that point. The review can be resumed with more budget '
+                'to finish it.')
+    if 'gaps' in low:
+        return ('The review finished with gaps: some parts could not be checked as planned. The report lists them in '
+                'its section "Limits of this review".')
+    return None

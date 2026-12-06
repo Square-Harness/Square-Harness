@@ -7,7 +7,7 @@
 // authenticated /api/artifacts endpoint serves after validating its id and name.
 import { Children, cloneElement, Fragment, isValidElement, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { renderToString } from 'katex'
-import { KATEX, MathMacros, macrosKey } from './MathMacros'
+import { DEFAULT_MACROS, KATEX, MathMacros, macrosKey } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -177,7 +177,7 @@ const FIRST_CHARS = 1200
 
 export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd }: Props) {
   const macros = useContext(MathMacros)
-  const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
+  const katex = useMemo(() => ({ ...KATEX, macros: { ...DEFAULT_MACROS, ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
     a: ({ href, title, children: label }) => (
       <a href={href} title={title} target="_blank" rel="noopener noreferrer nofollow">{label}</a>

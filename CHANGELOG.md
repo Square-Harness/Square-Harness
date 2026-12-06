@@ -27,6 +27,22 @@
   the interface shows as it is.
 - Skill pages: "counted under Usage" and "Saved model requests in Files" named places that no longer exist; they now
   point to Details.
+- A Review report or a literature review shown although its work stopped early
+  (written with gaps, or a review whose budget ran out) now gets its summary
+  too, followed by a yellow box with a warning sign that says what is missing
+  in plain words. Its wording is in `mathagent/skills/summary/incomplete.md`
+  and the `incomplete-literature.md` / `incomplete-referee.md` beside it.
+- The summary of a Review report names places as "line 19" and lemmas as the
+  manuscript numbers them (no LaTeX labels), and its strengths are the
+  manuscript's, not the report's own repairs.
+- The "Based on" line of a literature review's summary counts the works the
+  review cites, as the harness counted them, not every paper consulted.
+- `\eps` in a title or text shows as ε instead of a red error.
+
+- A finished literature review shows, under its title, a light-bulb box with the
+  answer to the question, the three most useful sources (authors, year, title
+  and what each gives) and how they were read. The downloaded review and
+  BibTeX are unchanged. Format in `mathagent/skills/summary/literature.md`.
 - A finished Review report shows, below its own recommendation, a light-bulb
   box with the decisive issue (how many serious issues, the most serious one
   and where) and the manuscript's strengths. Format in

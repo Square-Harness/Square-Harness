@@ -433,11 +433,30 @@ The source of truth for the machine-readable version is
   `frontend/src/mathtext.ts`, `.summary-box` in `content.css`), a terminal or the
   report shows the plain quotation. Do not touch `proof_policy.py` for it.
 - **Summary above a long reply.** A skill listed in `summary.FILES` (today
-  Explain, Explore and Review) gets one more call after its worker finishes a
-  complete answer that is the reply (an Explore-kind worker with the whole
-  request, or a whole-paper Review that ended `reviewed`; see
-  `workers._summarize`). The instructions are `skills/summary/<skill>.md`, one
-  file per skill, without frontmatter (so it is not a catalog skill); a missing
+  Explain, Explore, Review and Literature) gets one more call after its worker
+  finishes an answer that is the reply (an Explore-kind worker with the whole
+  request and a complete answer, a whole-paper Review that ended `reviewed`,
+  `partial` or `budget_exhausted`, or a Literature review that ended `complete`
+  or `partial` and is not the companion of a Review; see `workers._summarize`).
+  A report or review that stopped early passes its reason as `limits`, in plain
+  words: a Literature review `litreview.summary_limits` (the facts of
+  `_issues`, without terms such as "draft unit"), a Review
+  `review.summary_limits` (token allowance ran out, or finished with gaps).
+  `summary.incomplete(mode)` then adds `incomplete.md` (shared rules) and the
+  skill's own `incomplete-<skill>.md` to the instructions, so one skill's
+  examples never leak into another's; the wording lives in those files, the
+  code gives only facts (the one ready-made sentence, with its number in
+  digits, is the count of statements a review left out). The summary must end
+  with exactly one line that starts with `summary.WARNING` (⚠️): `summary.parse`
+  rejects it otherwise, and rejects such a line in a finished reply's summary.
+  `summary.render` puts that line in a second quotation under the box, which
+  the frontend (`rehypeSummaryBox`) draws as a yellow box (`.summary-warning`).
+  A Literature review also passes `facts` (`litreview.summary_facts`: how the
+  cited works were read, counted by code) for the "Based on" line, since its
+  "About" line counts every paper consulted. A retryable stop (the child stays
+  interrupted) gets no call; an answer the Assistant rewrites (an unfinished
+  Explore answer, a proof that did not pass) gets none either. The
+  instructions are `skills/summary/<skill>.md`, one file per skill, without frontmatter (so it is not a catalog skill); a missing
   or empty file, `--no-summary`, or a reply under `summary.MIN_WORDS` words means
   no call. The call goes through the worker's budgeted client, is made once per
   answer, and its record (`child['summary']`: status, `reply_sha256`, value or
@@ -446,7 +465,10 @@ The source of truth for the machine-readable version is
   shown, in the same light-bulb box as the proof sketch (`sketch.BULB`). In a
   Review report (`_review_reply`) the box goes after the paragraph that opens
   with the report's own recommendation (`summary.RECOMMENDATION`), above the
-  report when there is none, and before any literature position section. A failure only saves the reason; the answer is
+  report when there is none, and before any literature position section. A
+  Literature review is shown through `Orchestrator._reviews`, which adds the
+  box under its title line (`summary.TITLE`); `review.md`, the download and the
+  job's `draft` stay without it. A failure only saves the reason; the answer is
   never changed. To add a skill, add its file and its entry in `FILES`, and
   place the summary where that skill's reply is built.
 - **Saved jobs stay readable.**

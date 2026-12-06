@@ -17,9 +17,17 @@ You receive the user's request and the full referee report. Write only the summa
 
 The summary is placed right AFTER the report's own "Recommendation" line, so do NOT repeat the recommendation.
 
+Write for a mathematician who has not read the report. Name a place as "line 19" or "lines 13–15" (one form, in the
+language of the report), never as "L19", "l. 19" or a file name or path. Name a lemma or theorem as the manuscript
+numbers it ("Lemma 3") or by its place ("the lemma at lines 48–50"), never by its LaTeX label (`lem:ratio`) or an
+internal id (M1). The strengths are strengths of the MANUSCRIPT: never what the report itself adds (its repairs, its
+examples, its suggestions).
+
 Model (English labels; French: Point décisif / Points forts):
 
 **Decisive issue.** How many serious issues the report finds and the most serious one, with its place (line,
-statement) and what is wrong, in one sentence. If the report finds none: "none".
+statement) and what is wrong, in one sentence. If the report finds none: "none". Begin with the count itself
+("Two serious issues: …", "No serious issue: …"), never with "The report finds". Name only the most serious issue;
+the others are only counted, and minor remarks (typos, title, metadata) are left out.
 **Strengths.** What the report finds correct or valuable in the manuscript, in half a sentence (a result that holds,
 a proof step that is right, a useful idea).
