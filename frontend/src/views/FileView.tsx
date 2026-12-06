@@ -293,8 +293,10 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   useEffect(() => {
     if (!inFront) return
     const keys = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && file?.editable) { event.preventDefault(); void save() }
-      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && file?.compilable && !modalOpen()) { event.preventDefault(); void compile() }
+      const command = event.ctrlKey || event.metaKey, key = event.key.toLowerCase()
+      // A LaTeX source that compiles: Ctrl+S, like Ctrl+Enter, saves and compiles; elsewhere Ctrl+S only saves.
+      if (command && (key === 'enter' || key === 's') && file?.compilable && !modalOpen()) { event.preventDefault(); void compile() }
+      else if (command && key === 's' && file?.editable) { event.preventDefault(); void save() }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
@@ -385,8 +387,9 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
       setSwitching('')
     }
   }
+  const saveTitle = file?.compilable ? `Save without compiling (${MOD_KEY}+S saves and compiles)` : `Save (${MOD_KEY}+S)`
   const compileButton = file?.compilable && <button type="button" className="btn btn-quiet btn-small" disabled={compiling || saving}
-    onClick={() => void compile()} title={`Compile into ${file.name.replace(/\.tex$/i, '.pdf')} (${MOD_KEY}+Enter)${dirty ? '; your changes are saved first' : ''}`}>
+    onClick={() => void compile()} title={`Compile into ${file.name.replace(/\.tex$/i, '.pdf')} (${MOD_KEY}+Enter or ${MOD_KEY}+S)${dirty ? '; your changes are saved first' : ''}`}>
     {compiling ? 'Compiling…' : 'Compile'}</button>
   const pdfName = compiled?.pdf.split('/').pop() || ''
   const compileNote = compiled && !compiled.needs_rebuild && !compiled.ok && (
@@ -459,7 +462,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
       title="Delete this file from its folder"><TrashIcon size={14} /> Delete</button>}
     {file?.editable && <>
       <span className="muted small file-view-state" role="status">{state}</span>
-      <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>
+      <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title={saveTitle}>Save</button>
     </>}
   </>
   return (
@@ -471,7 +474,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           {file?.kind === 'markdown' && <button type="button" className="btn btn-quiet btn-small" onClick={() => setEditing((on) => !on)}>{editing ? 'Preview' : 'Edit'}</button>}
           {compileButton}
           {switchButton}
-          {file?.editable && <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>}
+          {file?.editable && <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title={saveTitle}>Save</button>}
           {deletable && <button type="button" className="icon-btn" aria-label={'Delete ' + name} title="Delete this file from its folder"
             onClick={() => { setDeleteError(''); setDeleting('ask') }}><TrashIcon size={17} /></button>}
         </>}

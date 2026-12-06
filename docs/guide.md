@@ -624,7 +624,8 @@ one with a message.
   at that line, in an `\input` file of the same folder when the text comes from
   one. The place you land on flashes. The buttons appear only for such a pair.
   A LaTeX source that starts a document can be compiled from the viewer, with or
-  without a PDF beside it: **Compile** (or Ctrl+Enter, ⌘+Enter on a Mac) saves
+  without a PDF beside it: **Compile** (or Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘S
+  on a Mac) saves
   your changes, then builds the PDF of the same name in the same folder, creating
   it the first time, and shows it at the place you were editing. If the build fails,
   the viewer lists the errors: click one to go to its line (in an `\input` file,

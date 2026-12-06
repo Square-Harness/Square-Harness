@@ -914,7 +914,7 @@ The source of truth for the machine-readable version is
     stay in the editor. A failed build keeps the existing PDF. Source and
     input digests are rechecked before replacing a PDF after a build.
     `compile_source` (`POST /api/files/compile`, the viewer's **Compile** and
-    Ctrl/⌘+Enter) builds any source that starts a document (`target_pdf`,
+    Ctrl/⌘+Enter or Ctrl/⌘+S) builds any source that starts a document (`target_pdf`,
     reported as `compilable` by `/api/files/view`) into the PDF of its name,
     creating it when missing. It shares `_build` with the forward lookup, so
     the same rules hold; it skips the build when the recorded map is current,
