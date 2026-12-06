@@ -66,7 +66,8 @@ class BudgetClient:
             budget['adaptive_limits'] = dict(adaptive_limits)
         for key in ('tokens', 'input_tokens', 'seconds', 'max_tokens', 'max_input_tokens', 'max_seconds'):
             value = budget.get(key)
-            if value is None and key in ('max_tokens', 'max_input_tokens'):
+            # No time limit: the reply given during a run (Hub._answer_aside), which Pause, Stop and shutdown cancel.
+            if value is None and key in ('max_tokens', 'max_input_tokens', 'max_seconds'):
                 continue
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
                 raise ValueError('Invalid Assistant budget: ' + key)
@@ -179,7 +180,8 @@ class BudgetClient:
 
     @property
     def remaining_seconds(self):
-        remaining = self.pool.state['max_seconds'] - self.snapshot()['seconds']
+        limit = self.pool.state['max_seconds']
+        remaining = math.inf if limit is None else limit - self.snapshot()['seconds']
         if self.deadline is not None:
             waiting = getattr(self._admitted, 'waiting_since', None)
             extension = time.monotonic() - waiting if waiting is not None else 0
@@ -243,10 +245,12 @@ class BudgetClient:
 
     def stream(self, payload):
         admitted = False
-        deadline = generation_deadline(self.remaining_seconds)
+        # Without a time limit the wait for a model slot has no deadline either (Pause or Stop still ends it).
+        remaining = self.remaining_seconds
+        deadline = generation_deadline(remaining) if math.isfinite(remaining) else None
         try:
             with self.inference_slot(deadline=deadline):
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     raise AssistantAdmissionRefused('The time allowance elapsed before model dispatch.')
                 admitted = True
                 yield from self._stream(payload)

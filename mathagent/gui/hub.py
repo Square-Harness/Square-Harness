@@ -26,7 +26,7 @@ import uuid
 
 from ..agent import Agent, AgentError, ModelNotDispatched, Ollama
 from ..assistant_budget import AssistantBudget, BudgetClient
-from ..call_policy import CallContextError
+from ..call_policy import CallContextError, allocate_call
 from ..conversation_sources import check_upload_mentions, conversation_sources, references_previous_pdf, review_paper_urls
 from ..deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, generation_deadline
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
@@ -52,10 +52,10 @@ from ..source_tasks import excludes_external_sources, explore_sources, named_exp
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
 from ..router import EXPLICIT_MODES, JOB_MODES
-from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULE_SKILLS, SCHEDULED_NOTE,
+from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, ASIDE_TOO_LONG, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULE_SKILLS, SCHEDULED_NOTE,
                             SCHEDULED_UNFINISHED, TALK_DESIGN,
                             WRITEUP_NEEDS, Orchestrator, WorkerInterrupted, assistant_transport, check_assistant_transport,
-                            talk_step)
+                            talk_step, AsideReply)
 from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
@@ -1212,17 +1212,29 @@ class Hub:
                 side.stop_reason = reason
                 side.cancel.set()
 
+    def cancel_aside(self, chat_id, aside_id):
+        """Cancel on a question still waiting for its answer (POST /api/chats/<id>/aside/<aside>/cancel): its call stops,
+        wherever it is (waiting for a model slot, or answering), and the item says it got no answer. The next question
+        can then be asked."""
+        with self._lock:
+            side = self._asides.get(chat_id)
+            if side is None or side.aside_id != aside_id:
+                raise ValueError('This question is no longer being answered.')
+        self._cancel_aside(chat_id, 'You cancelled this question.')
+        return {'cancelled': aside_id}
+
     def _answer_aside(self, chat_id, side, turn, question):
         """The side call of ask_now. Its failure is shown on the question and costs the running turn nothing."""
         fields, client, root = None, None, side.root
         wait = _ModelWait(lambda waiting: self._aside_waiting(root, chat_id, side.aside_id, waiting))
         try:
-            # The same model and endpoint as the turn, with its own small allowance; a hosted quota counts the call
-            # in the client, as for any other. mode='aside' binds no sandbox.
+            # The same model and endpoint as the turn, with its own allowance (the main reply's cap for each of its
+            # calls) and no total time: the transport's own guard ends a dead stream, and Pause, Stop, shutdown or
+            # Cancel end the question. A hosted quota counts the call in the client, as for any other. mode='aside'
+            # binds no sandbox.
             agent, _ = self._engine(side, mode='aside', think=False)
-            agent.client.timeout = min(agent.client.timeout, aside.SECONDS)
             client = BudgetClient(agent.client, max_tokens=ASIDE_PREDICT * (ASIDE_ROUNDS + 1), max_input_tokens=None,
-                                  max_seconds=aside.SECONDS, concurrency=1)
+                                  max_seconds=None, concurrency=1)
             with self._lock:
                 entry = self._parents.get(chat_id)
             parent = entry[1]() if entry is not None and entry[0] is turn else None
@@ -1262,28 +1274,40 @@ class Hub:
                 reply = parent.answer_aside(question, status, wait.watch(client), earlier=earlier, act=act)
             elif not own:
                 # Work the user started outside the turns: no turn is running, so the Assistant answers on the saved
-                # conversation, given every request run in parallel and every job of the conversation.
+                # conversation, given every request run in parallel and every job of the conversation. That history
+                # is fitted as a turn fits it: its tool payloads and long answers archived, reachable with
+                # read_conversation (answer_aside, Orchestrator._working_history).
                 history = [{key: value for key, value in message.items() if key != 'images'}
                            for message in store.image_history(chat)]
                 history = history or store.legacy_history(chat)
                 status = {**aside.work_snapshot(chat, others), 'scheduled': kept, 'proposals': offered}
                 parent = Orchestrator(agent, lambda *args: {})
-                parent.state = {'status': 'running', 'history': history, 'history_prefix_count': len(history),
-                                'messages': copy.deepcopy(history), 'pending_calls': [], 'children': []}
+                parent.state = {'status': 'running', 'history': history, 'history_prefix_count': 0,
+                                'messages': [], 'pending_calls': [], 'children': []}
                 reply = parent.answer_aside(question, status, wait.watch(client), beside='job', earlier=earlier, act=act)
             else:
+                # Before the turn has a context: one call on what the Agents panel shows, with the same cap, fitted
+                # to the context the same way.
                 payload = {'model': agent.model, 'think': False, 'stream': True,
                            'messages': aside.fallback_messages(chat, question, store.ROUTE_NAMES, time.time()),
-                           'options': {'num_ctx': agent.ctx, 'num_predict': aside.OUTPUT_TOKENS,
+                           'options': {'num_ctx': agent.ctx, 'num_predict': ASIDE_PREDICT,
                                        'temperature': agent.temperature}}
-                parts, done = [], False
-                for event in wait.watch(client).stream(payload):
+                watched = wait.watch(client)
+                try:
+                    payload, _ = allocate_call(watched, payload, ASIDE_PREDICT)
+                except CallContextError:
+                    raise AgentError(ASIDE_TOO_LONG) from None
+                parts, done, reason = [], False, None
+                for event in watched.stream(payload):
                     parts.append((event.get('message') or {}).get('content') or '')
-                    done = done or bool(event.get('done'))
+                    if event.get('done'):
+                        done, reason = True, event.get('done_reason', reason)
                 reply = ''.join(parts).strip()
                 if not done or not reply:
                     raise AgentError('The model returned no complete reply.')
-            fields = {'content': reply}
+                reply = AsideReply(reply, cut=reason == 'length')
+            # A reply that reached its output cap is kept as it is; the page says it was cut at the length limit.
+            fields = {'content': str(reply), **({'cut': True} if getattr(reply, 'cut', False) else {})}
         except KeyboardInterrupt:
             fields = {'discarded': True, 'error': side.stop_reason or 'The question was cancelled.'}
         except Exception as exc:
@@ -1455,7 +1479,7 @@ class Hub:
                   'pending': False, 'time': store._now(),
                   **({'proposal': card['proposal']} if card.get('proposal') else {}),
                   **({'job_id': worker['job_id']} if worker.get('job_id') else {}),
-                  **({'error': str(error)[:2000]} if error and outcome != 'finished' else {})}
+                  **({'error': str(error)} if error and outcome != 'finished' else {})}
         try:
             store.finish_side(self.root, chat_id, index, fields, result)
         except (OSError, ValueError, store.NotFound):
@@ -1521,7 +1545,7 @@ class Hub:
                     card.get('status'), card.get('agent_status') or 'stopped')
                 status = 'stopped' if status in ('running', 'waiting') else status
             item = {'id': f'other-{index}', 'skill': store.ROUTE_NAMES.get(card.get('mode'), card.get('mode')),
-                    'objective': str(card.get('request') or '')[:600], 'status': status,
+                    'objective': str(card.get('request') or ''), 'status': status,
                     'started_by': 'the user, in parallel with the other work, as a turn of its own' if side_id
                     else 'the user, in parallel with the other work' if card.get('parallel')
                     else 'the user, from a card of this conversation'}
@@ -1531,7 +1555,8 @@ class Hub:
                 item['seconds'] = int(max(0, now - task.started))
                 if task.kind != 'chat':
                     item.update(self._job_details(self.root, task))
-                    recent = [str(entry.get('text') or '')[:240] for entry in list(task.activity) if entry.get('text')]
+                    recent = [str(entry.get('text') or '')[:aside.RECENT_CHARS] for entry in list(task.activity)
+                              if entry.get('text')]
                     if recent:
                         item['recent_activity'] = recent[-aside.RECENT:]
             work.append(item)

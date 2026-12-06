@@ -30,15 +30,14 @@ from . import agent_views
 
 # A message sent during a run: long enough for a pasted passage or a precise request to propose.
 QUESTION_CHARS = 12000
-# The fallback's answer; answer_aside has its own cap (orchestrator.ASIDE_PREDICT).
-OUTPUT_TOKENS = 600
-# The whole side call: queueing behind the workers' model calls on a single local GPU included.
-SECONDS = 300
-RECENT = 6
-# The exchanges of the run given again to the next side call (open proposals are listed apart, whatever their age).
-EARLIER = 6
-# What the reply of a request run in parallel adds to the model context, at most.
-RECEIPT_CHARS = 6000
+# What the side call is shown of each worker at work: its last RECENT activity lines, each of at most RECENT_CHARS
+# characters. Its objective and the turn's request are given whole. The side call has the main reply's output cap
+# (orchestrator.ASIDE_PREDICT) and no total time: Pause, Stop, shutdown or its own Cancel end it.
+RECENT = 20
+RECENT_CHARS = 600
+# The exchanges of the run given again to the next side call (open proposals are listed apart, whatever their age);
+# the oldest go first when the call cannot fit its context (orchestrator.answer_aside).
+EARLIER = 20
 
 FALLBACK_POLICY = """You are the Assistant of Square Harness. Your turn has just started: you are reading the request
 and choosing what to do, and the skills you start appear in the state below as they start. Meanwhile the user asks
@@ -69,13 +68,13 @@ def snapshot(chat, names, now, others=()):
     request = next((item.get('content', '') for item in reversed(chat.get('transcript') or [])
                     if item.get('role') == 'user' and not item.get('discarded')), '')
     if state.get('status') != 'running':
-        return {'turn': {'request': request[:2000], 'status': 'starting'}, 'workers': []}
+        return {'turn': {'request': request, 'status': 'starting'}, 'workers': []}
     workers = []
     for lane in agent_views.agents(chat, current_only=True):
         progress = lane.get('progress') or {}
         usage = lane.get('usage') or {}
         worker = {'id': lane['id'], 'skill': names.get(lane['mode'], lane['mode']),
-                  'objective': str(lane.get('objective') or '')[:600], 'status': lane['status']}
+                  'objective': str(lane.get('objective') or ''), 'status': lane['status']}
         if lane.get('using'):
             worker['using'] = names.get(lane['using']['mode'], lane['using']['mode'])
         for key in ('phase', 'completed', 'total', 'unit'):
@@ -90,11 +89,11 @@ def snapshot(chat, names, now, others=()):
             worker['output_tokens'] = usage['output_tokens']
         if lane.get('error'):
             worker['error'] = lane['error'].get('code')
-        recent = [str(item.get('text') or '')[:240] for item in lane.get('timeline') or [] if isinstance(item, dict)]
+        recent = [str(item.get('text') or '')[:RECENT_CHARS] for item in lane.get('timeline') or [] if isinstance(item, dict)]
         if recent and lane['status'] == 'running':
             worker['recent_activity'] = recent[-RECENT:]
         workers.append(worker)
-    return {'turn': {'request': request[:2000], 'status': 'running'}, 'workers': workers + list(others)}
+    return {'turn': {'request': request, 'status': 'running'}, 'workers': workers + list(others)}
 
 
 def work_snapshot(chat, others):
@@ -102,7 +101,7 @@ def work_snapshot(chat, others):
     request run in parallel and every job started from a card, running or ended (``others``, Hub._other_work)."""
     request = next((item.get('content', '') for item in reversed(chat.get('transcript') or [])
                     if item.get('role') == 'user' and not item.get('discarded')), '')
-    return {'turn': {'request': request[:2000], 'status': 'complete'}, 'workers': list(others)}
+    return {'turn': {'request': request, 'status': 'complete'}, 'workers': list(others)}
 
 
 def fallback_messages(chat, question, names, now):
@@ -210,16 +209,16 @@ def _exchange(item, names, tools):
 
 
 def _result_pair(item, names):
-    """The end of a request run in parallel in a turn of its own: its outcome, then that turn's reply."""
+    """The end of a request run in parallel in a turn of its own: its outcome, then that turn's reply, whole (as an
+    ordinary turn's reply enters the context; the archiving of old turns applies to it as to any message)."""
     from ..orchestrator import PARALLEL_ENDED
-    receipt = {'skill': _named(item.get('skill'), names), 'request': str(item.get('request') or '')[:1500],
+    receipt = {'skill': _named(item.get('skill'), names), 'request': str(item.get('request') or ''),
                'outcome': item.get('outcome'), **({'proposal': item['proposal']} if item.get('proposal') else {}),
                **({'job_id': item['job_id']} if item.get('job_id') else {}),
-               **({'error': str(item['error'])[:600]} if item.get('error') else {})}
+               **({'error': str(item['error'])} if item.get('error') else {})}
     text = str(item.get('content') or '').strip()
     return [{'role': 'user', 'content': PARALLEL_ENDED + json.dumps(receipt, ensure_ascii=False)},
-            {'role': 'assistant', 'content': (text[:RECEIPT_CHARS] + ('\n\n[cut]' if len(text) > RECEIPT_CHARS else ''))
-             or 'That turn gave no reply.'}]
+            {'role': 'assistant', 'content': text or 'That turn gave no reply.'}]
 
 
 def _answered(item):

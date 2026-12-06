@@ -48,7 +48,7 @@ class SnapshotTests(unittest.TestCase):
         child = {'id': 'c1', 'card_index': 1, 'status': 'running', 'action': {'mode': 'referee', 'request': 'Review paper.pdf'},
                  'progress': {'phase': 'reading', 'completed': 3, 'total': 7, 'unit': 'sections', 'scope': 'private goal'},
                  'usage': {'tokens': 1200, 'seconds': 40},
-                 'agent_timeline': [{'kind': 'tool', 'text': f'Using tool_{n}'} for n in range(9)]}
+                 'agent_timeline': [{'kind': 'tool', 'text': f'Using tool_{n}'} for n in range(25)]}
         chat = {'assistant_state': {'id': 't1', 'status': 'running', 'children': [child]},
                 'transcript': [{'role': 'user', 'content': 'Please review paper.pdf'},
                                {'role': 'route', 'orchestrated': True, 'mode': 'referee', 'request': 'Review paper.pdf',
@@ -60,7 +60,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual({key: worker[key] for key in ('id', 'skill', 'status', 'phase', 'completed', 'total', 'unit', 'seconds')},
                          {'id': 'c1', 'skill': 'Review', 'status': 'running', 'phase': 'reading', 'completed': 3, 'total': 7,
                           'unit': 'sections', 'seconds': 600})
-        self.assertEqual(worker['recent_activity'], [f'Using tool_{n}' for n in range(3, 9)])
+        self.assertEqual(worker['recent_activity'], [f'Using tool_{n}' for n in range(5, 25)])
         self.assertNotIn('private goal', json.dumps(state))
         self.assertNotIn('"id"', aside.fallback_messages(chat, QUESTION, store.ROUTE_NAMES, started)[1]['content'])
 

@@ -873,6 +873,12 @@ def chat_aside(h, body, id):
     return {'ok': True, 'aside': h.server.hub.ask_now(id, _text(body, 'content'))}
 
 
+@route('POST', '/api/chats/' + UUID + r'/aside/(?P<aside>[0-9a-f]{32})/cancel')
+def chat_aside_cancel(h, body, id, aside):
+    """Cancel a message sent during the run that is still waiting for its answer: the item ends with no answer."""
+    return {'ok': True, **h.server.hub.cancel_aside(id, aside)}
+
+
 @route('POST', '/api/chats/' + UUID + r'/proposals/(?P<proposal>p\d{1,6})')
 def chat_proposal(h, body, id, proposal):
     """The user's answer to proposal ``p1``, ``p2``… of a reply given during a run: ``choice`` is "parallel" (start

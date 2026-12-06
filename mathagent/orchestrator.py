@@ -338,14 +338,27 @@ DECIDE_CHOICES = ('parallel', 'later')
 # What can be proposed during a run: the modes of delegate, and the skills the user alone calls (a TikZ figure), which
 # a scheduled request then runs as if called with @.
 SCHEDULE_SKILLS = OFFERED_MODES + EXPLICIT_MODES
-ASIDE_ROUNDS = 2
-ASIDE_PREDICT = 800
+# Rounds of reads (guide, results, conversation) before the reply must be given in words. Its output cap per call,
+# ASIDE_PREDICT, is the main reply's (below MAIN_PREDICT).
+ASIDE_ROUNDS = 8
+# A side call whose context cannot fit, even without the earlier exchanges of the run (answer_aside).
+ASIDE_TOO_LONG = 'The conversation is too long to answer beside the run: ask again once the work has ended.'
+
+
+class AsideReply(str):
+    """The text of a reply given during a run (answer_aside); ``cut``: it reached its output cap."""
+
+    def __new__(cls, text, cut=False):
+        reply = super().__new__(cls, text)
+        reply.cut = bool(cut)
+        return reply
+
 # How an answered aside enters the model context of later turns (gui/aside.py). Model context, never shown to the user.
 ASIDE_ASKED = 'Asked while the previous request was still running, and answered beside it: '
 # How the end of a request the user had run in parallel (a turn of its own, in a hidden conversation) enters the model
 # context, followed by that turn's reply (gui/aside.py). Model context, never shown to the user.
 PARALLEL_ENDED = ('CONTROLLER: a request the user had run in parallel with other work of this conversation, in a turn '
-                  'of its own, has ended. Its outcome follows, then the reply of that turn, cut when long. ')
+                  'of its own, has ended. Its outcome follows, then the reply of that turn. ')
 # What a turn scheduled during earlier work is told when it starts (gui/hub.py), worded from how that work ended.
 # Model context, never shown.
 SCHEDULED_NOTE = ('CONTROLLER: the user scheduled the next request while the work above was still running. That work '
@@ -375,6 +388,8 @@ STATE_VERSION = 1
 # A direct answer can be a full explanation: the first call has the same ceiling as
 # a synthesis. The model stops early when it only chooses an action.
 MAIN_PREDICT = 8192
+# The reply given during a run (answer_aside, and the hub's fallback call) has the main reply's cap.
+ASIDE_PREDICT = MAIN_PREDICT
 FINAL_PREDICT = 8192
 DEFAULT_ACTIONS = None
 WORKSPACE_FILES = ('WORKSPACE FILES (the open folder, files from earlier conversations included; reference for '
@@ -1199,7 +1214,11 @@ class Orchestrator:
         tools are the three reads of ``ASIDE_TOOLS`` and, when ``act`` is given, the two calls of ``ASIDE_ACTIONS``
         (``act(name, arguments)`` carries one out and returns its result; at most one takes effect in a reply), for
         at most ``ASIDE_ROUNDS`` rounds. It calls the model through ``client``, never through the turn's own client,
-        changes nothing in ``self.state`` and emits nothing: the running turn never sees the question.
+        changes nothing in ``self.state`` and emits nothing: the running turn never sees the question. Each call is
+        fitted to the context as the turn's own calls are, with room for its output cap (``ASIDE_PREDICT``) or what
+        the context leaves of it; ``earlier`` (the exchanges of the run) is dropped from its oldest end when it cannot
+        fit, and ASIDE_TOO_LONG is raised when nothing can. Returns an
+        ``AsideReply``: the reply, and whether it reached its output cap (``cut``).
         """
         if not isinstance(question, str) or not question.strip():
             raise ValueError('Ask a nonempty question')
@@ -1260,65 +1279,86 @@ class Orchestrator:
                 framed.append({'role': 'tool', 'tool_name': name, 'tool_call_id': call.get('id'),
                                'content': json.dumps(stand_in, ensure_ascii=False)})
         messages = framed
-        # What was already asked and answered beside this run, so that "yes, schedule it" has its question.
-        messages = messages + [copy.deepcopy(message) for message in earlier]
+        # What was already asked and answered beside this run, so that "yes, schedule it" has its question: one group
+        # per exchange (each starts with its user message), the oldest dropped first when the context cannot fit.
+        exchanges = []
+        for message in earlier:
+            if message.get('role') == 'user' or not exchanges:
+                exchanges.append([])
+            exchanges[-1].append(copy.deepcopy(message))
+        tail = []  # the controller lines and the question: never dropped
         if beside == 'job':
             # No turn of this Assistant is running (the hub gives the saved conversation as the context): the work of
             # the conversation is what the user started outside the turns, and POLICY_ASIDE's delegations are that.
-            messages.append({'role': 'user', 'content': 'CONTROLLER: here your own turn is over. The work of this '
-                             'conversation is made of what the user started outside your turns (requests run in '
-                             'parallel, each in a turn of its own, or work started from a card): no '
-                             'delegations of yours. Those still at work have returned nothing yet; what those that '
-                             'ended gave is above. What the interface shows of each: '
-                             + json.dumps(list(workers.values()), ensure_ascii=False)})
+            tail.append({'role': 'user', 'content': 'CONTROLLER: here your own turn is over. The work of this '
+                         'conversation is made of what the user started outside your turns (requests run in '
+                         'parallel, each in a turn of its own, or work started from a card): no '
+                         'delegations of yours. Those still at work have returned nothing yet; what those that '
+                         'ended gave is above. What the interface shows of each: '
+                         + json.dumps(list(workers.values()), ensure_ascii=False)})
         elif workers:
             # Workers not tied to a delegation of this context (an investigation's tasks, requests run in parallel,
             # jobs started from a card): shown as the interface does.
-            messages.append({'role': 'user', 'content': 'CONTROLLER: what the interface shows of the other work of '
-                             'this conversation (workers of this turn tied to no delegation above, requests the user '
-                             'had run in parallel, each in a turn of its own, and jobs started from a card; what those '
-                             'that ended gave is above): ' + json.dumps(list(workers.values()), ensure_ascii=False)})
+            tail.append({'role': 'user', 'content': 'CONTROLLER: what the interface shows of the other work of '
+                         'this conversation (workers of this turn tied to no delegation above, requests the user '
+                         'had run in parallel, each in a turn of its own, and jobs started from a card; what those '
+                         'that ended gave is above): ' + json.dumps(list(workers.values()), ensure_ascii=False)})
         elif not placed and not children:
             # Asked while the turn chooses its workflow (the routing step) or writes a direct reply: POLICY_ASIDE speaks
             # of delegated workers, and there are none yet.
-            messages.append({'role': 'user', 'content': 'CONTROLLER: no worker of this turn has started yet: the turn '
-                             'is still choosing what to do, or writing its reply.'})
+            tail.append({'role': 'user', 'content': 'CONTROLLER: no worker of this turn has started yet: the turn '
+                         'is still choosing what to do, or writing its reply.'})
         kept, offered_now = (status or {}).get('scheduled'), (status or {}).get('proposals')
         if kept is not None or offered_now is not None:
             # The truth of the moment: an earlier reply may say otherwise (the user answers a proposal or cancels a
             # scheduled request with a button, and one that started is no longer waiting).
-            messages.append({'role': 'user', 'content': 'CONTROLLER, as of now. Open proposals, not answered yet: '
-                             + (json.dumps(offered_now, ensure_ascii=False) if offered_now else 'none')
-                             + '. Scheduled for when the running work ends, in this order: '
-                             + (json.dumps(kept, ensure_ascii=False) if kept else 'nothing') + '.'})
-        messages.append({'role': 'user', 'content': question.strip()})
+            tail.append({'role': 'user', 'content': 'CONTROLLER, as of now. Open proposals, not answered yet: '
+                         + (json.dumps(offered_now, ensure_ascii=False) if offered_now else 'none')
+                         + '. Scheduled for when the running work ends, in this order: '
+                         + (json.dumps(kept, ensure_ascii=False) if kept else 'nothing') + '.'})
+        tail.append({'role': 'user', 'content': question.strip()})
         context = [value for value in (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
                                        WORKSPACE_FILES + snapshot['workspace_overview'] if snapshot['workspace_overview'] else '')
                    if value]
-        messages = ([{'role': 'system', 'content': system}] + [{'role': 'user', 'content': value} for value in context]
-                    + messages)
+        head = [{'role': 'system', 'content': system}] + [{'role': 'user', 'content': value} for value in context] + messages
+        rounds = []  # the calls made so far in this reply and their results
         acted = False  # one proposal or decision takes effect in a reply, whatever the round
         for round_index in range(ASIDE_ROUNDS + 1):
             offered = tools if round_index < ASIDE_ROUNDS else []
-            payload = {'model': self.agent.model, 'stream': True, 'think': False, 'messages': messages,
-                       'options': {'num_ctx': self.agent.ctx, 'num_predict': ASIDE_PREDICT,
-                                   'temperature': self.agent.temperature, 'top_p': self.agent.top_p}}
-            if offered:
-                payload['tools'] = offered
-            content, calls, done = '', [], False
+            # Fitted as the turn fits its own calls (call_policy.allocate_call: the input whole, and room reserved for
+            # the output cap, or for what of it the context leaves; a reply that reaches it is marked cut). When it
+            # cannot fit, the oldest earlier exchange of the run goes first; the turn's context, the controller lines
+            # and the question are never dropped.
+            while True:
+                payload = {'model': self.agent.model, 'stream': True, 'think': False,
+                           'messages': head + [message for exchange in exchanges for message in exchange] + tail + rounds,
+                           'options': {'num_ctx': self.agent.ctx, 'num_predict': ASIDE_PREDICT,
+                                       'temperature': self.agent.temperature, 'top_p': self.agent.top_p}}
+                if offered:
+                    payload['tools'] = offered
+                try:
+                    payload, _ = allocate_call(client, payload, ASIDE_PREDICT)
+                    break
+                except CallContextError:
+                    if not exchanges:
+                        raise AgentError(ASIDE_TOO_LONG) from None
+                    exchanges.pop(0)
+            content, calls, done, reason = '', [], False, None
             for event in client.stream(payload):
                 message = event.get('message') or {}
                 if isinstance(message.get('content'), str):
                     content += message['content']
                 calls.extend(copy.deepcopy(message.get('tool_calls') or []))
-                done = done or bool(event.get('done'))
+                if event.get('done'):
+                    done, reason = True, event.get('done_reason', reason)
             if not done:
                 raise AgentError('The reply was cut short.')
             if not calls or not offered:
                 reply = _without_raw_tool_calls(content).strip()
                 if not reply:
                     raise AgentError('The model returned no reply.')
-                return reply
+                # A reply that reached its output cap is shown as it is, and the interface says it was cut there.
+                return AsideReply(reply, cut=reason == 'length')
             assistant = {'role': 'assistant', 'content': content, 'tool_calls': []}
             results = []
             for index, call in enumerate(calls):
@@ -1341,7 +1381,7 @@ class Orchestrator:
                     result = self._aside_read(function['name'], arguments, history, children)
                 results.append({'role': 'tool', 'tool_name': function['name'], 'tool_call_id': call_id,
                                 'content': json.dumps(result, ensure_ascii=False)})
-            messages = messages + [assistant] + results
+            rounds += [assistant] + results
         raise AgentError('The model returned no reply.')
 
     def _aside_read(self, name, args, history, children):

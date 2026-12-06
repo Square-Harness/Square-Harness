@@ -3104,7 +3104,7 @@ def conversation_record(root, chat_id, before=None, skip=None):
                 inner = (item.get('content') or '').strip()
             name = ROUTE_NAMES.get(item.get('skill'), item.get('skill') or 'request')
             outcome = {'finished': '', 'stopped': ' (stopped before it finished)'}.get(item.get('outcome'), ' (did not finish)')
-            task = ' '.join(str(item.get('request') or '').split())[:1500]
+            task = ' '.join(str(item.get('request') or '').split())
             body = ('\n' + inner.strip()).replace('\n## ', '\n### ') if inner.strip() else ''
             parts.append(f'## Run in parallel: {name}{outcome}\n\nTask: {task}' + ('\n' + body if body else ''))
         elif role == 'route' and item.get('side_chat'):

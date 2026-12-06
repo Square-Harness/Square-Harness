@@ -1039,9 +1039,19 @@ type Schedule = { now: boolean; choose: (proposal: string, choice: 'parallel' | 
 
 /** A message sent while work was running, and the reply the Assistant gave beside it
  * (mathagent/gui/aside.py). It stands where it was asked and is no part of the turn's answer. */
-function AsideExchange({ item, schedule }: { item: TranscriptItem; schedule?: Schedule }) {
+function AsideExchange({ item, schedule, chatId }: { item: TranscriptItem; schedule?: Schedule; chatId: string }) {
   const status = item.preset === 'status'
   const [chosen, setChosen] = useState(false)
+  // A question waits with no time limit (behind long model calls on a single local GPU, say): Cancel ends it, and its
+  // text comes back to the message box, as for any question that got no answer.
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState('')
+  const cancel = () => {
+    if (!item.aside_id) return
+    setCancelling(true)
+    setCancelError('')
+    api.cancelAside(chatId, item.aside_id).catch((reason: Error) => { setCancelError(reason.message); setCancelling(false) })
+  }
   // Every proposal not answered yet keeps its buttons, whatever was written since; each acts on its own proposal.
   const plan = item.schedule?.status === 'proposed' && item.schedule.id && item.schedule.skill ? item.schedule : null
   const choose = (choice: 'parallel' | 'later') => {
@@ -1060,7 +1070,14 @@ function AsideExchange({ item, schedule }: { item: TranscriptItem; schedule?: Sc
       <div className="entry message message-model message-aside">
         <ModelMark thinking={!!item.pending} />
         <div className="message-body">
-          {item.pending ? <ThinkingLine word={item.waiting_model ? 'Waiting for the model, behind the work in progress' : 'Answering while the work goes on'} since={Number.isNaN(since) ? undefined : since} />
+          {item.pending ? <>
+              <ThinkingLine word={item.waiting_model ? 'Waiting for the model, behind the work in progress' : 'Answering while the work goes on'} since={Number.isNaN(since) ? undefined : since} />
+              <div className="aside-schedule">
+                <button type="button" className="btn btn-quiet btn-small" disabled={cancelling || !item.aside_id} onClick={cancel}
+                  title="Stop waiting for this answer: your message comes back to the message box">Cancel</button>
+              </div>
+              {cancelError && <p className="error-note">{cancelError}</p>}
+            </>
             : item.discarded ? <p className="notice">No answer{item.error ? `: ${item.error}` : '.'}</p>
             : <div className="step">
               <p className="aside-label">Answered during the run</p>
@@ -1074,6 +1091,7 @@ function AsideExchange({ item, schedule }: { item: TranscriptItem; schedule?: Sc
                   onClick={() => choose('later')}>{schedule.now ? 'Start it now' : 'Schedule it for later'}</button>
               </div>}
               <div className="message-actions"><CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} /></div>
+              {item.cut && <span className="message-time">The answer reached its length limit.</span>}
             </div>}
         </div>
       </div>
@@ -1192,7 +1210,7 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
       out.push(<ParallelResult key={'aside' + index} item={item} />)
     } else if (item.role === 'aside') {
       flush(index)
-      out.push(<AsideExchange key={'aside' + index} item={item} schedule={schedule} />)
+      out.push(<AsideExchange key={'aside' + index} item={item} schedule={schedule} chatId={chatId} />)
     } else if (item.role === 'review') {
       blocks.push(
         <div key={index} className="review-note">

@@ -650,6 +650,8 @@ export type TranscriptItem = AgentOrigin & {
   pending?: boolean
   /** On a pending aside: its call has had no output from the model for 12 s (queued behind the work, or slow to start). */
   waiting_model?: boolean
+  /** On an answered aside: the reply reached its output cap and is shown as it was cut. */
+  cut?: boolean
   /** On an answered aside: the new work the Assistant proposed, `id` p1, p2… ('proposed': two buttons until it is
    * answered, the first only when the `skill` can run in `parallel`), and what became of it: kept for when the
    * running work ends ('scheduled'), started beside it ('parallel'), started once that work ended ('started'),
@@ -1047,6 +1049,8 @@ export const api = {
   /** A message sent while work runs: answered at once by the Assistant while the work goes on. Refused (409) while another one
    * is being answered, and (400) when nothing runs in the conversation. */
   aside: (id: string, content: string) => post<{ ok: boolean; aside: string }>(`/api/chats/${id}/aside`, { content }),
+  /** Cancel a message sent during the run that is still waiting for its answer. */
+  cancelAside: (id: string, aside: string) => post<{ ok: boolean }>(`/api/chats/${id}/aside/${aside}/cancel`, {}),
   /** The user's answer to a proposal (p1, p2…): now, beside the running work, or when that work ends. Refused once
    * it was answered. */
   decideProposal: (id: string, proposal: string, choice: 'parallel' | 'later') => post<{ ok: boolean; status: string }>(`/api/chats/${id}/proposals/${proposal}`, { choice }),
