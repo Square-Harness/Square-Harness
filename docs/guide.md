@@ -1556,8 +1556,7 @@ What it uses:
   attach. With nothing else to work from, notes pasted in the message under the
   request (after a blank line, or a message longer than 400 characters) are the
   material: `@writeup a short note from these notes:`, a blank line, then the
-  notes. When there is no material at all, only the request, the Assistant
-  writes the file as a LaTeX Document instead. A complete `.tex` file (with `\begin{document}`) is used as a
+  notes. A complete `.tex` file (with `\begin{document}`) is used as a
   **template**: its preamble and layout, not its text, and the reply says so. To
   write from a draft, attach it without `\begin{document}`, or as `.md` or `.pdf`.
   `.sty`, `.cls` and `.bib` files are templates too.

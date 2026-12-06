@@ -7,8 +7,6 @@
   viewer, to edit and compile it. The copy joins the conversation's files: "my changes" or "the tex" then mean
   it, and the Assistant sees what you changed. Once it exists the button is **View file**, which opens it as you
   left it.
-- A write-up asked for with nothing to write up (no notes, draft, file or earlier result) no longer fails: the same
-  request is written as a LaTeX document instead.
 - The files that the workers of a turn wrote or revised are offered again under the final reply (View, View the
   PDF, Download).
 - The file viewer has a **Copy** button that copies the whole text of the file, unsaved changes included. On a

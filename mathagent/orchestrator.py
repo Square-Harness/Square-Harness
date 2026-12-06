@@ -522,13 +522,6 @@ def write_requested(query):
                for clause in re.split(r'[!?;\n]|\.(?=\s|$)', text))
 
 
-def _no_material(child):
-    """A write-up that stopped before starting because neither the conversation nor any file gave it material."""
-    error = (child.get('result') or {}).get('error')
-    return (child['action']['mode'] == 'writeup' and not child['action'].get('files') and isinstance(error, dict)
-            and (error.get('details') or {}).get('missing') == 'material')
-
-
 def _needs_input(value):
     """A write-up worker's result that stopped for missing material (nothing was written)."""
     return isinstance(value, dict) and value.get('status') == 'needs_input'
@@ -2006,17 +1999,6 @@ class Orchestrator:
                     child['status'] = 'complete'
                     self._record_blocker(child['action']['mode'], value, self._delegate_target(child['action']))
                     self._save()
-                if _no_material(child):
-                    # A write-up has nothing to write up: the request alone is the content, which is what a document
-                    # composes. The same request goes to a document worker, as a LaTeX file.
-                    action = {key: copy.deepcopy(args[key]) for key in ('request', 'files', 'effort') if key in args}
-                    action.update(mode='document', format='tex', reason='No material to write up: the file is composed '
-                                  'from the request, as a document.')
-                    instead = {**pending, 'child_id': None, 'call': {**pending['call'], 'function': {
-                        **function, 'arguments': action}}}
-                    result = self._execute(instead, emit_tool=False)
-                    pending['child_id'] = instead.get('child_id') or pending['child_id']  # a resumed call finds the document
-                    return result
             return {'job_id': child['job_id'], 'child_id': child['id'], 'mode': child['action']['mode'],
                     'result': copy.deepcopy(child['result']),
                     **({'files_left_out': copy.deepcopy(child['files_left_out'])} if child.get('files_left_out') else {})}

@@ -188,10 +188,12 @@ The source of truth for the machine-readable version is
 
 - The repository is public (github.com/Square-Harness/Square-Harness) and the
   maintainers decide what is merged.
-- Work on a branch. Do not commit to `main` directly. Do not commit at all
-  until the person you work for asks: they read the diff first.
-- Never push, force-push, rewrite published history, delete branches or open a
-  pull request without explicit approval from the person you work for.
+- Work on a branch. Do not commit to `main` directly. No agent (Claude, a
+  subagent, a script, any other tool) commits, amends, pushes or merges on its
+  own: the person you work for asks for each one, in the current turn, after
+  reading the diff. Approval of one commit or push does not cover the next.
+- Never push, force-push, rewrite published history, delete branches, merge or
+  open a pull request without explicit approval from the person you work for.
   Before proposing a commit, run `git fetch` and report new upstream commits.
 - A stale local branch may be literally named `origin/main`. Compare with
   `refs/remotes/origin/main`.
@@ -924,10 +926,12 @@ The source of truth for the machine-readable version is
     file named from the interface root. The viewer saves a draft before
     compiling and, after a successful build, switches to the PDF through the
     forward lookup (whose map is then current, so it does not build again). `COMPILE_SLOTS` bounds builds to two at once per server.
-  - A request that names no file ("the tex", "my changes") means a file this
+  - A request that refers to a file without naming it means a file this
     conversation wrote: `route_request` receives `conversation_files`
     (`revisions.Versions.listing`, newest first, with "the user changed it
-    since"), and its prompt says to choose among them. Revise's `LATEX_SOURCES`
+    since"). The rule travels inside that field, so the router reads it only
+    when the conversation wrote files; keep it in general terms, with no list
+    of phrasings. Revise's `LATEX_SOURCES`
     and the Document worker's rule make a LaTeX source a `\cite` plus a
     `thebibliography` entry, never an itemize (the worker changes no other
     file, so no `.bib`). `TEX_ITERATE` ends the reply that delivers a `.tex`.
@@ -940,11 +944,6 @@ The source of truth for the machine-readable version is
     reopened while it exists) and saves a `kind: 'create'`, `origin: 'writeup'`
     revision in the chat, so that `Versions.listing`, `file_changes` and Revise
     see it. `GET` on the same path tells the card whether the copy exists.
-  - A write-up with no material raises `WorkerInputError` with
-    `details.missing = 'material'`; `orchestrator._no_material` reruns the same
-    request as a `document` in format `tex` (a new child; the pending call then
-    points to it, so a resume does not run it again). Not when the write-up had
-    files.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
@@ -1052,6 +1051,10 @@ The source of truth for the machine-readable version is
 
 - Match the surrounding code: small functions, explicit names, module docstrings
   that state the invariants, comments only where the reason is not obvious.
+- Before adding a feature, search the code for what already does it (grep the
+  backend and `frontend/src`: names, strings, components, CSS classes) and
+  reuse or extend it. A copy button already existed and was rebuilt in a pull
+  request. If something close exists, say so and build on it.
 - No dead code, no speculative abstraction. Add a compatibility shim only when
   saved data needs it, and say which data.
 - Commit subjects are imperative and describe the user-visible effect ("Show
