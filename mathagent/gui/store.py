@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import copy
 import errno
 import fcntl
+from functools import lru_cache
 import hashlib
 import io
 import json
@@ -924,6 +925,49 @@ def _read_chat(path):
     return json.loads(data.decode('utf-8'))
 
 
+RESUMABLE = ('interrupted', 'running', 'incomplete')
+
+
+def unfinished_jobs(state):
+    if state.get('status') not in RESUMABLE:
+        return set()
+    return {job for child in state.get('children', ()) if child.get('status') != 'complete'
+            if isinstance(job := child.get('job_id') or child.get('native_id'), str) and _ID.fullmatch(job)}
+
+
+@lru_cache(maxsize=1)
+def _job_owners(root):
+    """Build the open workspace's reverse index from saved checkpoints, including older chats."""
+    owners = {}
+    folder = _chats(root)
+    if folder:
+        for path in folder.glob('*.json'):
+            if not _ID.fullmatch(path.stem) or path.is_symlink():
+                continue
+            try:
+                state = load_chat(root, path.stem).get('assistant_state') or {}
+                for job in unfinished_jobs(state):
+                    owners.setdefault(job, set()).add(path.stem)
+            except (NotFound, OSError, ValueError):
+                continue
+    return owners
+
+
+@_locked_chat
+def paused_job_owner(root, job_id):
+    owners = _job_owners(root)
+    for chat_id in tuple(owners.get(job_id, ())):
+        try:
+            chat = load_chat(root, chat_id)
+        except NotFound:
+            pass
+        else:
+            if job_id in unfinished_jobs(chat.get('assistant_state') or {}):
+                return chat.get('side_of') or chat_id
+        owners[job_id].discard(chat_id)
+    return None
+
+
 def _save_chat(root, chat):
     chat['updated_at'] = _now()
     data = json.dumps(chat, ensure_ascii=False, indent=1).encode('utf-8')
@@ -1465,6 +1509,7 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, exp
     if images is not None:
         chat['images'] = [dict(ref) for ref in images]
     if assistant_state is not None:
+        previous = unfinished_jobs(chat.get('assistant_state') or {})
         _set_assistant(chat, assistant_state)
     index = len(chat['transcript'])
     chat['transcript'].extend(items)
@@ -1472,6 +1517,8 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, exp
         first = next((item['content'] for item in items if item.get('role') == 'user'), '')
         chat['title'] = one_line(first, 80) if first else ''
     _save_chat(root, chat)
+    if assistant_state is not None:
+        _index_checkpoint(root, chat_id, previous, assistant_state)
     return index
 
 
@@ -1749,6 +1796,8 @@ def settle_lost_proposals(root, kept):
     it, or marked started with no turn behind it (the interface stopped between the two steps), is marked lost.
     ``kept``: {conversation id: ids of the proposals whose scheduled requests were restored}. Returns the
     conversations changed."""
+    with _chat_lock:
+        _job_owners(root)
     base = _chats(root)
     if base is None:
         return []
@@ -1906,8 +1955,23 @@ def usage_total(chat, budget):
 def save_assistant(root, chat_id, state):
     """Checkpoint the parent and its child identities in the same atomic chat file."""
     chat = load_chat(root, chat_id)
+    previous = unfinished_jobs(chat.get('assistant_state') or {})
     _set_assistant(chat, state)
     _save_chat(root, chat)
+    _index_checkpoint(root, chat_id, previous, state)
+
+
+def _index_checkpoint(root, chat_id, previous, state):
+    current = unfinished_jobs(state)
+    if previous != current:
+        owners = _job_owners(root)
+        for job in previous - current:
+            if job in owners:
+                owners[job].discard(chat_id)
+                if not owners[job]:
+                    del owners[job]
+        for job in current - previous:
+            owners.setdefault(job, set()).add(chat_id)
 
 
 def _set_assistant(chat, state):
@@ -1921,6 +1985,7 @@ def _set_assistant(chat, state):
 def checkpoint_investigation(root, chat_id, state):
     """Commit the final report and checkpoint together, including after a crash or a repeated stop."""
     chat = load_chat(root, chat_id)
+    previous = unfinished_jobs(chat.get('assistant_state') or {})
     _archive_experiments(chat, state)
     _archive_turn_record(chat, state)
     agent_views.archive_turn(chat, state)
@@ -1940,6 +2005,7 @@ def checkpoint_investigation(root, chat_id, state):
         if not chat['title']:
             chat['title'] = one_line(state['query'], 80)
     _save_chat(root, chat)
+    _index_checkpoint(root, chat_id, previous, state)
 
 
 def assistant_accounting(root, state, transcript=()):

@@ -1108,7 +1108,11 @@ the message for when its work ends (`Hub._queue_followup`; summary `followup: tr
 `Hub.followups[chat]`, saved in `.mathagent/index/scheduled.json`
 (`store.save_scheduled`, one record per request: id, request, skill, mode, files,
 image refs, model, reasoning effort, proposal, time; a record that cannot be
-serialised stays in memory only) and restored, held, at start and when another
+serialised stays in memory only; a failed write refuses the new request). A request leaving the schedule to start
+stays saved until its turn has saved its message (`Hub._leaving`, `Hub._starting`; `_assistant_turn` calls
+`Hub._schedule_left` right after `store.append_items`, which also marks the user item `scheduled_id`), until its start fails,
+or, beside running work, until its run in parallel has started: a crash in between loses nothing, and a restored
+record whose `scheduled_id` is already in the conversation is dropped as started. They are restored, held, at start and when another
 folder is opened (`Hub._restore_scheduled`; a record whose model is no longer offered takes the current one, as an
 old proposal and a paused request run in parallel do; one that cannot be restored, its conversation gone or its
 request empty, is dropped and its proposal marked `lost`; `store.settle_lost_proposals` then marks `lost` a proposal left `scheduled` with no
@@ -1134,13 +1138,13 @@ scheduled through the Assistant); that line is added to the turn's own history, 
 the turn commits (`store.settle_pairs` saves only what happened outside the turns). A request starts with
 `POST /api/queue/<task>/start` (`Hub.start_scheduled`: the next turn when nothing runs; `run_parallel` beside running
 work, only for a request `hub.runs_beside` allows, otherwise 409; refused over a paused investigation).
-`runs_beside` is the one rule: a skill of `hub.PARALLEL_SKILLS` and no image frozen on upload; the request's task
+`runs_beside` is the one rule: a skill of `hub.PARALLEL_SKILLS` and no attached image (including an existing workspace image); the request's task
 summary gives it to the page as `parallel`, which draws Run now beside running work only then.
 It starts through `_assistant_turn(task=...)` so the queued task keeps its ID; `/api/queue/<task>/cancel` removes it.
 Start, cancel and a start that fails update the proposal named on the task (`Hub._proposal_status`), never another.
 A scheduled request is no work in progress: `Hub._chat_tasks` leaves it out, `Hub.delete_chat` refuses with its own
 sentence (cancel it first), and the page's `capacityFull`, `workspaceBusy` and `chatDeleteBlocked` leave it out
-(`chatScheduled` says why Delete waits). A record that `_save_scheduled` cannot serialise waits in memory only
+(`chatScheduled` says why Delete waits). Admission rolls back if saving a new request fails. An existing request whose queue cannot be persisted waits in memory
 (`Task.unsaved`): `Hub.set_workspace` refuses to open another folder while one does.
 
 Stop ends an Assistant turn for good without touching any job's saved state.
@@ -1154,7 +1158,15 @@ to a turn that is already paused, and to every paused turn the conversation had 
 still running in the conversation and cancels its tasks still waiting for a free slot (`cancel_queued`; the page's
 Stop calls it alone). A stopped turn
 holds the scheduled requests. The worker jobs keep their own paused state and
-resume from their pages. On a job that runs without a conversation, kill is only a pause: Stop is
+resume from their pages. A job of a paused turn (an unfinished child, `store.unfinished_jobs`) resumed from its page
+resumes the whole conversation. On opening a workspace the store indexes unfinished job IDs from saved checkpoints.
+Checkpoint writes update that index, and Resume reads the matching chat to verify that it still owns the job
+(`Hub._paused_owner`, then `resume_assistant`, in `resume_proof` and
+`resume_research`), unless the page gives it more allowance: it then runs by itself, and `resume_assistant` and
+`resume_side` first stop such lone runs and wait for them (`Hub._stop_lone_runs`, at most `LONE_STOP_SECONDS`, else
+`Busy`). A worker that still finds its job's lock taken (`worker_errors.JobInUse`: `ledger.ProofInUse`, the research
+run lock) gets the retryable error `job_in_use`, so its turn pauses instead of failing. On a job that runs without a
+conversation, kill is only a pause: Stop is
 offered on Assistant turns alone, and a job's engine state has no "stopped by
 the user" status. The message box recalls sent messages with the arrow keys
 (`frontend/src/recall.ts`): from the conversation's saved user messages, with
@@ -1167,8 +1179,7 @@ change); do not move them to `localStorage` or to the server. While the tab is
 hidden, `frontend/src/attention.ts` puts ended work in the tab title from the
 `task` events and restores the title when the tab is shown again.
 
-A message sent during a run (`Hub.ask_now`, `POST /api/chats/<id>/aside`, `gui/aside.py`, at most
-`aside.QUESTION_CHARS`) is answered, one at a time, beside a running Assistant turn, or, once the conversation's own
+A message sent during a run (`Hub.ask_now`, `POST /api/chats/<id>/aside`, `gui/aside.py`) is answered, one at a time, beside a running Assistant turn, or, once the conversation's own
 turn is over, beside its other work (a request run in parallel, a job or an Explore started from a card: then on the
 saved history, with `aside.work_snapshot`). The side call is given every request run in parallel and every job of the
 conversation, running or ended (`Hub._other_work`). The question is one transcript
@@ -1188,8 +1199,14 @@ results go to its notebook). A conversation without saved history is rebuilt
 from its transcript only when it has an answer (`store.legacy_history`, in `settle_pairs` and `_assistant_turn`): a
 stopped first request does not come back. In the web app every typed message sent while work
 runs takes this path (one with a file or an `@` skill is scheduled directly; one typed while the work is pausing
-stays in the box). The side call can act through two tools (`orchestrator.ASIDE_ACTIONS`), at most one taking
-effect per reply (`Orchestrator._aside_action`). `propose_work(request, skill)` records a proposal on the pending
+stays in the box). The side call has the tools of an ordinary turn (`Orchestrator._tools`: the folder, the index,
+the web when allowed, `file_changes`, `inspect_office`, `run_python` with `--allow-python`, `write_file` when the
+message asks), executed by a helper orchestrator built on a copy of the turn's agent (`Orchestrator._aside_helper`,
+`_aside_tool`; `Hub._answer_aside` gives it the conversation's file versions, index view and an Office turn that
+cannot create a deliverable), all but `delegate`: it can act on work through two tools of its own
+(`orchestrator.ASIDE_ACTIONS`), at most one taking effect per reply (`Orchestrator._aside_action`). Its skills are `SCHEDULE_SKILLS`: the modes of delegate, `tikz` and
+`python_lab`, the two the user alone calls, which a scheduled request runs as if called with `@` (`decide_proposal`;
+a request run in parallel always does): answering the proposal is the user's request for the run. The side reply uses the message and the skill descriptions to choose what to propose. `propose_work(request, skill)` records a proposal on the pending
 item (`store.add_proposal`: `schedule: {id, request, skill, parallel, status: 'proposed'}`, ids `p1`, `p2`, … per
 conversation); the page draws its two buttons on every proposal still `proposed`. `decide_work(proposal, choice)`
 and the buttons (`POST /api/chats/<id>/proposals/<id>`) both go through `Hub.decide_proposal`: `store.take_proposal`
@@ -1219,16 +1236,16 @@ The limits of the side call (`Orchestrator.answer_aside`, `Hub._answer_aside`):
 
 | Limit | Value | Where |
 |---|---|---|
-| Output per model call | `ASIDE_PREDICT` = `MAIN_PREDICT` (8,192), the fallback call too; fitted to the context as the turn's calls are (`call_policy.allocate_call`) | `orchestrator.py`, `hub.py` |
+| Output per model call | The selected model’s Assistant output allowance, fitted to the context and remaining budget, including the fallback call | `orchestrator.py`, `hub.py` |
 | A reply that reaches it | kept, with `cut: true` on the item (the page says it reached its length limit) | `done_reason == 'length'` |
-| Tool rounds | `ASIDE_ROUNDS` = 8 (reads only: guide, results, conversation), then one call without tools; at most one action (`propose_work`, `decide_work`) per reply | `orchestrator.py` |
-| Total output for one reply | `ASIDE_PREDICT * (ASIDE_ROUNDS + 1)` | `BudgetClient` in `_answer_aside` |
+| Tool rounds | The configured `--max-rounds` if set. Three consecutive rounds of repeated results or errors lead to a final call without tools. One proposal or decision per reply | `orchestrator.py` |
+| Total usage for one reply | Model-scoped Assistant input and output allowances, including nested web lookups | `BudgetClient` in `_answer_aside` |
 | Total time | none (`max_seconds=None`); the transport's own guard ends a dead stream; Pause, Stop, shutdown and Cancel cancel the question | `_answer_aside` |
 | Reasoning | off | `think: False` |
 | Input | checked: old turns archived (`_working_history`, also for the saved history beside a job), the oldest of the run's earlier exchanges dropped first, then `ASIDE_TOO_LONG` | `answer_aside` |
 | What it sees of a worker | its last `aside.RECENT` (20) activity lines of `aside.RECENT_CHARS` (600) characters; objective and request whole | `aside.snapshot`, `Hub._other_work` |
-| Earlier exchanges of the run | the last `aside.EARLIER` (20); open proposals listed apart | `aside.earlier_pairs` |
-| Questions at a time | 1 per conversation, at most `aside.QUESTION_CHARS` (12,000) characters | `Hub.ask_now` |
+| Earlier exchanges of the run | All earlier exchanges that fit, with open proposals listed separately | `aside.earlier_pairs` |
+| Questions at a time | 1 per conversation | `Hub.ask_now` |
 | What later turns read of a request run in parallel | its reply, request and error whole | `aside._result_pair`, `store.conversation_record` |
 
 A request run in parallel (`Hub.run_parallel`, every skill of `hub.PARALLEL_SKILLS`: those a typed `@` can call,
@@ -1274,20 +1291,19 @@ was done; their card can start them again), through `/api/queue/<task>/cancel`, 
 
 The Proof of a famous open problem (the routing step's `open_problem`, `open_problem_suggestion` in `mode_calls`,
 `OPEN_PROBLEM_NOTE`) is offered on the reply that says it is open: `Hub._proof_offer` builds
-`proof_offer: {request, files, effort, model, cost, status: 'proposed'}` (`cost` is an interface sentence) and
+`proof_offer: {request, files, effort, model, status: 'proposed'}` and
 `store.offer_proof` puts it on the turn's last answer. `POST /api/chats/<id>/proof-offer/<index>`
 (`Hub.start_proof_offer`) takes it once under the store's lock (`store.take_proof_offer`: only the offer still open
 in the last turn, `store.open_proof_offer`), then starts the turn through `Hub.route` with `required_mode='prove'` and
 the offer's effort, which skips the routing step; a start that fails offers it again. A typed request expires it
 (`store.append_items(expire=True)`). The next typed turn gets the open offer as `agent.proof_offer_open`
-(`state['proof_offer']`): the gate does not offer it again, and a prepared Proof task that restates the offer passes
-the check against the current request ("yes, start it"); the routing policy (version 18) routes an acceptance to
-prove. A prepared statement that is another famous open problem (routing `open_problem` at medium or high effort, no
-content word shared with the offer: `ModeOrchestrator._another_open_problem`) is offered in its turn instead
-(`_offer_instead`). Both checks run only when the preparation returns a delegation: when it hands off
-(`mode_calls._handoff`: input over `PROOF_PREP_INPUT`, its allowance used up, a malformed reply), the request as typed
-is proved, so in a long conversation another open problem, or a "yes, start it", starts a Proof of the words typed
-(audit finding A, left as it is by the maintainers' decision). A card an earlier version made (`store.legacy_proof_offer`: proposed, prove, not orchestrated, reason starting
+(`state['proof_offer']`), and the routing step is shown its statement (`route_request(proof_offer=...)`, material
+`open_proof_offer`; policy version 19) and says whether the request accepts it (`accepts_offer`, kept only when the
+model gives true). Accepted (`ModeOrchestrator._accepted_offer`), the Proof proves the statement offered, as **Start
+the proof** does: the prepared task's request is replaced by it, and a preparation that hands off (`_handoff`) proves it
+too, never the words of the answer. Not accepted, a request routed as another famous open problem (`open_problem` at
+medium or high effort) is offered in its turn, before any preparation. No word of the request is compared with the
+offer. A card an earlier version made (`store.legacy_proof_offer`: proposed, prove, not orchestrated, reason starting
 `store.OPEN_PROBLEM_CARD`) is offered and started the same way, then marked `dismissed`. Jobs that ran from such cards
 keep their cards; cards saved with `agent_status` or `report_back` by the previous version of this branch are still
 drawn (`agent_views`), and `report_back` is no longer read.
@@ -1304,7 +1320,8 @@ shows a running time only while a task of the conversation is at work (`rowState
 results) does not count. An aside that got no answer is saved with `given_back: false` (`store.finish_aside`); the
 first view that shows it takes its question back (`POST /api/chats/<id>/aside/<aside>/give-back`,
 `store.give_back_aside`, under the chat lock) and puts it in an empty message box, so it comes back once, after a
-reload or in another tab too.
+reload or in another tab too. The view claims it only while its box is empty; text typed while the claim was on its
+way is kept, the question after it.
 
 Conversation titles run after successful work, one at a time, at the lowest
 priority: the title waits (without registering as an inference owner) until
@@ -2880,8 +2897,8 @@ handoff when required. A proof request with no statement anywhere
 (`mode_calls.statement_missing`: no file, image, project or earlier message, no
 formula and no content word) asks for it instead (`statement_missing`), routed or
 selected with `@prove`. A routed Proof that the router flags
-`open_problem` is not started: the reply explains, and `Hub._open_problem_card`
-adds a proposed Proof card with its cost that the user can start. A malformed routing decision is an operational failure;
+`open_problem` is not started: the reply explains, and `Hub._proof_offer`
+puts a **Start the proof** button under it. A malformed routing decision is an operational failure;
 it must never fall back to an unreviewed direct proof. A routing call the provider refused or could not serve
 (`deepinfra.provider_busy`, after `ROUTING_PATIENCE`) is the one exception: the turn answers directly (the Assistant
 can still delegate), the decision is saved with `fallback: provider_busy`, and a resume before the first answer call

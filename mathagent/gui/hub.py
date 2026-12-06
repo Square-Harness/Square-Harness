@@ -26,7 +26,7 @@ import uuid
 
 from ..agent import Agent, AgentError, ModelNotDispatched, Ollama
 from ..assistant_budget import AssistantBudget, BudgetClient
-from ..call_policy import CallContextError, allocate_call
+from ..call_policy import CallContextError
 from ..conversation_sources import check_upload_mentions, conversation_sources, references_previous_pdf, review_paper_urls
 from ..deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, generation_deadline
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
@@ -52,10 +52,10 @@ from ..source_tasks import excludes_external_sources, explore_sources, named_exp
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import USER_MODES, ModeOrchestrator
 from ..router import EXPLICIT_MODES, JOB_MODES
-from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, ASIDE_TOO_LONG, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULED_NOTE,
+from ..orchestrator import (ASIDE_TOO_LONG, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULED_NOTE,
                             SCHEDULED_UNFINISHED, TALK_DESIGN,
                             WRITEUP_NEEDS, Orchestrator, WorkerInterrupted, assistant_transport, check_assistant_transport,
-                            talk_step, AsideReply)
+                            talk_step, allocate_aside_call, AsideReply)
 from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
@@ -68,6 +68,7 @@ from .store import one_line
 
 TASK_SLOTS = 10
 RUNNING = ('starting', 'running', 'pausing')
+LONE_STOP_SECONDS = 60  # how long a Resume waits for a job's run on its own page to stop before continuing the job
 LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'tikz': 'TikZ figure', 'style': 'Writing style', 'check': 'Literature check',
           'quick_review': 'Proof check', 'explain': 'Review · explanation', 'typo_check': 'Typo'}
 LABELS['detailed_review'] = 'Review'  # the former detailed review is the review
@@ -440,8 +441,8 @@ def runs_beside(task):
     """Whether a scheduled request may start beside running work of its conversation (Run now while it works): a
     known skill allowed in parallel, and no image attached. The one rule: Hub.start_scheduled applies it, and the
     request's summary gives it to the page (``parallel``)."""
-    _, _, mode, _, frozen, _, _ = task.followup
-    return not frozen and (task.skill or mode) in PARALLEL_SKILLS
+    _, files, mode, _, frozen, _, _ = task.followup
+    return (task.skill or mode) in PARALLEL_SKILLS and not frozen and not any(images.is_image(name) for name in files)
 
 
 class _ModelWait:
@@ -667,6 +668,9 @@ class Hub:
         # the work before them was paused or stopped, its own turn is paused, or the interface restarted. Cleared by
         # Resume, by Run now on the first one and by a new message (Hub._set_hold).
         self.schedule_held = set()
+        # A scheduled request on its way to start, {task id: (conversation id, saved record)}: its record stays in the
+        # saved schedule until its turn has saved its message (Hub._schedule_left), so a crash in between loses nothing.
+        self._starting = {}
         # The running Assistant turn of a conversation: (its task, a getter of its orchestrator, which a hand-off to an
         # investigation replaces mid-turn), and the question answered beside it (Ask now), at most one per conversation.
         self._parents = {}
@@ -998,8 +1002,38 @@ class Hub:
         task = waiting.pop(0)
         if not waiting:
             self._drop_schedule(chat_id)
+        self._leaving(task)
         self._save_scheduled(chat_id)
         return task
+
+    def _leaving(self, task):
+        """A scheduled request leaves the schedule to start: its saved record stays saved until its turn has saved its
+        message (_schedule_left) or it is scheduled again (_put_back). Caller holds the lock."""
+        if task.unsaved:
+            return  # it was never saved: nothing to keep
+        try:
+            record = self._scheduled_record(task)
+            json.dumps(record)
+        except (TypeError, ValueError):
+            return
+        self._starting[task.id] = (task.target, record)
+
+    def _schedule_left(self, task):
+        """The request's turn has saved its message, or the request ended otherwise (a failed start, a run in
+        parallel that started): its saved record goes. While the interface is closing, the schedule in memory is
+        already cleared (shutdown): only this record leaves the saved file. Caller holds the lock."""
+        entry = self._starting.pop(getattr(task, 'id', None), None)
+        if entry is None:
+            return
+        chat_id = entry[0]
+        if not self._closing:
+            self._save_scheduled(chat_id)
+            return
+        try:
+            store.save_scheduled(self.root, chat_id, [record for record in store.load_scheduled(self.root).get(chat_id, [])
+                                                      if record.get('id') != task.id])
+        except (OSError, ValueError) as exc:
+            print(f'Scheduled requests of conversation {chat_id} not saved: {exc}', file=sys.stderr, flush=True)
 
     def _resumable_turn(self, chat_id):
         """The saved state of the conversation's own turn when Resume can continue it, else None. Caller holds the
@@ -1021,6 +1055,7 @@ class Hub:
         back into the saved file beside the requests saved there, never instead of them, and the next start restores
         them all. Caller holds the lock."""
         chat_id = task.target
+        self._starting.pop(task.id, None)  # it is scheduled again: its own record says so
         if self._closing:
             try:
                 record = self._scheduled_record(task)
@@ -1050,14 +1085,17 @@ class Hub:
                 'images': list(frozen), 'button': button, 'assistant': bool(scheduled), 'model': task.model,
                 'reasoning_effort': task.reasoning_effort, 'proposal': task.proposal, 'time': task.queued_at}
 
-    def _save_scheduled(self, chat_id):
-        """Save the conversation's scheduled requests as they stand. Caller holds the lock."""
-        records = []
+    def _save_scheduled(self, chat_id, *, admitting=False):
+        """Save the conversation's scheduled requests as they stand, with those on their way to start (_leaving).
+        Caller holds the lock."""
+        records = [record for target, record in self._starting.values() if target == chat_id]
         for task in self.followups.get(chat_id, ()):
             try:
                 record = self._scheduled_record(task)
                 json.dumps(record)
             except (TypeError, ValueError):
+                if admitting:
+                    raise
                 task.unsaved = True  # attachments that cannot be saved this way: this one waits in memory only
                 continue
             task.unsaved = False
@@ -1065,18 +1103,26 @@ class Hub:
         try:
             store.save_scheduled(self.root, chat_id, records)
         except (OSError, ValueError) as exc:
+            for task in self.followups.get(chat_id, ()):
+                task.unsaved = True
+            if admitting:
+                raise
             print(f'Scheduled requests of conversation {chat_id} not saved: {exc}', file=sys.stderr, flush=True)
 
     def _restore_scheduled(self):
         """At start, or when another folder is opened: the scheduled requests saved there wait again, held, with
         Run now and Cancel, each with its saved model or, when that one is no longer offered, the current one. One that
         cannot be restored (its conversation is gone, its request empty) is dropped, and its proposal marked lost."""
-        self.followups, self.schedule_held = {}, set()
+        self.followups, self.schedule_held, self._starting = {}, set(), {}
         for chat_id, records in store.load_scheduled(self.root).items():
-            kept, lost = [], []
+            kept, lost, began = [], [], False
             for record in records:
                 try:
                     chat = store.load_chat(self.root, chat_id)
+                    if any(item.get('role') == 'user' and item.get('scheduled_id') == record.get('id')
+                           for item in chat['transcript']):
+                        began = True  # its turn saved its message before the record could go: it started
+                        continue
                     if chat['mode'] != 'free':
                         raise ValueError('Only Assistant conversations schedule requests.')
                     request = record['request']
@@ -1104,7 +1150,7 @@ class Hub:
             if kept:
                 self.followups[chat_id] = kept
                 self.schedule_held.add(chat_id)
-            if lost:
+            if lost or began:
                 self._save_scheduled(chat_id)
                 for record in lost:
                     if isinstance(record.get('proposal'), str):
@@ -1146,6 +1192,7 @@ class Hub:
             waiting.remove(task)
             if not waiting:
                 self._drop_schedule(chat_id)
+            self._leaving(task)
             self._save_scheduled(chat_id)
         if not beside:
             self._start_scheduled(task)
@@ -1159,6 +1206,7 @@ class Hub:
             self._publish_queue()
             raise
         with self._lock:
+            self._schedule_left(task)  # its request is saved in the conversation run in parallel
             task.state, task.finished = 'cancelled', time.time()
             task.cancel.set()
             task.ready.set()
@@ -1191,13 +1239,20 @@ class Hub:
             task.state, task.queued_at = 'queued', time.time()
             with self._publish_uploads(chat, content, files, upload_ids, model) as accepted:
                 image_paths = [name for name in accepted if images.is_image(name)]
-                frozen = images.snapshot(self.root, image_paths) if upload_ids and image_paths else []
+                frozen = images.snapshot(self.root, image_paths) if image_paths else []
                 task.followup = (content, accepted, required_mode, required_effort, frozen, button, skill is not None)
                 task.skill = skill or required_mode
                 task.proposal = proposal
                 task.held = chat_id in self.schedule_held  # it waits with the others: one wait per conversation
-                self.followups.setdefault(chat_id, []).append(task)
-                self._save_scheduled(chat_id)
+                waiting = self.followups.setdefault(chat_id, [])
+                waiting.append(task)
+                try:
+                    self._save_scheduled(chat_id, admitting=True)
+                except (TypeError, ValueError, OSError):
+                    waiting.pop()
+                    if not waiting:
+                        self._drop_schedule(chat_id)
+                    raise
         if upload_ids:
             self.bus.publish('files')
         self._publish_queue()
@@ -1214,9 +1269,6 @@ class Hub:
         parallel once the user has chosen. Returns the aside's ID."""
         if not isinstance(content, str) or not content.strip():
             raise ValueError('Write a nonempty question.')
-        if len(content) > aside.QUESTION_CHARS:
-            raise ValueError(f'A message sent during the run is limited to {aside.QUESTION_CHARS} characters; '
-                             'send a longer one once the work has ended.')
         question = content.strip()
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
@@ -1307,7 +1359,8 @@ class Hub:
             side = self._asides.get(chat_id)
             if side is None or side.aside_id != aside_id:
                 raise ValueError('This question is no longer being answered.')
-        self._cancel_aside(chat_id, 'You cancelled this question.')
+            side.stop_reason = 'You cancelled this question.'
+            side.cancel.set()
         return {'cancelled': aside_id}
 
     def _answer_aside(self, chat_id, side, turn, question):
@@ -1319,14 +1372,36 @@ class Hub:
             # calls) and no total time: the transport's own guard ends a dead stream, and Pause, Stop, shutdown or
             # Cancel end the question. A hosted quota counts the call in the client, as for any other. mode='aside'
             # binds no sandbox.
-            agent, _ = self._engine(side, mode='aside', think=False)
-            client = BudgetClient(agent.client, max_tokens=ASIDE_PREDICT * (ASIDE_ROUNDS + 1), max_input_tokens=None,
+            agent, _ = self._engine(side, mode='aside', think=False, source_request=question)
+            args = self.model_args(turn.model)
+            client = BudgetClient(agent.client, max_tokens=args.assistant_tokens, max_input_tokens=args.assistant_input_tokens,
                                   max_seconds=None, concurrency=1)
+            agent.client = client
             with self._lock:
                 entry = self._parents.get(chat_id)
             parent = entry[1]() if entry is not None and entry[0] is turn else None
             state = getattr(parent, 'state', None) or {}
             chat = store.load_chat(root, chat_id)
+            # The side call has the tools of an ordinary turn (Orchestrator._aside_helper, delegate excepted): its agent
+            # gets what a turn's agent gets for them, on its own workspace, so nothing is shared with the running turn.
+            agent.file_versions = revisions.Versions(root, chat_id, agent.workspace)
+            main = getattr(parent, 'agent', None)
+            parent_workspace = getattr(main, 'workspace', None)
+            if parent_workspace is not None:
+                agent.workspace.pinned = parent_workspace.pinned.copy()
+                agent.workspace.readable = parent_workspace.readable.copy()
+                agent.workspace.excluded_files = parent_workspace.excluded_files.copy()
+                agent.workspace.selected_files_only = parent_workspace.selected_files_only
+                if not parent_workspace.literature.online:
+                    agent.workspace.literature.online = False
+            agent.earlier_result = getattr(main, 'earlier_result', None)
+            agent.index_view = getattr(main, 'index_view', None)
+            if agent.index_view and (agent.index_view.get('entries') or agent.index_view.get('pages')):
+                agent.workspace.index = briefs.IndexReader(root, agent.index_view)
+            agent.office = office.OfficeTurn(agent.workspace, chat_id, self._turn_start(root, chat_id), question,
+                                             [str(path.relative_to(root)) for path in sorted(agent.workspace.pinned)],
+                                             side.cancel.is_set)
+            agent.office.can_create = False  # an Office deliverable belongs to a turn: it is proposed (document)
             earlier = aside.earlier_pairs(chat['transcript'], store.ROUTE_NAMES)
             # The truth of the moment, in the controller's line: the open proposals and what is scheduled.
             offered = [{'proposal': plan['id'], 'skill': store.ROUTE_NAMES.get(plan['skill'], plan['skill']),
@@ -1365,7 +1440,8 @@ class Hub:
             if state.get('status') == 'running':
                 status = {**aside.snapshot(chat, store.ROUTE_NAMES, time.time(), others), 'scheduled': kept,
                           'proposals': offered}
-                reply = parent.answer_aside(question, status, wait.watch(client), earlier=earlier, act=act)
+                reply = parent.answer_aside(question, status, wait.watch(client), earlier=earlier, act=act,
+                                            tools_agent=agent)
             elif not own:
                 # Work the user started outside the turns: no turn is running, so the Assistant answers on the saved
                 # conversation, given every request run in parallel and every job of the conversation. That history
@@ -1378,17 +1454,19 @@ class Hub:
                 parent = Orchestrator(agent, lambda *args: {})
                 parent.state = {'status': 'running', 'history': history, 'history_prefix_count': 0,
                                 'messages': [], 'pending_calls': [], 'children': []}
-                reply = parent.answer_aside(question, status, wait.watch(client), beside='job', earlier=earlier, act=act)
+                reply = parent.answer_aside(question, status, wait.watch(client), beside='job', earlier=earlier, act=act,
+                                            tools_agent=agent)
             else:
                 # Before the turn has a context: one call on what the Agents panel shows, with the same cap, fitted
                 # to the context the same way.
+                output_cap = output_limit(agent, 'assistant', MAIN_PREDICT)
                 payload = {'model': agent.model, 'think': False, 'stream': True,
                            'messages': aside.fallback_messages(chat, question, store.ROUTE_NAMES, time.time()),
-                           'options': {'num_ctx': agent.ctx, 'num_predict': ASIDE_PREDICT,
+                           'options': {'num_ctx': agent.ctx, 'num_predict': output_cap,
                                        'temperature': agent.temperature}}
                 watched = wait.watch(client)
                 try:
-                    payload, _ = allocate_call(watched, payload, ASIDE_PREDICT)
+                    payload, _ = allocate_aside_call(watched, payload, output_cap)
                 except CallContextError:
                     raise AgentError(ASIDE_TOO_LONG) from None
                 parts, done, reason = [], False, None
@@ -1461,8 +1539,9 @@ class Hub:
                 result = {'status': 'started', 'proposal': proposal_id,
                           'note': 'It runs now, beside the other work, and sees nothing of it.'}
             else:
-                # A skill the user alone calls (a TikZ figure) runs as if called with @: the Assistant never delegates to it.
-                called = skill if skill in EXPLICIT_MODES else None
+                # A skill the user alone calls (a TikZ figure, a Python Lab run) runs as if called with @: the Assistant
+                # never delegates to it, and the user's answer to the proposal is the request for it.
+                called = skill if skill in EXPLICIT_MODES + USER_MODES else None
                 queued = self._queue_followup(chat_id, request, [], called, None, reasoning_effort, model, skill=skill,
                                               proposal=proposal_id)
                 if queued is None:
@@ -1619,6 +1698,7 @@ class Hub:
         if found is None:
             raise ValueError('This request is not paused.')
         _, side_id, state = found
+        self._stop_lone_runs(store.unfinished_jobs(state))
         try:
             model = self.selected_model(state.get('model'))
         except ValueError:
@@ -1713,6 +1793,7 @@ class Hub:
             self._publish_task(task)
         except (ValueError, OSError, AgentError, store.NotFound) as exc:
             with self._lock:
+                self._schedule_left(task)  # it could not start, and the conversation says so (_discarded)
                 task.state, task.error, task.finished = 'error', str(exc), time.time()
                 task.ready.set()
             self._proposal_status(task, 'lost', expected='started')
@@ -2527,6 +2608,15 @@ class Hub:
             raise Busy(f'A conversation is running this proof ({one_line(owner.title, 60)}). '
                        'Pause that conversation, or wait for it, before resuming the proof here.')
         additions = {k: v for k, v in (('tokens', add_tokens), ('seconds', add_seconds), ('rounds', add_rounds)) if v}
+        # The proof of a paused Assistant turn: Resume continues everything paused in that conversation, the proof
+        # within its turn (run by itself, the turn's own Resume would later find it in use). More allowance given here
+        # is for this proof alone: it then runs by itself, and the conversation's Resume stops it to continue it.
+        paused = None if additions else self._paused_owner(proof_id)
+        if paused is not None:
+            try:
+                return self.resume_assistant(paused)
+            except ValueError:
+                pass  # nothing of that conversation can resume any more: the job resumes by itself
         if state['status'] in PROOF_TERMINAL:
             if not budget_stop(state):
                 raise Busy(f'This proof has finished ({state["status"].replace("_", " ")}); resuming cannot change its '
@@ -2692,6 +2782,13 @@ class Hub:
 
     def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0):
         state = store.research_state(self.root, job_id)
+        # As for a proof (resume_proof): the job of a paused Assistant turn resumes with that whole conversation.
+        paused = None if additional_seconds or additional_tokens else self._paused_owner(job_id)
+        if paused is not None:
+            try:
+                return self.resume_assistant(paused)
+            except ValueError:
+                pass  # nothing of that conversation can resume any more: the job resumes by itself
         # Old reading lists go to ReviewRunner too: it keeps them readable and refuses to resume them.
         runner_class = (WriteupRunner if state['kind'] == 'writeup' else StyleRunner if state['kind'] == 'style' else
                         ReviewRunner if state.get('pipeline') in (ReviewRunner.PIPELINE, ReviewRunner.LEGACY_PIPELINE)
@@ -3009,14 +3106,21 @@ class Hub:
         """Resume under the message box: the conversation's own paused turn and every paused turn run in parallel.
         Returns the first task resumed; refused when nothing is paused. ``own`` (Resume the assistant's turn, under the
         conversation): that turn only; the scheduled requests stop waiting once nothing else stays paused."""
+        chat = store.load_chat(self.root, chat_id)
+        # A job of this paused work may have been resumed by itself on its own page: that run stops first, and the
+        # resumed turn continues the job (one job cannot run twice at once).
+        jobs = store.unfinished_jobs(chat.get('assistant_state') or {})
+        if not own:
+            for _, _, state in self._paused_sides(chat_id, chat):
+                jobs |= store.unfinished_jobs(state)
+        self._stop_lone_runs(jobs)
         if own:
             task = self._assistant_turn(chat_id, '', resume=True)
             if not self._paused_sides(chat_id):
                 self._release_hold(chat_id)
             return task
-        chat = store.load_chat(self.root, chat_id)
         resumed, refusal = [], None
-        if (chat.get('assistant_state') or {}).get('status') in ('interrupted', 'running', 'incomplete') or not store.side_chats(chat):
+        if (chat.get('assistant_state') or {}).get('status') in store.RESUMABLE or not store.side_chats(chat):
             try:
                 resumed.append(self._assistant_turn(chat_id, '', resume=True))
             except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
@@ -3030,6 +3134,35 @@ class Hub:
             raise refusal or ValueError('Nothing is paused in this conversation.')
         self._release_hold(chat_id)
         return resumed[0]
+
+    def _stop_lone_runs(self, jobs):
+        """Stop the runs of these jobs started by themselves (Resume on the job's own page), running or waiting for a
+        place, and wait for them to stop: the paused turn about to resume continues the jobs. A run that does not stop
+        in time leaves the turn paused (Busy); the stop has been asked and a second Resume continues."""
+        if not jobs:
+            return
+        with self._lock:
+            lone = [t for t in [*self._tasks.values(), *self.queue] if t.kind in ('proof', 'research') and t.target in jobs]
+        for task in lone:
+            try:
+                if task.thread is None and task.state == 'queued':
+                    self.cancel_queued(task.id)
+                elif task.state in RUNNING and not task.cancel.is_set():
+                    self.kill(task.id)
+            except (ValueError, store.NotFound):
+                pass  # it ended meanwhile
+        deadline = time.monotonic() + LONE_STOP_SECONDS
+        for task in lone:
+            if task.thread is not None:
+                task.thread.join(max(0.0, deadline - time.monotonic()))
+        if any(task.thread is not None and task.thread.is_alive() for task in lone):
+            raise Busy('A job of this conversation, resumed by itself on its page, is still stopping so that the '
+                       "conversation's work can continue it. Press Resume again in a moment.")
+
+    def _paused_owner(self, job_id):
+        """The conversation whose paused work (its own turn, or a request run in parallel beside it) was running this
+        job when it paused, if any: Resume on the job's page resumes that whole conversation."""
+        return store.paused_job_owner(self.root, job_id)
 
     def _check_legacy_child_endpoints(self, state, current):
         # A pending native child can have its own recorded destination even when its parent predates this field.
@@ -3253,13 +3386,16 @@ class Hub:
                                   **({'reasoning_effort': reasoning_effort} if reasoning_effort is not None else {}),
                                   **({'local_conversion': True} if local_conversion else {}),
                                   **({'compile_job': compile_job} if compile_job else {}),
-                                  'images': attached_images, 'project_snapshot': project_snapshot, 'time': store._now()})
+                                  'images': attached_images, 'project_snapshot': project_snapshot, 'time': store._now(),
+                                  **({'scheduled_id': task.id} if task is not None and task.id in self._starting else {})})
                     # A request the user typed now (no task: neither scheduled nor queued during a run) leaves the
                     # proposals still open unanswered for good.
                     store.append_items(self.root, chat_id, items,
                                        images=None if local_conversion or compile_job else image_refs,
                                        assistant_state={**latest, 'status': 'set_aside'} if set_aside else None,
                                        expire=task is None and not scheduled)
+                    if task is not None:
+                        self._schedule_left(task)  # a scheduled request: its message is saved, its record goes
                 # A light Assistant task takes no worker slot. Register it in the admission that saved
                 # its message. A shutdown after this point pauses the accepted turn when it launches.
                 task = task or Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
@@ -3597,10 +3733,9 @@ class Hub:
 
     def _proof_offer(self, suggestion, model=None):
         """The Proof of a famous open problem, offered under the reply that says it is open: the user starts it (Start
-        the proof, or by saying so), never the Assistant, and its cost is stated (an interface sentence)."""
-        level = suggestion['effort']
-        return {'request': suggestion['request'], 'files': list(suggestion['files']), 'effort': level, 'model': model,
-                'cost': self._proof_cost(level, model) + ' and is very unlikely to settle it.'}
+        the proof, or by saying so), never the Assistant."""
+        return {'request': suggestion['request'], 'files': list(suggestion['files']), 'effort': suggestion['effort'],
+                'model': model}
 
     def start_proof_offer(self, chat_id, index, *, model=None, reasoning_effort=None):
         """Start the Proof offered at transcript ``index`` (an offer on a reply, or an earlier version's card): an

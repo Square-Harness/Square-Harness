@@ -8,6 +8,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from mathagent import orchestrator, self_knowledge
@@ -129,6 +130,15 @@ class AnswerAsideTests(unittest.TestCase):
         with self.assertRaises(orchestrator.AgentError):
             parent.answer_aside(QUESTION, {}, ScriptedClient())
 
+    def test_repeated_reads_that_bring_nothing_new_end_in_words(self):
+        """No fixed number of rounds: the tools are withdrawn after three rounds that make no progress."""
+        parent = self.orchestrator()
+        same = {'message': {'content': '', 'tool_calls': [{'function': {'name': 'read_result',
+                                                                         'arguments': {'job_id': 'job_2'}}}]}, 'done': True}
+        client = ScriptedClient(*[[same]] * 4, text('Part 2 holds.'))
+        self.assertEqual(parent.answer_aside(QUESTION, {}, client), 'Part 2 holds.')
+        self.assertEqual(['tools' in payload for payload in client.payloads], [True, True, True, True, False])
+
 
 class SlowOllama:
     """A model whose turn waits until released, while the call made beside it answers at once (or when let through)."""
@@ -190,6 +200,8 @@ class SlowOllama:
 
 class AskNowTests(GuiCase):
     fake_class = SlowOllama
+    # The reply during a run has the tools of an ordinary turn and their rules: they do not fit the suite's 16k context.
+    extra_args = ('--ctx', '32768')
     REQUEST = 'Prove that a real square is nonnegative.'
 
     def start(self):
@@ -228,7 +240,10 @@ class AskNowTests(GuiCase):
         self.assertIn('ASIDE.', side['messages'][0]['content'])
         self.assertIn(self.REQUEST, json.dumps(side['messages']))
         self.assertEqual(side['messages'][-1], {'role': 'user', 'content': QUESTION})
-        self.assertEqual({tool['function']['name'] for tool in side['tools']}, {*orchestrator.ASIDE_TOOLS, *orchestrator.ASIDE_ACTIONS})
+        # The tools of an ordinary turn, delegate replaced by the proposal and decision calls.
+        names = {tool['function']['name'] for tool in side['tools']}
+        self.assertLessEqual({*orchestrator.ASIDE_TOOLS, *orchestrator.ASIDE_ACTIONS, 'read_file', 'list_files'}, names)
+        self.assertNotIn('delegate', names)
         # While the turn runs, its saved context never holds the question.
         saved = store.load_chat(self.root, chat)
         self.assertNotIn(QUESTION, json.dumps([store.image_history(saved), saved['assistant_state']['messages']]))
@@ -298,6 +313,75 @@ class AskNowTests(GuiCase):
         self.assertEqual(transcript[-1]['content'], 'The first answer.')
         self.assertNotIn(QUESTION, json.dumps(store.image_history(store.load_chat(self.root, chat))))
 
+    def test_a_long_question_reaches_the_model_whole(self):
+        chat = self.start()
+        question = 'Which of these passages is being checked? ' + 'x' * 20000
+        self.ok('POST', f'/api/chats/{chat}/aside', {'content': question})
+        self.assertFalse(self.settled(chat).get('discarded'))
+        self.assertEqual(self.fake.asides[0]['messages'][-1], {'role': 'user', 'content': question})
+
+    def test_a_scheduled_request_stays_saved_until_its_turn_has_saved_it(self):
+        chat = self.start()
+        queued = self.ok('POST', f'/api/chats/{chat}/route', {'content': 'Then check it.', 'queue': True})['task']
+        self.assertEqual([r['id'] for r in store.load_scheduled(self.root)[chat]], [queued['id']])
+        original, saved_at_start = self.hub._assistant_turn, []
+
+        def spy(chat_id, content, *args, **kwargs):
+            if kwargs.get('task') is not None:
+                saved_at_start.append([r['id'] for r in store.load_scheduled(self.root).get(chat_id, [])])
+            return original(chat_id, content, *args, **kwargs)
+        with patch.object(self.hub, '_assistant_turn', side_effect=spy):
+            self.fake.release.set()
+            self.until(lambda: any(item['role'] == 'assistant' and item['content'] == 'The second answer.'
+                                   for item in self.ok('GET', f'/api/chats/{chat}')['transcript']))
+        self.assertEqual(saved_at_start, [[queued['id']]])  # still saved as its turn began
+        self.assertNotIn(chat, store.load_scheduled(self.root))  # gone once its message was saved
+        [asked] = [item for item in store.load_chat(self.root, chat)['transcript'] if item.get('scheduled_id')]
+        self.assertEqual((asked['content'], asked['scheduled_id']), ('Then check it.', queued['id']))
+
+    def test_a_scheduled_request_that_cannot_be_saved_is_refused(self):
+        chat = self.start()
+        with patch.object(store, 'save_scheduled', side_effect=OSError('disk full')):
+            status, value, _ = self.request('POST', f'/api/chats/{chat}/route', {'content': 'Then check it.', 'queue': True})
+        self.assertNotEqual(status, 200, value)
+        self.assertFalse(self.hub.followups.get(chat))
+
+
+class ScheduledRecordTests(GuiCase):
+    def test_a_request_whose_message_was_saved_is_not_restored(self):
+        chat = store.create_chat(self.root, 'free')['id']
+        store.append_items(self.root, chat, [{'role': 'user', 'content': 'Then check it.', 'scheduled_id': 'abcdef012345',
+                                              'time': store._now()}])
+        record = {'id': 'abcdef012345', 'request': 'Then check it.', 'time': time.time()}
+        other = {'id': '0123456789ab', 'request': 'And then this.', 'time': time.time()}
+        store.save_scheduled(self.root, chat, [record, other])
+        self.hub._restore_scheduled()
+        self.assertEqual([task.id for task in self.hub.followups[chat]], ['0123456789ab'])
+        self.assertEqual([r['id'] for r in store.load_scheduled(self.root)[chat]], ['0123456789ab'])
+
+    def test_an_image_of_the_folder_is_frozen_when_scheduled(self):
+        import struct
+        import zlib
+
+        def png(colour):
+            def chunk(kind, data):
+                return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+            return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+                    + chunk(b'IDAT', zlib.compress(b'\x00' + colour)) + chunk(b'IEND', b''))
+        (self.root / 'figure.png').write_bytes(png(b'\xff\x00\x00'))
+        chat = store.create_chat(self.root, 'free')['id']
+        self.hub.routing[chat] = time.time()  # its turn is being admitted: the request is scheduled
+        try:
+            task = self.hub._queue_followup(chat, 'Describe the figure.', ['figure.png'], None, None, None, MODEL)
+        finally:
+            self.hub.routing.pop(chat, None)
+        [ref] = task.followup[4]
+        (self.root / 'figure.png').write_bytes(png(b'\x00\x00\xff'))  # changed after scheduling
+        from mathagent import images
+        self.assertEqual(images.validate(self.root, ref), ref)  # the frozen copy keeps the original contents
+        self.assertEqual(images.read(self.root, ref['sha256'])[0], png(b'\xff\x00\x00'))
+        self.assertEqual([r['images'] for r in store.load_scheduled(self.root)[chat]], [[ref]])
+
 
 class ReadGuideTests(GuiCase):
     extra_args = ('--ctx', '32768')  # the policy plus one guide part does not fit the suite's 16k context
@@ -315,6 +399,77 @@ class ReadGuideTests(GuiCase):
         result = json.loads(second['messages'][-1]['content'])
         self.assertEqual(result['section'], 'The skills')
         self.assertIn('| Prove |', result['text'])
+
+
+
+class ResumeTakesBackLoneRunsTests(GuiCase):
+    """Resume of a conversation continues everything it paused: a job of its paused turn resumed by itself on its own
+    page is stopped first (its record is locked by one run at a time), and Resume on that page resumes the whole
+    conversation. A worker that still meets the job in use leaves its turn paused, never failed."""
+    JOB = '3f1c2a4e-1111-4a2b-9c3d-0123456789ab'
+
+    def paused_chat(self, status='interrupted', side=False):
+        chat = store.create_chat(self.root, 'free')['id']
+        owner = store.create_side_chat(self.root, chat)['id'] if side else chat
+        store.save_assistant(self.root, owner, {'status': 'interrupted', 'query': 'Prove it.',
+                                                'children': [{'id': 'child_1', 'job_id': self.JOB, 'status': status}]})
+        return chat
+
+    def lone_run(self):
+        """A run of the job started by itself (Resume on its page) that stops when it is asked to."""
+        started = threading.Event()
+
+        def work(task):
+            started.set()
+            task.cancel.wait(10)
+            return {'status': 'paused'}
+        task = self.hub._begin('proof', self.JOB, 'Proof', 'Prove it.', work)
+        self.assertTrue(started.wait(5))
+        return task
+
+    def test_a_job_in_use_leaves_its_turn_paused(self):
+        from mathagent.ledger import LedgerError, ProofInUse
+        from mathagent.worker_errors import JobInUse
+        from mathagent.workers import worker_error
+        for error in (ProofInUse('This proof is already in use by another operation; try again after it finishes.'),
+                      JobInUse('This research job is already running')):
+            found = worker_error(error, 'prove')
+            self.assertEqual((found['code'], found['retryable']), ('job_in_use', True))
+        self.assertTrue(issubclass(ProofInUse, LedgerError))  # callers that catch a ledger error still do
+        self.assertFalse(worker_error(ValueError('bad input'), 'prove')['retryable'])
+
+    def test_the_paused_owner_of_a_job(self):
+        own = self.paused_chat()
+        self.assertEqual(self.hub._paused_owner(self.JOB), own)
+        store.save_assistant(self.root, own, {'status': 'interrupted', 'query': 'Prove it.',
+                                              'children': [{'id': 'child_1', 'job_id': self.JOB, 'status': 'complete'}]})
+        self.assertIsNone(self.hub._paused_owner(self.JOB))
+        parent = self.paused_chat(side=True)  # a request run in parallel beside the conversation's work
+        self.assertEqual(self.hub._paused_owner(self.JOB), parent)
+
+    def test_resume_of_the_conversation_stops_the_lone_run_first(self):
+        chat = self.paused_chat()
+        task = self.lone_run()
+        seen = []
+        with patch.object(self.hub, '_assistant_turn', side_effect=lambda *a, **k: seen.append(task.thread.is_alive()) or 'turn'):
+            self.assertEqual(self.hub.resume_assistant(chat, own=True), 'turn')
+        self.assertEqual(seen, [False])  # stopped before the turn resumed
+        self.assertTrue(task.killed)
+        self.assertEqual(task.state, 'paused')
+
+    def test_resume_on_the_job_page_resumes_the_conversation(self):
+        chat = self.paused_chat()
+        saved = {'kind': 'literature', 'goal': 'Prove it.', 'pipeline': None}
+        with patch.object(store, 'research_state', return_value=saved), \
+                patch.object(self.hub, 'resume_assistant', return_value='turn') as resume, \
+                patch.object(self.hub, '_begin', return_value=SimpleNamespace(ready=threading.Event())) as alone:
+            self.assertEqual(self.hub.resume_research(self.JOB), 'turn')
+            resume.assert_called_once_with(chat)
+            alone.assert_not_called()
+            # Given more time on its page, the job runs by itself.
+            self.hub.resume_research(self.JOB, additional_seconds=600)
+            resume.assert_called_once()
+            alone.assert_called_once()
 
 
 if __name__ == '__main__':

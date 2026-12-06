@@ -28,16 +28,9 @@ import json
 from .. import self_knowledge
 from . import agent_views
 
-# A message sent during a run: long enough for a pasted passage or a precise request to propose.
-QUESTION_CHARS = 12000
-# What the side call is shown of each worker at work: its last RECENT activity lines, each of at most RECENT_CHARS
-# characters. Its objective and the turn's request are given whole. The side call has the main reply's output cap
-# (orchestrator.ASIDE_PREDICT) and no total time: Pause, Stop, shutdown or its own Cancel end it.
+# Activity excerpts shown in a worker snapshot.
 RECENT = 20
 RECENT_CHARS = 600
-# The exchanges of the run given again to the next side call (open proposals are listed apart, whatever their age);
-# the oldest go first when the call cannot fit its context (orchestrator.answer_aside).
-EARLIER = 20
 
 FALLBACK_POLICY = """You are the Assistant of Square Harness. Your turn has just started: you are reading the request
 and choosing what to do, and the skills you start appear in the state below as they start. Meanwhile the user asks
@@ -232,7 +225,7 @@ def earlier_pairs(transcript, names=None):
     schedule it?" needs its question), and the requests run in parallel that ended. Nothing is marked."""
     pairs = [_result_pair(item, names) if item.get('parallel_result') else _exchange(item, names, True)
              for item in transcript if _answered(item) and not item.get('in_history')]
-    return [message for exchange in pairs[-EARLIER:] for message in exchange]
+    return [message for exchange in pairs for message in exchange]
 
 
 def pending_pairs(transcript, names=None):

@@ -595,14 +595,20 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   }
   // A typed question that got no answer comes back to an empty message box, to be asked again: once, in whichever view
   // shows the conversation first (the server records it: `given_back`), after a reload or in another tab too.
+  // It is claimed only while the box is empty: a box holding text keeps it, and the question waits for the next update.
+  // Text typed while the claim was on its way is kept too, the question after it.
   const givingBack = useRef(new Set<string>())
+  const draftNow = useRef(draft)
+  draftNow.current = draft
   useEffect(() => {
     if (!id || data?.id !== id) return
     for (const item of data.transcript) {
       if (item.role !== 'aside' || item.given_back !== false || !item.question || !item.aside_id || givingBack.current.has(item.aside_id)) continue
+      if (draftNow.current.trim()) break
       const question = item.question
       givingBack.current.add(item.aside_id)
-      api.giveBackAside(id, item.aside_id).then(({ given }) => { if (given) setDraft((now) => now.trim() ? now : question) }).catch(() => {})
+      api.giveBackAside(id, item.aside_id).then(({ given }) => { if (given) setDraft((now) => now.trim() ? now + '\n\n' + question : question) }).catch(() => givingBack.current.delete(item.aside_id!))
+      break  // one at a time: the next waits until this one has left the box
     }
   }, [id, data])
   const changeProject = async (project: string | null) => {
@@ -1141,9 +1147,9 @@ const OPEN_PROBLEM_CARD = 'Not started: this is a famous open problem.'
 const legacyProofOffer = (item: TranscriptItem) => item.role === 'route' && item.status === 'proposed' && item.mode === 'prove'
   && !item.orchestrated && (item.reason || '').startsWith(OPEN_PROBLEM_CARD)
 
-/** The Proof of a famous open problem, offered under the reply that says so: one button, and what it may cost. It starts
- * an Assistant turn with Proof selected; the server takes the offer once. */
-function ProofOffer({ cost, onStart }: { cost?: string; onStart: () => Promise<boolean> }) {
+/** The Proof of a famous open problem, offered under the reply that says so: one button. It starts an Assistant turn
+ * with Proof selected; the server takes the offer once. */
+function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
   const [sending, setSending] = useState(false)
   // Keyboard focus then moves to the turn the button starts.
   const start = () => {
@@ -1153,7 +1159,6 @@ function ProofOffer({ cost, onStart }: { cost?: string; onStart: () => Promise<b
   }
   return <div className="aside-schedule" role="group" aria-label="Proof of an open problem">
     <button type="button" className="btn btn-small" disabled={sending} onClick={start}>Start the proof</button>
-    {cost && <p className="proof-offer-cost">{cost}</p>}
   </div>
 }
 
@@ -1219,7 +1224,7 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
       // server lists it among the agents; a card not started yet keeps its own look, with Start.
       const batch = mode === 'free' && (item.orchestrated || item.parallel || item.agent_status) ? groups.get(index) : undefined
       // An earlier version's card offering the Proof of an open problem: offered the new way, in the last turn only.
-      if (legacyProofOffer(item)) { if (onOffer) out.push(<ProofOffer key={'offer' + index} cost={(item.reason || '').slice(OPEN_PROBLEM_CARD.length).trim()} onStart={() => onOffer(index)} />) }
+      if (legacyProofOffer(item)) { if (onOffer) out.push(<ProofOffer key={'offer' + index} onStart={() => onOffer(index)} />) }
       else if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
       else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {
@@ -1243,7 +1248,7 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
           {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
             .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
-          {item.proof_offer?.status === 'proposed' && onOffer && <ProofOffer cost={item.proof_offer.cost} onStart={() => onOffer(index)} />}
+          {item.proof_offer?.status === 'proposed' && onOffer && <ProofOffer onStart={() => onOffer(index)} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
           </div>}

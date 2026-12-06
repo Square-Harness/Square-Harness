@@ -24,7 +24,7 @@ from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
 
-POLICY_VERSION = 18
+POLICY_VERSION = 19
 OUTPUT_TOKENS = MODEL_OUTPUT_TOKENS
 SCHEMA = {
     'type': 'object',
@@ -45,6 +45,8 @@ SCHEMA = {
             'required': ['mode', 'request'], 'additionalProperties': False}},
         'reason': {'type': 'string', 'minLength': 1},
         'open_problem': {'type': 'boolean'},
+        # Given only when the material holds open_proof_offer (route_request's ``proof_offer``).
+        'accepts_offer': {'type': 'boolean'},
         'inspect': {'type': 'array', 'items': {
             'type': 'object', 'properties': {
                 'tool': {'type': 'string', 'enum': ['search_text', 'read_file']},
@@ -230,6 +232,10 @@ long Proof unasked. Give false in every other case, and also when the last
 assistant message already said that the statement is a famous open problem and
 offered to start Proof anyway, and the current request accepts that offer: the
 user has then chosen to run it, and the route is prove.
+When the material has open_proof_offer (the statement whose Proof the last
+assistant message offered to start anyway), always give "accepts_offer": true
+when the current request asks to start that Proof (a plain yes counts), false
+otherwise, including a request to prove another statement.
 
 A request to save text given in the conversation (the user's words or an
 earlier answer) verbatim to a named file uses route=direct and the approved copy tool. Facts, rows, or bullet
@@ -704,7 +710,7 @@ def _inspection(inspect, request):
 
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
-                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False):
+                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, proof_offer=None):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -715,6 +721,8 @@ Assistant can still delegate, and the routing is tried again if the turn resumes
 `overview` lists the workspace's files (tools.workspace_overview) and `known_files` their paths, which a task
 may name like attachments. `inspect(tool, arguments)` runs search_text or read_file for the routing step when
 it asks to look at files before deciding (route "inspect"), while inspections supply new evidence.
+`proof_offer`: the statement whose Proof the previous reply offered (a famous open problem); the decision then says
+whether the current request accepts that offer (``accepts_offer``, true only when the model says so).
 """
     timeout = getattr(client, 'timeout', None)
     if (timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
@@ -735,6 +743,8 @@ it asks to look at files before deciding (route "inspect"), while inspections su
                 'workspace_files': overview or '(no listing)'}
     if web_context is not None:
         material['public_web'] = web_context
+    if isinstance(proof_offer, str) and proof_offer.strip():
+        material['open_proof_offer'] = proof_offer
     if office_context:
         material['office_files'] = ('Use route direct for an Office-only request. The Assistant has dedicated tools to '
                                     'inspect selected documents and write actual DOCX, XLSX and fillable PDF outputs. '
@@ -856,6 +866,8 @@ it asks to look at files before deciding (route "inspect"), while inspections su
             decision = {**decision, 'route': 'workers', 'reason': 'The user requested a new text file.',
                         'tasks': [{'mode': 'document', 'format': fmt, 'request': query, 'files': []}]}
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}
+    if (decision['route'] == 'prove' and 'open_proof_offer' in material and decision.get('accepts_offer') is True):
+        flags['accepts_offer'] = True
     return {'route': decision['route'], **_validated_tasks(decision, query, files, reading, known_files), 'effort': decision['effort'], 'reason': decision['reason'].strip(), **flags, 'stats': stats, 'allocation': allocation,
             'model': model, 'policy_version': POLICY_VERSION,
             **({'inspected': inspected} if inspected else {}),

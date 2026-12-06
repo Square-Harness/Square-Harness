@@ -27,7 +27,7 @@ from .source_tasks import scoped_literature
 from .ledger import MAX_FILE_BYTES, _atomic_write, _bytes, _directory, _publish_job, _read, _regular, _now, _ID, MAX_STREAM_BYTES
 from .proof import count_input
 from .tools import schema, unicode_source, is_source_archive
-from .worker_errors import WorkerInputError
+from .worker_errors import JobInUse, WorkerInputError
 from .call_policy import (allocate_call, CallContextError, interrupted_charge, prefer_different_upstream,
                           retry_repeated_prompt, streamed_characters, wire_output_cap)
 from .model_limits import (input_limit, is_ds4, model_capacity, output_limit, substantive_output, workflow_budget,
@@ -492,7 +492,7 @@ class ResearchRunner:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise ValueError('This research job is already running') from None
+                raise JobInUse('This research job is already running') from None
             yield
         finally:
             os.close(fd)

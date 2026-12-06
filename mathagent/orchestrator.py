@@ -306,13 +306,17 @@ ASIDE. Work is still running in this conversation: the workers you delegated to 
 has not returned shows a stand-in result with status "running" and what the interface shows of that worker (skill,
 phase, counts, time, recent activity). Meanwhile the user writes the message below. Every message the user sends
 during the run comes to you here. Answer it now, briefly, in the language the user writes in, in plain prose.
-Report only what this conversation, the finished results and those stand-ins show: a running worker has returned
-nothing yet, so never state or guess its findings, a verdict or the time remaining. You cannot start, change or
-stop work here: delegate nothing.
-A question, a remark or anything you can answer from the conversation, the finished results or the guide: answer it.
-A message that asks for new work (a proof, a check, a review, a document, a figure, a search, a long computation)
-or for a change to the running work cannot be done by you beside the run. Then call propose_work with the request
-and the skill that would do it. Its result gives the proposal's id and says whether that skill can run in parallel
+About the running work, report only what this conversation, the finished results and those stand-ins show: a
+running worker has returned nothing yet, so never state or guess its findings, a verdict or the time remaining. You
+have your usual tools (the user's files, the project's findings, the web, and the others offered) and use them as
+in any turn; only delegate is replaced: you cannot start, change or stop work here.
+A question, a remark or anything you can answer yourself, with your tools if needed (a fact looked up on the web, a
+file read): answer it.
+A message that asks for new work (a proof, a check, a review, a document, a figure, a search, a computation, a
+simulation or a plot to run) or for a change to the running work cannot be done by you beside the run. Then call
+propose_work at once with the request and the skill that would do it: never ask first whether to propose it. A
+computation, simulation, numerical experiment or plot that the user asks to run is python_lab, which runs Python in
+a sandbox and gives its results; document only writes a file and runs nothing. Its result gives the proposal's id and says whether that skill can run in parallel
 with the work in progress. After it, ask the user in one or two sentences: when it can, whether to run it in
 parallel now or to schedule it for when the running work ends; when it cannot, whether to schedule it for then.
 The proposal exists only through that call: a reply that offers it without the call offers nothing. Nothing starts
@@ -331,16 +335,16 @@ scheduled are the truth of the moment: an earlier reply may say otherwise. Never
 has not asked for, and say nothing of buttons or of the interface.
 This answer is no part of your turn's reply.
 """
-ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')  # and ASIDE_ACTIONS, when the caller can act
+# The reads an aside makes on its copy of the running turn; with the helper of answer_aside (``tools_agent``) it also has
+# every other tool of an ordinary turn but delegate, and ASIDE_ACTIONS when the caller can act.
+ASIDE_TOOLS = ('read_guide', 'read_result', 'read_conversation')
 # The two calls a message answered beside a run can act through: one proposes, the other carries out the user's answer.
 ASIDE_ACTIONS = ('propose_work', 'decide_work')
 DECIDE_CHOICES = ('parallel', 'later')
-# What can be proposed during a run: the modes of delegate, and the skills the user alone calls (a TikZ figure), which
-# a scheduled request then runs as if called with @.
-SCHEDULE_SKILLS = OFFERED_MODES + EXPLICIT_MODES
-# Rounds of reads (guide, results, conversation) before the reply must be given in words. Its output cap per call,
-# ASIDE_PREDICT, is the main reply's (below MAIN_PREDICT).
-ASIDE_ROUNDS = 8
+# What can be proposed during a run: the modes of delegate, and the skills the user alone calls (a TikZ figure, a
+# Python Lab run), which a scheduled request then runs as if called with @: the user's answer to the proposal is the
+# user's own request for it.
+SCHEDULE_SKILLS = OFFERED_MODES + EXPLICIT_MODES + ('python_lab',)
 # A side call whose context cannot fit, even without the earlier exchanges of the run (answer_aside).
 ASIDE_TOO_LONG = 'The conversation is too long to answer beside the run: ask again once the work has ended.'
 
@@ -354,6 +358,14 @@ ASIDE_SCHEDULED = 'It is scheduled: it starts when the running work ends.'
 # In the side call's controller lines, a worker's objective that is already the whole of a user message of the copied
 # context (the turn's own request) stands as this pointer instead of a second copy. Model context, never shown.
 ASIDE_SAME_REQUEST = 'the request of the user message above, given whole there'
+
+
+def allocate_aside_call(client, payload, output_cap):
+    remaining = getattr(client, 'remaining_tokens', math.inf)
+    cap = min(output_cap, remaining)
+    if cap < 1:
+        raise AssistantBudget('The output allowance for this reply is exhausted.')
+    return allocate_call(client, payload, output_cap, minimum=min(128, int(cap)), explicit_cap=int(cap))
 
 
 class AsideReply(str):
@@ -399,8 +411,6 @@ STATE_VERSION = 1
 # A direct answer can be a full explanation: the first call has the same ceiling as
 # a synthesis. The model stops early when it only chooses an action.
 MAIN_PREDICT = 8192
-# The reply given during a run (answer_aside, and the hub's fallback call) has the main reply's cap.
-ASIDE_PREDICT = MAIN_PREDICT
 FINAL_PREDICT = 8192
 DEFAULT_ACTIONS = None
 WORKSPACE_FILES = ('WORKSPACE FILES (the open folder, files from earlier conversations included; reference for '
@@ -1188,8 +1198,9 @@ class Orchestrator:
                        'user whether to run it in parallel or to schedule it for when the running work ends.',
                        {'request': {'type': 'string', 'description': 'The request, standing alone, in the user\'s words.'},
                         'skill': {'type': 'string', 'enum': list(SCHEDULE_SKILLS), 'description':
-                                  'The skill that would do the work: a mode of delegate, or tikz for a figure drawn in '
-                                  'TikZ (a drawing, a diagram, a plot), which no other skill makes.'}},
+                                  'The skill that would do the work: a mode of delegate; tikz for a figure drawn in '
+                                  'TikZ (a drawing, a diagram), which no other skill makes; python_lab for a '
+                                  'computation, simulation, numerical experiment or plot to run in Python.'}},
                        ['request', 'skill']),
                 schema('decide_work', 'Carry out the user\'s answer to an open proposal: "parallel" starts it now beside '
                        'the running work, "later" schedules it for when that work ends. Only for a proposal the user '
@@ -1216,17 +1227,45 @@ class Orchestrator:
                                                          'parallel or later'}
         return act(name, {'proposal': arguments['proposal'].strip(), 'choice': arguments['choice']})
 
-    def answer_aside(self, question, status, client, *, beside='turn', earlier=(), act=None):
+    def _aside_helper(self, tools_agent, question, history):
+        """An orchestrator of its own on the side call's agent (``tools_agent``: its own client, workspace and
+        approvals): it offers and runs every tool of an ordinary turn on ``question`` except delegate, and never touches
+        the running turn's state. None when it cannot be built (the side call then keeps its three reads)."""
+        try:
+            helper = Orchestrator(tools_agent, lambda *args: {}, concurrency=1)
+            helper._new_state(question, [], [item for item in history if item.get('role') in ('user', 'assistant', 'tool')
+                                             and isinstance(item.get('content', ''), str)])
+            helper.state['required_mode'] = None
+            helper.tools = [tool for tool in helper._tools() if tool['function']['name'] != 'delegate']
+        except (ValueError, TypeError, KeyError, OSError, AgentError):
+            return None
+        return helper
+
+    def _aside_tool(self, helper, name, arguments, call_id):
+        """One tool of an ordinary turn, called by the side call and run by its helper (_aside_helper)."""
+        if helper is None or name not in {tool['function']['name'] for tool in helper.tools}:
+            return {'status': 'invalid_action', 'error': f'Unknown tool {name}: new work is proposed with propose_work.'}
+        if not isinstance(arguments, dict):
+            return {'status': 'invalid_action', 'error': 'Tool arguments must be a JSON object'}
+        try:
+            return helper._execute({'call': {'id': call_id, 'type': 'function',
+                                             'function': {'name': name, 'arguments': arguments}}, 'status': 'running'},
+                                   emit_tool=False)
+        except (ValueError, TypeError, KeyError, OSError, AgentError) as exc:
+            return {'status': 'invalid_action', 'error': str(exc) or type(exc).__name__}
+
+    def answer_aside(self, question, status, client, *, beside='turn', earlier=(), act=None, tools_agent=None):
         """Answer one question while this turn is still running, as the same Assistant.
 
         A second call to the model with this Assistant's own policy and its context as of now: the conversation,
         this turn's messages and returned results, and a stand-in result for every delegation still running
         (``status`` is what the interface shows of the workers, ``aside.snapshot``, each with its child id). Its
-        tools are the three reads of ``ASIDE_TOOLS`` and, when ``act`` is given, the two calls of ``ASIDE_ACTIONS``
+        tools are the three reads of ``ASIDE_TOOLS``, every other tool of an ordinary turn but delegate when
+        ``tools_agent`` is given (run by ``_aside_helper`` on that agent), and, when ``act`` is given, the two calls of ``ASIDE_ACTIONS``
         (``act(name, arguments)`` carries one out and returns its result; at most one takes effect in a reply), for
-        at most ``ASIDE_ROUNDS`` rounds. It calls the model through ``client``, never through the turn's own client,
+        the configured tool rounds, while the reads make progress. It calls the model through ``client``, never through the turn's own client,
         changes nothing in ``self.state`` and emits nothing: the running turn never sees the question. Each call is
-        fitted to the context as the turn's own calls are, with room for its output cap (``ASIDE_PREDICT``) or what
+        fitted to the context as the turn's own calls are, with room for the model's output cap or what
         the context leaves of it; ``earlier`` (the exchanges of the run) is dropped from its oldest end when it cannot
         fit, and ASIDE_TOO_LONG is raised when nothing can. Returns an
         ``AsideReply``: the reply, and whether it reached its output cap (``cut``).
@@ -1254,6 +1293,12 @@ class Orchestrator:
                     raise AgentError('The running turn changed too fast to be read; ask again.')
         history, children = snapshot['history'] or [], snapshot['children'] or []
         messages = snapshot['messages'] or []
+        helper = self._aside_helper(tools_agent, question, history) if tools_agent is not None else None
+        if helper is not None:
+            known = {tool['function']['name'] for tool in tools}
+            tools += [tool for tool in helper.tools if tool['function']['name'] not in known]
+            with self._state_lock:
+                system = self._policy(tools) + POLICY_ASIDE + '\n' + PROJECT_SCOPE
         if not prefix and history:
             # A turn that keeps only its own messages (an investigation) still answers within the conversation.
             messages = self._working_history(history) + messages
@@ -1342,9 +1387,14 @@ class Orchestrator:
         rounds = []  # the calls made so far in this reply and their results
         acted = False  # one proposal or decision takes effect in a reply, whatever the round
         spoken, done_note = '', None  # the model's last text so far; what the action that took effect did
-        for round_index in range(ASIDE_ROUNDS + 1):
+        round_index = 0
+        max_rounds = getattr(self.agent, 'max_rounds', None)
+        output_cap = output_limit(self.agent, 'assistant', MAIN_PREDICT)
+        seen = set()
+        stalled = 0
+        while True:
             try:
-                offered = tools if round_index < ASIDE_ROUNDS else []
+                offered = tools if (max_rounds is None or round_index < max_rounds) and stalled < 3 else []
                 # Fitted as the turn fits its own calls (call_policy.allocate_call: the input whole, and room reserved
                 # for the output cap, or for what of it the context leaves; a reply that reaches it is marked cut).
                 # When it cannot fit, the oldest earlier exchange of the run goes first; the turn's context, the
@@ -1352,12 +1402,12 @@ class Orchestrator:
                 while True:
                     payload = {'model': self.agent.model, 'stream': True, 'think': False,
                                'messages': head + [message for exchange in exchanges for message in exchange] + tail + rounds,
-                               'options': {'num_ctx': self.agent.ctx, 'num_predict': ASIDE_PREDICT,
+                               'options': {'num_ctx': self.agent.ctx, 'num_predict': output_cap,
                                            'temperature': self.agent.temperature, 'top_p': self.agent.top_p}}
                     if offered:
                         payload['tools'] = offered
                     try:
-                        payload, _ = allocate_call(client, payload, ASIDE_PREDICT)
+                        payload, _ = allocate_aside_call(client, payload, output_cap)
                         break
                     except CallContextError:
                         if not exchanges:
@@ -1382,6 +1432,7 @@ class Orchestrator:
                     return AsideReply(reply, cut=reason == 'length')
                 assistant = {'role': 'assistant', 'content': content, 'tool_calls': []}
                 results = []
+                progress = False
                 for index, call in enumerate(calls):
                     function = call.get('function') if isinstance(call, dict) else None
                     if not isinstance(function, dict) or not isinstance(function.get('name'), str):
@@ -1399,10 +1450,19 @@ class Orchestrator:
                         result = self._aside_action(function['name'], arguments, act, acted)
                         if not acted and result.get('status') not in ('invalid_action', 'refused'):
                             acted, done_note = True, self._aside_done(function['name'], result)
-                    else:
+                    elif function['name'] in ASIDE_TOOLS:
                         result = self._aside_read(function['name'], arguments, history, children)
+                    else:
+                        result = self._aside_tool(helper, function['name'], arguments, call_id)
+                    # A changed result from a repeated read can still be progress.
+                    signature = hashlib.sha256(json.dumps([function['name'], arguments, result], sort_keys=True).encode()).digest()
+                    if signature not in seen and not result.get('error') and result.get('status') not in ('refused', 'invalid_action'):
+                        progress = True
+                    seen.add(signature)
                     results.append({'role': 'tool', 'tool_name': function['name'], 'tool_call_id': call_id,
                                     'content': json.dumps(result, ensure_ascii=False)})
+                stalled = 0 if progress else stalled + 1
+                round_index += 1
                 rounds += [assistant] + results
             except AgentError:
                 if not acted:
@@ -1410,9 +1470,6 @@ class Orchestrator:
                 # The proposal or decision of this reply took effect: the reply does not fail. Its last text, or one
                 # sentence saying what was done.
                 return AsideReply(spoken or done_note)
-        if acted:
-            return AsideReply(spoken or done_note)
-        raise AgentError('The model returned no reply.')
 
     @staticmethod
     def _aside_done(name, result):

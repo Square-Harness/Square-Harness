@@ -26,9 +26,15 @@ from typing import Iterator
 import uuid
 import warnings
 
+from .worker_errors import JobInUse
+
 
 class LedgerError(ValueError):
     """A proof ledger is invalid, unsafe to access, or in use."""
+
+
+class ProofInUse(LedgerError, JobInUse):
+    """Another operation holds this proof's lock (another run of it, or a save in progress)."""
 
 
 class _VersionError(LedgerError):
@@ -316,7 +322,7 @@ class ProofStore:
                     break
                 except BlockingIOError as exc:
                     if time.monotonic() >= deadline:
-                        raise LedgerError("This proof is already in use by another operation; try again after it finishes.") from exc
+                        raise ProofInUse("This proof is already in use by another operation; try again after it finishes.") from exc
                     time.sleep(0.005)
             yield
         finally:

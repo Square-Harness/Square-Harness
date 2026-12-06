@@ -85,15 +85,19 @@ export function jobSentence(control: { ours: boolean; pausing: boolean }, workin
   return control.ours ? (control.pausing ? 'Pausing at the next checkpoint' : working) : paused ? 'Paused. The work is saved.' : otherwise
 }
 
-/** Resume, the head's action for paused work. `alone` (the page is a tab of a conversation's notebook): this Resume
- * continues the job by itself, and the Resume under the message box continues the Assistant's paused turn, with the
- * job; they are named apart. `what` names the job in the tooltip, `name` on the button; `extra` ends the label. */
+/** Resume, the head's action for paused work. The job of a paused Assistant turn resumes with everything paused in
+ * its conversation (Hub.resume_proof, Hub.resume_research); given more time (`extra`, which ends the label), it runs
+ * by itself, and the Resume under the message box later stops that run to continue it within the turn. `alone` (the
+ * page is a tab of a conversation's notebook) names the job on such a button. `what` names the job in the tooltip,
+ * `name` on the button. */
 export function ResumeButton({ queued, busy, onResume, alone = false, what = '', name = what, extra = '' }: {
   queued: boolean; busy: boolean; onResume: () => void; alone?: boolean; what?: string; name?: string; extra?: string
 }) {
-  return <button type="button" className="btn btn-primary" disabled={queued} onClick={onResume}
-    title={alone ? `Continue this ${what} by itself. A paused Assistant turn stays paused: the Resume under the message box continues it, with this ${what}.` : undefined}>
-    {queued ? 'Waiting in the queue' : (busy ? 'Queue resume' : 'Resume') + (alone ? ' this ' + name : '') + extra}</button>
+  const title = extra
+    ? `Continue this ${what} by itself, with the time added. If the Assistant's paused turn was running it, the Resume under the message box later stops this run and continues the ${what} within the turn.`
+    : `If the Assistant's paused turn was running this ${what}, everything paused in that conversation resumes with it.`
+  return <button type="button" className="btn btn-primary" disabled={queued} onClick={onResume} title={what ? title : undefined}>
+    {queued ? 'Waiting in the queue' : (busy ? 'Queue resume' : 'Resume') + (alone && extra ? ' this ' + name : '') + extra}</button>
 }
 
 /** Pause: the work stops at its next checkpoint and stays saved. */

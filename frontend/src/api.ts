@@ -678,9 +678,9 @@ export type TranscriptItem = AgentOrigin & {
    * 'cancelled', 'lost' in a restart, or 'expired' (a new request was sent instead). Older conversations have
    * proposals without `id` ('queued' meant 'scheduled'): they have no buttons. */
   schedule?: { id?: string; request: string; skill?: string; parallel?: boolean; status: ProposalStatus; cost?: string }
-  /** On a reply saying that a requested proof is a famous open problem: the Proof offered anyway, with its `cost`
-   * (an interface sentence); 'proposed' until it is started ('started') or a new request replaces it ('expired'). */
-  proof_offer?: { request: string; files?: string[]; effort?: string; cost?: string; status: 'proposed' | 'started' | 'expired' }
+  /** On a reply saying that a requested proof is a famous open problem: the Proof offered anyway; 'proposed' until it
+   * is started ('started') or a new request replaces it ('expired'). */
+  proof_offer?: { request: string; files?: string[]; effort?: string; status: 'proposed' | 'started' | 'expired' }
   /** On an answered aside: the user's answer to a proposal this reply carried out. */
   decision?: { proposal: string; choice: 'parallel' | 'later' }
   /** On a route card: a request the user had run beside other work of the conversation, as a turn of its own in the

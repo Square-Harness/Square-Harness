@@ -34,7 +34,7 @@ from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
 from .source_tasks import explore_sources, named_explore_sources, requests_workspace_search
 from .tools import ENCODING_NAMES
-from .worker_errors import WorkerInputError
+from .worker_errors import JobInUse, WorkerInputError
 from .web_research import run_public_web, turn_date
 from .writeup import WriteupRunner
 
@@ -235,6 +235,11 @@ def worker_error(exc, mode):
         # Started on another provider or endpoint: resumable once the original one is selected again.
         return {'code': 'provider_changed', 'message': str(exc), 'retryable': True,
                 'scope': 'transport', 'details': {'mode': mode}}
+    if isinstance(exc, JobInUse):
+        # Another run of this job holds it (one resumed on its own page): the turn stays paused, and its Resume stops
+        # that run first (Hub._stop_lone_runs).
+        return {'code': 'job_in_use', 'message': str(exc), 'retryable': True,
+                'scope': 'operation', 'details': {'mode': mode}}
     if isinstance(exc, ValueError):
         return WorkerInputError(str(exc), details={'mode': mode}).as_dict()
     if isinstance(exc, (AssistantBudget, TokenBudgetError, TesterAllowanceInsufficient)):

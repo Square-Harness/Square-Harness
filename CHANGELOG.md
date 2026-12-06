@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The reply given during a run has the tools of an ordinary reply (your folder, the project's findings, the web when
+  it is allowed, Python when the interface allows it, ...): only `delegate` is replaced by proposing the work. It no
+  longer refuses a web search while work runs.
+- Resume resumes everything paused. **Resume** on the page of a proof or a literature review that a paused Assistant
+  turn was running resumes the whole conversation (it ran the job alone, and the turn's own Resume then found the job
+  "already in use" and ended with nothing saved). Given more time on its page, the job runs by itself; **Resume**
+  under the message box then stops that run and continues the job within the turn. A worker that still finds its job
+  in use leaves its turn paused instead of failing. In a conversation's notebook the button reads **Resume** (it read
+  **Resume this proof**).
+- A computation or a simulation asked for while work runs is proposed as a Python Lab run, which you run in parallel
+  or schedule; it then runs as if called with `@python_lab` (it was refused, or proposed as a Document that writes a
+  file and runs nothing). The open-problem Proof offer no longer states what a
+  high-effort Proof may use.
+- A scheduled request stays saved until its turn has saved its message: a crash as it starts no longer loses it. A
+  message that got no answer waits while your text box holds text, instead of being lost. Accepting the offered Proof
+  of a famous open problem ("yes, start it") now proves the statement offered, also in a long conversation.
 - Requests during a run, repairs after the third check. A request run in parallel whose worker did not finish (a Proof
   out of budget, an answer saved incomplete) shows the line saying it did not finish, with why, and under it the
   Assistant's reply, which was saved but not drawn; a shared copy shows the same. Scheduled requests are kept across a
@@ -30,12 +46,11 @@
   **Run now** is not shown over a paused investigation, where it was refused; and the title bar's time while a request
   run in parallel alone runs is that request's own, instead of restarting at 0 after its Resume.
 - Requests during a run, the remaining repairs. The reply given during a run has the main reply's output cap
-  (`orchestrator.ASIDE_PREDICT = MAIN_PREDICT`, also for the fallback call) and up to eight rounds of reads
-  (`ASIDE_ROUNDS`); a reply that reaches its cap is kept with a line saying it was cut at the length limit (item
+  for the selected model, including the fallback call. Tool reads follow the configured round allowance; a reply that reaches its cap is kept with a line saying it was cut at the length limit (item
   `cut: true`). It has no total time limit (the transport's own guard still ends a dead stream), and a message still
   waiting for its answer has **Cancel** (`POST /api/chats/<id>/aside/<aside>/cancel`); its text comes back to the box
   (in the window that asked; since the next repairs, in the first window that shows the conversation).
-  It sees each worker's last 20 activity lines of 600 characters, objectives and requests whole, and the last 20
+  It sees each worker's last 20 activity lines of 600 characters, objectives and requests whole, and the earlier
   exchanges of the run; each call is fitted to the context as the turn's own calls are, the oldest exchanges dropped
   first, and a plain failure says when the conversation is too long to answer beside the run. Later turns read the
   reply, request and error of a request run in parallel whole. Scheduled requests wait as one per conversation:
@@ -65,12 +80,13 @@
   Assistant's own turn is paused and can be resumed (paused by the user or by a provider error): it waits for Resume or
   for **Run now**, instead of setting that turn aside; and when only a request run in parallel is resumed, the page
   offers **Resume the assistant's turn** under the conversation. After the offer of the Proof of a famous open
-  problem, a request to prove another open problem is offered in its turn instead of starting: the statement prepared
-  for Proof is compared with the one offered (`ModeOrchestrator._another_open_problem`). **Run now** over a paused
+  problem, a request to prove another open problem is offered in its turn instead of starting: the routing step is
+  shown the statement offered and says whether the request accepts it (`accepts_offer`); an accepted offer proves the
+  statement offered, also when the preparation hands off. **Run now** over a paused
   investigation is refused and the request stays scheduled; a scheduled request whose start finds the conversation
   taken is scheduled again, first, instead of being lost.
-- The Proof of a famous open problem is offered under the reply that says it is open: a button **Start the proof**,
-  with one line stating the rounds, tokens and time a run may use, replaces the Proof card. It starts an ordinary
+- The Proof of a famous open problem is offered under the reply that says it is open: a button **Start the proof**
+  replaces the Proof card. It starts an ordinary
   turn with Proof selected, as `@prove` with the same request and effort would: its Proof card and agent show in the
   conversation and in Agents, and it pauses, resumes and stops with the turn. The offer is taken once (a second press
   starts nothing), and it goes when another request is sent. Answering the reply in words ("yes, start it") starts
@@ -83,7 +99,7 @@
 - While work runs in a conversation (the Assistant's turn, a request run in parallel, or a job started from a card),
   a message sent with Enter goes to the Assistant at once: it answers from the conversation, the results returned so
   far and what the Agents panel shows of all the work of the conversation, running or ended, and the work goes on.
-  The reply is marked **Answered during the run**; a message can be up to 12,000 characters. When the message asks
+  The reply is marked **Answered during the run**. When the message asks
   for new work, the Assistant proposes it and asks what to do with it. Each proposal has an id (p1, p2, …) and keeps
   its two buttons until it is answered, whatever is written in between; a reply in words names the proposal it
   answers, the Assistant acts only on a proposal the user answered and on one per reply, and two presses start one

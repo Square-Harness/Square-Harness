@@ -531,17 +531,20 @@ one with a message.
   results returned so far; a skill still running has given nothing yet, so the
   answer holds none of its findings and never guesses the time left. It is
   marked **Answered during the run**, and it changes nothing in the running
-  work. It can be as long as an ordinary reply, and the Assistant may read this
-  guide, finished results and earlier parts of the conversation in several
-  steps before answering; an answer that reaches the length limit is shown as
-  it is, with a line saying so. In a very long conversation the oldest
+  work. It can be as long as an ordinary reply, and the Assistant has the tools
+  of an ordinary reply, which it may use in several steps before answering: this
+  guide, finished results and earlier parts of the conversation, your folder,
+  the project's findings, the web when it is allowed (a fact looked up, a page
+  read), and Python when the interface was started with it; only starting new
+  work is done differently, as said below. An answer that reaches the length
+  limit is shown as it is, with a line saying so. In a very long conversation the oldest
   exchanges of the run are left out of what it reads, and when even that does
   not fit, the message gets no answer and says the conversation is too long to
   answer beside the run.
 
   When your message asks for new work (another proof, a literature review, a
-  figure, a document), the Assistant does not do it on the spot: it proposes
-  it and asks what you want. Two buttons under its reply answer for you, and
+  figure, a document, a computation or a simulation to run in Python Lab), the
+  Assistant does not do it on the spot: it proposes it and asks what you want. Two buttons under its reply answer for you, and
   they stay there until the proposal is answered, whatever you write in
   between; several proposals can be open at once, and each button acts on its
   own proposal. You can also answer in words ("schedule the first one"). The
@@ -608,6 +611,10 @@ one with a message.
   scheduled requests keep waiting for it) and a line under the conversation
   says when it paused and offers **Resume the assistant's turn** (**Resume
   the investigation** for an investigation), which resumes that turn alone.
+  **Resume** on the page of a skill the paused Assistant was running (a proof,
+  a literature review) resumes the whole conversation, the skill with it; given
+  more time there, the skill runs by itself, and **Resume** under the text box
+  later stops that run and continues the skill within the Assistant's turn.
   Work
   still waiting for a free place when you press **Pause** or **Stop** is
   cancelled, since it has done nothing yet; its card can start it again. What
@@ -622,7 +629,7 @@ one with a message.
   picked with `@` is not sent to the Assistant during the run: it is scheduled
   as it is, and shown the same way. A message sent while the work is pausing
   stays in the text box: send it once the work has paused. One message is
-  answered at a time, up to 12,000 characters. An answer has no time limit:
+  answered at a time. Its text must fit the selected model’s context. An answer has no time limit:
   with a single local GPU it may wait a long time behind the skills' model
   calls, so a message still waiting for its answer has **Cancel**; **Pause**
   and **Stop** also cancel it when they stop all the work. When other work
@@ -630,7 +637,8 @@ one with a message.
   Assistant's own turn ends without finishing beside it), it is still
   answered, beside that work. A message that gets no answer comes back,
   once, to an empty text box of the first window that shows the
-  conversation, after a reload or in another tab too. When an answer has
+  conversation, after a reload or in another tab too; while your text box
+  holds text, it waits. When an answer has
   already proposed or started work and then fails, it does not fail: its
   last words, or one sentence saying what was done, stand as the answer. The running work does not see these exchanges, but
   later turns do. Each answer takes model calls on the whole conversation,
@@ -1010,7 +1018,8 @@ workers can run at the same time on an OpenAI-compatible server
 workers share the conversation's budget, and a worker cannot start
 other workers. Python Lab starts when you select **@python_lab**, or, with DS4,
 when your message itself asks for a computation, a simulation or a plot to be
-run ("simulate…", "plot…", "compute… numerically"). A suggestion in a document,
+run ("simulate…", "plot…", "compute… numerically", "I'd like a simulation of…",
+"approximate… numerically"). A suggestion in a document,
 in an earlier turn or from the model never starts it, and neither does a
 message that declines it ("do not run code", "by hand").
 
@@ -1091,8 +1100,7 @@ the message, its files or the conversation to say which) gets a question asking
 for the statement instead of a Proof job. When DS4 recognises a famous open
 problem (for example the Riemann hypothesis), it does not start Proof: the
 reply says what is known about the problem, and under it a button **Start the
-proof**, with one line stating the rounds, tokens and time such a run may use,
-lets you run it anyway. It starts Proof as if you had sent `@prove` with your
+proof** lets you run it anyway. It starts Proof as if you had sent `@prove` with your
 request: an ordinary turn of the Assistant, whose Proof card and agent show in
 the conversation and in **Agents** and which pauses, resumes and stops with the
 turn. You can also answer the reply in words ("yes, start it"): the request is

@@ -15,3 +15,8 @@ class WorkerInputError(ValueError):
     def as_dict(self):
         return {'code': self.code, 'message': str(self), 'retryable': False,
                 'scope': self.scope, 'details': copy.deepcopy(self.details)}
+
+
+class JobInUse(ValueError):
+    """Another run of a job holds its record (its run lock is taken), such as a run started on the job's own page. A
+    turn whose worker meets it stays paused, resumable once that run has stopped (Resume stops it first)."""
