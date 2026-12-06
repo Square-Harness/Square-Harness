@@ -50,7 +50,7 @@ function scheduledAgents(chat: Chat, queue: TaskSummary[]): Agent[] {
     return { id, turn_id: id, batch_id: id, mode: task.skill || '', objective: task.title, effort: '', status: 'scheduled' as const,
       card_index: null, job_id: null, answer_id: null, started_at: null, ended_at: null, progress: null, allowance: null,
       usage: {}, error: null, outcome: '', timeline: [], task: task.id, held: !!task.held, turn_paused: turnPaused,
-      proposal: task.proposal || null }
+      beside: !!task.parallel, proposal: task.proposal || null }
   })
 }
 

@@ -1109,8 +1109,9 @@ the message for when its work ends (`Hub._queue_followup`; summary `followup: tr
 (`store.save_scheduled`, one record per request: id, request, skill, mode, files,
 image refs, model, reasoning effort, proposal, time; a record that cannot be
 serialised stays in memory only) and restored, held, at start and when another
-folder is opened (`Hub._restore_scheduled`; one that cannot be restored is dropped
-and its proposal marked `lost`; `store.settle_lost_proposals` then marks `lost` a proposal left `scheduled` with no
+folder is opened (`Hub._restore_scheduled`; a record whose model is no longer offered takes the current one, as an
+old proposal and a paused request run in parallel do; one that cannot be restored, its conversation gone or its
+request empty, is dropped and its proposal marked `lost`; `store.settle_lost_proposals` then marks `lost` a proposal left `scheduled` with no
 restored request, or `started` with no user message of its request after it: the interface stopped between the two
 steps). One rule starts the first one
 (`Hub._next_scheduled`): nothing of the conversation runs or waits for a slot
@@ -1126,7 +1127,9 @@ the turn then starts after `orchestrator.SCHEDULED_UNFINISHED` instead of `SCHED
 scheduled through the Assistant); that line is added to the turn's own history, so it enters the saved context when
 the turn commits (`store.settle_pairs` saves only what happened outside the turns). A request starts with
 `POST /api/queue/<task>/start` (`Hub.start_scheduled`: the next turn when nothing runs; `run_parallel` beside running
-work, only for a request with a known skill allowed in parallel, otherwise 409; refused over a paused investigation).
+work, only for a request `hub.runs_beside` allows, otherwise 409; refused over a paused investigation).
+`runs_beside` is the one rule: a skill of `hub.PARALLEL_SKILLS` and no image frozen on upload; the request's task
+summary gives it to the page as `parallel`, which draws Run now beside running work only then.
 It starts through `_assistant_turn(task=...)` so the queued task keeps its ID; `/api/queue/<task>/cancel` removes it.
 Start, cancel and a start that fails update the proposal named on the task (`Hub._proposal_status`), never another.
 A scheduled request is no work in progress: `Hub._chat_tasks` leaves it out, `Hub.delete_chat` refuses with its own
@@ -1194,8 +1197,11 @@ run are given to the next side call with their calls shown (`aside.earlier_pairs
 controller note instead (`aside.STATUS_FACTS`), and a proposal whose status changed after its reply entered the
 history (`schedule.told`) is told once more at the next commit or turn start. A Proof proposal that can run in
 parallel carries `schedule.cost` (`Hub._proof_cost` at high effort, an interface sentence), shown under its buttons.
-`POST /api/chats/<id>/aside/<aside>/cancel` (`Hub.cancel_aside`) cancels the question still waiting; Pause cancels it
-only when nothing else of the conversation keeps running (`Hub.pause`). An old proposal whose model is gone starts
+`POST /api/chats/<id>/aside/<aside>/cancel` (`Hub.cancel_aside`) cancels the question still waiting; Pause, Stop on
+one task (`Hub.kill`) and the end of the conversation's own turn without finishing (`work` in `_assistant_turn`)
+cancel it only when nothing else of the conversation keeps running (`Hub._alone`). Otherwise the call already made
+goes on, on what it copied of the turn; one that starts after the turn ended answers beside the remaining work
+(`own` in `_answer_aside`: the turn's task no longer at work and no orchestrator registered). An old proposal whose model is gone starts
 with the current model (`decide_proposal`, as `resume_side`).
 
 The limits of the side call (`Orchestrator.answer_aside`, `Hub._answer_aside`):
@@ -1214,7 +1220,9 @@ The limits of the side call (`Orchestrator.answer_aside`, `Hub._answer_aside`):
 | Questions at a time | 1 per conversation, at most `aside.QUESTION_CHARS` (12,000) characters | `Hub.ask_now` |
 | What later turns read of a request run in parallel | its reply, request and error whole | `aside._result_pair`, `store.conversation_record` |
 
-A request run in parallel (`Hub.run_parallel`, every skill of `orchestrator.SCHEDULE_SKILLS` but those of `hub.NOT_IN_PARALLEL`: `revise`, `writeup`, `summarize`; never a request without a skill) is an
+A request run in parallel (`Hub.run_parallel`, every skill of `hub.PARALLEL_SKILLS`: those a typed `@` can call,
+`router.JOB_MODES` and `mode_calls.USER_MODES`, but those of `hub.NOT_IN_PARALLEL`: `revise`, `writeup`, `summarize`,
+`investigate`; never a request without a skill) is an
 ordinary Assistant turn in a hidden conversation (`store.create_side_chat`: `side_of` the parent, history copied from
 the parent's with the pending asides), started with the skill as `required_mode` and the files the request names in
 the parent. Its task has `origin_chat` = the parent and `side` = (parent, card index), so Pause, Stop, `Hub._busy`,
@@ -1228,7 +1236,8 @@ side turn's saves announce the parent too (`Hub._chat_saved`, from its checkpoin
 by `stop_assistant`; a turn that ended `incomplete` stays open and resumable), `Hub._end_side` copies the worker's
 `job_id`, `outputs`, `outcome` and, for a single worker that left only a saved answer, its `answer_id` on the card
 (`store.saved_chat_answer` reads it from the side conversation), records the outcome `failed` when no worker of the
-requested skill finished although the turn completed, and appends one
+requested skill finished although the turn completed (its reply is kept: the page's `ParallelResult` and the shared
+copy show the line saying it did not finish, then the reply when there is one), and appends one
 result item through `store.finish_side`: an aside with `parallel_result`, `outcome`, `content` (the side turn's reply),
 `card`, which `aside.pending_pairs` and `earlier_pairs` give as `orchestrator.PARALLEL_ENDED`. Job pages
 (`useJobControl`'s owner) and approvals (`origin_chat` in their summary) name the parent; the chat view of a side
@@ -1266,7 +1275,7 @@ drawn (`agent_views`), and `report_back` is no longer read.
 The page draws each scheduled request as an agent of status
 `scheduled` from the queue (`agents.ts`), under its `skill`, with Run now (`Hub.start_scheduled`: the next turn when
 nothing of the conversation runs, `run_parallel` otherwise). Run now is shown when nothing runs (`chatWork().blocked`
-false), or beside running work for a skill allowed in parallel; its tooltip says when it sets a paused turn aside
+false), or beside running work when the request's summary says `parallel` (`beside` on its lane); its tooltip says when it sets a paused turn aside
 (`turn_paused`), as **Start it now** does (`Schedule.setsAside`). After a proposal button, **Start the proof** and Run
 now, `focusWhenShown` (`components/common.tsx`) moves the focus to the card (`data-proposal`, `data-side`) or to the new
 turn's user message.

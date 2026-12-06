@@ -50,9 +50,9 @@ from ..review import ReviewBase, runner_class as review_runner, runner_for_state
 from ..style import StyleRunner, load_choice, style_path
 from ..source_tasks import excludes_external_sources, explore_sources, named_explore_sources, requests_workspace_search
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
-from ..mode_calls import ModeOrchestrator
+from ..mode_calls import USER_MODES, ModeOrchestrator
 from ..router import EXPLICIT_MODES, JOB_MODES
-from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, ASIDE_TOO_LONG, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULE_SKILLS, SCHEDULED_NOTE,
+from ..orchestrator import (ASIDE_PREDICT, ASIDE_ROUNDS, ASIDE_TOO_LONG, DEFAULT_ACTIONS, MAIN_PREDICT, SCHEDULED_NOTE,
                             SCHEDULED_UNFINISHED, TALK_DESIGN,
                             WRITEUP_NEEDS, Orchestrator, WorkerInterrupted, assistant_transport, check_assistant_transport,
                             talk_step, AsideReply)
@@ -428,8 +428,20 @@ class InterruptibleLlamaCpp(Interruptible, LlamaCpp):
 INTERRUPTIBLE = {'ollama': InterruptibleOllama, 'openai': InterruptibleOpenAI, 'llamacpp': InterruptibleLlamaCpp}
 
 
-# Skills a request cannot run under beside other work of its conversation (Hub._can_run_in_parallel).
-NOT_IN_PARALLEL = ('revise', 'writeup', 'summarize')
+# Skills a request cannot run under beside other work of its conversation: Revision edits one of the user's files while
+# other work may be reading it; Write-up and Summary write from the conversation's record, which a turn of its own, in
+# its hidden conversation, does not have (writeup_inputs); an investigation is a plan of its own, kept in the
+# conversation's own turn. Every other skill a typed @ can call may (PARALLEL_SKILLS).
+NOT_IN_PARALLEL = ('revise', 'writeup', 'summarize', 'investigate')
+PARALLEL_SKILLS = tuple(mode for mode in JOB_MODES + USER_MODES if mode not in NOT_IN_PARALLEL)
+
+
+def runs_beside(task):
+    """Whether a scheduled request may start beside running work of its conversation (Run now while it works): a
+    known skill allowed in parallel, and no image attached. The one rule: Hub.start_scheduled applies it, and the
+    request's summary gives it to the page (``parallel``)."""
+    _, _, mode, _, frozen, _, _ = task.followup
+    return not frozen and (task.skill or mode) in PARALLEL_SKILLS
 
 
 class _ModelWait:
@@ -528,8 +540,8 @@ class Task:
                 'origin_chat': self.origin_chat, 'waiting_model_calls': self.waiting_model_calls,
                 'queued_at': self.queued_at, 'slot': self.slot,
                 **({'killed': True} if self.killed else {}),
-                **({'followup': True, 'skill': self.skill, 'held': self.held, 'proposal': self.proposal}
-                   if self.followup is not None else {})}
+                **({'followup': True, 'skill': self.skill, 'held': self.held, 'proposal': self.proposal,
+                    'parallel': runs_beside(self)} if self.followup is not None else {})}
 
 
 class Approval:
@@ -1034,7 +1046,8 @@ class Hub:
 
     def _restore_scheduled(self):
         """At start, or when another folder is opened: the scheduled requests saved there wait again, held, with
-        Run now and Cancel. One that cannot be restored is dropped, and its proposal marked lost."""
+        Run now and Cancel, each with its saved model or, when that one is no longer offered, the current one. One that
+        cannot be restored (its conversation is gone, its request empty) is dropped, and its proposal marked lost."""
         self.followups, self.schedule_held = {}, set()
         for chat_id, records in store.load_scheduled(self.root).items():
             kept, lost = [], []
@@ -1046,7 +1059,13 @@ class Hub:
                     request = record['request']
                     if not isinstance(request, str) or not request.strip():
                         raise ValueError('An empty request')
-                    task = Task('chat', chat_id, 'Assistant', request, model=self.selected_model(record.get('model')),
+                    try:
+                        model = self.selected_model(record.get('model'))
+                    except ValueError:
+                        # Its model is no longer offered (another model after a restart): the current one, as an old
+                        # proposal (decide_proposal) and a paused request run in parallel (resume_side) do.
+                        model = self.selected_model()
+                    task = Task('chat', chat_id, 'Assistant', request, model=model,
                                 reasoning_effort=record.get('reasoning_effort'))
                     if isinstance(record.get('id'), str) and re.fullmatch(r'[0-9a-f]{12}', record['id']):
                         task.id = record['id']
@@ -1078,18 +1097,18 @@ class Hub:
         """Run now a scheduled request (POST /api/queue/<task>/start, Run now on its card). When nothing of its
         conversation runs (it was held after a pause, a Stop or a restart), it starts as the conversation's next
         turn. While other work runs there, it starts at once beside that work, as a request run in parallel, and
-        sees nothing of it; a Revision, a Write-up, a Summary, a message that names no skill or one with images
-        attached cannot, and stays scheduled. Run now on the first one lifts the conversation's wait (Hub._set_hold)."""
+        sees nothing of it; a Revision, a Write-up, a Summary, an investigation, a message that names no skill or one
+        with images attached cannot (runs_beside), and stays scheduled. Run now on the first one lifts the conversation's wait (Hub._set_hold)."""
         with self._lock:
             task = next((t for t in self._scheduled_tasks() if t.id == task_id), None)
             if task is None:
                 raise store.NotFound('That request is no longer scheduled.')
             chat_id, beside = task.target, self._busy(task.target)
-            content, files, mode, _, frozen, _, _ = task.followup
+            content, files, mode, _, _, _, _ = task.followup
             skill = task.skill or mode
             # Beside running work only a request with a known skill that may run in parallel: a message with no skill
             # would be a turn free to choose any skill, Revision included.
-            if beside and (frozen or skill is None or not self._can_run_in_parallel(skill)):
+            if beside and not runs_beside(task):
                 raise Busy('This request cannot run beside other work of the conversation: it starts when that work ends.')
             if not beside and ((self._resumable_turn(chat_id) or {}).get('investigation')):
                 raise Busy('Resume the investigation, or choose Stop and report, before running this request: it stays '
@@ -1317,7 +1336,10 @@ class Hub:
                     result = {'status': 'refused', 'reason': str(exc)}
                 store.record_decision(root, chat_id, side.aside_id, {**arguments, 'result': result})
                 return result
-            own = turn.kind == 'chat' and turn.target == chat_id and turn.label == 'Assistant'
+            # The Assistant's own turn, still at work. Once it has ended (other work of the conversation still running),
+            # the question is answered beside that work.
+            own = turn.kind == 'chat' and turn.target == chat_id and turn.label == 'Assistant' and \
+                (parent is not None or turn.state in RUNNING)
             others = self._other_work(chat_id, chat, time.time())
             if state.get('status') == 'running':
                 status = {**aside.snapshot(chat, store.ROUTE_NAMES, time.time(), others), 'scheduled': kept,
@@ -1381,10 +1403,8 @@ class Hub:
 
     @staticmethod
     def _can_run_in_parallel(skill):
-        """Every skill can run in parallel, as a turn of its own, except Revision (it edits one of the user's files
-        while other work may be reading it) and Write-up and Summary (they write from the conversation's record, which
-        a turn of its own, in its hidden conversation, does not have: writeup_inputs)."""
-        return skill in SCHEDULE_SKILLS and skill not in NOT_IN_PARALLEL
+        """Whether a request of this skill can run in parallel, as a turn of its own (PARALLEL_SKILLS)."""
+        return skill in PARALLEL_SKILLS
 
     def _scheduled_view(self, chat_id):
         """What is scheduled in a conversation, in order, as the side call is told it."""
@@ -1862,11 +1882,7 @@ class Hub:
                     raise Busy('The active task does not belong to this investigation.')
             task.cancel.set()
             task.state = 'pausing'
-            # The question being answered goes with the work only when nothing else of the conversation keeps
-            # running (pausing one request run in parallel leaves the Assistant's own turn, and its answer, going).
-            alone = not any(other is not task and other.state in RUNNING and not other.cancel.is_set()
-                            and (other.origin_chat == task.origin_chat or other.target == task.origin_chat)
-                            for other in self._tasks.values())
+            alone = self._alone(task)
         if task.origin_chat and alone:
             self._cancel_aside(task.origin_chat, 'The run was paused before this question was answered.')
         self._publish_task(task)
@@ -1882,10 +1898,20 @@ class Hub:
             task.killed = True
             task.cancel.set()
             task.state = 'pausing'
-        if task.origin_chat:
+            alone = self._alone(task)
+        if task.origin_chat and alone:
             self._cancel_aside(task.origin_chat, 'The run was stopped before this question was answered.')
         self._publish_task(task)
         return task
+
+    def _alone(self, task):
+        """Whether nothing else of the task's conversation keeps running: the question being answered during the run
+        goes with the work only then (pausing or stopping one request run in parallel, or the Assistant's own turn
+        ending without finishing, leaves it answered beside the work still going). Caller holds the lock."""
+        chat_id = task.origin_chat
+        return not any(other is not task and other.state in RUNNING and not other.cancel.is_set()
+                       and (other.origin_chat == chat_id or other.target == chat_id)
+                       for other in self._tasks.values())
 
     def _close_turn(self, chat_id, *, notice=False):
         """End a paused Assistant turn that will not be resumed. The caller holds the hub lock.
@@ -3480,8 +3506,11 @@ class Hub:
                 with self._lock:
                     if self._parents.get(chat_id, (None,))[0] is task:
                         del self._parents[chat_id]
-                if not completed:
-                    # Paused, stopped or failed: a question still waiting for its answer goes with the run.
+                    alone = self._alone(task)
+                if not completed and alone:
+                    # Paused, stopped or failed, with nothing else of the conversation running: a question still
+                    # waiting for its answer goes with the run. Beside work still running (a request run in parallel)
+                    # it is answered all the same, on what it copied of the turn.
                     self._cancel_aside(chat_id, 'The run stopped before this question was answered.')
 
         def guarded(task):

@@ -1140,20 +1140,23 @@ function ProofOffer({ cost, onStart }: { cost?: string; onStart: () => Promise<b
   </div>
 }
 
-/** The end of a request run in parallel, in a turn of its own: that turn's reply, or that it stopped or failed. */
+/** The end of a request run in parallel, in a turn of its own: that it stopped or did not finish, with why, then that
+ * turn's reply whenever there is one (a Proof out of budget still has the Assistant's summary). */
 function ParallelResult({ item }: { item: TranscriptItem }) {
   const name = skillName(item.skill || '')
+  const reply = item.content.trim() ? item.content : ''
   return (
     <div className="entry message message-model message-aside">
       <ModelMark />
       <div className="message-body">
-        {item.outcome === 'finished' && item.content.trim() ? <div className="step">
-          <p className="parallel-result-label">Result of the parallel {name}</p>
-          <Markdown className="answer" mathProse>{item.content}</Markdown>
-          <div className="message-actions"><CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} /></div>
-        </div> : <p className="notice">{item.outcome === 'stopped' ? `The parallel ${name} was stopped before it finished.`
+        {(item.outcome !== 'finished' || !reply) && <p className="notice">{item.outcome === 'stopped' ? `The parallel ${name} was stopped before it finished.`
           : item.outcome === 'finished' ? `The parallel ${name} finished, with no reply.`
           : `The parallel ${name} did not finish${item.error ? ': ' + item.error : '.'}`}</p>}
+        {reply && <div className="step">
+          <p className="parallel-result-label">Result of the parallel {name}</p>
+          <Markdown className="answer" mathProse>{reply}</Markdown>
+          <div className="message-actions"><CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={reply} /></div>
+        </div>}
       </div>
     </div>
   )

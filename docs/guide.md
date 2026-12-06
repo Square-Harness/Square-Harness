@@ -552,17 +552,21 @@ one with a message.
   ended.
   - **Run in parallel** starts it now, as a turn of its own beside the work in
     progress, with the conversation as it stood before that work: it sees
-    nothing of the work still running. Every skill can run this way except
-    three, which can only be scheduled: Revision, which edits one of your
-    files while other work may read it, and Write-up and Summary, which write
-    from what the conversation obtained and would not have it. A proof run
+    nothing of the work still running. Every skill you can call with `@` can
+    run this way except four, which can only be scheduled: Revision, which
+    edits one of your files while other work may read it, Write-up and
+    Summary, which write from what the conversation obtained and would not
+    have it, and an investigation, which is a plan of the conversation's own
+    turn. A proof run
     this way runs at high effort: under the buttons of a Proof proposal, a line
     says what that may use. Its card appears in the conversation and its agents
     in the notebook's **Agents**, like any other work, and follows its progress.
     When it ends, its reply is added to the conversation as **Result of the
-    parallel** followed by the skill's name (or a line saying it was stopped,
-    finished with no reply, or did not finish, as when its skill failed), and the
-    Assistant has it, whole, for your later messages. A request run in parallel
+    parallel** followed by the skill's name, and the Assistant has it, whole,
+    for your later messages. When it did not finish (its skill failed, or a
+    proof used up what it may use), a line says so and why, above the reply
+    when there is one; a request that was stopped, or finished with no reply,
+    says that. A request run in parallel
     that could not start, or ended, is never shown as paused; one whose reply
     was cut at its length limit can be resumed.
   - **Schedule it for later** keeps it for when all the work of the
@@ -585,12 +589,12 @@ one with a message.
   new message would (its tooltip says so); over a paused investigation it is
   refused until you resume the investigation or stop it with a report.
   Scheduled requests are kept when the interface restarts; they then wait the
-  same way. **Run now**: when nothing of the conversation runs, every
+  same way (with the model now chosen, when theirs is no longer offered). **Run now**: when nothing of the conversation runs, every
   scheduled card has it and it starts the request as the next turn; while
   other work is still running, it starts the request at once in parallel with
   that work, which only a request of a skill that can run in parallel can do
-  (a Revision, a Write-up, a Summary or a message that names no skill has
-  **Cancel** only, until the work ends). A scheduled request alone does not
+  (a Revision, a Write-up, a Summary, an investigation, a message that names
+  no skill or one with an image has **Cancel** only, until the work ends). A scheduled request alone does not
   make the conversation busy: you can still move it to another project, open
   another folder (the request stays saved in its own) and start other jobs;
   to delete the conversation, cancel its scheduled requests first.
@@ -614,8 +618,10 @@ one with a message.
   answered at a time, up to 12,000 characters. An answer has no time limit:
   with a single local GPU it may wait a long time behind the skills' model
   calls, so a message still waiting for its answer has **Cancel**; **Pause**
-  and **Stop** also cancel it when they stop all the work (pausing a single
-  request run in parallel leaves it), and a message that gets no answer comes
+  and **Stop** also cancel it when they stop all the work. When other work
+  goes on (you pause or stop a single request run in parallel, or the
+  Assistant's own turn ends without finishing beside it), it is still
+  answered, beside that work; and a message that gets no answer comes
   back to the text box. The running work does not see these exchanges, but
   later turns do. Each answer takes model calls on the whole conversation,
   which count in the conversation's usage, as the requests run in parallel

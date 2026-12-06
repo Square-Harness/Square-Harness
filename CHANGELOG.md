@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Requests during a run, repairs after the third check. A request run in parallel whose worker did not finish (a Proof
+  out of budget, an answer saved incomplete) shows the line saying it did not finish, with why, and under it the
+  Assistant's reply, which was saved but not drawn; a shared copy shows the same. Scheduled requests are kept across a
+  restart that changes the model: they wait as usual, with the current model, instead of being dropped as lost. Which
+  scheduled request **Run now** can start beside running work is decided by the server alone and given to the page in
+  the request's summary (`parallel`, `hub.runs_beside`): every skill a typed `@` can call except Revision, Write-up,
+  Summary and Investigate, and no message with an image or without a skill. Python Lab and the former
+  `@detailed_review` can now run beside the work; an investigation's card no longer shows a **Run now** that was always
+  refused. A message still waiting for its answer is cancelled only when nothing else of the conversation keeps
+  running: the Assistant's own turn ending without finishing, or **Stop** on a single request run in parallel, leaves
+  it answered beside the work still going.
 - Requests during a run, the remaining repairs. The reply given during a run has the main reply's output cap
   (`orchestrator.ASIDE_PREDICT = MAIN_PREDICT`, also for the fallback call) and up to eight rounds of reads
   (`ASIDE_ROUNDS`); a reply that reaches its cap is kept with a line saying it was cut at the length limit (item
@@ -59,14 +70,15 @@
   its two buttons until it is answered, whatever is written in between; a reply in words names the proposal it
   answers, the Assistant acts only on a proposal the user answered and on one per reply, and two presses start one
   job. A proposal still open when a new request is sent after the work has ended is dropped.
-  **Run in parallel** (every skill except Revision, which can only be scheduled) starts the request now as an
+  **Run in parallel** (every skill except Revision, Write-up, Summary and an investigation, which can only be
+  scheduled) starts the request now as an
   Assistant turn of its own, in a hidden conversation that starts from this one's context: its card and its agents
   show in the conversation and in Agents, Pause, Resume and Stop reach it, and a paused one has **Resume** on its card.
   When it ends, its reply (or that it was stopped or failed) is added to the conversation as **Result of the parallel**
   and the skill's name, and the Assistant has it during the run and in later turns. **Schedule it for later** keeps
   it for when all the work of the conversation ends: several requests can be scheduled and start one after the other,
   each told whether the work before it finished. A scheduled request starts by itself only after work that ended by
-  itself; after a pause, a Stop or a restart it waits on its card with **Run now** and **Cancel** (Run now is on every scheduled card: while other work runs it starts the request in parallel), and Resume lets it
+  itself; after a pause, a Stop or a restart it waits on its card with **Run now** and **Cancel** (while other work runs, Run now starts the request in parallel when it may run beside that work), and Resume lets it
   start once the resumed work ends. Scheduled requests are saved in the workspace and survive a restart. **Pause**,
   **Resume** and **Stop** under the text box act on all the work of the conversation and are never greyed out by a
   scheduled request; the Agents header counts paused work as paused. The Assistant is told what became of each

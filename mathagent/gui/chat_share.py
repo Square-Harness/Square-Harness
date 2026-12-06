@@ -200,13 +200,15 @@ class _Snapshot:
                 title = 'Numerical experiment'
                 text = _paragraphs(item.get('purpose'), item.get('run_status'))
             elif role == 'aside' and item.get('parallel_result'):
-                # The end of a request run in parallel: its turn's reply, or how it ended (read-only: no buttons).
+                # The end of a request run in parallel: how it ended when it did not finish, then its turn's reply
+                # whenever there is one, as the page shows it (read-only: no buttons).
                 name = _label(item.get('skill'))
                 role, title = 'parallel_result', 'Result of the parallel ' + name
                 if item.get('outcome') != 'finished' or not text.strip():
-                    text = (f'The parallel {name} was stopped before it finished.' if item.get('outcome') == 'stopped'
-                            else f'The parallel {name} finished, with no reply.' if item.get('outcome') == 'finished'
-                            else f'The parallel {name} did not finish' + (': ' + item['error'] if item.get('error') else '.'))
+                    ended = (f'The parallel {name} was stopped before it finished.' if item.get('outcome') == 'stopped'
+                             else f'The parallel {name} finished, with no reply.' if item.get('outcome') == 'finished'
+                             else f'The parallel {name} did not finish' + (': ' + item['error'] if item.get('error') else '.'))
+                    text = ended + ('\n\n' + text if item.get('outcome') != 'finished' and text.strip() else '')
             elif role == 'aside':
                 # A message sent during a run and the reply given beside the work; one that got no answer is left out.
                 if item.get('pending') or item.get('discarded') or not text.strip():

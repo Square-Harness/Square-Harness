@@ -90,9 +90,6 @@ export function LaneMark({ lane }: { lane: AgentLane }) {
   return <Square variant={lane.status === 'stopped' ? lane.result.variant : lane.status === 'finished' ? lane.result.variant : agentSquares[lane.status]} size={12} />
 }
 
-// Skills a request cannot run under beside other work of its conversation (Hub._can_run_in_parallel).
-const NOT_IN_PARALLEL = ['revise', 'writeup', 'summarize']
-
 /** One skill the assistant delegated: its icon, its name, one status line with its state square, and one way into
  * the notebook (plus the document buttons a write-up has). The figures (time, tokens, attempts) are in the skill's
  * notebook tab. */
@@ -104,9 +101,10 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const scheduled = lane.status === 'scheduled'
   const app = useApp()
   // Whether anything of the conversation runs or waits for a free place (Hub._busy): Run now then starts the request
-  // beside that work, which only a known skill allowed in parallel can do; otherwise it starts as the next turn.
+  // beside that work, which the server allows only for some requests (`beside`, its rule: hub.runs_beside); otherwise
+  // it starts as the next turn.
   const busy = scheduled && !!chatId && chatWork(app.snapshot, chatId).blocked
-  const beside = !!lane.mode && !NOT_IN_PARALLEL.includes(lane.mode)
+  const beside = !!lane.beside
   // Run now: the request starts beside the work (focus then goes to its card) or as the next turn (to that turn).
   const runNow = () => {
     if (!lane.task) return
@@ -127,8 +125,8 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
       </span>
       {scheduled ? <span className="skill-card-actions">
           {/* Run now: as the conversation's next turn when nothing of it runs, beside the work in progress otherwise. A
-              Revision, a Write-up, a Summary or a message that names no skill cannot run beside other work: their card
-              has Run now only once nothing runs, and then always. */}
+              request the server does not let run beside other work (a Revision, a Write-up, a Summary, an investigation,
+              a message that names no skill or has an image) has Run now only once nothing runs, and then always. */}
           {(!busy || beside) && <button type="button" className="btn skill-card-open"
             title={busy ? 'Run it now, in parallel with the work in progress: it sees nothing of that work' : asTurn}
             onClick={runNow}>Run now</button>}

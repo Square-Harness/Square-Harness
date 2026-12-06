@@ -220,11 +220,13 @@ export type TaskState = 'queued' | 'starting' | 'running' | 'pausing' | 'paused'
 export type TaskSummary = {
   /** A request scheduled to run when its conversation's work ends (several, in order), and the skill it is shown under
    * while it waits; `held`: it waits for Run now, because the work before it was paused or stopped by the user,
-   * or the interface restarted; `proposal`: the proposal it came from. */
+   * or the interface restarted; `proposal`: the proposal it came from; `parallel`: Run now may start it beside
+   * running work of the conversation (the server's rule, hub.runs_beside). */
   followup?: boolean
   skill?: string | null
   held?: boolean
   proposal?: string | null
+  parallel?: boolean
   /** The user stopped this task for good: it pauses, then its Assistant turn is closed instead of awaiting Resume. */
   killed?: boolean
   waiting_model_calls?: number
@@ -287,6 +289,8 @@ export type Agent = {
   held?: boolean
   /** Of a scheduled request: the conversation's own turn is paused, and Run now as a new turn would set it aside. */
   turn_paused?: boolean
+  /** Of a scheduled request: Run now may start it beside running work (its task summary's `parallel`). */
+  beside?: boolean
   /** The proposal a scheduled request or a request run in parallel came from (p1, p2…). */
   proposal?: string | null
   /** A worker of a request run in parallel: the hidden conversation of its turn, and how that turn stands. */
@@ -1057,7 +1061,7 @@ export const api = {
   /** Resume the paused turn of a request run in parallel, from its card. */
   resumeRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/resume`),
   /** Run now a scheduled request: as the conversation's next turn when nothing runs there, in parallel with the
-   * running work otherwise. Refused (409) when it cannot run beside other work (a Revision). */
+   * running work otherwise. Refused (409) when it cannot run beside other work (`parallel` false in its summary). */
   startQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/start`),
   /** A message sent while work runs: answered at once by the Assistant while the work goes on. Refused (409) while another one
    * is being answered, and (400) when nothing runs in the conversation. */
