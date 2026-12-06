@@ -911,9 +911,12 @@ export const api = {
   /** Compile a saved LaTeX source into the PDF beside it; `rebuild` replaces a PDF not compiled here. */
   /** Copy a write-up kept with its job into the folder (the conversation's project folder when `chat` is in one). */
   /** The copy that Edit in folder made of a write-up, while it is still in the folder. */
-  writeupCopy: (job: string) => get<{ tex: string | null }>(`/api/research/${job}/to-folder`),
-  writeupToFolder: (job: string, chat?: string | null) =>
-    post<{ tex: string; pdf: string | null; compiled: boolean }>(`/api/research/${job}/to-folder`, { chat: chat || null }),
+  writeupCopy: (job: string) => get<{ tex: string | null; outdated: boolean }>(`/api/research/${job}/to-folder`),
+  /** With `update`, the write-up's newer version replaces a copy left unchanged, or goes to a new file (`kept`: the
+   * edited copy, left as it was). */
+  writeupToFolder: (job: string, chat?: string | null, update = false) =>
+    post<{ tex: string; pdf: string | null; compiled: boolean; replaced: boolean; kept: string | null }>(
+      `/api/research/${job}/to-folder`, { chat: chat || null, update }),
   compileFile: (path: string, rebuild = false) => post<FileCompile>('/api/files/compile', { path, rebuild }),
   syncForward: (path: string, line: number, unsaved: boolean, rebuild = false) => post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved, rebuild }),
   /** The source line at a point of a PDF's page; `fraction` (the point's place in the document) when no SyncTeX data. */

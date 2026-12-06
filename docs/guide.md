@@ -1801,7 +1801,10 @@ viewer, where you edit and compile it like any file of the folder. The copy
 joins the conversation's files: "my changes" or "the tex" then mean it, and the
 Assistant sees what you changed. Once the copy exists the button reads **View
 file** and opens it as you left it; if you delete it, **Edit in folder** makes a
-new one. **Download all
+new one. If the write-up gets a newer version after the copy (its review or its
+writing finished later), **Copy the new version** appears: it replaces the copy
+if you left it unchanged, and otherwise writes a new file beside it, so your
+changes are never overwritten. **Download all
 (.zip)** gives the LaTeX and the exact code, figures and template files it
 needs, and the body alone as `document-body.tex`; extract it into a folder to
 compile it yourself. The notebook's **Contents** also lists, under Files

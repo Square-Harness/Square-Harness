@@ -6,7 +6,9 @@
   which copies the `.tex` into the folder under a name from its title, builds its PDF there and opens it in the file
   viewer, to edit and compile it. The copy joins the conversation's files: "my changes" or "the tex" then mean
   it, and the Assistant sees what you changed. Once it exists the button is **View file**, which opens it as you
-  left it.
+  left it. When the write-up gets a newer version after the copy (its review or its writing finished later), the card
+  offers **Copy the new version**: it replaces a copy you left unchanged, or goes to a new file beside the one you
+  edited.
 - The files that the workers of a turn wrote or revised are offered again under the final reply (View, View the
   PDF, Download).
 - The file viewer has a **Copy** button that copies the whole text of the file, unsaved changes included. On a

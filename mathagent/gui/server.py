@@ -1324,14 +1324,16 @@ def research_tex(h, body, id):
 @route('GET', '/api/research/' + UUID + '/to-folder')
 def research_copy(h, body, id):
     """The copy of a write-up made with Edit in folder, while it is still in the folder."""
-    return {'tex': h.server.hub.writeup_copy(id)}
+    copy = h.server.hub.writeup_copy(id)
+    return {'tex': copy['tex'] if copy else None, 'outdated': bool(copy and copy['outdated'])}
 
 
 @route('POST', '/api/research/' + UUID + '/to-folder')
 def research_to_folder(h, body, id):
-    """Copy a write-up kept with its job into the folder, to edit and compile it there."""
+    """Copy a write-up kept with its job into the folder, to edit and compile it there; `update` copies its newer version."""
     chat = body.get('chat')
-    return h.server.hub.writeup_to_folder(id, chat if isinstance(chat, str) and chat else None)
+    return h.server.hub.writeup_to_folder(id, chat if isinstance(chat, str) and chat else None,
+                                          update=body.get('update') is True)
 
 
 @route('POST', '/api/research/' + UUID + '/needs')

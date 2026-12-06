@@ -47,23 +47,27 @@ export function JobDownloads({ job, outputs, partial = false, view, lead = true 
 
 /** A write-up's files are kept with its job: Edit in folder copies its LaTeX into the folder (its PDF built there),
  * joins it to the conversation's files and opens it in the file viewer, where it is edited, compiled and revised like
- * any file of the folder. Once the copy exists the button is View file, which opens it as the user left it. */
+ * any file of the folder. Once the copy exists the button is View file, which opens it as the user left it. When the
+ * write-up has a newer version than the copy (its review or its resumed writing finished after the copy), Copy the
+ * new version puts it in the folder: in place of a copy left unchanged, in a new file beside an edited one. */
 function EditInFolder({ job }: { job: string }) {
   const chat = citationChat(useRoute())
   const files = useTick('files')
-  const [copy, setCopy] = useState<string | null>(null)
+  const [copy, setCopy] = useState<{ tex: string | null; outdated: boolean }>({ tex: null, outdated: false })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [note, setNote] = useState('')
   useEffect(() => {
     let live = true
-    api.writeupCopy(job).then(({ tex }) => { if (live) setCopy(tex) }, () => {})
+    api.writeupCopy(job).then((value) => { if (live) setCopy(value) }, () => {})
     return () => { live = false }
   }, [job, files])
-  const open = async () => {
-    setBusy(true); setError('')
+  const open = async (update: boolean) => {
+    setBusy(true); setError(''); setNote('')
     try {
-      const result = await api.writeupToFolder(job, chat)
-      setCopy(result.tex)
+      const result = await api.writeupToFolder(job, chat, update)
+      setCopy({ tex: result.tex, outdated: false })
+      if (result.kept) setNote(`Your changes stay in ${result.kept.split('/').pop()}; the new version is ${result.tex.split('/').pop()}.`)
       openFile(result.tex)
     } catch (reason) {
       setError((reason as Error).message)
@@ -71,10 +75,15 @@ function EditInFolder({ job }: { job: string }) {
       setBusy(false)
     }
   }
+  const name = copy.tex?.split('/').pop()
   return <>
-    <button type="button" className="btn btn-small" disabled={busy} onClick={() => void open()}
-      title={copy ? 'Open ' + copy.split('/').pop() + ', the copy of this write-up in the folder' : 'Copy the LaTeX into the folder, then edit and compile it there'}>
-      {busy ? 'Copying…' : copy ? 'View file' : 'Edit in folder'}</button>
+    {copy.tex && copy.outdated && <button type="button" className="btn btn-small" disabled={busy} onClick={() => void open(true)}
+      title={`The write-up changed after ${name} was copied: put its new version in the folder (your changes, if any, are kept)`}>
+      {busy ? 'Copying…' : 'Copy the new version'}</button>}
+    <button type="button" className="btn btn-small" disabled={busy} onClick={() => void open(false)}
+      title={copy.tex ? `Open ${name}, the copy of this write-up in the folder${copy.outdated ? ' (an older version)' : ''}` : 'Copy the LaTeX into the folder, then edit and compile it there'}>
+      {busy && !copy.tex ? 'Copying…' : copy.tex ? 'View file' : 'Edit in folder'}</button>
+    {note && <span className="muted small" role="status">{note}</span>}
     {error && <span className="small" style={{ color: 'var(--red)' }} role="alert">{error}</span>}
   </>
 }

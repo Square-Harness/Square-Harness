@@ -941,7 +941,10 @@ The source of truth for the machine-readable version is
     its `.tex` into the folder with `writeup.create_new` (never replaces a name),
     builds the PDF there through `texsync.compile_source` (so the viewer owns
     it), records the copy in `.mathagent/writeup-copies.json` (one per job,
-    reopened while it exists) and saves a `kind: 'create'`, `origin: 'writeup'`
+    reopened while it exists, with `source_sha` and `copy_sha`; an older entry
+    is a bare path). `outdated` is the job's document differing from
+    `source_sha`; `update` then replaces the copy with `revisions.replace_file`
+    when it still has `copy_sha`, and writes a new file otherwise and saves a `kind: 'create'`, `origin: 'writeup'`
     revision in the chat, so that `Versions.listing`, `file_changes` and Revise
     see it. `GET` on the same path tells the card whether the copy exists.
   - folders are confined to `--gui-root`.
