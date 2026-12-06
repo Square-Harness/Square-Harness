@@ -782,21 +782,75 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  let response: Response
+type AuthFailure = 'needed' | 'expired'
+const authListeners = new Set<(reason: AuthFailure) => void>()
+export function onUnauthorized(listener: (reason: AuthFailure) => void) {
+  authListeners.add(listener)
+  return () => authListeners.delete(listener)
+}
+
+let hosted: boolean | undefined
+let expired = false
+let generation = 0
+let checking: Promise<boolean> | undefined
+const ACCOUNT = '/api/account'
+
+// A browser hides the Location of a manual redirect. Only the account endpoint has
+// an unambiguous contract: JSON on success, a sign-in redirect at the Access boundary.
+function signInRequired() {
+  return checking ??= fetch(ACCOUNT, {
+    credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(5000),
+  }).then(response => response.type === 'opaqueredirect', () => false).finally(() => { checking = undefined })
+}
+
+export function resumeRequests() {
+  ++generation
+  expired = false
+}
+
+export class SessionExpired extends ApiError {
+  constructor() { super(0, 'Could not confirm the request. Check whether it went through before trying again.') }
+}
+
+/** Never follow a sign-in redirect with a request body or replay a failed write. */
+export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  const account = path === ACCOUNT
+  if (expired && !account) throw new SessionExpired()
+  const started = generation
+  let response: Response | undefined
   try {
-    response = await fetch(path, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined || body instanceof Blob ? {} : { 'Content-Type': 'application/json' },
-      body: body instanceof Blob ? body : body === undefined ? undefined : JSON.stringify(body),
-    })
-  } catch {
-    throw new ApiError(0, 'The harness is not reachable. Check that square-harness --gui is still running.')
+    response = await fetch(path, { ...options, credentials: 'same-origin', redirect: 'manual',
+      ...(account && { cache: 'no-store', signal: AbortSignal.timeout(8000) }) })
+  } catch (error) {
+    if (options.signal?.aborted) throw error
   }
+  if (!response || response.type === 'opaqueredirect') {
+    const login = account ? !!response : hosted !== false && await signInRequired()
+    if (login && started === generation) {
+      if (!expired) {
+        expired = true
+        authListeners.forEach(listener => listener('expired'))
+      }
+      throw new SessionExpired()
+    }
+    throw new ApiError(0, hosted === false
+      ? 'The harness is not reachable. Check that square-harness --gui is still running.'
+      : 'Could not reach Square Harness. Check your connection and try again.')
+  }
+  if (response.status === 401 && !hosted && !expired && started === generation) {
+    authListeners.forEach(listener => listener('needed'))
+  }
+  return response
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await apiFetch(path, {
+    method,
+    headers: body === undefined || body instanceof Blob ? {} : { 'Content-Type': 'application/json' },
+    body: body instanceof Blob ? body : body === undefined ? undefined : JSON.stringify(body),
+  })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
-    if (response.status === 401) authListeners.forEach((listener) => listener())
     throw new ApiError(response.status, (data && data.error) || response.statusText)
   }
   return data as T
@@ -806,27 +860,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 const indexPages = new Map<string, ResearchIndex>()
 async function indexPage(path: string): Promise<ResearchIndex> {
   const known = indexPages.get(path)
-  let response: Response
-  try {
-    response = await fetch(path, { credentials: 'same-origin', headers: known?.revision ? { 'If-None-Match': '"' + known.revision + '"' } : {} })
-  } catch {
-    throw new ApiError(0, 'The harness is not reachable. Check that square-harness --gui is still running.')
-  }
+  const response = await apiFetch(path, { headers: known?.revision ? { 'If-None-Match': '"' + known.revision + '"' } : {} })
   if (response.status === 304 && known) return known
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
-    if (response.status === 401) authListeners.forEach((listener) => listener())
     throw new ApiError(response.status, (data && data.error) || response.statusText)
   }
   indexPages.set(path, data as ResearchIndex)
   if (indexPages.size > 12) indexPages.delete(indexPages.keys().next().value!)
   return data as ResearchIndex
-}
-
-const authListeners = new Set<() => void>()
-export function onUnauthorized(listener: () => void) {
-  authListeners.add(listener)
-  return () => authListeners.delete(listener)
 }
 
 const get = <T,>(path: string) => request<T>('GET', path)
@@ -843,13 +885,9 @@ async function saveFile(path: string, content: string, sha256: string) {
 }
 
 async function zip(path: string, body: unknown): Promise<Blob> {
-  let response: Response
-  try {
-    response = await fetch(path, { method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  } catch { throw new ApiError(0, 'The harness is not reachable.') }
+  const response = await apiFetch(path, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   if (!response.ok) {
-    if (response.status === 401) authListeners.forEach((listener) => listener())
     const data = await response.json().catch(() => ({}))
     throw new ApiError(response.status, data.error || 'Could not download the archive.')
   }
@@ -863,8 +901,13 @@ export const api = {
   setThinking: (level: ThinkingLevel) => post<{ thinking: ThinkingLevel }>('/api/thinking', { level }),
   account: async (): Promise<Account | null> => {
     try {
-      const account = await get<Account>('/api/account')
-      return typeof account.email === 'string' && typeof account.logout_url === 'string' ? account : null
+      const account = await get<Account>(ACCOUNT)
+      if (typeof account.email === 'string' && account.email && typeof account.logout_url === 'string') {
+        hosted = true
+        return account
+      }
+      if (hosted === undefined) hosted = false
+      return null
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) return null
       throw error
@@ -938,25 +981,19 @@ export const api = {
   savePersonalization: (value: Personalization) => post<Personalization>('/api/personalization', value),
   /** `pending`: dropped on a message box, so the file stays only once that message is sent. */
   upload: async (file: File, project_id?: string | null, pending = false) => {
-    let response: Response
-    try {
-      response = await fetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
-        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
-      })
-    } catch {
-      throw new ApiError(0, 'The harness is not reachable.')
-    }
+    const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+    })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) {
-      if (response.status === 401) authListeners.forEach((listener) => listener())
       throw new ApiError(response.status, data.error || response.statusText)
     }
     return data as FileUpload
   },
   /** Release private draft bytes. An accepted send has already consumed its upload IDs. */
   discardUploads: (upload_ids: string[]) => {
-    if (!upload_ids.length) return
-    void fetch('/api/files/discard', { method: 'POST', credentials: 'same-origin', keepalive: true,
+    if (expired || !upload_ids.length) return
+    void fetch('/api/files/discard', { redirect: 'manual', method: 'POST', credentials: 'same-origin', keepalive: true,
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ upload_ids }) }).catch(() => {})
   },
   renewUploads: (upload_ids: string[]) => {

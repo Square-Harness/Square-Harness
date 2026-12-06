@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When a hosted session expires, Square Harness offers to sign you in again.
+  Return to the original tab to continue with your draft or unfinished feedback.
+  Messages and feedback are never sent again automatically.
+
 - The square of a skill at work turns a quarter each time it empties: it fills, empties by half, fills again,
   empties, then turns, always filling from the bottom of the screen.
 - Web research can open a public URL directly and read JSON, CSV and TSV. Several failed links

@@ -5,7 +5,7 @@
 import { useKeptStore } from './keptTabs'
 import { forgetChat as forgetKeptChat } from './chatAhead'
 import {
-  api, ApiError, onUnauthorized,
+  api, ApiError, onUnauthorized, resumeRequests,
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
 } from './api'
@@ -17,7 +17,7 @@ import { chatDeleteBlocked, deletedChatDestination, withoutDeletedChat } from '.
 export type Connection = 'connecting' | 'open' | 'reconnecting'
 
 export type AppState = {
-  auth: 'checking' | 'ok' | 'needed'
+  auth: 'checking' | 'ok' | 'needed' | 'expired'
   status: Status | null
   selectedModel?: ModelChoice
   pendingThinking?: ThinkingLevel
@@ -418,36 +418,45 @@ let source: EventSource | null = null
 let retry: number | undefined
 
 function connect() {
+  if (state.auth !== 'ok') return
   source?.close()
   window.clearTimeout(retry)
-  source = new EventSource('/api/events')
-  source.onopen = () => {
+  const stream = new EventSource('/api/events')
+  source = stream
+  stream.onopen = () => {
+    if (source !== stream) return
     // A view whose request failed while the harness was away loads again.
     const returning = state.connection === 'reconnecting'
     set({ connection: 'open' })
     if (returning) refreshAll()
   }
-  source.onmessage = (message) => {
+  stream.onmessage = (message) => {
+    if (source !== stream) return
     try {
       handle(JSON.parse(message.data))
     } catch (error) {
       console.warn('Ignored malformed event', error)
     }
   }
-  source.onerror = () => {
+  stream.onerror = () => {
+    if (source !== stream) return
     set({ connection: 'reconnecting' })
-    if (source && source.readyState === EventSource.CLOSED) {
+    if (stream.readyState === EventSource.CLOSED) {
       // The browser gave up (server stopped, or the token was refused).
       retry = window.setTimeout(async () => {
         try {
           await api.status()
+          if (source !== stream) return
           connect()
           refreshAll()
         } catch (error) {
-          if (error instanceof ApiError && error.status === 401) return
+          if (source !== stream || (error instanceof ApiError && error.status === 401)) return
           retry = window.setTimeout(() => connect(), 3000)
         }
       }, 2000)
+    } else {
+      // EventSource hides HTTP redirects and can keep retrying on its own.
+      void api.account().catch(() => {})
     }
   }
 }
@@ -459,15 +468,27 @@ export function refreshAll() {
   set((s) => ({ resync: s.resync + 1 }))
 }
 
+// Called only after a fresh account check confirmed the original identity.
+export function resumeSession() {
+  if (state.auth !== 'expired') return
+  resumeRequests()
+  set({ auth: 'ok', connection: 'connecting' })
+  connect()
+  refreshAll()
+}
+
 let unauthorizedListener: (() => void) | null = null
 export async function start() {
   unauthorizedListener?.()
-  unauthorizedListener = onUnauthorized(() => {
+  unauthorizedListener = onUnauthorized((auth) => {
+    window.clearTimeout(retry)
     source?.close()
-    set({ auth: 'needed' })
+    source = null
+    set({ auth })
   })
   try {
     const status = await api.status()
+    if (state.auth === 'expired') return
     if (state.status && state.status.workspace !== status.workspace) {
       leaveWorkspace(status.workspace)
       return
@@ -477,6 +498,7 @@ export async function start() {
     refreshLists()
     refreshSnapshot()
   } catch (error) {
+    if (state.auth === 'expired') return
     if (error instanceof ApiError && error.status === 401) set({ auth: 'needed' })
     else {
       set({ auth: 'ok', connection: 'reconnecting' })
