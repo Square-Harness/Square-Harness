@@ -152,10 +152,18 @@ def _wider_tls_context():
     return context if loaded else None
 
 
+def _text_kind(content_type):
+    media = content_type.partition(';')[0].strip().lower()
+    if media.endswith('+json') or media in ('application/json', 'text/json'):
+        return 'json'
+    return {'text/plain': 'text', 'text/csv': 'csv', 'application/csv': 'csv',
+            'text/tab-separated-values': 'tsv', 'text/tsv': 'tsv'}.get(media)
+
+
 def decode_page(body, content_type=''):
     """Decode declared web charsets, falling back to the shared text decoder."""
     match = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9_.-]+)', content_type, re.I)
-    if match is None:
+    if match is None and not _text_kind(content_type):
         match = re.search(br'<meta\b[^>]*charset\s*=\s*[\"\']?([A-Za-z0-9_.-]+)', body[:8192], re.I)
     if match:
         encoding = match[1].decode('ascii') if isinstance(match[1], bytes) else match[1]
@@ -1913,20 +1921,25 @@ class LiteratureTools:
                 raise LiteratureError('The arXiv HTML has no identifiable article body')
             source_details.update(article)
             extractor, suffix = 'stdlib HTMLParser with math alttext', '.html'
-        elif content_type.startswith('text/plain'):
-            text, extractor, suffix = decode_page(body, content_type), 'decoded public text', '.txt'
+        elif kind := _text_kind(content_type):
+            # Keep the original representation, including numeric precision, duplicate keys and quoted fields.
+            # The .txt and .json names are reserved for the UTF-8 extraction and its cache metadata.
+            text, extractor, suffix = decode_page(body, content_type), 'decoded public text', '.raw'
+            if '\x00' in text:
+                raise LiteratureError('Unsupported binary content in a text response.')
+            source_details = {'source_kind': kind}
         else:
-            raise LiteratureError('Unsupported document type. Supply a public HTML/PDF/text paper URL; paywalls are not bypassed.')
+            raise LiteratureError('Unsupported document type. Use a public HTML, PDF, plain text, JSON, CSV or TSV source.')
         if not text.strip():
             raise LiteratureError('No readable text found (possibly scanned PDF). Provide a text-accessible paper; OCR is not available.')
         if len(text.encode('utf-8')) > MAX_TEXT:
-            raise LiteratureError('Extracted document exceeds the 4 MB text limit')
+            raise LiteratureError('Extracted document exceeds the 4 MB text limit', code='document_too_large')
         if canonical.startswith('https://doi.org/') and suffix == '.html':
             self._landing_check(unquote(canonical[len('https://doi.org/'):]), title, text, source_url)
-        if (arxiv_id or metadata is not None
+        if (arxiv_id or suffix == '.raw' or metadata is not None
                 and (metadata.get('sha256') != _digest(body) or metadata.get('text_sha256') != _digest(text))):
-            # Concurrent first reads of different arXiv formats or revisions share a lookup key,
-            # but their immutable documents must never share a filename.
+            # Concurrent first reads of different arXiv editions or dynamic responses can share
+            # a lookup key, but their immutable documents must never share a filename.
             document_id = 'doc-' + _digest(canonical + ':' + _digest(body) + ':' + _digest(text))[:24]
         lines = text.splitlines()
         metadata = {'document_id': document_id, 'canonical_identifier': canonical,
@@ -2187,13 +2200,17 @@ class LiteratureTools:
             raise LiteratureError('This request limits evidence to the assigned sources.')
         return metadata
 
-    def _document(self, document_id):
+    def _document_text(self, document_id):
         metadata = self.document_metadata(document_id)
         text = self._read(('documents', document_id + '.txt'))
         if text is None:
             raise LiteratureError('Document not found in this workspace cache; use open_paper first', code='document_not_found')
         if metadata.get('text_sha256') != _digest(text):
             raise LiteratureError('Cached extraction changed; source hash verification failed')
+        return metadata, text
+
+    def _document(self, document_id):
+        metadata, text = self._document_text(document_id)
         # Both local PDF extractors terminate every extracted page with a form
         # feed, including blank pages. Read it before splitlines loses the
         # boundaries. This also works for verified extractions cached by older builds.
