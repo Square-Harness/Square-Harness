@@ -544,6 +544,34 @@ The source of truth for the machine-readable version is
   root using a private atomic write and revision check. The Assistant captures
   the preferences at turn admission and keeps that context on resume. The
   personalization event refreshes conversation math definitions in the GUI.
+- **Assistant memory.** `memory.py` holds the notes the Assistant keeps between
+  conversations and the tree it sees them in, `/memories`: `user/notes` and
+  `project/notes` (read and write), the user's two files `user/INSTRUCTIONS.md`
+  and `project/PROJECT.md` (read-only) and the user's other projects under
+  `projects/<name>/` (read-only). The model names a path; `Memory._resolve` maps
+  it to private storage and to nothing else: the notes about the user and the
+  instructions under the GUI root's `.mathagent/memory/user/`, a project's notes
+  under the workspace's `.mathagent/memory/projects/<id>/`, never in the project's
+  own folder, which a user may send to a co-author. Keep these properties. The
+  Assistant never writes the user's files; only the user moves a note into them
+  (`POST /api/memory/promote`). The list of notes is generated from the files and
+  never stored. A write keeps the previous version for one undo, and saves its
+  result in the pending call before returning, so a resumed turn does not write
+  twice. A note written after the turn read files or pages is marked `sources`.
+  Sizes derive from the model's result budget (`memory.context_chars`), never from
+  a model name. `memory.standing` builds the one message of standing context of
+  an Assistant turn (instructions, project notebook, list of notes);
+  `Hub._assistant_turn` freezes it in the checkpoint (`standing_context`,
+  `memory_tool`), and a checkpoint from before it resumes with its
+  `personal_context`. Workers, reviews, write-ups and the direct `Agent` still
+  receive `personal_context` and `project_context` and have no memory tool. The
+  standing instructions are the file `user/INSTRUCTIONS.md`;
+  `personalization.json` keeps the macros and a copy of the text, from which an
+  older installation is migrated on first load. Feedback bundles
+  (`feedback._redact`) and shared pages (`chat_share`) leave out the notes, their
+  names, the standing context and the memory tool's results: check both by hand
+  after changing what a transcript or a saved state holds. No unit test covers
+  the memory (decision of 2026-12-06); verify a change with a live run.
 - **File tools.** New GUI workspaces allow each group in `tools.READ_GROUPS`
   (TeX, PDF, Python, other text and code). The active folder's
   `.mathagent/gui-settings.json` governs implicit discovery and reading.
@@ -1276,6 +1304,7 @@ documented together when releasing these features.
 | | `tools.py` | `Workspace`: `list_files`, `search_text`, `read_file`, `write_file` (approval), `run_python` (approval, unsandboxed), `check_reference` |
 | Assistant | `orchestrator.py` | Owns the conversation, delegates to `router.JOB_MODES`, persists each child before running it and its result before returning it |
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
+| | `memory.py` | The notes the Assistant keeps between conversations: the `/memories` tree, the `memory` tool, the standing context of a turn |
 | | `review_position.py` | The literature review started beside a review: its question, the own-preprint marks and the "Position in the literature" part of the reply |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
@@ -2344,9 +2373,12 @@ Keep the old call roles renderable for saved jobs.
 - `experiments/`: sandbox runs (256 MB of native artifacts, oldest healthy directories rotated; complete newly returned numerical evidence persists in `index/experiments/`);
 - `literature/`: source cache.
 
+- `memory/projects/<id>/notes/`: the Assistant's notes for a project.
+
 The `--gui-root` folder's `.mathagent/` also holds `gui-token`, `gui-state.json`,
 `templates/`, `styles/` and `style-choice.json` (writing styles and which one
-write-ups use). All of it is private user data and is ignored by git.
+write-ups use), and `memory/` (the Assistant's notes about the user, the user's
+standing instructions `INSTRUCTIONS.md`, and `settings.json`). All of it is private user data and is ignored by git.
 
 ## Add a feature
 

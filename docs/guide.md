@@ -270,6 +270,26 @@ first line (the project header) is removed or damaged, the project stays listed,
 the editor shows a notice and saving the notes writes the header again. Longer
 notes can be saved and are subject to the document storage and model context limits.
 
+**Memory.** The Assistant keeps short notes between conversations: what it learned
+about you and how you like to work and, in a project, its goals, decisions,
+abandoned approaches and next steps. It writes a note when you ask it to remember
+something, state a lasting fact, correct how it works or take a decision that later
+conversations need; most turns write none. Each change shows a line in the
+conversation (**Saved to memory**, **Updated in memory** or **Removed from memory**,
+with the note's description) and an **Undo**; the first one also explains what the
+notes are. A new conversation receives the list of the notes, one line each, and
+the Assistant opens a note when it looks relevant. **Memory** in the side menu
+lists every note, about you and by project. There you can read, edit and delete a
+note, move it into the text you write yourself (**Move to my instructions** adds it
+to the instructions of Personalization, **Move to project notes** to the project's
+notes), and switch notes off, for everything or for one project: nothing is then
+saved or given to the Assistant, and the existing notes are kept. A note is a
+reminder written by a model. It is never evidence for a mathematical statement, and
+the Assistant cannot change your instructions or your project notes, which only you
+write. A note written in a turn that had read files or web pages is marked
+**sources read**. Notes are left out of feedback reports and of shared
+conversations. The terminal neither keeps nor uses notes.
+
 Deleting a conversation keeps its saved proofs, reports and runs in its
 project's research record; only its short worker answers are deleted with it.
 
@@ -277,7 +297,8 @@ New turns receive a bounded copy of the selected project's notes; their workers
 receive that same context. In a chat with no project, no project instructions
 apply. You can ask “What does the Fourier series notebook say?” to display
 another project's notes verbatim. If you ask for a summary, the Assistant
-receives those notes as source material for that turn.
+receives those notes as source material for that turn. The Assistant can also open
+another project's notes itself, read-only, when your request names that project.
 Its file tools skip project notebooks during ordinary searches and can still
 read papers in project folders. Switching projects or editing notes does not alter
 work already running. Resume uses the original saved copy. Project notes are
@@ -2254,6 +2275,7 @@ Everything is saved in your folder under `.mathagent/`:
 | `index/experiments/` | Experiment records retained when older sandbox artifacts are pruned |
 | `experiments/` | Sandbox runs |
 | `literature/` | Cache of downloaded sources |
+| `memory/` | The Assistant's notes for each project. The notes about you, your standing instructions and the memory switches are in the `.mathagent/memory/` folder of `--gui-root` |
 
 The web app's access token is in the
 `.mathagent/` folder of `--gui-root` (the workspace by default). Git ignores
