@@ -393,37 +393,3 @@ export function snippet(text: string, limit: number): string {
   if ((head.replace(/\$\$/g, '').match(/(?<!\\)\$/g) || []).length % 2 === 1) head = head.slice(0, head.lastIndexOf('$'))
   return head.trimEnd() + '…'
 }
-
-/** The sketch above a proof and the summary above a long reply are quotations whose text starts with a light bulb
- * (mathagent/sketch.py, summary.py): such a quotation becomes a box (class summary-box) and the bulb, taken out of the text, is drawn on its corner by CSS.
- * The limits of a reply whose work stopped early start with a warning sign instead: the same box, in warning colours (summary-warning). */
-const BULB = '\u{1F4A1}'
-const WARNING = '\u26A0'
-export function rehypeSummaryBox() {
-  type SummaryNode = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: SummaryNode[] }
-  const firstText = (node: SummaryNode): SummaryNode | undefined => {
-    for (const child of node.children || []) {
-      if (child.type === 'text') { if ((child.value || '').trim()) return child; continue }
-      if (child.type === 'element') return firstText(child)
-    }
-    return undefined
-  }
-  const visit = (node: SummaryNode) => {
-    for (const child of node.children || []) {
-      if (child.tagName === 'blockquote') {
-        const text = firstText(child)
-        const start = text ? text.value!.trimStart() : ''
-        if (start.startsWith(BULB)) {
-          text!.value = start.slice(BULB.length).replace(/^\s+/, '')
-          child.properties = { ...child.properties, className: ['summary-box'] }
-        } else if (start.startsWith(WARNING)) {
-          // What is missing from a reply whose work stopped early: the same box, in warning colours.
-          text!.value = start.slice(WARNING.length).replace(/^\uFE0F/, '').replace(/^\s+/, '')
-          child.properties = { ...child.properties, className: ['summary-box', 'summary-warning'] }
-        }
-      }
-      visit(child)
-    }
-  }
-  return (tree: unknown) => visit(tree as SummaryNode)
-}

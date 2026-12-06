@@ -418,68 +418,6 @@ The source of truth for the machine-readable version is
   not certification of the requested claim. One complete JSON verdict is required;
   trailing retractions and competing objects are protocol errors. Cosmetic length
   and extra-field deviations can be normalized without weakening verdict checks.
-- **Proof sketch.** A Proof started with `sketch=True` (the chat worker does) makes
-  one more call after `candidate_complete` (`ProofRunner._sketch`, prompt in
-  `skills/sketch/SKILL.md`, schema and rendering in `sketch.py`). The sketch is
-  optional: it never changes a job's status or `proof.md`. The call is reserved
-  and charged in `tokens_charged` like the others, made once (`state['sketch']`
-  records its status, the candidate hash it describes, the value or the reason it
-  is missing), and skipped when the allowance is short. A reply reads it from the
-  saved job with `proof.saved_sketch`, never from the worker's result (which the
-  Assistant model sees), and only when its hash matches the text shown. The
-  reply's header line says the sketch was not reviewed. The block is a quotation
-  whose first character is a light bulb (`sketch.BULB`); the interface draws such a
-  quotation as a box with the bulb on its corner (`rehypeSummaryBox` in
-  `frontend/src/mathtext.ts`, `.summary-box` in `content.css`), a terminal or the
-  report shows the plain quotation. Do not touch `proof_policy.py` for it.
-- **Summary above a long reply.** A skill listed in `summary.FILES` (today
-  Explain, Explore, Review and Literature) gets one more call after its worker
-  finishes an answer that is the reply (an Explore-kind worker with the whole
-  request and a complete answer, a whole-paper Review that ended `reviewed`,
-  `partial` or `budget_exhausted`, or a Literature review that ended `complete`
-  or `partial` and is not the companion of a Review; see `workers._summarize`).
-  A report or review that stopped early passes its reason as `limits`, in plain
-  words: a Literature review `litreview.summary_limits` (the facts of
-  `_issues`, without terms such as "draft unit"), a Review
-  `review.summary_limits` (token allowance ran out, or finished with gaps).
-  `summary.incomplete(mode)` then adds `incomplete.md` (shared rules) and the
-  skill's own `incomplete-<skill>.md` to the instructions, so one skill's
-  examples never leak into another's; the wording lives in those files, the
-  code gives only facts (the one ready-made sentence, with its number in
-  digits, is the count of statements a review left out). The summary must end
-  with exactly one line that starts with `summary.WARNING` (⚠️): `summary.parse`
-  rejects it otherwise, and rejects such a line in a finished reply's summary.
-  `summary.render` puts that line in a second quotation under the box, which
-  the frontend (`rehypeSummaryBox`) draws as a yellow box (`.summary-warning`).
-  A Literature review also passes `facts` (`litreview.summary_facts`: how the
-  cited works were read, counted by code) for the "Based on" line, since its
-  "About" line counts every paper consulted. A retryable stop (the child stays
-  interrupted) gets no call; an answer the Assistant rewrites (an unfinished
-  Explore answer, a proof that did not pass) gets none either. The
-  instructions are `skills/summary/<skill>.md`, one file per skill, without frontmatter (so it is not a catalog skill); a missing
-  or empty file, `--no-summary`, or a reply under `summary.MIN_WORDS` words means
-  no call. The call goes through the worker's budgeted client, is made once per
-  answer, and its record (`child['summary']`: status, `reply_sha256`, value or
-  reason) stays on the child, out of the result the Assistant model reads. The
-  reply shows it only through `summary.above`, when the hash matches the answer
-  shown, in the same light-bulb box as the proof sketch (`sketch.BULB`). In a
-  Review report (`_review_reply`) the box goes after the paragraph that opens
-  with the report's own recommendation (`summary.RECOMMENDATION`), above the
-  report when there is none, and before any literature position section. A
-  Literature review is shown through `Orchestrator._reviews`, which adds the
-  box under its title line (`summary.TITLE`); `review.md`, the download and the
-  job's `draft` stay without it. A failure only saves the reason; the answer is
-  never changed. To add a skill, add its file and its entry in `FILES`, and
-  place the summary where that skill's reply is built. A Typo check has no
-  instruction file and makes no call: `review.typo_summary` counts the remarks
-  from the same `_presentation_groups` as the report (`typocheck.py` overrides
-  them for its lanes), and `workers` saves it as a `child['summary']` with
-  `source: 'code'`; `_document_answer` shows it under the headline
-  (`summary.TYPO_HEADLINE`). Its counts are the report's, duplicates included;
-  its table (kind of remark, lines) names each place once, at most
-  `review.TYPO_SUMMARY_LINES` per row, and `summary.render` keeps a table's
-  lines together inside the box (a box that starts with a table gets its sign on
-  a line of its own, which the frontend hides).
 - **Saved jobs stay readable.**
   - Old proof jobs (v0.4) remain inspectable but cannot resume.
   - Old Critique chats continue as ordinary mathematical chats. Saved Critique
@@ -1325,8 +1263,6 @@ documented together when releasing these features.
 | | `call_policy.py` | `allocate_call`: count the full request, fit the output to the context, never drop prompt material |
 | | `jsonutil.py` | Decode model JSON (fences, prose, TeX escapes) without relying on server grammars |
 | Proof | `proof.py`, `proof_policy.py`, `ledger.py` | Solve → verify → repair, immutable candidates, `ProofStore` |
-| | `sketch.py` | The optional sketch above a reviewed proof: output schema, instruction text, checks and rendering |
-| | `summary.py` | The optional summary above a long reply (instructions in `skills/summary/<skill>.md`, `--no-summary`): the call, checks, rendering and hash guard |
 | Research base | `research.py` | `ResearchRunner`: job directory, pinned sources, skill text, budgets, `_call`, provenance and citation checks, report |
 | Skills | `litreview.py`, `refcheck.py`, `reading_review.py` + `explore_samples.py` (whole-paper Review), `review.py` + `review_policy.py` + `manuscript.py`, `referee.py` (saved Review v4 jobs), `writeup.py`, `style.py` | One controller per skill (see the diagram); `style.py` also extracts macros and packages, checks the model's quotations against the articles and renders a style digest for write-ups |
 | | `texcheck.py` | Write-up source checker: deterministic findings (BLOCKER, MATH, PROSE, LAYOUT, FIDELITY) on the body and the compile log, and the gate each rule belongs to |

@@ -173,10 +173,6 @@ def variant_for_state(state):
     return 'typos' if variant == 'review' and state.get('level') == 'low' else variant
 
 
-# The most lines a row of the typo check's summary table names; the report lists them all.
-TYPO_SUMMARY_LINES = 15
-
-
 def runner_for_state(state):
     """The runner that resumes a saved referee job (older jobs keep the generic research loop)."""
     variant = variant_for_state(state)
@@ -3755,9 +3751,11 @@ class PaperReviewRunner(ReviewBase):
             appendix += ['', 'Packages read for the theorem numbering and the macros: ' + ', '.join(Path(p['path']).name for p in s['packages']) + '.']
         return body, appendix
 
-    def _presentation_groups(self, items):
-        """The retained presentation comments by heading, errors first, each in line order, as (title, note,
-        comments, formula); empty headings left out. ``formula`` marks a heading of formula errors."""
+    def _presentation_section(self, items, sid, unread, read_any):
+        """List every retained presentation comment once, with errors first."""
+        if not items:
+            return [('None found in the parts read.' if unread else 'None found.') if read_any else
+                    'The paper has not been read for presentation yet.', '']
         groups = [('Errors in formulas and statements', lambda c: c.get('importance') == 'error'),
                   ('Typos and language', lambda c: c['kind'] in ('typo', 'grammar')),
                   ('Notation, definitions and references', lambda c: c['kind'] in ('notation', 'definition', 'cross_reference', 'reference')),
@@ -3767,46 +3765,11 @@ class PaperReviewRunner(ReviewBase):
             chosen = [c for c in sorted(items, key=lambda c: (c['start_line'], c['end_line']))
                       if id(c) not in placed and wanted(c)]
             placed |= {id(c) for c in chosen}
-            if chosen:
-                errors = title.startswith('Errors')
-                note = '*Each correction was checked against the paper; check it again before changing a formula.*'
-                out.append((title, note if errors else '', chosen, errors))
-        return out
-
-    def typo_summary(self):
-        """The light-bulb box of a finished typo check (summary.py), counted by code from the remarks its report
-        lists, with the same headings: no model call. None before the paper is read. The counts are the report's,
-        so they include a place it reports twice."""
-        s = self.state
-        if not self.typos_only or self._followup_mode() or s.get('phase') != 'done':
-            return None
-        if not [r for r in self._reads() if self._reading_usable(f'L{r[0]}')]:
-            return None
-        unread = self._unread_parts()
-        hidden = self._hidden_presentation()
-        items = [c for i, c in enumerate(s['presentation']) if i not in hidden]
-        if not items:
-            return ('**Nothing found in the parts read.** Some parts of the paper could not be read: see the scope '
-                    'at the end.' if unread else '**All clear!** No typo or presentation problem found.')
-        # A table: one row per heading of the report, with its count and the lines it names (each place once).
-        # No remark is singled out: the first formula remark is sometimes one that says it is not a formula slip
-        # (a place reported twice, bug 7 of the lab log); a "check first" line returns once that is fixed.
-        rows = [f'| Kind of remark{" (in the parts read)" if unread else ""} | Lines |', '|---|---|']
-        for title, _, chosen, _ in self._presentation_groups(items):
-            places = sorted({(c['start_line'], c['end_line']) for c in chosen})
-            lines = [str(a) if b <= a else f'{a}–{b}' for a, b in places]
-            shown = ', '.join(lines[:TYPO_SUMMARY_LINES]) + (', …' if len(lines) > TYPO_SUMMARY_LINES else '')
-            rows.append(f'| {title} ({len(chosen)}) | {shown} |')
-        return '\n'.join(rows)
-
-    def _presentation_section(self, items, sid, unread, read_any):
-        """List every retained presentation comment once, with errors first."""
-        if not items:
-            return [('None found in the parts read.' if unread else 'None found.') if read_any else
-                    'The paper has not been read for presentation yet.', '']
-        out = []
-        for title, note, chosen, _ in self._presentation_groups(items):
-            out += [f'### {title}', ''] + ([note, ''] if note else [])
+            if not chosen:
+                continue
+            out += [f'### {title}', '']
+            if title.startswith('Errors'):
+                out += ['*Each correction was checked against the paper; check it again before changing a formula.*', '']
             for c in chosen:
                 text = f'- {self._place(sid, c["start_line"], c["end_line"])}: ' + (f'"{c["quote"]}" — ' if c['quote'] else '') + c['comment']
                 out.append(text + (f' *Suggested:* {c["suggestion"]}' if c.get('suggestion') else ''))
@@ -4109,19 +4072,3 @@ def export_evidence(state):
     return [{'kind': 'review', 'mode': 'detailed_review', 'status': 'detailed review', 'qualifiers': quals, 'links': links,
              'summary': f'{len(valid)} re-check(s) judged valid; {len(unchecked)} unchecked unit(s)',
              'evidence': {'valid_rechecks': valid, 'unchecked': unchecked}}]
-
-
-def summary_limits(state):
-    """Why a report was shown before its review was finished, in plain words, for the summary's line of limits
-    (summary.INCOMPLETE). The job's own stop reason is worded for the card ("Generated-token budget exhausted
-    before a final answer."); the summary needs what it means for the reader. None when the reason is not a known one."""
-    reason = str(state.get('stop_reason') or '')
-    low = reason.lower()
-    if any(word in low for word in ('token', 'allowance', 'budget', 'output limit')):
-        return ('The review ran out of its token allowance before it was finished. The report is a preliminary '
-                'reading, written from the work done up to that point. The review can be resumed with more budget '
-                'to finish it.')
-    if 'gaps' in low:
-        return ('The review finished with gaps: some parts could not be checked as planned. The report lists them in '
-                'its section "Limits of this review".')
-    return None

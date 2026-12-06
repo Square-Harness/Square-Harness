@@ -83,32 +83,6 @@
 .prose pre { padding: 12px 14px; overflow-x: auto; font: 14px/20px var(--font-mono); background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; }
 .prose pre code { padding: 0; background: none; font-size: inherit; }
 .prose blockquote { margin: 0 0 0.8em; padding-left: 14px; color: var(--text-2); border-left: 3px solid var(--line-strong); }
-/* The sketch above a proof and the summary above a long reply: a soft ink card led by the interface's own stroke
-   light bulb (BulbIcon in Icons.tsx, the Explain mark), drawn in the ink colour inside its top-left corner. The
-   icon is a mask, so it follows the theme and the ink like the other icons. */
-.prose blockquote.summary-box {
-  --summary-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.2 17.5h5.6M10.2 20.5h3.6'/%3E%3Cpath d='M12 3.5a6 6 0 0 0-3.9 10.6c.7.6 1.1 1.4 1.1 2.4v1h5.6v-1c0-1 .4-1.8 1.1-2.4A6 6 0 0 0 12 3.5z'/%3E%3C/svg%3E");
-  --summary-color: var(--ink);
-  position: relative; margin: 14px 0 1.2em; padding: 12px 18px 2px 48px; color: var(--text);
-  background: var(--ink-soft); border: 1px solid var(--ink-soft-strong); border-radius: var(--r-card);
-}
-.prose blockquote.summary-box::before {
-  content: ''; position: absolute; top: 16px; left: 16px; width: 20px; height: 20px; background: var(--summary-color);
-  -webkit-mask: var(--summary-icon) center / contain no-repeat; mask: var(--summary-icon) center / contain no-repeat;
-}
-.prose blockquote.summary-box > :last-child { margin-bottom: 0.7em; }
-.prose blockquote.summary-box > p:empty { display: none; }  /* the sign of a box that starts with a table */
-/* A table in a box (the typo check's) is centred, as wide as its content. */
-.prose blockquote.summary-box table { display: table; width: auto; max-width: 100%; margin: 2px auto 10px; }
-.prose blockquote.summary-box :is(th, td) { padding-right: 28px; }
-.prose blockquote.summary-box :is(th, td):last-child { padding-right: 0; }
-/* The limits of a reply whose work stopped early, right under its summary: the same card in the interface's
-   caution colour (ochre, as the other warning notes), led by a stroke warning triangle. */
-.prose blockquote.summary-warning {
-  --summary-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.4 4.6a1.85 1.85 0 0 1 3.2 0l7.2 12.8a1.85 1.85 0 0 1-1.6 2.75H4.8a1.85 1.85 0 0 1-1.6-2.75z'/%3E%3Cpath d='M12 9.5v4.2M12 16.6v.1'/%3E%3C/svg%3E");
-  --summary-color: var(--ochre);
-  background: var(--ochre-soft); border-color: color-mix(in srgb, var(--ochre) 32%, transparent);
-}
 /* A table reads as rows: hairlines between them, no box around each cell. */
 .prose table {
   display: block; max-width: 100%; overflow-x: auto; margin: 0 0 1em; border-collapse: collapse;

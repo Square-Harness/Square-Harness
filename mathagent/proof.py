@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 import time
 
-from . import __version__, briefs, images, sketch
+from . import __version__, briefs, images
 from .jsonutil import loads_single
 from .agent import AgentError
 from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetError
@@ -357,10 +357,9 @@ class ProofRunner:
               source_files=(), max_predict=32768, verify_tokens=16384,
               min_solve_tokens=None, verify_temperature=None, repair_tokens=None, reference_context=None,
               initial_min_solve_tokens=None, solver_leads=None, verifier_reference=None, source_passages=(), job_id=None,
-              statement=None, fixed_call_budgets=False, sketch=False):
+              statement=None, fixed_call_budgets=False):
         """``goal`` is the task as the user reads it; ``statement``, when given, is the fuller text the solver
-        receives (and the reviewer reads as the solver's task) in its place. ``sketch`` asks for one more call
-        after a passing review, for the sketch shown above the reviewed text (see ``_sketch``)."""
+        receives (and the reviewer reads as the solver's task) in its place."""
         # A caller may reuse its runner for an independent new job. Preflight cannot see the last job's state.
         self.store = None
         self.turns.desk.scope(None, None, None, ())
@@ -450,8 +449,6 @@ class ProofRunner:
         # Save this rule with new jobs; older paused jobs retain their original
         # allocation behaviour as well as their original numeric allowances.
         settings['fit_remaining_budget'] = not fixed_call_budgets
-        if sketch:
-            settings['sketch'] = True
         settings['full_output_ceiling'] = fixed_call_budgets and is_ds4(self.agent)
         self.turns.desk.scope(goal, statement, reference_context, sources)
         if not fixed_call_budgets:
@@ -742,7 +739,6 @@ class ProofRunner:
                 self._clock = None
                 self.state['active_checkpoint_wall'] = None
                 self._save()
-            self._sketch()
             return self._result()
 
     def _advance(self):
@@ -769,85 +765,6 @@ class ProofRunner:
                 self._new_attempt(pending['phase'], pending['candidate'], pending.get('review'))
             else:
                 raise LedgerError('Invalid saved proof phase')
-
-    def _sketch(self):
-        """After a passing review, one more call writes the sketch shown above the reviewed text.
-
-        The sketch is optional, so nothing here changes the result: with too little budget left, a provider error
-        or an unusable answer, the job keeps its status and its text, and the reason is saved. The call is made
-        once per job, reserved before it is dispatched and charged what the provider reports, like any other call.
-        It never stands in for a review: the reply says the sketch was not reviewed.
-        """
-        settings = self.state['settings']
-        selected_id = self.state['selected_candidate']
-        if (not settings.get('sketch') or 'sketch' in self.state or self.state['status'] != 'candidate_complete'
-                or not selected_id):
-            return
-        candidate = self._get_candidate(selected_id)
-        text = self._candidate_text(candidate)
-        if candidate['review_status'] != 'no_issue_found' or not text.strip():
-            return
-        refuted = _direction(candidate, _own_review(self.state, candidate)) == 'refuted'
-        record = self.state['sketch'] = {'status': 'running', 'candidate': candidate['id'],
-                                         'candidate_sha256': candidate['sha256']}
-        client = self.agent.client
-        old_timeout = getattr(client, 'timeout', None)
-        self._seconds_before, self._clock = self.state['seconds_used'], time.monotonic()
-        reserved = 0
-        try:
-            payload = {'model': self.agent.model, 'stream': True, 'think': True, 'format': sketch.SCHEMA,
-                       'messages': sketch.messages(request_text(self.state), text, refuted),
-                       'options': {'num_ctx': self.agent.ctx, 'num_predict': sketch.CALL_TOKENS,
-                                   'temperature': self.agent.temperature, 'top_p': self.agent.top_p}}
-            if self.agent.seed is not None:
-                payload['options']['seed'] = (self.agent.seed + len(self.state['calls'])) % (2 ** 31)
-            payload, context = allocate_call(client, payload, sketch.CALL_TOKENS, minimum=2048)
-            cap = payload['options']['num_predict']
-            if self._remaining() < cap:
-                record.update(status='skipped', reason='The proof budget left too little room for the sketch.')
-                return
-            if settings['max_seconds'] - self._elapsed() <= 0:
-                record.update(status='skipped', reason='The proof time budget was used up.')
-                return
-            record['request'] = self.store.write_artifact('sketch-request', json.dumps(payload, ensure_ascii=False))
-            record['stream'] = stream_file = self.store.start_stream('sketch')
-            record['reserved_tokens'] = reserved = cap
-            self.state['tokens_charged'] += cap
-            self._save()  # Durable reservation precedes inference.
-            if old_timeout is not None:
-                client.timeout = max(0.1, min(old_timeout, settings['max_seconds'] - self._elapsed()))
-            with self._inference_slot():
-                stream = client.stream(payload)
-                try:
-                    with self.store.stream_writer(stream_file) as append:
-                        for event in stream:
-                            append(event)
-                finally:
-                    if hasattr(stream, 'close'):
-                        stream.close()
-            result = self._read_stream(stream_file)
-            count = result['stats'].get('eval_count')
-            charged = count if type(count) is int and 0 <= count <= cap else cap
-            self.state['tokens_charged'] += charged - cap
-            record.update(charged_tokens=charged, stats=result['stats'])
-            reserved = 0
-            if not result['done'] or not result['complete'] or result['calls']:
-                raise ValueError('The sketch call did not finish a standalone answer')
-            record.update(status='complete', value=sketch.parse(result['text'], refuted))
-        except Exception as exc:  # the sketch is optional: keep the reason, never the failure
-            if record['status'] == 'running':
-                record.update(status='unavailable', reason=f'{type(exc).__name__}: {str(exc)[:300]}')
-        finally:
-            if reserved and record.get('charged_tokens') is None:
-                record['charged_tokens'] = reserved  # interrupted: the reservation stays charged
-            if record['status'] == 'running':
-                record['status'] = 'interrupted'
-            if old_timeout is not None:
-                client.timeout = old_timeout
-            self.state['seconds_used'] = self._elapsed()
-            self._clock = None
-            self.state['active_checkpoint_wall'] = None
-            self._save()
 
     def _finish_limited_turn(self, role, result):
         """A truncated optional lookup gets the already reserved final call in the same attempt."""
@@ -1681,11 +1598,6 @@ class ProofRunner:
             for entry in self.state['evidence']:
                 target = f'[result](artifacts/{entry["result"]})' if entry.get('result') else entry['status']
                 lines.append(f'- {entry["id"]} · {entry["role"]} · {entry["name"]} · {target}')
-        done = self.state.get('sketch') or {}
-        if done.get('status') == 'complete' and selected and done.get('candidate_sha256') == selected['sha256']:
-            lines += ['', '## Sketch (written after the review; not reviewed)', '', sketch.render(done['value']), '']
-        elif done:
-            lines += ['', f'Sketch: {done["status"]}. {done.get("reason", "")}'.rstrip(), '']
         lines += ['', '## Reviews', '']
         for review in self.state['reviews']:
             lines += [f'### {review["id"]} on {review["candidate"]}', '']
@@ -1718,25 +1630,8 @@ class ProofRunner:
                 'claim_outcome': (_direction(selected, _own_review(self.state, selected)) if selected else None) or 'unclassified',
                 'initial_candidate': copy.deepcopy(initial), 'selected_candidate': copy.deepcopy(selected),
                 'tokens_charged': self.state['tokens_charged'], 'seconds_used': self.state['seconds_used'],
-                'sketch': done['value'] if done.get('status') == 'complete' and selected
-                          and done.get('candidate_sha256') == selected['sha256'] else None,
                 **({'evidence_request': copy.deepcopy(self.state['evidence_request'])} if self.state.get('evidence_request') else {}),
                 'rounds_started': self.state['rounds_started']}
-
-
-def saved_sketch(workspace_root, proof_id, text):
-    """The sketch a job saved for exactly this proof text, rendered for the reply, or an empty string.
-
-    A reply reads it from the job, not from the worker's result: that result goes to the Assistant model,
-    which must not take an unreviewed sketch for part of the reviewed text.
-    """
-    try:
-        record = ProofStore.load(workspace_root, proof_id).state.get('sketch') or {}
-        if record.get('status') == 'complete' and record.get('candidate_sha256') == _digest(text):
-            return sketch.render(record['value'])
-    except (LedgerError, OSError, ValueError, KeyError, TypeError):
-        pass
-    return ''
 
 
 def _own_review(state, candidate):

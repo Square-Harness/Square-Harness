@@ -14,7 +14,7 @@ import { ChartBlock, chartFence, hasChartImage } from '../components/Chart'
 import { EmailDraft, emailFence } from '../components/EmailDraft'
 import { KATEX, MathMacros, MathMacrosProvider } from '../components/MathMacros'
 import { bytes } from '../format'
-import { normalizeMath, rehypeSummaryBox } from '../mathtext'
+import { normalizeMath } from '../mathtext'
 import { isSharedFigure, SharedFigure } from './SharedFigure'
 import './SharedChat.css'
 
@@ -41,7 +41,7 @@ function SharedText({ entry, files }: { entry: Message | Entry; files: FileIndex
   const source = useMemo(() => normalizeMath(entry.text), [entry.text])
   const isChart = (url: string) => fileFromMarkdown(url, files)?.name.endsWith('.chart.json') ?? false
   return <div className="prose"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm, remarkMath]}
-    rehypePlugins={[rehypeSummaryBox, [rehypeKatex, katex]]}
+    rehypePlugins={[[rehypeKatex, katex]]}
     urlTransform={(url, key) => {
       if (fileFromMarkdown(url, files)) return url
       return key === 'href' && /^(https?:\/\/|mailto:)/i.test(url) ? url : ''
