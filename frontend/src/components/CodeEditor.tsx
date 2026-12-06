@@ -11,7 +11,7 @@ import './CodeEditor.css'
 /** Large uncited files fall back to plain text so that typing stays immediate. */
 export const MAX_COLOURED = 400_000
 
-function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false) {
+function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false, errors?: ReadonlySet<number>) {
   const language = syntax ?? languageOf(name)
   const start = lines?.start, end = lines?.end
   const enabled = !!lines || !!syntax || text.length <= MAX_COLOURED
@@ -28,9 +28,9 @@ function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Lan
   }, [enabled, text, language, from, to])
   return useMemo(() => {
     if (coloured === null) return null
-    const { html, count } = numberedLines(coloured, start, end)
+    const { html, count } = numberedLines(coloured, start, end, errors)
     return { html, count, style: { '--gutter': Math.max(2, String(count).length) + 'ch' } as CSSProperties }
-  }, [coloured, start, end])
+  }, [coloured, start, end, errors])
 }
 
 function useRevealLines(lines?: LineRange) {
@@ -104,12 +104,14 @@ export function CodeView({ name, text, lines, syntax }: { name: string; text: st
  * textarea grows with the text and the box around both scrolls, so the two always line up and typing, selection
  * and undo stay the browser's own. The line numbers sit in the copy's left margin, outside the text.
  */
-export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick }: {
+export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines }: {
   name: string; value: string; onChange: (value: string) => void; autoFocus?: boolean; lines?: LineRange
+  /** Lines the last compile of this source stopped at, marked in red. */
+  errorLines?: ReadonlySet<number>
   /** Cmd+click (Ctrl+click) on a line: the switch to the PDF at that line (a LaTeX source with its PDF). */
   onSyncClick?: (line: number) => void
 }) {
-  const numbered = useNumbered(name, value, lines, undefined, true)
+  const numbered = useNumbered(name, value, lines, undefined, true, errorLines)
   const box = useRevealLines(lines)
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { if (autoFocus) input.current?.focus() }, [autoFocus])
