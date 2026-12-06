@@ -321,6 +321,8 @@ EXCERPT_NOTE = ('This archived worker result is an excerpt of longer sandbox out
 # as the user reads it on the card and above the reviewed text. Other values are unclassified.
 # Budget stops of a worker (Proof and the research runners): the selected skill ended without its result.
 BUDGET_STOPS = ('budget_exhausted', 'budget_violation', 'attempts_exhausted')
+# The result statuses with which each worker reports that it did what was asked.
+WORKER_SUCCESS = ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
 PROOF_OUTCOMES = {'proved': 'Model-reviewed proof', 'refuted': 'Model-reviewed refutation (counterexample)'}
 # The project's earlier records go to the system message under this label, never as a user
 # message before the request: a model took an earlier record there for the current request.
@@ -660,7 +662,7 @@ class Orchestrator:
             'empty_final_retried': False,
             'continuation_final_retried': False, 'continuation_recovery_pending': False, 'tool_call_retried': False,
             'tool_call_recovery_pending': False, 'rejected_tool_calls': [],
-            'tool_cache': {}, 'observed_actions': [], 'stagnant_actions': 0,
+            'tool_cache': {}, 'observed_actions': [], 'stagnant_rounds': 0,
             'limits': {'actions': self.max_actions, 'children': self.max_children,
                        'concurrency': self.concurrency},
         }
@@ -778,7 +780,7 @@ class Orchestrator:
         self.state.setdefault('rejected_tool_calls', [])
         self.state.setdefault('tool_cache', {})
         self.state.setdefault('observed_actions', [])
-        self.state.setdefault('stagnant_actions', 0)
+        self.state.setdefault('stagnant_rounds', 0)
         if not isinstance(self.state['blockers'], list):
             raise ValueError('Malformed assistant blockers')
         # An old tool transaction still needs its original matching reply.
@@ -817,9 +819,7 @@ class Orchestrator:
                 self._save()
 
     def _blocked_result(self, blocker):
-        with self._state_lock:
-            self.state['force_final'] = True
-            self._save()
+        # The blocker applies to this target. An independent action can still succeed.
         return {'status': 'blocked', 'error': copy.deepcopy(blocker['error']),
                 'message': 'This unchanged permanent failure was already reported. No repeated worker or request was started.'}
 
@@ -1100,6 +1100,9 @@ class Orchestrator:
         system = instruction
         if output_cap is None:
             system = self._policy(tools) + instruction
+            if tools and self.state['stagnant_rounds']:
+                system += ('\nThe last round failed or repeated earlier work. Use the tool feedback to change '
+                           'approach or try another source. If nothing useful remains, report the limitation.')
         payload = {
             'model': self.agent.model, 'stream': True, 'think': False,
             'messages': [{'role': 'system', 'content': system + '\n' + PROJECT_SCOPE + '\n' + self._numerics_policy(tools) + (
@@ -1476,7 +1479,7 @@ class Orchestrator:
             if function['name'] != 'delegate':
                 batch_id = None
             elif batch_id is None:
-                batch_id = f"{self.state['id']}-b{self.state['main_calls']}-{index}"
+                batch_id = f"{self.state['id']}-b{self.state['main_calls']}-{len(previous_ids)}"
             pending.append({'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None, 'batch_id': batch_id})
         self.state['messages'].append(assistant)
         self.state['pending_calls'] = pending
@@ -1893,7 +1896,9 @@ class Orchestrator:
             # talk (their first request, then their answers), not from the answer alone.
             child['context']['query'] = args['request']
         if args['mode'] == 'web_research':
-            child['context'] = {'query': args['request'], 'messages': [], 'history': [], 'files': [], 'images': []}
+            from .web_research import same_turn_leads
+            child['context'] = {'query': args['request'], 'messages': [], 'history': [], 'files': [], 'images': [],
+                                'web_leads': same_turn_leads(self.state)}
             if args.get('continues_web_topic'):
                 child['context'].update(previous_web_context(self.state['history'], self.state['query']))
         elif self.state.get('project_snapshot') is not None:
@@ -1930,7 +1935,7 @@ class Orchestrator:
                     'error': 'The scholarly reference lookup has finished. Answer from its saved '
                              'evidence; do not replace a failed lookup with unchecked citations or a web fallback.'}
         if name == 'web_lookup':
-            from .web_research import allowed, run_public_web, turn_date
+            from .web_research import allowed, run_public_web, same_turn_leads, turn_date
             if (set(args) - {'continues_web_topic'} != {'request'} or type(args.get('continues_web_topic', False)) is not bool
                     or not isinstance(args['request'], str) or not args['request'].strip()
                     or self.state.get('required_mode') or not allowed(self.agent.workspace, self.state['query'])):
@@ -1944,7 +1949,8 @@ class Orchestrator:
             return run_public_web(self.agent, args['request'], as_of=self.state.setdefault('as_of', turn_date()),
                                   broad=False, state=runs.get(call_id), save=checkpoint, emit=self.emit,
                                   previous_topic=prior.get('previous_public_topic'),
-                                  previous_sources=prior.get('previous_public_sources'))
+                                  previous_sources=prior.get('previous_public_sources'),
+                                  leads=same_turn_leads(self.state) if call_id not in runs else None)
         if name == 'delegate':
             try:
                 self._validate_delegate(args)
@@ -2079,10 +2085,10 @@ class Orchestrator:
                 return self._write_file(pending, args)
             if name in READ_ONLY_TOOLS:
                 workspace = getattr(self.agent, 'workspace', None)
-                if workspace is None or name not in {item['function']['name'] for item in self._tools()}:
+                tool = next((item for item in self._tools() if item['function']['name'] == name), None)
+                if workspace is None or tool is None:
                     raise ValueError('This read-only workspace tool is unavailable')
-                allowed = next(item['function']['parameters'] for item in self._tools()
-                               if item['function']['name'] == name)
+                allowed = tool['function']['parameters']
                 if set(args) - set(allowed['properties']) or set(allowed['required']) - set(args):
                     raise ValueError('Invalid read-only workspace arguments')
                 # Global discovery can change when another allowed file changes.
@@ -2248,8 +2254,58 @@ class Orchestrator:
                 self._save()
             result = self._execute(pending)
             self._append_result(pending, result)
-        self.state['pending_calls'] = []
+        # A model can react only after the whole round. Save the decision together with clearing
+        # the batch, so resuming between two results neither loses nor counts progress twice.
+        batch = self.state['pending_calls']
+        if batch:
+            self.state['stagnant_rounds'] = (0 if any(p.get('progress', True) for p in batch)
+                                              else self.state['stagnant_rounds'] + 1)
+            self.state['pending_calls'] = []
+            if self.state['stagnant_rounds'] >= 3:
+                self.state['force_final'] = True
+                if not self._has_findings():
+                    self._warning('The last three rounds failed or repeated earlier work. Reporting what remains unresolved.')
         self._save()
+
+    def _made_progress(self, pending, result):
+        """Track fresh work, including evidence returned by an incomplete public lookup."""
+        fn = pending['call']['function']
+        outcome = result['result'] if isinstance(result.get('result'), dict) and 'child_id' in result else result
+        if (pending.get('cached') or outcome.get('error') or outcome.get('status') in
+                ('invalid_action', 'blocked', 'failed', 'error', 'budget_violation', 'budget_exhausted')
+                or str(result.get('source_excerpt', '')).startswith('Tool error')):
+            return False
+
+        def digest(value):
+            return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+        # A different wording of the same delegation is not new evidence. Compare the actual
+        # pages and passages, including reads of different ranges of an already opened page.
+        if 'web_sources' in outcome:
+            run = self.state.get('web_lookups', {}).get(pending['call']['id'])
+            if run is None:
+                run = next((c.get('web_run') for c in self.state['children'] if c['id'] == pending['child_id']), None)
+            keys = list((run or {}).get('web_evidence') or [digest(p['source_url']) for p in outcome['web_sources']])
+            if outcome.get('status') == 'complete':
+                # The first complete public answer is progress even when a retry re-read the same pages.
+                keys.append(digest(['complete', fn['name'], result.get('mode')]))
+        elif outcome.get('status') == 'incomplete' and (fn['name'] == 'web_lookup' or result.get('mode') == 'web_research'):
+            return False  # A public lookup that returned no sources. Other workers' partial answers are new work.
+        elif fn['name'] in WEB_TOOLS and result.get('page_id'):
+            # URLs can vary while returning identical text. Conversely, two consecutive
+            # chunks of a long record can have identical text at different positions.
+            section = ('start_line', 'start_column', 'end_line', 'next_column', 'passage', 'matches',
+                       'links', 'headings', 'references', 'index_kind', 'index_offset', 'index_column')
+            keys = [digest([result.get('text_sha256') or result['page_id'],
+                            *(result.get(k) for k in section)])]
+        else:
+            keys = [digest([fn['name'], fn['arguments']])]
+        observed = self.state['observed_actions']
+        fresh = sorted(set(keys).difference(observed))
+        observed.extend(fresh)
+        if fresh and fn['name'] in WEB_TOOLS and result.get('page_id'):
+            self.state.setdefault('web_evidence', []).extend(fresh)
+        return bool(fresh)
 
     def _append_result(self, pending, result):
         value = result.get('result') or {}
@@ -2262,24 +2318,7 @@ class Orchestrator:
                    'tool_call_id': pending['call']['id'], 'content': json.dumps(result, ensure_ascii=False)}
         self.state['messages'].append(message)
         pending['status'] = 'complete'
-        outcome = result.get('result', result)
-        function = pending['call']['function']
-        action = hashlib.sha256(json.dumps([function['name'], function['arguments']],
-                                           ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-        # A loop is the same action again, or actions that fail. Different searches that all
-        # return "no match" have the same result text and are not a loop.
-        repeated = pending.get('cached') or action in self.state['observed_actions']
-        failed = (outcome.get('error') or outcome.get('status') in
-                  ('invalid_action', 'blocked', 'failed', 'error', 'budget_violation', 'budget_exhausted')
-                  or str(result.get('source_excerpt', '')).startswith('Tool error'))
-        self.state['stagnant_actions'] = self.state['stagnant_actions'] + 1 if repeated or failed else 0
-        if action not in self.state['observed_actions']:
-            self.state['observed_actions'].append(action)
-        if self.state['stagnant_actions'] >= 3:
-            self.state['force_final'] = True
-            if not self._has_findings():
-                self._warning('The last operations repeated earlier ones or failed. Answering now with what was '
-                              'obtained and what remains unresolved.')
+        pending['progress'] = self._made_progress(pending, result)
         error = value.get('error') if isinstance(value, dict) else None
         if (isinstance(error, dict) and error.get('retryable') is False
                 and error.get('scope') == 'execution'):
@@ -2437,8 +2476,7 @@ class Orchestrator:
             dependent_document = (len(tasks) == 1 and len(later) == 1 and len(children) == 2
                                   and later[0]['mode'] == last['action']['mode']
                                   and tasks[0]['mode'] == children[0]['action']['mode']
-                                  and (children[0].get('result') or {}).get('status') in
-                                      ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
+                                  and (children[0].get('result') or {}).get('status') in WORKER_SUCCESS
                                   and children[0].get('batch_id') != last.get('batch_id'))
             if ((document_only or dependent_document) and last['action']['mode'] in ('writeup', 'summarize')
                     and last['status'] == 'complete' and value.get('status') == 'partial' and value.get('answer')
@@ -2454,14 +2492,16 @@ class Orchestrator:
                 # A second summary of a finished review can strengthen a theorem beyond its sources.
                 review = next((text for owner, text in self._reviews() if owner is child), value['answer'])
                 return self._worker_reply(child, review)
-            if mode == 'web_research' and child['status'] == 'complete' and value.get('answer'):
+            # A scoped public objective may be only the input for the user's actual deliverable.
+            if (mode == 'web_research' and value.get('status') == 'complete' and value.get('answer')
+                    and decision.get('web_answer')):
                 return self._worker_reply(child, value['answer'])
-        if (decision.get('route') == 'web_lookup' or not decision and not self.state['children']):
+        if decision.get('route') == 'web_lookup' and decision.get('web_answer'):
             start = self.state.get('history_prefix_count', 0)
             results = [m for m in self.state['messages'][start:] if m.get('role') == 'tool']
             if len(results) == 1 and results[0].get('tool_name') == 'web_lookup':
                 value = json.loads(results[0]['content'])
-                if value.get('answer'):
+                if value.get('status') == 'complete' and value.get('answer'):
                     return self._saved_reply({'kind': 'web_lookup'}, value['answer'])
         if decision.get('route') == 'workers':
             return None  # The parent must account for every branch, including a request for clarification.

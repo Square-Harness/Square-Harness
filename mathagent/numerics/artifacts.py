@@ -62,7 +62,7 @@ class ExperimentStore:
         return f'exp-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}'
 
     def save(self, *, code, result, limits, policy, image, seed=None, parameters=None, purpose='',
-             explicit=False, invocation=None, harness_version='', experiment_id=None):
+             explicit=False, invocation=None, harness_version='', experiment_id=None, web_inputs=None):
         """Persist one run and return its record (with relative artifact paths)."""
         if invocation is None:
             invocation = 'explicit' if explicit else 'automatic'
@@ -94,6 +94,10 @@ class ExperimentStore:
                 'error': result.error, 'result': result.result, 'artifacts': files,
                 'warnings': result.warnings, 'message': result.message,
             }
+            if web_inputs is not None:
+                # Cited public text the run read as PARAMS["web_data"], by reference to the verified cache
+                # (an empty mapping when no cited source was available, so a rerun passes the same empty input).
+                record['web_inputs'] = web_inputs
             _write(self.path(experiment_id, 'record.json'),
                    _encode(record))
             try:
@@ -282,7 +286,10 @@ def retained(record):
     out = kept(record)
     extra = details(record)
     if out.get('evidence_version') == 2:
-        return {**extra, **out}
+        # The cited web data a run read, by reference: a rerun after rotation reloads it. It stays out of the
+        # evidence digest, which older versions compute without it; the text hash in each reference pins the data.
+        inputs = {'web_inputs': record['web_inputs']} if 'web_inputs' in record else {}
+        return {**extra, **out, **inputs}
     for _ in range(3):
         if len(_encode({**out, **extra})) <= 65536:
             return {**out, **extra}

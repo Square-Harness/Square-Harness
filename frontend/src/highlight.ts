@@ -401,13 +401,15 @@ export function withMarks(html: string, ranges: [number, number][], className: s
  * The newlines themselves become the blocks' ends, so the copy keeps exactly the textarea's characters, and an empty
  * line keeps its height with a zero-width space.
  */
-export function numberedLines(html: string, start?: number, end?: number): { html: string; count: number } {
+/** `errors`: lines a compile stopped at, marked in the margin. */
+export function numberedLines(html: string, start?: number, end?: number, errors?: ReadonlySet<number>): { html: string; count: number } {
   const lines = splitLines(html)
   return {
     html: lines.map((text, index) => {
       const line = index + 1
       const cited = start && end && line >= start && line <= end
-      return `<span class="code-line${cited ? ' cited-source-selected' : ''}" data-line="${line}">${text || '\u200b'}</span>`
+      const marks = (cited ? ' cited-source-selected' : '') + (errors?.has(line) ? ' code-line-error' : '')
+      return `<span class="code-line${marks}" data-line="${line}">${text || '\u200b'}</span>`
     }).join(''),
     count: lines.length,
   }

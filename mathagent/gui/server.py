@@ -1021,7 +1021,8 @@ def files_view(h, body):
     with hub.uploads.publication:
         result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))
     pair = texsync.pair_of(hub.base, path) if result.get('kind') in ('text', 'pdf') else None
-    return {**result, 'pair': pair} if pair else result
+    compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
+    return {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
 
 
 @route('POST', '/api/files/sync/forward')
@@ -1031,6 +1032,17 @@ def files_sync_forward(h, body):
     hub = h.server.hub
     result = texsync.forward(hub.base, hub.root, body.get('path'), body.get('line'),
                              unsaved=body.get('unsaved') is True, rebuild=body.get('rebuild') is True)
+    if result['compiled']:
+        hub.bus.publish('files', path=result['pdf'])
+    return result
+
+
+@route('POST', '/api/files/compile')
+def files_compile(h, body):
+    """Compile a saved LaTeX source into the PDF of the same name beside it (created when there is none); a PDF not
+    built here is replaced only with `rebuild`."""
+    hub = h.server.hub
+    result = texsync.compile_source(hub.base, hub.root, body.get('path'), rebuild=body.get('rebuild') is True)
     if result['compiled']:
         hub.bus.publish('files', path=result['pdf'])
     return result

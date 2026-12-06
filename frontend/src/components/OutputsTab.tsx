@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, PDF_FIT, type Chat, type ProofDetail, type RecordEntry, type ResearchDetail } from '../api'
+import { api, apiFetch, PDF_FIT, type Chat, type ProofDetail, type RecordEntry, type ResearchDetail } from '../api'
 import { displayOf } from '../artifacts'
 import { ago, plural } from '../format'
 import type { PaperLinks } from '../mathtext'
@@ -200,7 +200,7 @@ async function previewText(output: WorkOutput, chat: string): Promise<Preview> {
       return { research, text: research.draft || research.report }
     }
     case 'tex': case 'body': case 'bib': {
-      const [response, research] = await Promise.all([fetch(output.url || output.download!, { credentials: 'same-origin' }),
+      const [response, research] = await Promise.all([apiFetch(output.url || output.download!),
         output.kind === 'bib' ? undefined : api.research(output.job)])
       if (!response.ok) throw new Error('The source file could not be opened.')
       return { text: await response.text(), research }

@@ -56,6 +56,12 @@ Signing out ends the browser's Access session; saved files, conversations and
 running work remain on the server. A local installation without the hosted
 gateway keeps its existing interface.
 
+If your session expires while you are working, choose **Sign in again**.
+Sign in with the same account in the new tab, then return to the original tab.
+Your conversation and any unfinished feedback stay open there. Choose
+**Check again** if the prompt is still visible. Check the conversation before
+sending a message again. Square Harness never resends it automatically.
+
 On a hosted installation with sharing enabled, open a saved conversation and
 choose **Share**, then **Create link**. Anyone with the link can read the
 conversation and its files without an account. **Conversation** labels the two
@@ -623,6 +629,15 @@ one with a message.
   source opens the PDF there, and ⌘+click (Ctrl+click) the PDF opens the source
   at that line, in an `\input` file of the same folder when the text comes from
   one. The place you land on flashes. The buttons appear only for such a pair.
+  A LaTeX source that starts a document can be compiled from the viewer, with or
+  without a PDF beside it: **Compile** (or Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘S
+  on a Mac) saves
+  your changes, then builds the PDF of the same name in the same folder, creating
+  it the first time, and shows it at the place you were editing. If the build fails,
+  the viewer lists the errors: click one to go to its line (in an `\input` file,
+  that file opens), and the line is marked in red in the margin. A PDF already
+  beside the source that was not compiled here is replaced only after you
+  confirm (the dialog offers to download it first). Nothing is rebuilt when neither the source nor its inputs changed.
   **View PDF** uses SyncTeX to match a source line to its page. For a PDF
   previously built here, changing the saved source or a local input triggers
   a new compile. An imported or externally replaced PDF opens as it stands,
@@ -743,7 +758,8 @@ Each skill the assistant delegates shows as a card in the conversation: its
 icon, its name, one status line with its state square and **Open in notebook**
 (and a write-up's document buttons). **Open in notebook** opens the skill's own
 tab at once. Every skill's tab has the same layout. Its head is one line with
-the state square, the state in a short sentence and, on the right, the one
+the state square (while the skill works, the square fills, empties by half,
+fills again, empties, and turns a quarter before it starts over), the state in a short sentence and, on the right, the one
 action that state calls for (**Resume** when paused, **Download** when
 finished, none while it works) and a **⋯** button for the others (**Resume with
 more budget…**, **Delete…**, **Pause** while it works); under it, one quiet line
@@ -907,6 +923,10 @@ card shows the work and its answer appears in the conversation. You can follow u
 about a source or ask a mathematical question about the result. Use Literature
 for a scholarly survey of published results and Check for a particular reference.
 You can also supply a public URL or ask the Assistant to work offline.
+The Assistant can open a public page or query a public API directly. It can
+read JSON, CSV and TSV, including records beyond the opening preview. If you
+ask for a calculation or a plot, Python Lab can use a complete response from
+a cited source when it fits in the sandbox input. The sandbox stays offline.
 For a build failure, attach the source or the compiler's `.log` file. The
 Assistant can use the diagnostic when searching public documentation. Your
 configured model processes the attachment. A search provider receives the
@@ -2206,7 +2226,7 @@ The experiment record identifies a selected skill as `explicit`, a requested Pyt
 Each run is saved under `.mathagent/experiments/<id>/`. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
 The model can page through a record using `read_experiment` and the returned `next_offset`. A structured `RESULT` that fits the per-run output allowance is returned in full. A larger one shares the available artifact bytes with plots and files. If the value exceeds both allowances, the record says so and the experiment can return it in separate runs.
 Manage runs with `python -m mathagent.numerics list`,
-`show <id>`, `rerun <id>` (same code, seed, parameters and limits) and `clean`
+`show <id>`, `rerun <id>` (same code, seed, parameters, limits and cited web data) and `clean`
 (remove stopped containers and those left by a server that is no longer
 running; a live run of another interface is never touched), adding
 `--workspace <folder>` to `list`, `show` and `rerun`. `--no-python-sandbox`

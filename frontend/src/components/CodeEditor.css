@@ -47,6 +47,8 @@
 .code-line { display: block; position: relative; counter-increment: code-line; }
 .code-line.cited-source-selected { background: var(--ink-soft); }
 .code-line.cited-source-selected::before { color: var(--ink); font-weight: 700; }
+.code-line.code-line-error { background: var(--red-soft); }
+.code-line.code-line-error::before { color: var(--red); font-weight: 700; }
 .code-line::before {
   content: counter(code-line); position: absolute; right: calc(100% + 18px); width: var(--gutter, 2ch);
   text-align: right; color: var(--text-3); font-variant-numeric: tabular-nums; user-select: none;
