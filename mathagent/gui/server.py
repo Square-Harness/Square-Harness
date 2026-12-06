@@ -1493,7 +1493,9 @@ def _chat_view(chat, root):
             'project_id': chat.get('project_id'), 'title_source': chat.get('title_source'),
             'images': store.chat_images(chat),
             'created_at': chat['created_at'], 'updated_at': chat['updated_at'],
-            'transcript': transcript, 'context_messages': len(chat['history']), **store.assistant_view(chat, root)}
+            'transcript': transcript, 'context_messages': len(chat['history']), **store.assistant_view(chat, root),
+            # The hidden conversation of a request run in parallel: the page opens the conversation it served instead.
+            **({'side_of': chat['side_of']} if chat.get('side_of') else {})}
 
 
 # -- HTTP plumbing ------------------------------------------------------------

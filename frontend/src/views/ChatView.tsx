@@ -132,6 +132,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // time replaces it with what changed since (chatAhead.ts).
   const [kept0] = useState(() => (id ? keptChat(id) : null))
   const data = loaded ?? kept0
+  // The hidden conversation of a request run in parallel is no conversation of its own: its address (a link of an
+  // older page, say) opens the conversation it served.
+  useEffect(() => {
+    if (data?.id === id && data?.side_of) window.location.replace(href('free', data.side_of))
+  }, [data?.id, data?.side_of, id])
   const agentLanes = useMemo(() => data && data.id === id ? deriveAgents(data, app.proofs || [], app.research || [], app.snapshot.queue) : [],
     [data, id, app.proofs, app.research, app.snapshot.queue])
   const work = chatWork(app.snapshot, id)
@@ -1126,6 +1131,7 @@ function ParallelResult({ item }: { item: TranscriptItem }) {
           <Markdown className="answer" mathProse>{item.content}</Markdown>
           <div className="message-actions"><CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} /></div>
         </div> : <p className="notice">{item.outcome === 'stopped' ? `The parallel ${name} was stopped before it finished.`
+          : item.outcome === 'finished' ? `The parallel ${name} finished, with no reply.`
           : `The parallel ${name} did not finish${item.error ? ': ' + item.error : '.'}`}</p>}
       </div>
     </div>

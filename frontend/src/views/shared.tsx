@@ -71,7 +71,8 @@ export function useJobControl(kind: 'proof' | 'research', id: string, data: { id
   const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
   const action = useAct()
   return {
-    ...action, task, ours, pausing: task?.state === 'pausing', owner: task?.kind === 'chat' ? task.target : from,
+    // A request run in parallel works for the conversation it was run from (`origin_chat`), not its hidden one.
+    ...action, task, ours, pausing: task?.state === 'pausing', owner: task?.kind === 'chat' ? task.origin_chat || task.target : from,
     /** Every chat slot is taken: resuming joins the queue. */
     busy: capacityFull(app.snapshot, app.status),
     /** This job already waits in the queue. */

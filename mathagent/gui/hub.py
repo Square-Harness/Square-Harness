@@ -169,7 +169,7 @@ class _ChatWorkerHost:
         self.hub.bus.publish('activity', mutate=lambda: self.task.activity.append(event), task=self.task.id, **event)
 
     def saved(self):
-        self.hub.bus.publish('chat_saved', chat=self.chat_id)
+        self.hub._chat_saved(self.chat_id, self.task)
 
 
 class Busy(Exception):
@@ -541,8 +541,10 @@ class Approval:
         self.approved = False
 
     def summary(self):
+        # origin_chat: the conversation the work serves (for a request run in parallel, not its hidden conversation).
         return {'id': self.id, 'task': self.task.id, 'task_kind': self.task.kind,
-                'target': self.task.target, 'kind': self.kind, 'preview': self.preview}
+                'target': self.task.target, 'origin_chat': self.task.origin_chat, 'kind': self.kind,
+                'preview': self.preview}
 
 
 class ChatCapture:
@@ -765,6 +767,13 @@ class Hub:
                 task.on_update(task)
             except (OSError, ValueError, store.NotFound):
                 pass
+
+    def _chat_saved(self, chat_id, task=None):
+        """Announce a saved conversation; a turn run in parallel announces its parent too, whose card shows it."""
+        self.bus.publish('chat_saved', chat=chat_id)
+        side = getattr(task, 'side', None)
+        if side and side[0] != chat_id:
+            self.bus.publish('chat_saved', chat=side[0])
 
     def _publish_queue(self):
         with self.bus._cond:
@@ -1473,7 +1482,10 @@ class Hub:
         """The card of a request run in parallel follows its turn's task; once that turn has ended (finished, failed,
         stopped), its result is added to the conversation, once. A pause is no end: Resume continues it."""
         chat_id, index = task.side
-        ended = task.state in ('done', 'error') or (task.state == 'paused' and task.killed)
+        # A turn that ended "incomplete" (a reply cut at its length limit) can be resumed, as a paused one: its card
+        # stays open.
+        ended = (task.state == 'error' or (task.state == 'done' and task.result_status != 'incomplete')
+                 or (task.state == 'paused' and task.killed))
         if not ended:
             store.update_item(self.root, chat_id, index, task=task.id,
                               status='queued' if task.state == 'queued' else 'started')
@@ -1504,8 +1516,18 @@ class Hub:
         cards = [item for item in items[start:] if item.get('role') == 'route']
         made = next((item for item in reversed(cards) if item.get('outputs')), {})
         worker = next((item for item in reversed(cards) if item.get('job_id')), {})
+        # A turn whose worker of the requested skill did not deliver (a write-up that failed, say) has not finished,
+        # even when its reply, which says so, completed.
+        asked = [item for item in cards if item.get('mode') == card.get('mode')]
+        if outcome == 'finished' and asked and not any(item.get('status') == 'done' for item in asked):
+            outcome = 'failed'
+            error = error or asked[-1].get('error') or asked[-1].get('outcome') or 'Its worker did not finish.'
+        # A worker that leaves only a saved answer (Explore, Python Lab, a check): the card names it, so that the
+        # conversation's results list it and open it (the answer is read from the hidden conversation).
+        answers = [item for item in cards if item.get('answer_id') and not item.get('job_id')]
         fields = {'status': {'finished': 'done', 'stopped': 'stopped'}.get(outcome, 'failed'), 'error': error,
                   **({'job_id': worker['job_id']} if worker.get('job_id') else {}),
+                  **({'answer_id': answers[0]['answer_id']} if len(answers) == 1 else {}),
                   **({'outputs': made['outputs']} if made.get('outputs') else {}),
                   **({'outcome': (made or worker)['outcome']} if (made or worker).get('outcome') else {})}
         result = {'role': 'aside', 'parallel_result': True, 'aside_id': uuid.uuid4().hex, 'skill': card.get('mode'),
@@ -1828,7 +1850,12 @@ class Hub:
                     raise Busy('The active task does not belong to this investigation.')
             task.cancel.set()
             task.state = 'pausing'
-        if task.origin_chat:
+            # The question being answered goes with the work only when nothing else of the conversation keeps
+            # running (pausing one request run in parallel leaves the Assistant's own turn, and its answer, going).
+            alone = not any(other is not task and other.state in RUNNING and not other.cancel.is_set()
+                            and (other.origin_chat == task.origin_chat or other.target == task.origin_chat)
+                            for other in self._tasks.values())
+        if task.origin_chat and alone:
             self._cancel_aside(task.origin_chat, 'The run was paused before this question was answered.')
         self._publish_task(task)
         return task
@@ -3294,7 +3321,7 @@ class Hub:
                         save_record(root, state, chat_id)
                     else:
                         store.save_assistant(root, chat_id, state)
-                    self.bus.publish('chat_saved', chat=chat_id)
+                    self._chat_saved(chat_id, task)
 
             concurrency = getattr(self.args, 'assistant_concurrency', 2) if self.args.backend == 'openai' else 1
             configured = {key: getattr(self.model_args(task.model), argument, None) for key, argument in (

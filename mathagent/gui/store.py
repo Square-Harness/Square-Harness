@@ -2005,6 +2005,8 @@ def _agent_receipts(root, chat, lanes):
 SIDE_STATUS = {'running': 'running', 'interrupted': 'paused', 'incomplete': 'paused', 'paused': 'paused',
                'complete': 'finished', 'set_aside': 'stopped', 'failed': 'failed', 'budget_exhausted': 'failed'}
 _SIDE_LANE = {'running': 'running', 'paused': 'stopped', 'finished': 'finished', 'stopped': 'stopped', 'failed': 'failed'}
+# How a request run in parallel ended, from its closed card in the parent (Hub._end_side, Hub.run_parallel).
+_SIDE_ENDED = {'done': 'finished', 'stopped': 'stopped', 'failed': 'failed'}
 
 
 def _side_lanes(root, chat, lanes):
@@ -2017,13 +2019,18 @@ def _side_lanes(root, chat, lanes):
         if not side_id:
             result.append(lane)
             continue
+        # The parent's card first: once it is closed (side_ended: finished, failed, stopped, or a start that was
+        # refused) the request is never paused or running, whatever its own turn saved.
+        card = chat['transcript'][lane['card_index']] if type(lane.get('card_index')) is int and \
+            0 <= lane['card_index'] < len(chat['transcript']) else {}
+        ended = _SIDE_ENDED.get(card.get('status'), 'failed') if card.get('side_ended') else None
         try:
             side = load_chat(root, side_id)
         except (NotFound, OSError, ValueError):
-            result.append({**lane, 'status': 'stopped', 'side_status': 'stopped'})
+            result.append({**lane, 'status': ended or 'stopped', 'side_status': ended or 'stopped'})
             continue
         state = side.get('assistant_state') or {}
-        status = SIDE_STATUS.get(state.get('status'), 'failed') if state else 'running'
+        status = ended or (SIDE_STATUS.get(state.get('status'), 'failed') if state else 'running')
         usage.append(usage_total(side, assistant_accounting(root, state, side['transcript'])))
         inner = agent_views.agents(side)
         _agent_receipts(root, side, inner)
@@ -3075,7 +3082,9 @@ def saved_chat_answer(root, chat_id, answer_id):
     if not isinstance(answer_id, str) or not _ID.fullmatch(answer_id):
         raise ValueError('Invalid answer ID')
     chat = load_chat(root, chat_id)
-    card = next((item for item in chat['transcript'] if item.get('role') == 'route'
+    # The card of a request run in parallel carries its worker's answer id, but the answer is kept in that turn's own
+    # conversation: it is read there.
+    card = next((item for item in chat['transcript'] if item.get('role') == 'route' and not item.get('side_chat')
                  and item.get('status') in ('done', 'failed') and item.get('answer_id') == answer_id), None)
     if card is None and not chat.get('side_of'):
         # A worker of a request run in parallel: its answer is kept in that turn's own conversation.

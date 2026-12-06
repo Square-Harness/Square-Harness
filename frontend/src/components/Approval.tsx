@@ -33,7 +33,8 @@ export function ApprovalDialog() {
   const [error, setError] = useState('')
   if (!approval) return null
   const task = activeTasks(snapshot).find((entry) => entry.task.id === approval.task)?.task
-  const target = approval.target || task?.target
+  // A request run in parallel asks for the conversation it serves, not for its hidden conversation.
+  const target = (approval.task_kind === 'chat' && (approval.origin_chat || task?.origin_chat)) || approval.target || task?.target
   const mode: Mode = approval.task_kind === 'chat' ? 'free' : approval.task_kind === 'proof' ? 'prove' : research?.find((job) => job.id === target)?.kind || 'literature'
   const titleText = chats?.find((chat) => chat.id === target)?.title || proofs?.find((job) => job.id === target)?.title || research?.find((job) => job.id === target)?.title || task?.title || 'this conversation'
   const [head, ...rest] = approval.preview.split('\n')

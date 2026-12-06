@@ -249,6 +249,8 @@ export type Approval = {
   task: string
   task_kind: string
   target: string | null
+  /** The conversation the work serves: for a request run in parallel, not its hidden conversation (`target`). */
+  origin_chat?: string | null
   kind: 'write' | 'python' | 'confirm'
   preview: string
 }
@@ -749,6 +751,8 @@ export type OfficeOutput = {
   preview?: OfficePreview; preview_url?: string; warnings?: string[]; sources?: OfficeSource[]
 }
 export type Chat = {
+  /** The hidden conversation of a request run in parallel names the conversation it serves: the page opens that one. */
+  side_of?: string
   agents?: Agent[]
   office_outputs?: OfficeOutput[]
   waiting_for_results?: { mode: string; objective: string }[]
