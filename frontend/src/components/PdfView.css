@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
-/* A LaTeX source's PDF drawn by pdf.js: a zoom bar, then the pages one under the other (white, as printed, in both
-   themes), with pdf.js's text layer over each page so that its text can be selected. */
+/* A PDF drawn by pdf.js: a bar (the outline's button, the zoom), then the pages one under the other (white, as printed,
+   in both themes), with pdf.js's text layer over each page so that its text can be selected. */
 .pdf-view { flex: 1 1 0; min-height: 320px; display: flex; flex-direction: column; border: 1px solid var(--line);
   border-radius: 6px; overflow: hidden; background: var(--paper); }
 .pdf-view-tools { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--sheet); }
@@ -10,6 +10,26 @@
 .pdf-view-hint { margin-left: auto; }
 /* No modifier click on a touch screen: View source in the header does it. */
 @media (hover: none) { .pdf-view-hint { display: none; } }
+/* The pages, and over their left side the outline when it is open (as in the browser's viewer). */
+.pdf-view-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pdf-outline { position: absolute; z-index: 3; inset: 0 auto 0 0; width: min(300px, 85%); overflow: auto;
+  padding: 6px 4px 12px; box-sizing: border-box; background: var(--sheet); border-right: 1px solid var(--line);
+  box-shadow: var(--shadow-lg); font: 13px/18px var(--font-ui); }
+.pdf-outline[hidden] { display: none; }
+.pdf-outline-list { list-style: none; margin: 0; padding: 0; }
+.pdf-outline-list .pdf-outline-list { padding-left: 14px; }
+.pdf-outline-row { display: flex; align-items: flex-start; gap: 2px; }
+.pdf-outline-toggle { flex: none; width: 20px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text-3); cursor: pointer; }
+span.pdf-outline-toggle { cursor: default; }
+.pdf-outline-toggle svg { transition: transform 0.12s ease; }
+.pdf-outline-open svg { transform: rotate(90deg); }
+.pdf-outline-link { flex: 1; min-width: 0; padding: 3px 6px; border: 0; border-radius: 4px; background: none; color: var(--text);
+  font: inherit; text-align: left; text-decoration: none; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pdf-outline-link:disabled { color: var(--text-3); cursor: default; }
+:is(.pdf-outline-link:not(:disabled), button.pdf-outline-toggle):hover { background: var(--hover); }
+:is(.pdf-outline-link, .pdf-outline-toggle):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
 /* The page tops the component computes are PAD (12px) and then each page's height plus GAP (12px). */
 .pdf-view-pages { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 12px 12px 0; outline: none; }
 .pdf-view-pages:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }

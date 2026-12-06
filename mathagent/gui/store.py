@@ -30,7 +30,7 @@ import zipfile
 from urllib.parse import unquote, urlsplit
 
 from ..reporting import one_line
-from ..ledger import ProofStore, _ID, _ARTIFACT, _atomic_write, _directory, _read, _regular, _now, _sync_directory
+from ..ledger import MAX_FILE_BYTES, ProofStore, _ID, _ARTIFACT, _atomic_write, _directory, _read, _regular, _now, _sync_directory
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
                               pdf_location_request, previous_markdown_request)
 from ..worker_errors import WorkerInputError
@@ -41,7 +41,8 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_source_archive, source_suffix
+from ..tools import (FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspace, decode_text, is_project_notebook,
+                     is_source_archive, source_suffix)
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
@@ -54,7 +55,7 @@ SAVED_CHAT_MODES = (*CHAT_MODES, 'critic')
 # How the interface names a suggestion in chat previews, including saved suggestions.
 ROUTE_NAMES = {'prove': 'Proof', 'critic': 'Answer', 'explore': 'Answer', 'literature': 'Literature review', 'web_research': 'Web research',
                'referee': 'Review', 'detailed_review': 'Review', 'typo_check': 'Typo', 'quick_review': 'Proof check',
-               'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'tikz': 'TikZ figure', 'clarify': 'Question', 'python_lab': 'Python Lab',
+               'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes', 'tikz': 'TikZ figure', 'clarify': 'Question', 'python_lab': 'Python Lab',
                'sanity_check': 'Numerical sanity check'}
 _EXPERIMENT = re.compile(r'^exp-\d{8}-\d{6}-[0-9a-f]{6}$')
 _ARTIFACT_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
@@ -873,10 +874,12 @@ def browse_files(root, relative='', limit=None):
         if entry.is_dir(follow_symlinks=False):
             if entry.name in SKIP:
                 continue
+            hidden = {'PROJECT.md', projects.DELETED} if label(path) else set()  # as the folder's own listing shows it
             try:
                 inside = sum(1 for child in os.scandir(path) if not child.name.startswith('.')
                              and not child.is_symlink() and (child.is_dir(follow_symlinks=False) and child.name not in SKIP
-                                                             or child.is_file(follow_symlinks=False) and _listable(child.name)))
+                                                             or child.is_file(follow_symlinks=False) and _listable(child.name)
+                                                             and child.name not in hidden))
             except OSError:
                 inside = 0
             folders.append({'name': label(path) or entry.name, 'path': path.relative_to(root).as_posix(),
@@ -932,7 +935,9 @@ def _save_chat(root, chat):
     _atomic_write(_chats(root, create=True) / (chat['id'] + '.json'), data)
 
 
-def create_chat(root, mode, think=True, model='', *, project_id=None):
+def create_chat(root, mode, think=True, model='', *, project_id=None, notes=None):
+    """A new conversation; with `notes` ({'path': a Markdown file's path in the folder, 'origin': the path of the file
+    it was copied from}), the conversation of those notes, named after the file."""
     if mode not in CHAT_MODES:
         raise ValueError('Chat mode must be explore or free')
     if project_id is not None:
@@ -942,8 +947,134 @@ def create_chat(root, mode, think=True, model='', *, project_id=None):
             'created_at': now, 'updated_at': now,
             'settings': {'think': bool(think), 'model': model},
             'history': [], 'transcript': [], 'project_id': project_id}
+    if notes is not None:
+        chat.update(notes=dict(notes), title=one_line(Path(notes['path']).name, 120), title_source='manual')
     _save_chat(root, chat)
     return chat
+
+
+_notes_lock = threading.Lock()
+
+
+def notes_chat(root, relative, think=True, model='', *, join=None):
+    """The conversation of a notes file: a Markdown file of the folder (`relative` to it), asked about from the file
+    viewer. The conversation bound to that path (or to the copy made of it), otherwise a new Assistant conversation
+    in the notes' project (notes_projects): their project's, or a new one. `join(chat_id, project_id)` moves a
+    conversation the notes come from into a new project, False when it is busy. Returns (conversation, what was
+    settled for a new project: its id, the files placed and the conversations moved, or None)."""
+    from .. import notes
+    if not isinstance(relative, str) or not notes.is_notes(relative):
+        raise ValueError('Only a Markdown file (.md) has a notes conversation')
+    path = Workspace(root).path(relative)
+    if not path.is_file() or is_project_notebook(relative):
+        raise ValueError(f'{relative} is not a Markdown file of the open folder')
+    relative = path.relative_to(Path(root).resolve()).as_posix()
+    with _notes_lock:
+        rows = [row for row in list_chats(root) if row.get('notes')]
+        found = next((row for row in rows if row['notes'] == relative), None)
+        if found:
+            return load_chat(root, found['id']), None
+        for row in rows:  # a copy's conversation also takes the questions asked from the original
+            chat = load_chat(root, row['id'])
+            if chat['notes'].get('origin') == relative:
+                return chat, None
+        return _settle_notes(root, relative, path, think, model, join)
+
+
+_LISTINGS = ('workspace_overview', 'workspace_paths')  # the whole folder's file list each Assistant turn is given
+
+
+def _without_listings(value):
+    """A conversation's record without the lists of the whole folder its turns were given (current and archived
+    turns): a file named there was only in the folder, it never took part in the conversation."""
+    if isinstance(value, dict):
+        return {key: _without_listings(item) for key, item in value.items() if key not in _LISTINGS}
+    if isinstance(value, list):
+        return [_without_listings(item) for item in value]
+    return value
+
+
+def _cites(root, relative):
+    """Whether a conversation refers to this file: its path appears in the conversation's record (a message's files,
+    a tool call, a worker's record), the lists of the whole folder its turns were given apart."""
+    base = _chats(root)
+    needle = json.dumps(relative, ensure_ascii=False)[1:-1]
+    for path in base.iterdir() if base is not None else ():
+        if path.name.endswith('.json') and _ID.fullmatch(path.name[:-5]) and not path.is_symlink():
+            try:
+                raw = path.read_bytes()
+                if (needle.encode('utf-8') in raw
+                        and needle in json.dumps(_without_listings(json.loads(raw)), ensure_ascii=False)):
+                    return True
+            except (OSError, ValueError):
+                continue
+    return False
+
+
+def _attachers(root, relative):
+    """The conversations given this file as an attachment (one of their messages attached it), the first to attach it
+    first. A notes conversation is not one of them."""
+    base = _chats(root)
+    needle = json.dumps(relative, ensure_ascii=False)[1:-1].encode('utf-8')
+    found = []
+    for path in base.iterdir() if base is not None else ():
+        if not path.name.endswith('.json') or not _ID.fullmatch(path.name[:-5]) or path.is_symlink():
+            continue
+        try:
+            if needle not in path.read_bytes():
+                continue
+            chat = load_chat(root, path.name[:-5])
+        except (OSError, ValueError, NotFound):
+            continue
+        times = [item.get('time') or '' for item in chat.get('transcript') or []
+                 if isinstance(item, dict) and item.get('role') == 'user' and not item.get('discarded')
+                 and relative in (item.get('attached_files') or [])]
+        if times and not chat.get('notes'):
+            found.append((min(times), chat))
+    return [chat for _, chat in sorted(found, key=lambda pair: pair[0])]
+
+
+def _settle_notes(root, relative, path, think, model, join):
+    """A new notes conversation, in the notes' project (notes_projects). The conversations the notes come from are
+    those whose workers wrote or changed them, then those they were attached to."""
+    from . import notes_projects
+    project = notes_projects.project_of(root, relative)
+    sources = []
+    for chat_id in notes_projects.writers(root, relative):
+        try:
+            sources.append(load_chat(root, chat_id))
+        except (OSError, ValueError, NotFound):
+            continue
+    known = {chat['id'] for chat in sources}
+    sources += [chat for chat in _attachers(root, relative) if chat['id'] not in known]
+    if project is None:
+        for chat in sources:
+            try:
+                project = projects.read_project(root, chat['project_id'])['id'] if chat.get('project_id') else None
+            except (OSError, ValueError):
+                project = None
+            if project:
+                break
+    if project:
+        return create_chat(root, 'free', think, model, project_id=project, notes={'path': relative}), None
+    data = path.read_bytes()
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError(f'{relative} is too large to be worked on as notes')
+    created = projects.create_project(root, notes_projects.project_name(decode_text(data, path.name)[0], relative))
+    others = [name for source in sources for name in notes_projects.conversation_files(root, source)]
+    placed = notes_projects.place(root, relative, created['id'], data, move=not sources and not _cites(root, relative),
+                                  others=others)
+    chat = create_chat(root, 'free', think, model, project_id=created['id'],
+                       notes={'path': placed['path'], **({'origin': relative} if placed['copied'] else {})})
+    joined, busy = [], []
+    for source in sources:
+        moved = join(source['id'], created['id']) if join else bool(set_chat_project(root, source['id'], created['id']))
+        (joined if moved else busy).append(source)
+    append_items(root, chat['id'], [{'role': 'notice', 'content': notes_projects.notice(
+        created['name'], relative, placed, [w['title'] or 'New conversation' for w in joined],
+        [w['title'] or 'New conversation' for w in busy])}])
+    return load_chat(root, chat['id']), {'project': created['id'], 'joined': [w['id'] for w in joined],
+                                         'files': [relative, placed['path'], *placed['linked'], *placed['others']]}
 
 
 @_locked_chat
@@ -1286,6 +1417,7 @@ def list_chats(root, templates_root=None, *, query=None, search=None):
                      or (item.get('role') == 'route' and item.get('status') not in ('dismissed',))), '')
         chats.append({'id': chat['id'], 'kind': chat['mode'], 'title': chat['title'] or 'New conversation',
                       'project_id': chat.get('project_id'),
+                      **({'notes': chat['notes']['path']} if isinstance(chat.get('notes'), dict) else {}),
                       'updated_at': chat['updated_at'], 'created_at': chat['created_at'],
                       'agent_statuses': [{k: lane[k] for k in ('id', 'mode', 'status')}
                                          for lane in agent_views.agents(chat, current_only=True)]
@@ -2324,7 +2456,7 @@ def delete_style(root, name):
 _RESULT_NAMES = {'prove': 'Proof', 'critic': 'Critique', 'explore': 'Exploration', 'check': 'Literature check', 'web_research': 'Web research',
                  'literature': 'Literature review', 'referee': 'Review', 'detailed_review': 'Review', 'typo_check': 'Typo',
                  'quick_review': 'Proof check', 'explain': 'Explanation', 'writeup': 'Write-up', 'summarize': 'Summary',
-                 'document': 'Document', 'revise': 'Revision', 'tikz': 'TikZ figure'}
+                 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes', 'tikz': 'TikZ figure'}
 _PROOF_STATUS = {'candidate_complete': 'response reviewed; it may be a proof or counterexample', 'uncertain': 'the model review is uncertain',
                  'review_unavailable': 'not reviewed'}
 

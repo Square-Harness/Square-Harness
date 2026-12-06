@@ -83,6 +83,10 @@
 .diff-block-action { float: right; display: flex; align-items: center; gap: 4px; margin: 0 0 2px 6px; text-decoration: none; opacity: 0;
   font: 12px/16px var(--font-ui); box-shadow: var(--shadow-sm); }
 .diff-block:hover .diff-block-action, .diff-block:focus-within .diff-block-action { opacity: 1; }
+/* Unchanged lines shown from a fold: Hide, in the same place and design, folds them again. */
+.diff-revealed:hover .diff-block-action, .diff-revealed:focus-within .diff-block-action { opacity: 1; }
+.diff-hide-mark { display: inline-flex; }
+.diff-hide-mark svg { transform: rotate(-90deg); }
 @media (hover: none) { .diff-block-action { opacity: 1; } }
 .diff-block-tag:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* A phone's column of text is narrow: the Revert keeps its mark alone (its name stays for a screen reader), the line

@@ -273,12 +273,14 @@ export function openFile(path: string) {
   openViewer({ kind: 'file', path })
 }
 
-/** Open a document an agent produced (a result of the notebook's Results) in the viewer, in the notebook's place. */
+/** Open a document an agent produced (a result of the notebook's Results) in the viewer, in the notebook's place.
+ * False outside a conversation, where there is no such viewer. */
 export function openResult(result: string) {
   const route = parse(window.location.hash)
-  if (!route.id || !CHAT_MODES.includes(route.mode) || (route.result === result && !route.viewer)) return
-  if (route.viewer && !leaveViewer()) return
+  if (!route.id || !CHAT_MODES.includes(route.mode)) return false
+  if ((route.result === result && !route.viewer) || (route.viewer && !leaveViewer())) return true
   window.location.hash = href(route.mode, route.id, route.tab, route.from, route.panel, undefined, result)
+  return true
 }
 
 /** The address of a result in the viewer beside its conversation (for links). */

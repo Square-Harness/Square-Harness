@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
 import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
@@ -16,9 +16,9 @@ import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
-import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
+import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
-import { clampPanel, NOTEBOOK_BESIDE } from '../components/PanelResize'
+import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
 import { workPreferences } from '../panels'
 import { chatNow, keptChat } from '../chatAhead'
 import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
@@ -38,7 +38,7 @@ import { NotebookButton, WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
-import { go, goStart, href, openFile, parse, useRoute, viewHref } from '../router'
+import { go, goStart, href, openFile, openResult, openViewer, parse, useRoute, viewerHref, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
@@ -86,7 +86,7 @@ const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] 
 // How a card names what the model started. Explore and saved Critique are both answers here;
 // a literature check also answers here, with its evidence.
 type Kind = 'answer' | 'check' | 'prove' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize'
-  | 'document' | 'revise' | 'tikz' | 'python_lab' | 'sanity_check' | 'web_research'
+  | 'document' | 'revise' | 'notes' | 'tikz' | 'python_lab' | 'sanity_check' | 'web_research'
 // `cover` names the mark (components/Glyph.tsx) and its colour class.
 const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   answer: { noun: 'an answer', label: 'Answer', cover: 'free' },
@@ -103,6 +103,7 @@ const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   summarize: { noun: 'a summary', label: 'Summary', cover: 'writeup' },
   document: { noun: 'a document', label: 'Document', cover: 'document' },
   revise: { noun: 'a revision', label: 'Revision', cover: 'revise' },
+  notes: { noun: 'a change to the notes', label: 'Notes', cover: 'revise' },
   tikz: { noun: 'a TikZ figure', label: 'TikZ figure', cover: 'tikz' },
   python_lab: { noun: 'a Python Lab run', label: 'Python Lab', cover: 'python_lab' },
   sanity_check: { noun: 'a numerical sanity check', label: 'Numerical Sanity Check', cover: 'sanity_check' },
@@ -112,10 +113,10 @@ const effortKind = (mode: RouteMode): EffortKind | null =>
   mode === 'prove' ? 'proof' : mode === 'writeup' || mode === 'summarize' ? 'writeup' : mode === 'literature' ? 'literature' : ['referee', 'detailed_review', 'typo_check', 'quick_review', 'explain'].includes(mode) ? 'research' : null
 // Quick reviews and explanations are pages of the Review notebook; summaries are write-ups.
 // Python Lab and sanity checks answer in the conversation: they have no notebook page.
-type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check' | 'document' | 'revise' | 'tikz' | 'web_research'>
+type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check' | 'document' | 'revise' | 'notes' | 'tikz' | 'web_research'>
 const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
   mode !== 'critic' && mode !== 'free' && mode !== 'investigate' && mode !== 'check' && mode !== 'python_lab' && mode !== 'sanity_check'
-  && mode !== 'document' && mode !== 'revise' && mode !== 'tikz' && mode !== 'web_research'
+  && mode !== 'document' && mode !== 'revise' && mode !== 'notes' && mode !== 'tikz' && mode !== 'web_research'
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
 
@@ -387,11 +388,21 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     rememberField(composer.current?.querySelector('.composer-field > :first-child'), start)
   }, [])
 
-  // The sidebar follows the open conversation: a project view that does not contain it returns to all conversations.
+  // The conversation of Markdown notes opens with its notes beside it, once: closed, they stay closed while it is open.
+  const wide = useWide()
+  const notesShown = useRef(false)
+  const notesPath = data?.notes && app.status ? (app.status.workspace_path ? app.status.workspace_path + '/' : '') + data.notes.path : null
+  useEffect(() => {
+    if (!id || !data || data.id !== id || !notesPath || notesShown.current) return
+    notesShown.current = true
+    const route = parse(window.location.hash)
+    if (wide && !route.viewer && !route.result && !route.panel) openViewer({ kind: 'file', path: notesPath }, { replace: true })
+  }, [id, data?.id, notesPath, wide])
+  // The sidebar follows the open conversation: it opens the conversation's project (its conversations are listed only
+  // there), or returns to all conversations from a project that does not contain it.
   useEffect(() => {
     if (!id || !data || data.id !== id) return
-    const filter = getState().projectFilter
-    if (filter !== 'all' && filter !== (data.project_id || 'all')) setProjectFilter(data.project_id || 'all')
+    if (getState().projectFilter !== (data.project_id || 'all')) setProjectFilter(data.project_id || 'all')
   }, [id, data?.id, data?.project_id])
   // A new or newly opened conversation is ready for typing (not on touch screens, where it would open the keyboard).
   useEffect(() => {
@@ -700,6 +711,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')} ref={fieldBox}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
+            exclude={data?.notes ? NOTES_EXCLUDED : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
@@ -910,6 +922,19 @@ function sentMessages(transcript: TranscriptItem[]) {
   return sent
 }
 
+/** Where in the notes a question of a notes conversation was asked: opens the notes at that block. */
+function NotesPlace({ notes }: { notes: NonNullable<TranscriptItem['notes']> }) {
+  const { status } = useApp()
+  const route = useRoute()
+  const path = (status?.workspace_path ? status.workspace_path + '/' : '') + notes.path
+  const lines = notes.start && notes.end ? { start: notes.start, end: notes.end } : undefined
+  const where = !lines ? (notes.quoted ? ' · a passage since changed' : '') : lines.start === lines.end ? ` · line ${lines.start}` : ` · lines ${lines.start}–${lines.end}`
+  return <p className="message-sources message-notes"><span>Asked in</span>{' '}
+    <a href={viewerHref(route, { kind: 'file', path })} title="Show the notes"
+      onClick={(event) => { if (event.button || event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); openViewer({ kind: 'file', path }) }}>
+      <FileIcon size={13} /> {notes.path.split('/').pop()}</a>{where}</p>
+}
+
 function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptItem }) {
   const files = (item.files || []).filter(path => !item.images?.length || !isImagePath(path))
   const attached = files.filter(path => item.attached_files?.includes(path))
@@ -926,6 +951,7 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
           <strong>@{callName(picked)}</strong>{call?.effort && effortKind(picked as RouteMode) ? <span> · {effortLabel(call.effort)} effort</span> : null}
         </p>}
         <Markdown quiet>{literalUnderscores(item.content)}</Markdown>
+        {item.notes && <NotesPlace notes={item.notes} />}
         {attached.length > 0 && (
           <div className="attachments" role="group" aria-label="Attached to this message">{attached.map(path =>
             <AttachedChip key={path} path={path} />
@@ -1228,9 +1254,14 @@ export function ArtifactView({ artifact, purpose }: { artifact: Artifact; purpos
       </figure>
     )
   }
+  // A PDF opens in the app's viewer beside the conversation (a click with a modifier still opens a browser tab).
+  const openPdf = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (display !== 'document' || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    if (openResult(artifact.artifact_id)) event.preventDefault()
+  }
   return (
     <p className="experiment-file">
-      <FileIcon size={14} /> <a href={artifact.url} target="_blank" rel="noopener noreferrer">{artifact.filename}</a>
+      <FileIcon size={14} /> <a href={artifact.url} target="_blank" rel="noopener noreferrer" onClick={openPdf}>{artifact.filename}</a>
       <span className="muted small"> · {display === 'document' ? 'PDF' : artifact.mime_type}
         {artifact.bytes ? ` · ${Math.max(1, Math.round(artifact.bytes / 1024))} KB` : ''}</span>
     </p>

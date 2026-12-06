@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* Markdown notes in the viewer, block by block: Ask in the left margin on hover, the question zone under its block. */
+/* Notes are worked on beside a conversation: a measure 20% wider than prose (ViewerPanel opens them wider too). */
+.notes { max-width: calc(var(--measure) * 1.2); padding: 6px 4px 28px 52px; }
+.notes-empty { margin: 12px 0; cursor: text; }
+.notes-block { position: relative; margin: 0 -10px 0.55em; padding: 3px 10px; border-radius: 6px; }
+.notes-block:hover, .notes-block-asking { background: var(--hover); }
+/* A block is hovered from the left edge of the notes' view (the line between the document and the conversation), not
+   only over its text: its Ask shows wherever the pointer is level with it. The view's scrolling clips the strip there;
+   it covers half the gap to the next block. */
+.notes-block::before { content: ''; position: absolute; top: -0.3em; bottom: -0.3em; right: 100%; width: 100vw; }
+.notes-heading:not(:first-child) { margin-top: 1em; }
+/* A block's heading starts at the block's top (beside its Ask), in the page and in the panel beside a conversation. */
+.notes .notes-block .prose > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
+/* Ask is the conversation's Send button (btn btn-primary, in the theme's colours), small, in the margin of its block. */
+.notes-ask { position: absolute; top: 4px; left: -50px; min-height: 24px; height: 24px; padding: 0 9px; opacity: 0;
+  font-size: 12.5px; font-weight: 600; line-height: 1; }
+/* Hidden until the block is hovered, but still reached with Tab (then shown). */
+.notes-block:hover > .notes-ask, .notes-ask:focus-visible { opacity: 1; }
+.notes-ask:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+@media (hover: none) { .notes-ask { opacity: 1; } }
+
+.notes-ask-zone { display: grid; gap: 8px; margin: 10px 0 6px; }
+.notes-ask-input { min-height: 70px; resize: vertical; }
+.notes-ask-actions { display: flex; align-items: center; gap: 8px; }
+.notes-ask-actions > .muted { flex: 1; min-width: 0; }
+
+.notes-asked { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; padding: 6px 10px; border-left: 3px solid var(--ink);
+  border-radius: 0 6px 6px 0; background: var(--ink-soft); font: 14px/1.4 var(--font-ui); }
+.notes-asked-error { border-left-color: var(--red); background: var(--red-soft); }
+.notes-asked > .sq { flex: none; }
+.notes-asked-question { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.notes-asked-status { flex: none; color: var(--text-3); font-size: 12.5px; }
+
+/* Task items: a box the reader ticks, in the list's marker place. */
+.notes .contains-task-list { padding-left: 1.4em; }
+.notes .task-list-item { list-style: none; }
+.notes .task-box { width: 15px; height: 15px; margin: 0 0.5em 0 -1.4em; vertical-align: -2px; cursor: pointer; accent-color: var(--ink); }
+/* Code in notes is there to be used: its Copy button is always shown. */
+.notes .md-code > .code-copy { opacity: 1; }
+
+/* A narrow window keeps Ask in a narrower margin, never over the text. */
+@media (max-width: 560px) {
+  .notes { padding-left: 42px; }
+  .notes-ask { left: -40px; padding: 0 6px; font-size: 11.5px; }
+  .notes-asked { flex-wrap: wrap; }
+}
+
+/* A block edited in place: its source among the rendered blocks, as tall as its text. */
+.notes-cell { margin: 6px 0 14px; }
+.notes-cell-input { display: block; box-sizing: border-box; width: 100%; min-height: 2.4em; padding: 8px 10px; resize: none; overflow: hidden;
+  border: 1px solid var(--ink); border-radius: var(--r-control, 6px); background: var(--sheet); color: var(--text);
+  font: 14px/20px var(--font-mono); tab-size: 4; }
+.notes-cell-input:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
+.notes-cell-hint { margin: 4px 0 0; }

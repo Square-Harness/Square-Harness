@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { fileRawUrl } from '../api'
+import { fileRawUrl, PDF_FIT } from '../api'
 import type { PdfPlace } from '../router'
 import { ErrorNote, Loading } from './common'
+import { ChevronIcon, OutlineIcon } from './Icons'
 import './PdfView.css'
 
 /** A point of the PDF (page, PDF points from the page's top left) and its place in the whole document. */
@@ -20,6 +21,9 @@ const ZOOM = 1.2
 
 type Size = { width: number; height: number }
 type Pdfjs = typeof import('pdfjs-dist')
+/** An entry of the PDF's outline (its bookmarks), as pdf.js gives it. */
+type OutlineNode = Awaited<ReturnType<PDFDocumentProxy['getOutline']>>[number]
+type Loaded = { pdf: PDFDocumentProxy; lib: Pdfjs; sizes: Size[]; outline: OutlineNode[] | null }
 
 let loading: Promise<Pdfjs> | null = null
 /** pdf.js, loaded on first use (its own chunk), with its worker from this origin and no WebAssembly (the page's
@@ -30,20 +34,25 @@ function pdfjs() {
 }
 
 /**
- * A PDF drawn by pdf.js, for a LaTeX source's PDF: pages fit to the panel's width (or zoomed), drawn as they come
- * into view, with their text selectable. `place` is scrolled to on opening, and a SyncTeX box flashes there;
- * Cmd+click (Ctrl+click) on a page gives that point to `onSource`; `handle` lets the header ask for the reader's
- * point: the place the switch landed on, or the last point clicked, until the reader scrolls; then the point a third
- * of the way down the panel. If pdf.js cannot open the file, the browser's own viewer shows it instead.
+ * Every PDF the app shows, drawn by pdf.js: pages fit to the panel's width (or zoomed), drawn as they come into
+ * view, with their text selectable. Its outline (bookmarks), when it has one, opens over the pages from the button
+ * left of the zoom, as in the browser's viewer. `place` is scrolled to on opening, and a SyncTeX box flashes there;
+ * Cmd+click (Ctrl+click) on a page gives that point to `onSource` (a PDF with a LaTeX source); `handle` lets the
+ * header ask for the reader's point: the place the switch or the outline landed on, or the last point clicked, until
+ * the reader scrolls; then the point a third of the way down the panel. If pdf.js cannot open the file, the
+ * browser's own viewer shows it instead.
  */
 export function PdfView({ path, url, name, version, place, onSource, handle }: {
-  /** A workspace file, or `url`: a PDF the harness serves (a write-up's), without the switch to its source. */
+  /** A workspace file, or `url`: a PDF the harness serves (a job's result, an uploaded or converted file). */
   path?: string; url?: string; name: string; version: string; place?: PdfPlace
   onSource?: (point: PdfPoint) => void; handle?: RefObject<PdfHandle | null>
 }) {
   const source = url ?? fileRawUrl(path || '')
   const scroller = useRef<HTMLDivElement>(null)
-  const [doc, setDoc] = useState<{ pdf: PDFDocumentProxy; lib: Pdfjs; sizes: Size[] } | null>(null)
+  const [doc, setDoc] = useState<Loaded | null>(null)
+  const [outlineOpen, setOutlineOpen] = useState(false)
+  const outlineButton = useRef<HTMLButtonElement>(null)
+  const outlineId = useId()
   const [failed, setFailed] = useState('')
   const [zoom, setZoom] = useState<number | 'fit'>('fit')
   const [width, setWidth] = useState(0)
@@ -75,7 +84,8 @@ export function PdfView({ path, url, name, version, place, onSource, handle }: {
         const viewport = (await pdf.getPage(n)).getViewport({ scale: 1 })
         sizes.push({ width: viewport.width, height: viewport.height })
       }
-      if (!controller.signal.aborted) setDoc({ pdf, lib, sizes })
+      const outline = await pdf.getOutline().catch(() => null)
+      if (!controller.signal.aborted) setDoc({ pdf, lib, sizes, outline: outline?.length ? outline : null })
     })().catch((reason: Error) => { if (!controller.signal.aborted) setFailed(reason.message || 'pdf.js could not open this PDF') })
     return () => { controller.abort(); void task?.destroy() }
   }, [source, version])
@@ -130,7 +140,8 @@ export function PdfView({ path, url, name, version, place, onSource, handle }: {
       return
     }
     const page = Math.min(place.page, doc.sizes.length)
-    box.scrollTop = tops[page - 1] + place.y * scale - box.clientHeight / 3
+    // A page alone (no point in it: a source read at that page) opens at its top.
+    box.scrollTop = !place.y && !place.box ? tops[page - 1] - PAD : tops[page - 1] + place.y * scale - box.clientHeight / 3
     focus.current = { page, y: place.y }
     if (place.box) setFlash({ page, box: place.box, key: Date.now() })
   }, [doc, width, place, path, scale, tops])
@@ -174,6 +185,28 @@ export function PdfView({ path, url, name, version, place, onSource, handle }: {
     }
   }, [doc])
 
+  // An outline entry's destination: its page, and its top edge (PDF user space, by the destination's kind: XYZ,
+  // FitH, FitBH or FitR) at the top of the panel; the page's top for the others (Fit, FitB, FitV).
+  const goTo = async (dest: OutlineNode['dest']) => {
+    if (!doc || !dest) return
+    const explicit = typeof dest === 'string' ? await doc.pdf.getDestination(dest) : dest
+    if (!Array.isArray(explicit) || !explicit.length) return
+    const ref = explicit[0]
+    const index = ref && typeof ref === 'object' ? await doc.pdf.getPageIndex(ref) : Number.isInteger(ref) ? ref as number : -1
+    const box = scroller.current
+    if (!box || index < 0 || index >= doc.sizes.length) return
+    const kind = (explicit[1] as { name?: string } | null)?.name
+    const top = kind === 'XYZ' ? explicit[3] : kind === 'FitH' || kind === 'FitBH' ? explicit[2] : kind === 'FitR' ? explicit[5] : null
+    const left = kind === 'XYZ' || kind === 'FitR' ? explicit[2] : 0
+    let y = 0
+    if (typeof top === 'number') {
+      const viewport = (await doc.pdf.getPage(index + 1)).getViewport({ scale: 1 })
+      y = Math.min(doc.sizes[index].height, Math.max(0, viewport.convertToViewportPoint(typeof left === 'number' ? left : 0, top)[1]))
+    }
+    box.scrollTop = tops[index] + y * scale
+    focus.current = { page: index + 1, y }
+  }
+
   const click = (event: ReactMouseEvent<HTMLDivElement>, page: number) => {
     if (!doc) return
     const rect = event.currentTarget.getBoundingClientRect()
@@ -187,10 +220,14 @@ export function PdfView({ path, url, name, version, place, onSource, handle }: {
 
   if (failed) return <>
     <ErrorNote>{`pdf.js could not show this PDF (${failed}): the browser's viewer shows it instead, without the switch to the source at the same place.`}</ErrorNote>
-    <iframe className="file-view-frame" title={name} src={source} />
+    <iframe className="file-view-frame" title={name} src={source + PDF_FIT} />
   </>
+  const outline = doc?.outline
   return <div className="pdf-view">
-    <div className="pdf-view-tools" role="toolbar" aria-label="Zoom">
+    <div className="pdf-view-tools" role="toolbar" aria-label="PDF">
+      {outline && <button ref={outlineButton} type="button" className="btn btn-quiet btn-small" aria-pressed={outlineOpen}
+        aria-expanded={outlineOpen} aria-controls={outlineId} title={outlineOpen ? 'Hide the outline' : 'Show the outline'}
+        aria-label="Outline" onClick={() => setOutlineOpen(!outlineOpen)}><OutlineIcon size={16} /></button>}
       <button type="button" className="btn btn-quiet btn-small" aria-label="Zoom out" title="Zoom out" disabled={!doc}
         onClick={() => setZoom(Math.max(0.25, scale / ZOOM))}>−</button>
       <button type="button" className="btn btn-quiet btn-small" aria-pressed={zoom === 'fit'} disabled={!doc}
@@ -199,14 +236,48 @@ export function PdfView({ path, url, name, version, place, onSource, handle }: {
         onClick={() => setZoom(Math.min(5, scale * ZOOM))}>+</button>
       {onSource && <span className="muted small pdf-view-hint">{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+click: the source there</span>}
     </div>
-    <div ref={scroller} className="pdf-view-pages" tabIndex={0} aria-label={name}>
-      {!doc && <Loading />}
-      {doc && doc.sizes.map((size, i) => (
-        <PdfPage key={i} doc={doc} number={i + 1} size={size} scale={scale} root={scroller}
-          flash={flash?.page === i + 1 ? flash : null} onClick={(event) => click(event, i + 1)} />
-      ))}
+    <div className="pdf-view-body">
+      <div ref={scroller} className="pdf-view-pages" tabIndex={0} aria-label={name}>
+        {!doc && <Loading />}
+        {doc && doc.sizes.map((size, i) => (
+          <PdfPage key={i} doc={doc} number={i + 1} size={size} scale={scale} root={scroller}
+            flash={flash?.page === i + 1 ? flash : null} onClick={(event) => click(event, i + 1)} />
+        ))}
+      </div>
+      {/* Kept while hidden: the entries opened stay open, as in the browser's viewer. */}
+      {outline && <nav id={outlineId} className="pdf-outline" aria-label="Outline" hidden={!outlineOpen}
+        onKeyDown={(event) => { if (event.key === 'Escape') { setOutlineOpen(false); outlineButton.current?.focus() } }}>
+        <OutlineList items={outline} onGo={(dest) => void goTo(dest)} />
+      </nav>}
     </div>
   </div>
+}
+
+/** The outline's entries, nested; an entry with entries under it has a toggle. As in pdf.js's viewer, an entry is
+ * open unless the PDF says it starts closed (a negative count). */
+function OutlineList({ items, onGo }: { items: OutlineNode[]; onGo: (dest: OutlineNode['dest']) => void }) {
+  return <ul className="pdf-outline-list">{items.map((item, i) => <OutlineEntry key={i} item={item} onGo={onGo} />)}</ul>
+}
+
+function OutlineEntry({ item, onGo }: { item: OutlineNode; onGo: (dest: OutlineNode['dest']) => void }) {
+  const children: OutlineNode[] = item.items || []
+  const [open, setOpen] = useState(!(typeof item.count === 'number' && item.count < 0))
+  const style: CSSProperties = { fontWeight: item.bold ? 600 : undefined, fontStyle: item.italic ? 'italic' : undefined }
+  const title = item.title || '(untitled)'
+  const link = item.url && /^https?:\/\//i.test(item.url)
+  return <li className="pdf-outline-entry">
+    <div className="pdf-outline-row">
+      {children.length > 0
+        ? <button type="button" className={'pdf-outline-toggle' + (open ? ' pdf-outline-open' : '')} aria-expanded={open}
+            aria-label={(open ? 'Collapse ' : 'Expand ') + title} onClick={() => setOpen(!open)}><ChevronIcon size={13} /></button>
+        : <span className="pdf-outline-toggle" aria-hidden="true" />}
+      {link
+        ? <a className="pdf-outline-link" href={item.url!} target="_blank" rel="noopener noreferrer" style={style} title={title}>{title}</a>
+        : <button type="button" className="pdf-outline-link" style={style} title={title} disabled={!item.dest}
+            onClick={() => onGo(item.dest)}>{title}</button>}
+    </div>
+    {children.length > 0 && open && <OutlineList items={children} onGo={onGo} />}
+  </li>
 }
 
 /** One page, drawn (with its text layer) once it is near the panel's view, and again after a zoom. */

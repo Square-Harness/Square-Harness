@@ -254,10 +254,17 @@ The source of truth for the machine-readable version is
   `mathagent/gui/static` with the source. CI fails if the two differ.
 - No CDN and no external requests from the interface: fonts, KaTeX and pdf.js
   are bundled, and the Content-Security-Policy forbids anything else.
-- pdf.js (`pdfjs-dist`, pinned, Apache-2.0) draws only the PDF of a LaTeX source
-  (`components/PdfView.tsx`, for the switch with its source); it is loaded on
-  first use as its own chunk, with its worker served from this origin (`.mjs`)
-  and `useWasm: false`, since the policy allows neither eval nor WebAssembly.
+- pdf.js (`pdfjs-dist`, pinned, Apache-2.0) draws every PDF the interface shows
+  (`components/PdfView.tsx`: folder files, job results, run artifacts, Word
+  pages, office sources at a page); the browser's viewer (an `iframe`) is only
+  the fallback when pdf.js cannot open a file. It is loaded on first use as its
+  own chunk, with its worker served from this origin (`.mjs`) and
+  `useWasm: false`, since the policy allows neither eval nor WebAssembly. The
+  outline is `getOutline()`; an entry's destination (named or explicit) is
+  resolved to its page and its top edge (XYZ, FitH, FitBH, FitR; the page's top
+  otherwise) through `convertToViewportPoint`. `onSource` (the ⌘+click) is
+  given only for a PDF with a source: a folder pair (`file.pair`) or a write-up's
+  or a summary's result.
 - Keep the visual identity (`theme.css`):
   - four themes (Blue, Black, White, Paper) and eight inks, set by `store.ts`
     (`applyTheme`: `data-theme`, `data-ink`; without them the system decides).
@@ -899,11 +906,30 @@ The source of truth for the machine-readable version is
     conversation removes its private versions.
   - The revision endpoint computes the saved diff for every text format,
     including historical Markdown cards. Stored block numbering is preserved
-    when reopening old revisions. The viewer folds very long unchanged runs.
+    when reopening old revisions. The viewer folds very long unchanged runs
+    (`revisions.rows`, `CONTEXT` lines kept around each change). `DiffTable` keys
+    what is opened of a run by the run's first line in the version before
+    (`row.old`); **Hide unchanged lines** (a `diff-block-action` on the first
+    opened line of a `diff-revealed` tbody) folds it again.
     `POST /api/chats/<id>/revisions/<revision>/revert` permits undo while the
     chat is idle and has no later user message. A block revert checks the
     expected current source digest. Full-file undo requires a second
     confirmation (`force`, after HTTP 409) before discarding later source edits.
+  - the notes worker of a notes conversation (`notes.py`, mode `notes`, run by
+    `workers._revise_document` and finished by `workers._finish_notes`) replaces
+    one file in place without an approval, because the user asked from that file:
+    only the conversation's own notes (`chat['notes']['path']`, a `.md` file of the
+    open folder checked by `store.notes_chat`), which
+    `Orchestrator._validate_delegate` sets as the target whatever the model gave,
+    with the Revise worker's working copy, reading tools, encoding, SHA-256 check
+    and kept versions (**View changes** and **Revert** work as for Revise), but
+    its reply is its own account, not a list of changes. The user's
+    request is shown to the planners inside the notes (`notes.source`), never
+    written to the file. A notes conversation has no other writer: the delegate
+    schema drops writeup, summarize, document and revise, `_validate_delegate`
+    refuses them, `Hub.route` refuses them as explicit @modes, and `write_file`
+    and `create_office` are not offered; `notes` is never a delegate mode
+    elsewhere (not in `router.JOB_MODES`);
   - `gui/texsync.py` pairs a standalone LaTeX source with its sibling PDF.
     Source/PDF navigation uses a SyncTeX map when the PDF, saved source and
     recorded local compilation inputs match their recorded digests. A saved
@@ -913,6 +939,15 @@ The source of truth for the machine-readable version is
     passes `rebuild: true` only after confirmation. Unsaved source drafts
     stay in the editor. A failed build keeps the existing PDF. Source and
     input digests are rechecked before replacing a PDF after a build.
+    A write-up compiles with SyncTeX (`writeup._record_compile`): beside
+    `artifacts/compiled.pdf` it keeps `compiled.synctex.gz` and
+    `compiled.synctex.json` (the PDF's digest and the text compiled, since
+    export drops the marker lines afterwards). `texsync.job_inverse`
+    (`POST /api/research/<id>/sync/inverse`) reads the line there and carries
+    it onto the saved `.tex` with a line diff (`_moved`); without a map for
+    this PDF, the line at the click's fraction of the text (`approximate`).
+    The viewer hands the line to the `<job>:tex` result in memory
+    (`OutputsTab.showResultLine`), since a result's address has no line.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
@@ -1036,8 +1071,15 @@ committed together and optimistic revisions reject stale editor saves. Notes use
 the document storage limit. `project_id` is optional in old chat records, so
 existing conversations remain unassigned and usable. The GUI can filter chats
 and suggest a project's file folder without changing the process-wide Hub root.
+The sidebar lists a conversation of a listed project only inside that project
+(`ChatSideList`); one whose project is not listed stays at the top level. Opening
+a conversation sets the sidebar's project filter to its project (`ChatView`), and
+a project row shows a square while one of its conversations is working or
+queued.
 Projects are context organization, not additional file-access sandboxes.
-The project selector remains available in every conversation. A project move
+A notes conversation is the one conversation the harness puts in a project by
+itself, creating the project when needed (`gui/notes_projects.py`, see the
+notes conversation below). The project selector remains available in every conversation. A project move
 is refused while that conversation is active, queued or routing. New project
 navigation does not cancel other jobs. Keep upload destinations bound to the
 drop target captured before I/O; changing views must not attach those files to
@@ -1264,10 +1306,12 @@ documented together when releasing these features.
 | Assistant | `orchestrator.py` | Owns the conversation, delegates to `router.JOB_MODES`, persists each child before running it and its result before returning it |
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
 | | `review_position.py` | The literature review started beside a review: its question, the own-preprint marks and the "Position in the literature" part of the reply |
+| | `documents.py`, `revisions.py`, `notes.py` | The writers, which only write: a new document (Document); a change to a file of the folder, its kept versions and reverts (Revise); a notes conversation (the notes with the request where it was asked, the routing step's and the Assistant's paragraphs, the notes worker's rules, and the Markdown structure the Document worker also follows) |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
 | | `gui/inference.py`, `gui/store.py`, `gui/watch.py`, `gui/effort.py` | Fair model-request admission; read-only job views, chats, settings, uploads, templates; watching `.mathagent/`; effort budgets |
+| | `gui/projects.py`, `gui/notes_projects.py` | Project notebooks and their folders; the project of a notes conversation (its own, or a new one with the notes moved or copied into its folder) |
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
 | Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
 
@@ -2420,6 +2464,74 @@ a blank message and keeps all fields available to copy.
 Numeric table columns are set flush right by `rehypeNumericColumns` in
 `Markdown.tsx`. `markdown_tex.py` refuses a `chart` block as it refuses an
 image: a formatting-only conversion cannot carry a figure.
+
+Markdown files in the viewer are notes (`components/Notes.tsx`). `notes.ts`
+splits the file's own text into top-level blocks with the parser the renderer
+uses (`unified` + `remark-parse` with GFM and math, declared at the versions
+react-markdown bundles). Each block keeps its line range, its task items' lines
+and the definitions it uses. `mathtext.normalizeMathBlocks` numbers equations
+through the whole file, so a block renders alone (`Markdown` with `prepared`
+and `tasks`) without moving any line: `normalizeMath` rewrites source lines, so
+lines are never read from the rendering. A double-click edits that block in
+place (`FileView` `cell`, `NoteCell` in `Notes.tsx`): `notes.blocksAround`
+parses the blocks before and after it separately (an unclosed fence being typed
+never swallows the rest; the file's link definitions apply on both sides), and
+`notes.replaceBlock` writes its text into the draft. Leaving the block saves it
+(`FileView` `leaveCell`): a pointerdown anywhere outside it (a capture listener
+while it is open; Save and Edit at the top and Ask handle it themselves), Escape
+or Shift+Enter. **Save** (or Ctrl+S) saves without leaving. **Ask** stays on the
+other blocks: it leaves the block first, and `ask` saves unsaved edits before
+sending; the question box is keyed by the block's first line, since closing the
+edited block renumbers the list. **Edit** opens the whole source
+(`CodeEditor` `caret`, at the open block's line), **Save and view** saves before
+going back, and a task box is ticked in the file text (`toggleTask`) and saved
+at once.
+
+**Ask** sends a question about a block to the file's own conversation:
+`POST /api/notes/chat` finds or creates it (`Hub.notes_chat`, `store.notes_chat`;
+`chat['notes']` holds the path in the open folder, and `origin`, the path of the
+file it was copied from), then `POST /api/chats/<id>/route` carries
+`notes: {start, end, text}`. `Hub._notes_turn` finds the block in the file as it
+is when the turn starts (`notes.place`; a block no longer there is quoted). It
+also builds `notes.source`: the numbered notes with the request inserted after
+the block. The source reaches the routing step (`notes_context`: the notes in
+the material and `notes.routing_policy`; its writing tasks become `notes`) and
+the Assistant (`state['notes']`, projected as a `read_notes` result by
+`prompts.with_notebook_evidence`, and `notes.assistant_policy`). The notes are
+the user's data, never the user's words: `query` stays the typed question, so
+permissions read from the user's own words (Python Lab) never come from the
+notes. A worker that writes a file publishes `files`, and an open viewer
+without unsaved changes loads the file again.
+
+A notes conversation is always in a project (`gui/notes_projects.py`, settled
+once, when the conversation is created): the project whose folder holds the
+notes; else the project of a conversation they come from: one that wrote or
+changed them (its kept versions, `revisions.records`, of kind `create` or
+`revise`: `notes_projects.writers`), then one a message of which attached them
+(`attached_files` of its user messages, which exist once a message is sent and
+admitted; `discarded` ones and notes conversations apart: `store._attachers`); else a new project named after the notes. The notes then go into the
+new project's folder with copies of the files they link to (relative Markdown
+links outside code; links that would no longer point to their file are
+rewritten), then of the files of the conversations they come from
+(`conversation_files`: the `attached_files`
+of their kept user messages and the paths of their `create` and `revise`
+records), at most 40 files and 50 MB in all. Those are always copies, at the
+project folder's top level: the conversations' records cite the originals. They are moved only when no conversation's record contains their
+path (`store._cites`; the lists of the whole folder each Assistant turn is
+given, `workspace_paths` and `workspace_overview`, do not count), otherwise
+copied, and the copy's conversation keeps
+`origin` so that a question asked from the original reaches it. The
+conversations they come from join the project through `join`, which
+`Hub.notes_chat` refuses for a busy conversation, and a `notice` item says what
+happened. The viewer follows the notes to the path the conversation returns.
+Notes use a measure of `1.2 × --measure` (`Notes.css`); beside their
+conversation they are a file tab of its notebook (`openViewer`), with the
+notebook's background. **Ask** is a `btn btn-primary`, the conversation's Send
+button. When Ask opens a new viewer, `notesPlaces` (`FileView.tsx`) carries the
+asked block's distance from the top of the view, and the new viewer scrolls that
+block back to the same height. `ChatView` opens the notes once when the
+conversation opens on a wide screen. Sidebar rows carry `notes` (the path) and
+show a document mark (`side-notes-mark`, the colour of the project marks).
 
 ### Change how a skill works
 

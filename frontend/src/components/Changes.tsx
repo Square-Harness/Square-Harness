@@ -295,7 +295,8 @@ const lineSpan = (numbers: number[]) => numbers.length > 1 ? `lines ${numbers[0]
 const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRevert, busy }: {
   rows: DiffRow[]; path: string; reverted: number[] | 'all'; current?: number; onRevert?: (block: number) => void; busy: boolean
 }) {
-  // For each folded row (by its index), the lines shown from its start and from its end.
+  // For each run of unchanged lines the server folded (it keeps CONTEXT lines around each change), by its first line in
+  // the version before the revision, the lines shown from its start and from its end.
   const [expanded, setExpanded] = useState<Record<number, { top: number; bottom: number }>>({})
   const colours = useMemo(() => rowColours(rows, path), [rows, path])
   const groups = useMemo(() => {
@@ -308,29 +309,47 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
     })
     return groups
   }, [rows])
-  const plain = (row: DiffRow, i: number) => {
-    if (row.type !== 'skip') return [<Line key={i} type={row.type} old={row.old} now={row.new} html={colours[i][0]} />]
-    const total = row.lines?.length ?? 0
-    const top = Math.min(expanded[i]?.top ?? 0, total), bottom = Math.min(expanded[i]?.bottom ?? 0, total - top)
-    const line = (k: number) => <Line key={i + ':' + k} type="context" old={row.old + k} now={row.new + k} html={colours[i][k] ?? ''} />
-    const result = Array.from({ length: top }, (_, k) => line(k))
-    const remaining = row.count - top - bottom
-    if (remaining > 0) {
-      const open = (first: number, last: number) => setExpanded((all) => ({ ...all, [i]: { top: top + first, bottom: bottom + last } }))
-      result.push(<tr key={i} className="diff-fold"><td colSpan={3}>{!row.lines ? <span className="muted">{plural(remaining, 'unchanged line')}</span>
+  /** Unchanged rows, in tbody elements: a run of folded lines partly or wholly shown is its own, with Hide (in the
+   * design of a change's Revert) on its first line, to fold it again. */
+  const plain = (group: { start: number; rows: DiffRow[] }) => {
+    const out: ReactNode[] = []
+    let pending: ReactNode[] = []
+    const flush = () => { if (pending.length) out.push(<tbody key={group.start + ':' + out.length}>{pending}</tbody>); pending = [] }
+    group.rows.forEach((row, k) => {
+      const i = group.start + k
+      if (row.type !== 'skip') { pending.push(<Line key={i} type={row.type} old={row.old} now={row.new} html={colours[i][0]} />); return }
+      const total = row.lines?.length ?? 0
+      const shown = expanded[row.old]
+      const top = Math.min(shown?.top ?? 0, total), bottom = Math.min(shown?.bottom ?? 0, total - top)
+      const remaining = row.count - top - bottom
+      const open = (first: number, last: number) => setExpanded((all) => ({ ...all, [row.old]: { top: top + first, bottom: bottom + last } }))
+      const fold = remaining > 0 && <tr key={i} className="diff-fold"><td colSpan={3}>{!row.lines ? <span className="muted">{plural(remaining, 'unchanged line')}</span>
         : remaining <= FOLD_STEP ? <button type="button" className="link-btn" onClick={() => open(remaining, 0)}>Show {plural(remaining, 'unchanged line')}</button>
         : <><span className="muted">{plural(remaining, 'unchanged line')}</span>{' · '}
           <button type="button" className="link-btn" onClick={() => open(FOLD_STEP, 0)}>Show the first {FOLD_STEP}</button>{' · '}
-          <button type="button" className="link-btn" onClick={() => open(0, FOLD_STEP)}>Show the last {FOLD_STEP}</button></>}</td></tr>)
-    }
-    for (let k = total - bottom; k < total; k++) result.push(line(k))
-    return result
+          <button type="button" className="link-btn" onClick={() => open(0, FOLD_STEP)}>Show the last {FOLD_STEP}</button></>}</td></tr>
+      if (!top && !bottom) { pending.push(fold); return }
+      flush()
+      const hide = <button type="button" className="btn btn-small diff-block-action" title="Fold these unchanged lines again"
+        aria-label={'Hide the ' + plural(top + bottom, 'unchanged line') + ' shown here'}
+        onClick={() => setExpanded((all) => { const next = { ...all }; delete next[row.old]; return next })}>
+        <span className="diff-hide-mark" aria-hidden="true"><ChevronIcon size={13} /></span><span className="diff-block-action-text">Hide unchanged lines</span></button>
+      const line = (n: number, first: boolean) => <Line key={i + ':' + n} type="context" old={row.old + n} now={row.new + n}
+        html={colours[i][n] ?? ''} action={first ? hide : undefined} />
+      out.push(<tbody key={'shown:' + row.old} className="diff-revealed">
+        {Array.from({ length: top }, (_, n) => line(n, n === 0))}
+        {fold}
+        {Array.from({ length: bottom }, (_, n) => line(total - bottom + n, !top && n === 0))}
+      </tbody>)
+    })
+    flush()
+    return out
   }
   return <div className="diff-scroll">
     <table className="diff-table">
       <thead className="sr-only"><tr><th>Line before</th><th>Line after</th><th>Text</th></tr></thead>
       {groups.map((group) => {
-        if (group.block === undefined) return <tbody key={group.start}>{group.rows.flatMap((row, k) => plain(row, group.start + k))}</tbody>
+        if (group.block === undefined) return plain(group)
         const back = reverted === 'all' || reverted.includes(group.block)
         const block = group.block
         const added = group.rows.flatMap((row) => row.type === 'add' && row.new !== null ? [row.new] : [])

@@ -33,7 +33,7 @@ from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBL
                      effort_for, previous_web_context, previous_web_objective)
 from .prompts import NOTEBOOK_DISPLAY_RECEIPT, PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
-from . import charts, texcheck
+from . import charts, notes, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .refcheck import standalone_reference_request
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
@@ -672,6 +672,9 @@ class Orchestrator:
             self.state['project_snapshot'] = copy.deepcopy(project)
         if getattr(self.agent, 'notebook_source', ''):
             self.state['notebook_source'] = self.agent.notebook_source
+        if getattr(self.agent, 'notes', None):
+            # A notes conversation (notes.py): the notes with the request where it was asked, frozen for the turn.
+            self.state['notes'] = copy.deepcopy(self.agent.notes)
         workspace = getattr(self.agent, 'workspace', None)
         office = getattr(self.agent, 'office', None)
         if office is not None and office.active:
@@ -795,6 +798,8 @@ class Orchestrator:
             material['project_snapshot'] = self.state['project_snapshot']
         if self.state.get('notebook_source'):
             material['notebook_source'] = self.state['notebook_source']
+        if self.state.get('notes'):
+            material['notes'] = self.state['notes']
         if self.state.get('images'):
             material['images'] = self.state['images']
         material.update(ctx=self.agent.ctx, online=bool(library and library.online))
@@ -942,10 +947,11 @@ class Orchestrator:
                 tools.append(schema('web_lookup', 'Look up one identifiable public fact, link or diagnostic in chat. '
                                     'Provide a standalone objective with public names, dates or URLs only.',
                                     lookup, ['request']))
-            # write_file only when the user's own message asks to save a file; each write still needs approval.
+            # write_file only when the user's own message asks to save a file; each write still needs approval. A notes
+            # conversation changes its notes only, through the notes worker.
             from .documents import composed_text_format
             from .proof_routing import writer_needs_proof
-            writable = ({'write_file'} if write_requested(self.state['query'])
+            writable = ({'write_file'} if write_requested(self.state['query']) and not self.state.get('notes')
                         and not composed_text_format(self.state['query']) and not writer_needs_proof(self.state['query']) else set())
             reads = READ_ONLY_TOOLS
             if declines_lookup(self.state['query']) or only_assigned_sources(self.state['query']):
@@ -958,7 +964,13 @@ class Orchestrator:
                              if item['function']['name'] in NUMERICS_TOOLS)
             office = getattr(self.agent, 'office', None)
             if office is not None:
-                tools.extend(office.schemas(self.state.get('unreadable_pdfs', ())))
+                tools.extend(item for item in office.schemas(self.state.get('unreadable_pdfs', ()))
+                             if not self.state.get('notes') or item['function']['name'] == 'inspect_office')
+        if self.state.get('notes'):
+            modes = tools[0]['function']['parameters']['properties']['mode']['enum']
+            modes[:] = [mode for mode in modes if mode not in notes.WRITERS] + [notes.MODE]
+            tools[0]['function']['parameters']['properties']['target']['description'] = (
+                'notes only: set by the controller to the notes of this conversation.')
         return tools
 
     def _workspace_excerpt(self, workspace, name, args):
@@ -1066,8 +1078,9 @@ class Orchestrator:
         return False
 
     def _model_messages(self):
-        return with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'),
-                                      self.state.get('history_prefix_count', 0))
+        at = self.state.get('history_prefix_count', 0)
+        messages = with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'), at)
+        return with_notebook_evidence(messages, (self.state.get('notes') or {}).get('source'), at, name='read_notes')
 
     def _payload(self, tools, instruction='', output_cap=None, lead_input_limit=None):
         last = self.state.get('last_call') or {}
@@ -1301,6 +1314,8 @@ class Orchestrator:
                          'so the scoped reader receives the previous public objective. Leave it false for a new topic.')
         if 'write_file' in names:
             parts.append(POLICY_WRITE)
+        if self.state.get('notes'):
+            parts.append(notes.assistant_policy(self.state['notes']['path']))
         if 'file_changes' in names:
             parts.append(self.agent.file_versions.context())
         office = getattr(self.agent, 'office', None)
@@ -1509,11 +1524,17 @@ class Orchestrator:
             from .web_research import allowed
             if args['files'] or self.state.get('required_mode') or not allowed(self.agent.workspace, self.state['query']):
                 raise ValueError('Public web research requires a public objective and permitted online sources.')
-        elif args['mode'] not in JOB_MODES:
+        elif args['mode'] not in JOB_MODES and not (args['mode'] == notes.MODE and self.state.get('notes')):
             raise ValueError('Unknown worker mode')
-        if 'target' in args and args['mode'] != 'revise':
+        if self.state.get('notes'):
+            if args['mode'] in notes.WRITERS:
+                raise ValueError('This conversation belongs to the notes ' + self.state['notes']['path'] + ': delegate '
+                                 'notes to change them. writeup, summarize, document and revise are not available here.')
+            if args['mode'] == notes.MODE:
+                args['target'] = self.state['notes']['path']  # the notes of this conversation, whatever was given
+        if 'target' in args and args['mode'] not in ('revise', notes.MODE):
             del args['target']  # only a revision has a target
-        target = self._revision_target(args) if args['mode'] == 'revise' else None
+        target = self._revision_target(args) if args['mode'] in ('revise', notes.MODE) else None
         if 'format' in args:
             from .documents import FORMATS, valid_format
             if args['mode'] != 'document':
@@ -1901,6 +1922,8 @@ class Orchestrator:
                                     'Preserve assumptions and conjectures; verify mathematical claims when needed.')
         if args['mode'] != 'web_research' and self.state.get('notebook_source'):
             child['context']['notebook_source'] = self.state['notebook_source']
+        if args['mode'] == notes.MODE:
+            child['context']['notes'] = {key: self.state['notes'][key] for key in ('path', 'place')}
         if shared_proof_objective:
             child['shared_proof_objective'] = shared_proof_objective
         child['action']['files'] = files
@@ -2497,7 +2520,8 @@ class Orchestrator:
         diff of what was saved, are the reply verbatim. A rewrite could drop a change or claim one that was not made."""
         children = self.state['children']
         decision = self.state.get('proof_routing') or {}
-        if (not children or any(c['action']['mode'] != 'revise' or c['status'] != 'complete' for c in children)
+        if (not children or any(c['action']['mode'] not in ('revise', notes.MODE) or c['status'] != 'complete'
+                                for c in children)
                 or any(p['status'] != 'complete' for p in self.state['pending_calls'])
                 or any(decision.get(key) for key in ('later', 'question', 'assignment_recovery'))):
             return None

@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, documents, images, revisions, texcheck, tikz
+from . import bibcheck, briefs, documents, images, notes, revisions, texcheck, tikz
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -414,7 +414,7 @@ def run_worker(host, parent, budget, action, child, save):
                 host.update_card(child, job_id=native)
                 save()
     saved_document = (child.get('document_result') if mode in ('document', 'tikz')
-                      else child.get('revision_result') if mode == 'revise' else None)
+                      else child.get('revision_result') if mode in ('revise', notes.MODE) else None)
     if saved_document:
         # The file was saved before an interruption: it is the result, never written a second time.
         host.update_card(child, status='done', outcome=saved_document['outcome'], native_status=saved_document['result']['status'],
@@ -428,7 +428,7 @@ def run_worker(host, parent, budget, action, child, save):
     agent.notebook_source = context.get('notebook_source', '')
     if whole_review:
         agent.project_context = host.project_context(context.get('project_snapshot'))
-    if kind in ('explore', 'writeup', 'document', 'revise', 'tikz') or whole_review:
+    if kind in ('explore', 'writeup', 'document', 'revise', 'tikz', notes.MODE) or whole_review:
         # A write-up keeps the user's Personalization (standing instructions, macros) in its saved state.
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
     images.bind(agent, image_refs)
@@ -505,7 +505,7 @@ def run_worker(host, parent, budget, action, child, save):
             session.runs = len(child['experiment_ids'])
             goal += ('\nUse these saved results from your interrupted attempt. Repeat a run only if '
                      'its outcome cannot satisfy the objective:\n' + _sandbox_observations(session, child, _packet_room(agent)))
-    if kind in ('explore', 'document', 'revise', 'tikz') + USER_MODES:
+    if kind in ('explore', 'document', 'revise', 'tikz', notes.MODE) + USER_MODES:
         # These workers return analysis or a document's text; the controller saves a document, and a revised file
         # (from the Revise worker's working copy). Other file mutation belongs to Write-up,
         # whose durable runner already checkpoints approved tool actions.
@@ -517,7 +517,7 @@ def run_worker(host, parent, budget, action, child, save):
                      'output for your numerical answer. Report finite-sample averages as sample statistics. '
                      'Do not infer moment existence or an asymptotic law from a simulation. If a run errors, '
                      'correct it or report its limitation.')
-        elif mode in ('document', 'revise', 'tikz'):
+        elif mode in ('document', 'revise', 'tikz', notes.MODE):
             # Writers only: they read the user's files and write what the objective gives them. Searching, proving
             # and computing belong to the workers planned before them (the routing step and the main agent plan
             # those), never to a writer on its own. The controller saves the file (a revised one from the working
@@ -875,7 +875,7 @@ def run_worker(host, parent, budget, action, child, save):
                 result['error'] = result_error
         elif mode in ('document', 'tikz'):
             result, outcome = _write_document(host, agent, action, goal, emit, child, state_lock, save, root)
-        elif mode == 'revise':
+        elif mode in ('revise', notes.MODE):
             result, outcome = _revise_document(host, agent, action, goal, emit, child, state_lock, save, root)
         else:
             legacy_packet = child.get('source_overview') if kind == 'explore' else None
@@ -977,10 +977,10 @@ def run_worker(host, parent, budget, action, child, save):
                              if answered else {}), outcome=outcome,
                           error=(result.get('error') or {}).get('message') or (outcome if failed else None),
                           native_status=result['status'], error_code=(result.get('error') or {}).get('code'),
-                          job_id=result['job_id'] if kind not in ANSWER_MODES + ('document', 'revise', 'tikz') else None,
+                          job_id=result['job_id'] if kind not in ANSWER_MODES + ('document', 'revise', 'tikz', notes.MODE) else None,
                           **({'outputs': runner.state.get('outputs') or {}}
                              if (whole_review or mode in ('writeup', 'summarize', 'literature')) and runner and runner.state else {}),
-                          **({'outputs': result['outputs']} if mode in ('document', 'revise', 'tikz') and result.get('outputs') else {}))
+                          **({'outputs': result['outputs']} if mode in ('document', 'revise', 'tikz', notes.MODE) and result.get('outputs') else {}))
         host.saved()
         return result
     except KeyboardInterrupt:
@@ -1220,10 +1220,17 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)  # write_document carries a whole file
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
-    table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
-    note = agent.run(goal + revisions.instructions(target, working.count('\n') + 1, draft.check_note, look=bool(draft.look),
-                                                   slides=table)
-                     + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True, recover_empty_tool_answer=True)
+    lines = working.count('\n') + 1
+    if action['mode'] == notes.MODE:
+        # The notes of a notes conversation, asked about at a place of them (its lines as the file is now).
+        asked = (child['context'].get('notes') or {}).get('place')
+        where = tuple(asked) if asked and asked[1] <= lines else None
+        rules = notes.instructions(target, lines, where, notes.excerpt(working, where) if where else '')
+    else:
+        table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
+        rules = revisions.instructions(target, lines, draft.check_note, look=bool(draft.look), slides=table)
+    note = agent.run(goal + rules + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True,
+                     recover_empty_tool_answer=True)
     if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
         reason = agent.last_stop_reason or 'the worker stopped before it finished'
         return ({'status': 'incomplete', 'job_id': None, 'warnings': [reason],
@@ -1298,8 +1305,9 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     revisions.save_version(root, host.chat_id, record, after=after, before=original,
                            before_pdf=before_pdf if pdf is not None else None, after_pdf=pdf)
     with state_lock:
-        # Kept before the file is written: an interruption from here on finishes this save, never edits again.
-        child['revision'] = {'id': record['id'], 'warnings': warnings}
+        # Kept before the file is written: an interruption from here on finishes this save, never edits again. The
+        # note is the notes worker's account of its change, its reply.
+        child['revision'] = {'id': record['id'], 'warnings': warnings, 'note': note.strip()}
         save()
     try:
         record = _publish_revision(root, host.chat_id, record, path, after, pdf, warnings)
@@ -1318,6 +1326,28 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             pass  # The source and PDF are already saved; the viewer can estimate the position.
     slide = revisions.slide_note(revisions.changed_slides(working, draft.text, checker.slides(draft.text))) if beamer else ''
     return _finish_revision(host, agent, action, emit, child, state_lock, save, record, original, after, warnings, slide)
+
+
+def _finish_notes(host, child, state_lock, save, record, warnings):
+    """A change to the notes of a notes conversation: no list of changes (the viewer shows the notes again), and the
+    worker's own account of it as the reply."""
+    target, added, removed = record['path'], record['added'], record['removed']
+    note = (child.get('revision') or {}).get('note') or f'{target} was updated.'
+    revisions.update(host.root, host.chat_id, record['id'], summary=note, warnings=warnings)
+    host.files_changed(target)
+    outputs = {'document': target, 'format': record['format'], 'revision': record['id'], 'notes': True,
+               'added': added, 'removed': removed}
+    result = {'status': 'complete', 'job_id': None, 'warnings': warnings, 'document': target, 'outputs': outputs,
+              'revision': record['id'], 'reply': note + ('\n\n' + ' '.join(warnings) if warnings else ''),
+              'answer': (f'The notes {target} were changed in place ({added} lines added, {removed} removed); the user sees '
+                         'them again in the viewer, changed. ' + ' '.join(warnings) + ' The worker said: ' + note
+                         + ' In your reply, say in one or two sentences what was added or changed and where; do not '
+                         'repeat the content, and claim no change the worker did not report.')}
+    outcome = f'Updated {target} (+{added} −{removed}).'
+    with state_lock:
+        child['revision_result'] = {'outputs': outputs, 'outcome': outcome, 'result': copy.deepcopy(result)}
+        save()
+    return result, outcome
 
 
 def _publish_revision(root, chat_id, record, path, after, pdf, warnings, *, resume=False):
@@ -1342,6 +1372,8 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     """List a saved revision's changes from its diff, and the result the parent and the card get. `slide` names
     the frames changed in a presentation whose frame numbers and pages differ (revisions.slide_note): the account
     then says which slide was taken, so it is written by the model."""
+    if action['mode'] == notes.MODE:
+        return _finish_notes(host, child, state_lock, save, record, warnings)
     target, name = record['path'], Path(record['path']).name
     old, new = revisions.version_texts(before, after, name, legacy=not record.get('diff_version'))
     agent.workspace.schemas = lambda: []  # the account of the changes is written from the diff alone
@@ -1360,6 +1392,7 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     if record.get('check'):
         summary += '\n\n' + record['check']
     revisions.update(host.root, host.chat_id, record['id'], summary=summary, warnings=warnings)
+    host.files_changed(target)
     added, removed = record['added'], record['removed']
     outputs = {'document': target, 'format': record['format'], 'revision': record['id'], 'diff': True,
                'added': added, 'removed': removed, **({'pdf': record['pdf']} if record.get('pdf') else {})}

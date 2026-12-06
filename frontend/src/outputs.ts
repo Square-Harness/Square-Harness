@@ -28,7 +28,7 @@ export function modeLabel(mode?: string) {
 const researchNames: Record<string, string> = {
   prove: 'Proof', explore: 'Exploration', check: 'Literature check', literature: 'Literature review',
   quick_review: 'Proof check', detailed_review: 'Manuscript review', referee: 'Manuscript review', typo_check: 'Typo',
-  explain: 'Explanation', writeup: 'Write-up', summarize: 'Summary', document: 'Document', revise: 'Revision', numerics: 'Numerical check',
+  explain: 'Explanation', writeup: 'Write-up', summarize: 'Summary', document: 'Document', revise: 'Revision', notes: 'Notes', numerics: 'Numerical check',
   python_lab: 'Python lab', sanity_check: 'Numerical check', web_research: 'Web research',
 }
 

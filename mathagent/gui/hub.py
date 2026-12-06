@@ -53,10 +53,10 @@ from ..router import JOB_MODES
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
                             check_assistant_transport, talk_step)
 from ..numerics import PythonSandbox
-from ..tools import Workspace, is_project_notebook, source_suffix
+from ..tools import Workspace, decode_text, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import bibcheck, briefs, images, revisions
+from .. import bibcheck, briefs, images, notes, revisions
 from . import effort, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -64,7 +64,7 @@ from .store import one_line
 
 TASK_SLOTS = 10
 RUNNING = ('starting', 'running', 'pausing')
-LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'tikz': 'TikZ figure', 'style': 'Writing style', 'check': 'Literature check',
+LABELS = {'literature': 'Literature review', 'referee': 'Review', 'writeup': 'Write-up', 'summarize': 'Summary', 'document': 'Document', 'revise': 'Revision', 'notes': 'Notes', 'tikz': 'TikZ figure', 'style': 'Writing style', 'check': 'Literature check',
           'quick_review': 'Proof check', 'explain': 'Review · explanation', 'typo_check': 'Typo'}
 LABELS['detailed_review'] = 'Review'  # the former detailed review is the review
 VARIANT_LABELS = {'review': 'Review', 'journal': 'Review', 'typos': LABELS['typo_check'], 'quick': LABELS['quick_review'],
@@ -166,6 +166,10 @@ class _ChatWorkerHost:
 
     def saved(self):
         self.hub.bus.publish('chat_saved', chat=self.chat_id)
+
+    def files_changed(self, path):
+        """A worker changed a file of the folder (`path`, relative to it): an open viewer shows it again."""
+        self.hub.bus.publish('files', path=(Path(self.root) / path).relative_to(self.base).as_posix())
 
 
 class Busy(Exception):
@@ -841,7 +845,7 @@ class Hub:
             self._schedule_title(self.root, finished.origin_chat)
 
     def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids=(),
-                        button=None):
+                        button=None, notes_anchor=None):
         """Hold a message sent while the conversation is busy; None when it can start now."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
@@ -861,7 +865,7 @@ class Hub:
             with self._publish_uploads(chat, content, files, upload_ids, model) as accepted:
                 image_paths = [name for name in accepted if images.is_image(name)]
                 frozen = images.snapshot(self.root, image_paths) if upload_ids and image_paths else []
-                task.followup = (content, accepted, required_mode, required_effort, frozen, button)
+                task.followup = (content, accepted, required_mode, required_effort, frozen, button, notes_anchor)
                 self.followups[chat_id] = task
         if upload_ids:
             self.bus.publish('files')
@@ -870,11 +874,11 @@ class Hub:
         return task
 
     def _start_followup(self, task):
-        content, files, mode, effort, frozen, button = task.followup
+        content, files, mode, effort, frozen, button, anchor = task.followup
         task.followup = None  # from here on an ordinary Assistant turn with the same ID
         try:
             self._assistant_turn(task.target, content, files, required_mode=mode, required_effort=effort, task=task,
-                                 queued_images=frozen, button=button)
+                                 queued_images=frozen, button=button, notes_anchor=anchor)
         except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
             with self._lock:
                 task.state, task.error, task.finished = 'error', str(exc), time.time()
@@ -1223,6 +1227,27 @@ class Hub:
             self.bus.publish('chat_saved', chat=chat)
         self.bus.publish('projects')
         return {'ok': True, 'moved': len(members)}
+
+    def notes_chat(self, relative):
+        """The conversation of a notes file (store.notes_chat), created in the notes' project on first use. A
+        conversation the notes come from (it wrote them, or they were attached to it) joins a new project only while
+        idle."""
+        def join(chat_id, project_id):
+            with self._lock:
+                pending = list(self._tasks.values()) + list(self.queue)
+                if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id for t in pending):
+                    return False
+                store.set_chat_project(self.root, chat_id, project_id)
+                return True
+        chat, settled = store.notes_chat(self.root, relative, not self.args.no_think, self.args.model, join=join)
+        if settled:
+            self.bus.publish('projects')
+            for path in settled['files']:
+                self.bus.publish('files', path=(Path(self.root) / path).relative_to(self.base).as_posix())
+            for chat_id in settled['joined']:
+                self.bus.publish('chat_saved', chat=chat_id)
+        self.bus.publish('chat_saved', chat=chat['id'])
+        return chat
 
     def set_chat_project(self, chat_id, project_id):
         with self._lock:
@@ -2078,22 +2103,24 @@ class Hub:
     # -- Assistant: bounded main agent and existing workers -----------------
 
     def route(self, chat_id, content, files=(), *, required_mode=None, required_effort=None, queue=False,
-              reasoning_effort=None, upload_ids=(), model=None, button=None):
+              reasoning_effort=None, upload_ids=(), model=None, button=None, notes_anchor=None):
         """Start an Assistant turn; with ``queue``, a busy conversation runs it after its current turn. ``button``:
         the button of the interface that sent this message (orchestrator.TURN_BUTTONS)."""
         model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
+        self._notes_request(store.load_chat(self.root, chat_id), notes_anchor, required_mode)
         with self._lock:
             waiting = self.followups.get(chat_id)
         if waiting is not None:
             raise Busy('A follow-up message is already queued for this conversation. Cancel it to send another.')
         if queue:
             task = self._queue_followup(chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids,
-                                        button)
+                                        button, notes_anchor)
             if task is not None:
                 return task
         return self._assistant_turn(chat_id, content, files, required_mode=required_mode, required_effort=required_effort,
-                                    reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model, button=button)
+                                    reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model, button=button,
+                                    notes_anchor=notes_anchor)
 
     def resume_assistant(self, chat_id):
         return self._assistant_turn(chat_id, '', resume=True)
@@ -2170,11 +2197,43 @@ class Hub:
         return {'job_id': previous['id'], 'source': copy.deepcopy(previous['sources'][0]),
                 'report': previous['draft'], 'followup': not full_review_requested(content)}
 
+    @staticmethod
+    def _notes_request(chat, anchor, required_mode):
+        """The notes of a notes conversation (their path in the folder), None for another conversation; refuses what
+        such a conversation does not take."""
+        path = (chat.get('notes') or {}).get('path')
+        if path is None and anchor is not None:
+            raise ValueError('Only the conversation of a notes file takes a question about a block of it.')
+        if path is not None and required_mode in notes.WRITERS:
+            raise ValueError('In the conversation of a notes file, ask for the change to the notes themselves: '
+                             'Write-Up, Summary, Document and Revise are not available here.')
+        return path
+
+    def _notes_turn(self, chat, content, anchor, required_mode):
+        """A turn of a notes conversation (notes.py): the notes as the planners read them, with the request where the
+        user asked it (`context`), and where that is for the transcript (`item`). None for another conversation."""
+        path = self._notes_request(chat, anchor, required_mode)
+        if path is None:
+            return None
+        try:
+            file = Workspace(self.root).path(path)
+            text = decode_text(file.read_bytes(), file.name)[0]
+        except (ValueError, OSError):
+            raise ValueError(f'{path} is no longer a file of this folder, so this conversation cannot work on it.') from None
+        where = notes.place(text, anchor)
+        quoted = anchor['text'] if anchor and where is None else ''
+        context = {'path': path, 'place': list(where) if where else None,
+                   'source': notes.source(path, text, where, content, quoted)}
+        item = {'path': path, **({'start': where[0], 'end': where[1]} if where else {}),
+                **({'quoted': True} if quoted else {})}
+        return {'context': context, 'item': item}
+
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
-                        reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None):
+                        reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, notes_anchor=None):
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
+        notes_turn = None if resume else self._notes_turn(chat, content, notes_anchor, required_mode)
         saved = chat.get('assistant_state') or {}
         resumable = ('interrupted', 'running', 'incomplete')
         if resume:
@@ -2309,6 +2368,7 @@ class Hub:
                                       'content': 'Not added to the conversation: the paused turn was set aside by a new message. '
                                                  'Jobs it started keep their saved work.'})
                     items.append({'role': 'user', 'content': content, 'model': model, 'files': files, 'attached_files': attached_files,
+                                  **({'notes': notes_turn['item']} if notes_turn else {}),
                                   **({'reasoning_effort': reasoning_effort} if reasoning_effort is not None else {}),
                                   **({'local_conversion': True} if local_conversion else {}),
                                   **({'compile_job': compile_job} if compile_job else {}),
@@ -2393,6 +2453,7 @@ class Hub:
             main.project_context = projects.context(project_snapshot)
             main.notebook_source = notebook_source
             main.notebook_answer = notebook_answer
+            main.notes = notes_turn['context'] if notes_turn else None
             images.bind(main, image_refs)
             main.turn_image_refs = attached_images
             text_files = [name for name in files if not images.is_image(name)]

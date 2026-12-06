@@ -3553,7 +3553,8 @@ class WriteupRunner(ResearchRunner):
                 if not s.get('conversion_source') and not s.get('append_source') and not published_pdf:
                     document = prepare_listing_document(document, assets)
                 self.emit('notice', 'Compiling the saved document with latexmk.')
-                result = compile_latex(document, assets=assets, cancel=getattr(self.agent.client, 'cancel', None))
+                result = compile_latex(document, assets=assets, cancel=getattr(self.agent.client, 'cancel', None),
+                                       synctex=True)
                 if not result['available']:
                     answer = 'The saved LaTeX could not be compiled because latexmk is unavailable.'
                 elif not result['ok']:
@@ -3570,7 +3571,7 @@ class WriteupRunner(ResearchRunner):
                         s['draft'] = s['document'] = document
                     if s.get('conversion_source'):
                         s.update(preview_note=None, body=body, unprintable=replaced)
-                    self._record_compile(result, log)
+                    self._record_compile(result, log, document)
                     if not s.get('conversion_source'):
                         self._check_source()
                     s['gates'] = self._gates()
@@ -6298,7 +6299,7 @@ class WriteupRunner(ResearchRunner):
                     self.state['body_line'] = self.state.get('body_line', 1) + prepared.count('\n') - previous.count('\n')
                     self.state['document'] = self.state['draft'] = prepared
             result = compile_latex(self.state['document'], timeout=max(0.1, deadline - time.monotonic()),
-                                   assets=assets, cancel=cancel)
+                                   assets=assets, cancel=cancel, synctex=True)
             if (self.state.get('conversion_source') or self.state.get('append_source')
                     or result['ok'] or not result['available'] or time.monotonic() >= deadline):
                 # An append repair can fix the new passage; it must preserve the original preamble.
@@ -6344,7 +6345,7 @@ class WriteupRunner(ResearchRunner):
         elif probing:  # stopped by the compile allowance while probing: keep what was asked for
             self.state['links'] = 'added'
         log_name = self._artifact('compile-log', result['log'] or 'No log.') if result['available'] else None
-        self._record_compile(result, log_name)
+        self._record_compile(result, log_name, self.state['document'])
         package_edit = self.state.get('compile_package_edit')
         if self.state.get('conversion_source') or package_edit and result['ok']:
             if package_edit:
@@ -6637,11 +6638,22 @@ class WriteupRunner(ResearchRunner):
         if review and review['layers'].get('fidelity') == 'done':
             self.state['checks'] = [f for f in self.state['checks'] if f['rule'] != 'composed']
 
-    def _record_compile(self, result, log_name):
+    def _record_compile(self, result, log_name, tex):
+        """`tex`: the text compiled. With the PDF go its SyncTeX map and that text (the document saved later can
+        differ from it: export drops the marker lines), for a click in the PDF to open the .tex at that line
+        (gui/texsync.job_inverse)."""
+        artifacts = self.directory / 'artifacts'
         if result['pdf']:
-            _atomic_write(self.directory / 'artifacts' / 'compiled.pdf', result['pdf'])
+            _atomic_write(artifacts / 'compiled.pdf', result['pdf'])
         else:
-            (self.directory / 'artifacts' / 'compiled.pdf').unlink(missing_ok=True)
+            (artifacts / 'compiled.pdf').unlink(missing_ok=True)
+        if result['pdf'] and result.get('synctex'):
+            _atomic_write(artifacts / 'compiled.synctex.gz', result['synctex'])
+            _atomic_write(artifacts / 'compiled.synctex.json', _bytes(json.dumps(
+                {'pdf_sha256': hashlib.sha256(result['pdf']).hexdigest(), 'tex': tex}, ensure_ascii=False)))
+        else:
+            for name in ('compiled.synctex.gz', 'compiled.synctex.json'):
+                (artifacts / name).unlink(missing_ok=True)
         self.state['undefined'] = [n for n in undefined_names(result['log']) if n not in (self.state.get('supplied_macros') or {})]
         self.state['compile'] = {'available': result['available'], 'ok': result['ok'], 'errors': result['errors'],
                                  'log': log_name, 'pdf': bool(result['pdf']), 'hyperref': bool(result.get('hyperref')),

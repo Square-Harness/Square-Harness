@@ -34,15 +34,17 @@ function outputCap(settings: ProofDetail['settings'], cap: number) {
   return Math.min(cap, settings.specialist_output_cap ?? cap)
 }
 
-type Attempt = { index: number; candidate?: Candidate; reviews: Review[]; calls: Call[]; pending: Pending | null }
+/** An attempt's answers, in the order written: an answer cut off (interrupted, or stopped at its length limit) is
+ * followed by its continuations, in the same attempt. `candidate` is the last one: it says where the attempt ended. */
+type Attempt = { index: number; written: Candidate[]; candidate?: Candidate; reviews: Review[]; calls: Call[]; pending: Pending | null }
 
 function attempts(data: ProofDetail): Attempt[] {
   const last = Math.max(data.budget.rounds.used, ...data.candidates.map((c) => c.attempt), data.pending?.index || 0)
   return Array.from({ length: last }, (_, i) => {
-    const candidate = data.candidates.find((c) => c.attempt === i + 1)
+    const written = data.candidates.filter((c) => c.attempt === i + 1)
     return {
-      index: i + 1, candidate,
-      reviews: candidate ? data.reviews.filter((review) => review.candidate === candidate.id) : [],
+      index: i + 1, written, candidate: written.at(-1),
+      reviews: data.reviews.filter((review) => written.some((candidate) => candidate.id === review.candidate)),
       calls: data.calls.filter((call) => call.round === i + 1),
       pending: data.pending && data.pending.index === i + 1 ? data.pending : null,
     }
@@ -176,9 +178,11 @@ export function Request({ goal, label, more }: { goal: string; label: string; mo
 
 /** A line of Steps: the attempt, what came of it, its time; opened, its answer, its review and its model calls. */
 function AttemptStep({ attempt, data, ours, open, onArtifact }: { attempt: Attempt; data: ProofDetail; ours: boolean; open: boolean; onArtifact: (name: string) => void }) {
-  const { index, candidate, reviews, calls, pending } = attempt
-  const kind = candidate?.kind || pending?.kind || 'initial'
-  const parent = kind === 'retry' ? null : candidate?.parent || pending?.parent
+  const { index, written, candidate, reviews, calls, pending } = attempt
+  // The attempt is what its first answer was (an initial solve, a repair); its continuations are part of it.
+  const first = written[0]
+  const kind = first?.kind || pending?.kind || 'initial'
+  const parent = kind === 'retry' ? null : first ? first.parent : pending?.parent
   // A finished job keeps its last pending step on record; only live or resumable work is current.
   const current = !!pending && (pending.phase === 'solve' || pending.phase === 'review') && (data.running || proofResumable(data.status, data.version))
   const review = [...reviews].reverse().find((item) => item.response)
@@ -191,10 +195,11 @@ function AttemptStep({ attempt, data, ours, open, onArtifact }: { attempt: Attem
   return <StepRow variant={variant} open={open} time={seconds >= 1 ? duration(seconds) : undefined} line={line}
     title={<><strong>Attempt {index}</strong>, {KINDS[kind] || kind}{parent ? ` of ${answerOf(data, parent)}` : ''}</>}>
     {kind === 'retry' && <p className="muted small">The saved work did not fit a useful continuation, so the original problem was solved afresh.</p>}
-    {kind === 'continue' && pending?.notes_chars_total !== undefined && pending.index === index && (
+    {(kind === 'continue' || pending?.kind === 'continue') && pending?.notes_chars_total !== undefined && pending.index === index && (
       <p className="muted small">Continues from the written text and {count(pending.notes_chars_kept || 0)} of {count(pending.notes_chars_total)} characters of saved notes.</p>
     )}
-    {candidate && <CandidateEntry id={data.id} candidate={candidate} calls={calls} selected={candidate.id === data.selected_candidate} onArtifact={onArtifact} />}
+    {written.map((item) => <CandidateEntry key={item.id} id={data.id} candidate={item} calls={calls}
+      selected={item.id === data.selected_candidate} onArtifact={onArtifact} />)}
     {reviews.map((item) => <ReviewEntry key={item.id} review={item} data={data} />)}
     {current && data.running && data.live && data.live.round === index && <LiveCall id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} ours={ours} />}
     {current && !data.running && <p className="muted small">Resuming continues from its last saved checkpoint; saved calls are not repeated.</p>}
@@ -273,7 +278,7 @@ function CandidateEntry({ id, candidate, calls, selected, onArtifact }: {
   return (
     <details className="collapse attempt" onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}>
       <summary>
-        <Square variant={look.variant} size={12} /> Written answer
+        <Square variant={look.variant} size={12} /> {candidate.kind === 'continue' ? 'Continued answer' : 'Written answer'}
         <span className="muted"> · {look.label}{selected ? ' · selected' : ''}</span>
       </summary>
       <div className="collapse-body">
@@ -291,10 +296,16 @@ function CandidateEntry({ id, candidate, calls, selected, onArtifact }: {
   )
 }
 
-/** An answer named as the reader knows it: by the attempt that wrote it ("the answer of attempt 3"), not by its id. */
+/** An answer named as the reader knows it: by the attempt that wrote it ("the answer of attempt 3"), not by its id.
+ * An attempt continued after its answer was cut off has several: the first, then the continued one(s). */
 function answerOf(data: ProofDetail, candidate: string) {
   const attempt = data.candidates.find((item) => item.id === candidate)?.attempt
-  return attempt ? `the answer of attempt ${attempt}` : 'an earlier answer'
+  if (!attempt) return 'an earlier answer'
+  const written = data.candidates.filter((item) => item.attempt === attempt)
+  const order = written.findIndex((item) => item.id === candidate)
+  if (written.length < 2) return `the answer of attempt ${attempt}`
+  return order === 0 ? `the first answer of attempt ${attempt}`
+    : `the continued answer of attempt ${attempt}` + (written.length > 2 ? ` (${order})` : '')
 }
 
 function ReviewEntry({ review, data }: { review: Review; data: ProofDetail }) {

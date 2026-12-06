@@ -4,6 +4,55 @@
 
 - The square of a skill at work turns a quarter each time it empties: it fills, empties by half, fills again,
   empties, then turns, always filling from the bottom of the screen.
+- In the file explorer, a project's folder counts the files it lists: its notes (`PROJECT.md`) are no longer counted,
+  so a project with nothing else no longer says it holds one file.
+- A conversation in a project is listed only under its project, never under **Conversations** (it opens its project
+  when it is opened). **Search conversations** still finds it: outside a project, the projects whose conversations or
+  name match show above the results, under **Matching projects**, each with the titles of its matching
+  conversations (no excerpt), or "Its name matches"; opening the project keeps the search, within it.
+- Every PDF opens in the app's viewer instead of the browser's: a folder PDF without a source beside it, a
+  write-up's or a summary's **View the PDF**, a PDF a Python run saved (its link in the conversation), the pages of a
+  Word file, and a source read at a page (which opens at that page). A PDF with an outline (bookmarks) has an
+  **Outline** button left of the zoom: the outline opens over the pages as in the browser's viewer, entries open and
+  close (those the PDF marks closed start closed), a click brings the entry's heading to the top, and Escape or the
+  button closes it. ⌘+click (Ctrl+click) in a write-up's or a summary's PDF opens its `.tex` at that line, in the
+  notebook or on the write-up's page: write-ups compile with SyncTeX and keep its data with the PDF
+  (`POST /api/research/<id>/sync/inverse`); an older write-up's PDF opens the `.tex` at an estimated line.
+- A proof resumed after its answer was cut off shows how it ended: in **Steps**, an attempt lists each of its answers
+  (the unfinished one, then the continued one) and takes its square and its line from the last one and its review, so
+  a continued answer the review accepted is green instead of the first answer's "Unfinished answer"; the selection line
+  tells the two apart ("the first answer of attempt 1", "the continued answer of attempt 1").
+- **View changes**: lines opened from a fold can be folded again with **Hide unchanged lines**, at the top of what was
+  opened, in the design of **Revert this change**.
+- Markdown notes are worked on in place. The file viewer shows a `.md` file block by block (each top-level block of
+  the file with its lines, `frontend/src/notes.ts`); **Ask** beside a block, in the colours of the Send button, shows
+  when the pointer is anywhere level with the block from the edge of the notes, and opens a writing zone under it, on
+  the rendered notes only. The question goes to the file's own conversation
+  (`POST /api/notes/chat`, created on first use), which opens with the notes as a tab of its notebook. That
+  conversation is always in a project (`mathagent/gui/notes_projects.py`): the project whose folder holds the notes,
+  else the project of a conversation they come from (one that wrote or changed them, or one they were attached to),
+  else a new project named after them. A new project receives the notes (moved, or copied when a conversation refers
+  to them; the copy's conversation also takes questions asked from the original) with copies of the files they link
+  to, copies of the files of the conversations they come from (their attachments and the documents their workers made
+  or changed), and all those conversations when idle; the viewer follows the notes there. The routing step and the Assistant read the notes with the request
+  inserted where it was asked, flagged as the user's request (`mathagent/notes.py`), and plan the work as for any
+  message: Prove, Literature Check, Python Lab and the other workers run in that conversation. A question is answered
+  there, code in blocks with a Copy button. A change to the notes is written by a hidden writer (mode `notes`, never
+  offered as an @mode): a Revise worker bound to that one file, whose reply says what it changed instead of a list of
+  changes, after the work it needs; as for any revision, if you edit the notes while it works its change is not saved and
+  its reply asks you to ask again. The viewer loads
+  the notes again when it is done, at the block asked about; **View changes** on its card shows the change. Write-Up,
+  Summary, Document, Revise, TikZ, `write_file` and new Office files are not available in a notes conversation. A
+  double-click on a block of the rendered notes edits that block alone, in place, as a notebook's cell, the others
+  staying rendered: leaving it (a click anywhere else, Escape or Shift+Enter) saves it and shows it rendered again,
+  **Save** at the top (or Ctrl+S) saves without leaving, and **Edit** opens the whole source (**Save and view** saves and
+  goes back to the rendering; it replaces **Preview**). **Ask** stays on every other block and saves the edits first.
+  Task boxes are ticked with a click and saved at once; a code block's **Copy** is
+  always shown. Notes lines are 20% longer than a conversation's. A notes conversation is marked with a document icon
+  in the sidebar, in the colour of the project marks. The notes writer and the Document worker write Markdown as
+  structured notes: one block per idea, task lists for things to check off, fenced code. A worker that changes a file
+  (a revision too) now makes an open viewer load it again. New frontend dependencies declared: `unified` 11.0.5 and
+  `remark-parse` 11.0.0, already bundled through react-markdown.
 - The start page's examples keep following one another while the pointer rests over the list of skills; only a
   skill actually pointed at holds its own example, and they go on from that skill when the pointer leaves it.
 - A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,

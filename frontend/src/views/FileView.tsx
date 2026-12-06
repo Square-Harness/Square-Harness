@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { createContext, useCallback, useContext, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { api, fileDownloadUrl, fileRawUrl, PDF_FIT, REFRESH_CITATIONS, type CitedDocument, type ViewedFile } from '../api'
+import { createContext, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { api, fileDownloadUrl, fileRawUrl, REFRESH_CITATIONS, type CitedDocument, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { ErrorNote, Loading, Modal, modalOpen } from '../components/common'
 import { CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
-import { Markdown } from '../components/Markdown'
+import { NotesDocument, updateAsked, useAsked, type AskedQuestion, type NotesCell } from '../components/Notes'
 import { OfficeFilePreview } from '../components/OfficeFiles'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../components/PanelResize'
 import { ago, bytes, displayPath } from '../format'
-import { useTick } from '../store'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
-import { citationChat, citationTarget, closeFile, filesDeleted, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
+import { replaceBlock, toggleTask, type NoteBlock } from '../notes'
+import { citationChat, citationTarget, closeFile, filesDeleted, href, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
 import { useInFront } from '../keptTabs'
+import { useApp, useTick } from '../store'
 import { filePagesUrl } from '../api'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
@@ -31,6 +32,12 @@ export const hasDraft = (path: string) => drafts.has(path)
 type SwitchNote = { text: string; rebuild?: { tex: string; line: number } }
 const switchNotes = new Map<string, SwitchNote>()
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl'
+// Where the reader was in some notes when Ask opened their conversation in a new viewer (beside it, or the notes in
+// their project's folder): the block asked about and its distance from the top of the view, for the next viewer of
+// those notes, which shows that block at the same height.
+const notesPlaces = new Map<string, { line: number; top: number; at: number }>()
+// A project's notebook is the project's, edited from the project: it has no notes conversation.
+const PROJECT_NOTEBOOK = /(^|\/)projects\/[0-9a-f-]{36}\/project(-deleted)?\.md$/i
 
 /** The viewer page (#/file?path=…), for a file opened where no conversation is open; the bar above leads back. */
 export function FileView({ target }: { target?: ViewerTarget }) {
@@ -118,6 +125,11 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState('')
   const [recheck, setRecheck] = useState(0)
+  // Rendered Markdown notes: where a double-click opens the editor, and the questions asked from them.
+  const [caret, setCaret] = useState<{ line: number }>()
+  // The block of rendered Markdown notes being edited in place (a double-click), its changes in the draft.
+  const [cell, setCell] = useState<NotesCell | null>(null)
+  const { status, snapshot: tasks } = useApp()
   const file = snapshot ? null : original
   const path = original?.path || target.path
   const { kind, path: requestedPath } = target
@@ -152,7 +164,8 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     }
     const text = current?.text ?? value.text ?? ''
     setFile(value); setDraft(text)
-    if (target.lines && value.kind === 'markdown') setEditing(true)
+    // Rendered notes always show the saved file (Ask points at its lines): a kept draft opens in the editor.
+    if ((target.lines || text !== value.text) && value.kind === 'markdown') setEditing(true)
     if (!panel) document.title = value.name + ' · Square Harness'
     if (docId && target.lines && text !== value.text) {
       const { start, end } = target.lines
@@ -222,7 +235,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.editable].join('\n')
     if (facts(value) === facts(original)) return
     setFile(value)
-    if (!dirty) setDraft(value.text ?? '')
+    if (!dirty) { setDraft(value.text ?? ''); setCell(null) }  // a block open with nothing typed closes on new text
   })
   useEffect(() => {
     const open = openPath()
@@ -239,20 +252,24 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     return () => window.removeEventListener(REVEAL_LINES, reveal)
   }, [docId, inFront])
 
-  const save = useCallback(async () => {
-    if (!file || !file.sha256 || !dirty || saving) return
+  /** Save `text` (the draft by default); false when it was refused or failed. */
+  const save = useCallback(async (text?: string) => {
+    const content = text ?? draft
+    if (!file || !file.sha256 || saving || content === file.text) return !!file && content === file.text
     setSaving(true); setError('')
     try {
-      const result = await api.saveFile(path, draft, file.sha256)
-      setFile({ ...file, text: draft, sha256: result.sha256, size: result.size, updated_at: new Date().toISOString() })
+      const result = await api.saveFile(path, content, file.sha256)
+      setFile({ ...file, text: content, sha256: result.sha256, size: result.size, updated_at: new Date().toISOString() })
       setSaved('Saved')
       window.dispatchEvent(new Event(REFRESH_CITATIONS))
+      return true
     } catch (reason) {
       setError((reason as Error).message)
+      return false
     } finally {
       setSaving(false)
     }
-  }, [file, path, draft, dirty, saving])
+  }, [file, path, draft, saving])
 
   useEffect(() => {
     if (!inFront) return
@@ -356,6 +373,111 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
           title={`Show the LaTeX source at this place (or ${MOD_KEY}+click the page)`}>{switching || 'View source'}</button>
       : null)
 
+  // Markdown notes of the open folder have a conversation of their own (Ask), where their questions are answered.
+  const prefix = status?.workspace_path ? status.workspace_path + '/' : ''
+  const notesPath = file?.kind === 'markdown' && file.editable && !snapshot && path.startsWith(prefix)
+    && /\.md$/i.test(path) && !PROJECT_NOTEBOOK.test(path) ? path.slice(prefix.length) : null
+  const asked = useAsked(path)
+  const ask = async (block: NoteBlock, question: string) => {
+    // A question is about the notes as saved: edits not saved yet are saved first.
+    if (dirty && !(await save())) throw new Error('The notes could not be saved, so the question was not sent: see the message above.')
+    const box = view.current
+    const element = box?.querySelector<HTMLElement>(`.notes-block[data-line="${block.start}"]`)
+    const top = box && element ? element.getBoundingClientRect().top - box.getBoundingClientRect().top : null
+    const id = Math.random().toString(36).slice(2)
+    const entry: AskedQuestion = { id, start: block.start, source: block.source, question, state: 'sending', sent: Date.now() }
+    updateAsked(path, (list) => [...list, entry])
+    let shown = path
+    try {
+      const chat = await api.notesChat(notesPath!)
+      // Notes outside a project go into a new project's folder on their first question: the viewer follows them.
+      const bound = prefix + (chat.notes?.path || notesPath!)
+      if (bound !== path) {
+        updateAsked(path, (list) => list.filter((item) => item.id !== id))
+        updateAsked(bound, (list) => [...list, entry])
+        shown = bound
+      }
+      const sent = await api.route(chat.id, { content: question, files: [], upload_ids: [],
+        notes: { start: block.start, end: block.end, text: block.source } }, undefined, true)
+      updateAsked(shown, (list) => list.map((item) => item.id === id ? { ...item, state: 'working', task: sent.task?.id } : item))
+      // The conversation opens beside the notes, which stay open.
+      const route = parse(window.location.hash)
+      if (route.id !== chat.id || shown !== path) {
+        if (top !== null) notesPlaces.set(shown, { line: block.start, top, at: Date.now() })
+        window.location.hash = href('free', chat.id, null, null, undefined, { kind: 'file', path: shown })
+      }
+    } catch (reason) {
+      updateAsked(shown, (list) => list.filter((item) => item.id !== id))
+      throw reason
+    }
+  }
+  // A new viewer of notes just asked about shows the block asked about where it was (not the top of the notes).
+  useLayoutEffect(() => {
+    const place = notesPlaces.get(path)
+    const box = view.current
+    if (!place || !box || file?.kind !== 'markdown' || editing) return
+    notesPlaces.delete(path)
+    if (Date.now() - place.at > 30_000) return
+    const blocks = Array.from(box.querySelectorAll<HTMLElement>('.notes-block'))
+    const element = blocks.filter((item) => Number(item.dataset.line) <= place.line).at(-1) || blocks[0]
+    if (!element) return
+    const top = Math.max(0, Math.min(place.top, box.clientHeight - 80))
+    box.scrollTop += element.getBoundingClientRect().top - box.getBoundingClientRect().top - top
+  }, [path, file, editing])
+  // A question is shown under its block until the turn that answers it ends (or, never seen running, after a while).
+  useEffect(() => {
+    const settle = () => updateAsked(path, (list) => {
+      const next = list.flatMap((item) => {
+        if (item.state !== 'working') return [item]
+        const busy = !!item.task && ((tasks.tasks || []).some((entry) => entry.task.id === item.task) || tasks.queue.some((task) => task.id === item.task))
+        if (busy) return [item.seen ? item : { ...item, seen: true }]
+        return item.seen || Date.now() - item.sent > 30_000 ? [] : [item]
+      })
+      return next.length === list.length && next.every((item, index) => item === list[index]) ? list : next
+    })
+    settle()
+    if (!asked.some((item) => item.state === 'working')) return
+    const timer = window.setInterval(settle, 5000)
+    return () => window.clearInterval(timer)
+  }, [tasks, asked, path])
+  /** Tick or untick a task box of the rendered notes: saved at once, as a click in a checklist would be. */
+  const tick = (line: number) => {
+    if (saving || dirty) return
+    const next = toggleTask(draft, line)
+    if (next === draft) return
+    setDraft(next)
+    void save(next).then((ok) => { if (!ok) setDraft(original?.text ?? draft) })
+  }
+  /** Leave the editor of Markdown notes for their rendering, saved first. */
+  const saveAndView = async () => {
+    if (dirty && !(await save())) return
+    setEditing(false); setCaret(undefined)
+  }
+  /** Leave the block edited in place, saving its changes: as a click elsewhere, Escape, Shift+Enter or Ask do. */
+  const leaveCell = () => {
+    setCell(null)
+    if (dirty) void save()
+  }
+  const commitCell = useEffectEvent(leaveCell)  // for the listener below
+  // While a block is edited in place, a click anywhere else leaves it, saved. Save and Edit at the top, and Ask, do
+  // it themselves (Edit keeps the draft for the whole source).
+  useEffect(() => {
+    if (!cell) return
+    const away = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null
+      if (!target || target.closest('.notes-cell, .notes-ask, .file-view-mode, .modal-scrim')) return
+      commitCell()
+    }
+    document.addEventListener('pointerdown', away, true)
+    return () => document.removeEventListener('pointerdown', away, true)
+  }, [cell])
+  /** The block edited in place: its new source replaces its lines in the draft. */
+  const editCell = (source: string) => {
+    if (!cell) return
+    const next = replaceBlock(draft, cell.start, cell.end, source)
+    setDraft(next.text)
+    if (next.end !== cell.end) setCell({ ...cell, end: next.end })
+  }
   // Deleting the file shown: asked for here, confirmed in a dialog, and the viewer closes with the file.
   const [deleting, setDeleting] = useState<'ask' | 'busy' | null>(null)
   const [deleteError, setDeleteError] = useState('')
@@ -394,20 +516,31 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const state = saving ? 'Saving…' : dirty ? 'Unsaved changes' : saved
   const workingFile = snapshot && original && <button type="button" className="btn btn-quiet btn-small"
     onClick={() => { setSnapshot(null); setLines(undefined); setEditing(true) }}>{dirty ? 'Return to draft' : 'Open working file'}</button>
+  // Markdown notes: Edit opens the whole source; Save and view saves and goes back to the rendering (Ctrl+S saves
+  // alone). On the rendering, a block double-clicked is edited in place: Save writes the notes and shows it again.
+  const markdownMode = file?.kind === 'markdown' && (editing
+    ? <button type="button" className="btn btn-primary btn-small file-view-mode" disabled={saving} onClick={() => void saveAndView()}
+        title="Save and go back to the rendered notes">{dirty ? 'Save and view' : 'View'}</button>
+    : <>
+      {(cell || dirty) && <button type="button" className="btn btn-primary btn-small file-view-mode" disabled={!dirty || saving}
+        onClick={() => void save().then((ok) => { if (ok) setCell(null) })} title="Save the notes (Ctrl+S)">Save</button>}
+      <button type="button" className="btn btn-quiet btn-small file-view-mode"
+        onClick={() => { if (cell) setCaret({ line: cell.caret ?? cell.start }); setCell(null); setEditing(true) }}
+        title="Edit the whole source (double-click a block to edit it alone)">Edit</button>
+    </>)
+  const saveButton = file?.editable && file.kind !== 'markdown' && <button type="button" className="btn btn-primary btn-small"
+    disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>
   const actions = <>
     {workingFile}
-    {file?.kind === 'markdown' && <button type="button" className="btn btn-quiet btn-small file-view-mode" onClick={() => setEditing((on) => !on)}>
-      {editing ? 'Preview' : 'Edit'}</button>}
     {file && <a className="btn btn-quiet btn-small" href={fileDownloadUrl(path)} download={file.name}
       title={dirty ? 'Download the file as last saved; save first to include your changes' : 'Download this file'}>
       <DownloadIcon size={14} /> Download</a>}
     {switchButton}
     {deletable && <button type="button" className="btn btn-quiet btn-small" onClick={() => { setDeleteError(''); setDeleting('ask') }}
       title="Delete this file from its folder"><TrashIcon size={14} /> Delete</button>}
-    {file?.editable && <>
-      <span className="muted small file-view-state" role="status">{state}</span>
-      <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>
-    </>}
+    {file?.editable && <span className="muted small file-view-state" role="status">{state}</span>}
+    {markdownMode}
+    {saveButton}
   </>
   return (
     <>
@@ -415,15 +548,15 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         meta={<>{meta}{state && <> · <span className="file-view-state-inline">{state}</span></>}<span className="sr-only" role="status">{state}</span></>}
         tools={<>
           {workingFile}
-          {file?.kind === 'markdown' && <button type="button" className="btn btn-quiet btn-small" onClick={() => setEditing((on) => !on)}>{editing ? 'Preview' : 'Edit'}</button>}
           {switchButton}
-          {file?.editable && <button type="button" className="btn btn-primary btn-small" disabled={!dirty || saving} onClick={() => void save()} title="Save (Ctrl+S)">Save</button>}
+          {markdownMode}
+          {saveButton}
           {deletable && <button type="button" className="icon-btn" aria-label={'Delete ' + name} title="Delete this file from its folder"
             onClick={() => { setDeleteError(''); setDeleting('ask') }}><TrashIcon size={17} /></button>}
         </>}
         download={file ? fileDownloadUrl(path) : undefined} downloadName={file?.name}
         downloadTitle={dirty ? 'Download the file as last saved; save first to include your changes' : 'Download this file'} />}
-      <div ref={view} className={'file-view' + (file?.kind === 'pdf' ? ' file-view-pdf' : '')}>
+      <div ref={view} className={'file-view' + (file?.kind === 'pdf' ? ' file-view-pdf' : file?.kind === 'markdown' ? ' file-view-notes' : '')}>
         {!panel && (
           <header className="file-view-head">
             <FileIcon size={18} />
@@ -439,10 +572,8 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
         {!file && !snapshot && !error && <Loading />}
         {snapshot && <CodeView name={snapshot.title} text={snapshot.text} syntax={snapshot.syntax} lines={lines} />}
-        {file?.kind === 'pdf' && (file.pair
-          ? <PdfView path={path} name={file.name} version={file.updated_at} place={target.place} handle={pdfHandle}
-              onSource={(point) => void toSource(point)} />
-          : <iframe className="file-view-frame" title={file.name} src={fileRawUrl(path) + PDF_FIT} />)}
+        {file?.kind === 'pdf' && <PdfView path={path} name={file.name} version={file.updated_at} place={target.place}
+          handle={file.pair ? pdfHandle : undefined} onSource={file.pair ? (point) => void toSource(point) : undefined} />}
         {file?.kind === 'image' && <div className="file-view-image"><img src={fileRawUrl(path)} alt={file.name} /></div>}
         {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}
           key={file.path + ':' + file.updated_at} preview={file.office} pagesUrl={filePagesUrl(path) + '&v=' + encodeURIComponent(file.updated_at)} warnings={file.note ? [file.note] : undefined}
@@ -452,11 +583,12 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
             return result.office
           }} />}
         {file?.kind === 'markdown' && (editing
-          ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} autoFocus />
-          : <div className="file-view-markdown" title="Click to edit" role="button" tabIndex={0}
-              onClick={() => setEditing(true)} onKeyDown={(event) => { if (event.key === 'Enter') setEditing(true) }}>
-              {draft.trim() ? <Markdown>{draft}</Markdown> : <p className="muted">This file is empty. Click to write.</p>}
-            </div>)}
+          ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} caret={caret} autoFocus={!caret} />
+          : <NotesDocument text={draft} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
+              cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
+              onCellText={editCell} onCellClose={leaveCell}
+              onAsk={notesPath ? ask : undefined} asked={asked}
+              onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} />)}
         {file?.kind === 'text' && <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} />}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}

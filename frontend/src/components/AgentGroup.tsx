@@ -31,6 +31,7 @@ export function AgentSquares({ agents }: { agents: { id: string; mode: string; s
 
 function skillCover(mode: string) {
   if (mode === 'web_research') return mode
+  if (mode === 'notes') return coverOf('notes')  // the hidden notes writer: Revise's cover
   return MODE_CALLS.some(call => call.mode === mode) ? coverOf(mode as RouteMode) : 'free'
 }
 

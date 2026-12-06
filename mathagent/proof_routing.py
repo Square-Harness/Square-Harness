@@ -19,6 +19,7 @@ from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
 from .documents import composed_text_format, valid_format
+from . import notes
 from .router import DELIVERABLE_SCOPE, EXPLICIT_MODES, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
 from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
@@ -478,10 +479,17 @@ def _names_part(request):
     return bool(PAGE_REQUEST.search(text) or SECTION_REQUEST.search(text))
 
 
-def _validated_tasks(decision, query, files=(), reading=(), known=()):
-    """`known`: the workspace paths the routing step was shown; a task may name them like attachments."""
+def _validated_tasks(decision, query, files=(), reading=(), known=(), notes_path=None):
+    """`known`: the workspace paths the routing step was shown; a task may name them like attachments. `notes_path`:
+    the notes of a notes conversation, which its writing tasks change (notes.py)."""
     tasks = decision.get('tasks') or []
-    allowed = set(files) | set(known)
+    allowed = set(files) | set(known) | ({notes_path} if notes_path else set())
+    if notes_path:
+        # The notes worker is the only writer there: a write-up, a document or a revision asked for is a change to the
+        # notes, validated as a revision of them and named notes below.
+        tasks = [{**task, 'mode': 'revise', 'target': notes_path}
+                 if isinstance(task, dict) and task.get('mode') in (*notes.WRITERS, notes.MODE) else task
+                 for task in tasks] if isinstance(tasks, list) else tasks
     questions = []
     summary_document = wants_summary_document(query)
     recap = (not reading and not summary_document and bool(re.search(
@@ -562,8 +570,8 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
             assignment['format'] = valid_format(task['format'])
         if task['mode'] == 'revise':
             # The one file to modify: named by the decision, or the only file the task or the message gives.
-            target = task.get('target') if task.get('target') in allowed else refs[0] if len(refs) == 1 else (
-                files[0] if len(files) == 1 else None)
+            target = notes_path or (task.get('target') if task.get('target') in allowed else refs[0] if len(refs) == 1 else (
+                files[0] if len(files) == 1 else None))
             if target is None:
                 incomplete = True
                 continue
@@ -632,6 +640,10 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
         (later if waits or document and other_work else assignments).append(assignment)
     if later and not assignments and not questions:
         assignments.append(later.pop(0))  # Nothing in this turn precedes it.
+    if notes_path:
+        for assignment in [*assignments, *later]:
+            if assignment['mode'] == 'revise':
+                assignment['mode'] = notes.MODE
     if (len(assignments) == 1 and assignments[0]['mode'] == 'explore'
             and not (later or questions or incomplete or chat_recap)):
         # Explore receives the conversation and owns this entire turn. A paraphrase can change its mathematics.
@@ -697,7 +709,7 @@ def _inspection(inspect, request):
 
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
-                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False):
+                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, notes_context=None):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -739,7 +751,15 @@ it asks to look at files before deciding (route "inspect"), while inspections su
     if notebook_inspection:
         material['notebook_inspection'] = ('The answerer already has the turn-specific result of the requested '
                                            'project notebook lookup. No workspace read is needed for it.')
-    messages = [{'role': 'system', 'content': POLICY}]
+    schema, policy, notes_path = SCHEMA, POLICY, None
+    if notes_context:
+        # A notes conversation (notes.py): the notes with the request in place, and the notes worker for any change.
+        notes_path = notes_context['path']
+        material['notes_file'] = notes_context['source']
+        policy = POLICY + notes.routing_policy(notes_path)
+        schema = copy.deepcopy(SCHEMA)
+        schema['properties']['tasks']['items']['properties']['mode']['enum'].append(notes.MODE)
+    messages = [{'role': 'system', 'content': policy}]
     for item in history:
         if item.get('role') == 'user' and item.get('images'):
             text = item.get('content', '')
@@ -749,7 +769,7 @@ it asks to look at files before deciding (route "inspect"), while inspections su
     messages.append({'role': 'user', 'content': json.dumps(material, ensure_ascii=False),
                      **({'images': copy.deepcopy(current_images)} if current_images is not None else {})})
     def decide(messages):
-        payload = {'model': model, 'stream': True, 'think': False, 'format': SCHEMA,
+        payload = {'model': model, 'stream': True, 'think': False, 'format': schema,
                    '_sh_bounded_routing': True,
                    'messages': messages,
                    'options': {'num_ctx': ctx, 'num_predict': OUTPUT_TOKENS, 'temperature': temperature}}
@@ -849,7 +869,7 @@ it asks to look at files before deciding (route "inspect"), while inspections su
             decision = {**decision, 'route': 'workers', 'reason': 'The user requested a new text file.',
                         'tasks': [{'mode': 'document', 'format': fmt, 'request': query, 'files': []}]}
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}
-    return {'route': decision['route'], **_validated_tasks(decision, query, files, reading, known_files), 'effort': decision['effort'], 'reason': decision['reason'].strip(), **flags, 'stats': stats, 'allocation': allocation,
+    return {'route': decision['route'], **_validated_tasks(decision, query, files, reading, known_files, notes_path), 'effort': decision['effort'], 'reason': decision['reason'].strip(), **flags, 'stats': stats, 'allocation': allocation,
             'model': model, 'policy_version': POLICY_VERSION,
             **({'inspected': inspected} if inspected else {}),
             'prompt_sha256': hashlib.sha256(json.dumps(messages, ensure_ascii=False, sort_keys=True).encode()).hexdigest()}

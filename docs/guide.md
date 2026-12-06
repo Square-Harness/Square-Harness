@@ -246,9 +246,15 @@ No effort or Proof budgets are increased by adding images.
 Use **New project** (the `+` beside **Projects** in the sidebar) to group
 conversations around one research problem. The sidebar lists your projects
 above the conversations, one line each with its number of conversations. The
-open project holds its conversations under its row, and the list below keeps
-the conversations outside any project; choosing the open project again on its
-page closes it. Opening a project shows its page in the middle: its name, the
+open project holds its conversations under its row, and **Conversations**
+below lists only the conversations outside any project: a conversation in a
+project is always listed under its project, which opens when you open the
+conversation. Choosing the open project again on its page closes it. **Search
+conversations** finds them anyway: outside a project, the projects whose
+conversations (or name) match show above the matching conversations, under
+**Matching projects**, each with the titles of its matching conversations
+(open one from there), or "Its name matches"; opening the project keeps the
+search, within that project. Opening a project shows its page in the middle: its name, the
 first lines of its notes with **Edit the notes**, the message box (a message
 sent from there starts a conversation in the project), then its conversations
 with their state and its files. **Edit the notes** (or **Project notes** in a
@@ -284,8 +290,12 @@ experiments; the sources of the literature reviews share the remaining places.
 An unassigned conversation uses its own
 chat scope. Moving a conversation changes where future turns find its records. You can move an
 idle conversation to a project using the **Project** selector above its message
-box, including conversations that have no project yet. The conversation menu
-also offers this action. The top-level list includes unassigned chats.
+box, including conversations that have no project yet. The folder, the project,
+**Project notes**, **Attach files** and the reasoning level stay on one row above
+the message box: when the conversation column is narrow, the reasoning setting
+first drops its “Reasoning:” label, then **Project notes** and **Attach files**
+keep only their icons, and last the folder and project names are shortened. The conversation menu
+also offers this action. The top-level list shows the conversations in no project.
 Opening a project in the sidebar also opens a new conversation in that project;
 an unsent draft is not discarded without confirmation. The project's page has its
 own address (`#/free?project=…`): reloading keeps it, Back and Forward move between
@@ -520,6 +530,9 @@ one with a message.
 - **Search** sits above the conversation list (Ctrl+K, or ⌘K on a Mac). It
   finds conversations whose title or messages contain your words, ignoring case
   and accents, shows the matching passage, and stays within the open project.
+  Outside a project, it also lists the projects whose name matches or that hold
+  a matching conversation, with the titles of those conversations; opening one
+  keeps the search and shows its matches.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
@@ -606,9 +619,17 @@ one with a message.
   other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
   Julia, Rust, JavaScript, C and C++, shell, JSON, TOML and YAML. Archives and
   other files are marked as not supported. The viewer can open and save text
-  files up to the 20 MiB per-file upload allowance. To edit Markdown or text, click in the text
-  (on a Markdown page, click the rendered text or **Edit**), type, then **Save**
-  or Ctrl+S (⌘S on a Mac). The viewer's header holds these buttons, then
+  files up to the 20 MiB per-file upload allowance. To edit text, click in the text, type, then **Save**
+  or Ctrl+S (⌘S on a Mac). Markdown is shown rendered, block by block (see
+  [Asking from your notes](#asking-from-your-notes)): double-click a block to edit
+  that block alone, in place, while the rest stays rendered, as in a notebook's
+  cell. Leaving the block (a click anywhere else, Escape or Shift+Enter) saves
+  it and shows it rendered again; **Save** at the top (or Ctrl+S) saves while
+  you stay in it. **Edit** opens the whole source (at the open block's line),
+  and **Save and view** saves and goes back to the rendering (Ctrl+S saves
+  without leaving the source). **Ask** stays on the other blocks and saves your
+  edits before asking. The check boxes of a task list (`- [ ] item`) are ticked with a click
+  and saved at once, and a code block has a **Copy** button. The viewer's header holds these buttons, then
   **Download** (the file as last saved) and the close button, on one line. The file
   keeps its encoding. If the file changed on disk after you opened it (the model
   edited it, for example), it is not overwritten: reload it, or copy your text
@@ -630,8 +651,19 @@ one with a message.
   it with a new build. If compilation fails, the previous PDF stays available.
   An unsaved source draft stays in the editor when you switch to the PDF and
   back. If another edit is saved in the meantime, you can copy your draft or
-  reload the saved version. Use the − and + buttons to zoom and the percentage
-  button to fit the width. Other PDFs open in the browser's viewer.
+  reload the saved version.
+  Every PDF opens in the app's own viewer: a PDF of your folder (with or
+  without a source beside it), a write-up's or a summary's, a PDF a Python run
+  saved (its link in the conversation opens it there; a click with ⌘ or Ctrl
+  still opens a browser tab), the pages of a Word file, and a source file read
+  at a page, which opens at that page. Use the − and + buttons to zoom and the
+  percentage button to fit the width. A PDF with an outline (its bookmarks: a
+  LaTeX document's sections with `hyperref`) has an **Outline** button left of
+  the zoom. The outline opens over the left of the pages, as in the browser's
+  viewer: an entry with entries under it opens and closes with its arrow
+  (those the PDF marks closed start closed), and clicking an entry brings its
+  heading to the top. It stays open until you click the button again or press
+  Escape. A PDF without an outline has no button.
   Closing or leaving an editor with unsaved changes asks first.
   Text files are best saved as UTF-8. Older files in Latin-1 or
   Windows-1252 (accents saved by an older editor) are read too, in the encoding
@@ -866,12 +898,14 @@ app and the other way round: both use the same saved files.
 | TikZ | One figure as a standalone TikZ file and its PDF, from a description or a picture | `@tikz` | web app only |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
 
-Two skills are not in this table because you do not call them by name:
+Three skills are not in this table because you do not call them by name:
 
 - The **sanity check** is the short Python check that Explore, Proof and Review run themselves; see
   [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
 - **Summarize** is the summary form of the Write-up. `@writeup` with nothing after it starts it, and so does
   the Assistant when you ask for a summary document; see [Write-up](#write-up).
+- The **notes** writer changes a Markdown file from its own conversation, when you ask about it with **Ask**
+  in the file viewer; see [Asking from your notes](#asking-from-your-notes).
 
 The Assistant and all workers use a sampling temperature of 1 by default, including
 on retries. To run an experiment at a different temperature, pass `--temperature`
@@ -1781,7 +1815,11 @@ How it works:
 
 From a conversation, the card has three actions. **View** opens the compiled
 PDF in a notebook tab (download it from the viewer's toolbar); a write-up that
-did not compile has no View. **.tex** opens the main LaTeX file in a notebook
+did not compile has no View. ⌘+click (Ctrl+click) the PDF to open the main
+LaTeX file at that line, as for a source and its PDF in your folder; the same
+click on the write-up's own page shows its `.tex` there. A PDF compiled before
+write-ups kept their SyncTeX data opens the `.tex` at an estimated line, and
+says so. **.tex** opens the main LaTeX file in a notebook
 tab, read-only: it is kept with the job, not in your folder. **Download all
 (.zip)** gives the LaTeX and the exact code, figures and template files it
 needs, and the body alone as `document-body.tex`; extract it into a folder to
@@ -1939,6 +1977,9 @@ that file however short it is. A file you name as an input or as a model
 ("reads data.csv", "the same options as solver.py") is not taken for the
 output name. Otherwise the worker derives the name from the title and chooses
 a format appropriate to the content, such as Markdown, Python, CSV or JSON.
+A Markdown document is written as structured notes: one heading or item for
+each separate point, one block per idea, a task list for things to check off,
+code in fenced blocks (see [Asking from your notes](#asking-from-your-notes)).
 A LaTeX document is compiled with up to three repair attempts. A successful
 build saves the source and PDF with the same stem. If compilation fails, the
 source is available with a warning. A Python or JSON draft that fails its
@@ -2009,8 +2050,11 @@ Select **View changes** beside the revision to compare the saved versions,
 including Markdown and plain text. The viewer shows deleted and added lines,
 highlights the changed words, and displays the line numbers before and after.
 Use the arrows beside "Change 2 of 7", or the strip beside the scroll bar, to
-jump between changes in a long file. Long unchanged stretches are folded, and
-their buttons open up to 250 more lines at a time from either end. The reply
+jump between changes in a long file. Long unchanged stretches are folded (three
+unchanged lines stay around each change), and their buttons open up to 250 more
+lines at a time from either end; **Hide unchanged lines**, at the top of lines
+you opened (shown on pointing, like **Revert this change**), folds them again.
+The reply
 in the conversation says what changed in words; the panel keeps that account
 folded under **What changed, in words** so that the changes come first.
 
@@ -2072,6 +2116,78 @@ latest version, and deleting the conversation deletes the earlier versions (the
 files keep their latest one). The Assistant uses them to see what you changed
 in such a file since its worker wrote it: ask "check what I just changed in
 solver.py" and it compares the file with its own last version.
+
+### Asking from your notes
+
+A Markdown file (`.md`) of the open folder is shown in the file viewer block by
+block: a heading, a paragraph, a list, a table, a code or a formula block. Point
+anywhere level with a block, from the edge of the notes, and click **Ask** in the
+margin: a writing zone opens under it. Write
+a question or a request about that block ("complete this proof", "what does
+this mean?", "turn this into a checklist") and press Enter (Shift+Enter for a
+new line, Escape to close). **Ask** appears only on the rendered notes, not in
+the editor, in the colours of **Send**. Notes are shown with lines 20% longer
+than other text; beside their conversation they are a tab of its notebook.
+
+Each such file has a conversation of its own, named after it, at the reasoning
+level you chose (High by default), and always in a project, so that the
+conversations about some notes stay together. Your first question creates it,
+and it opens with the notes as a tab of its notebook:
+
+- notes in a project's folder get their conversation in that project;
+- notes that come from a conversation of a project (it wrote or changed them
+  with Document or Revise, or you attached them to one of its messages) get
+  their conversation in that project, and stay where they are;
+- other notes (from conversations outside any project, or put in the folder by
+  you) get a new project, named after their first heading or the file name.
+  The notes go into its folder, with copies of the files they link to (their
+  links are corrected) and of the files of the conversations they come from:
+  what was attached to their messages and the documents their workers made or
+  changed (at most 40 files and 50 MB in all). Those
+  conversations keep working on the originals. When no conversation refers to the notes,
+  they are moved there. When one does, they are copied, so that this
+  conversation keeps its links and versions; the original stays where it was,
+  the new conversation works on the copy, and a question asked from the
+  original goes to it too. The conversations the notes come from (all of
+  them: each conversation that wrote or changed the notes, or a message of
+  which, once sent, attached them; a file left in the message box without
+  sending does not count) join the new project (one still working stays where it is: move it from its options
+  when it is done). A line at the top of the new conversation
+  says what was moved or copied. The question is shown under its block while it is
+answered, and in the conversation with **Asked in** and the place, which opens
+the notes. You can also write in that conversation directly, about the notes as
+a whole.
+
+When your question opens the conversation, the notes beside it show the block
+you asked about at the same height, not the top of the file. In the sidebar, a
+notes conversation has a document mark before its title. Opening it opens its
+notes beside it on a wide screen, in its notebook. Once you close them they stay
+closed while the conversation is open; **Asked in** under a question opens them
+again.
+
+The Assistant reads the notes with your question placed where you asked it, so
+"this" and "here" mean that block, and plans the work as for any message: a
+missing proof starts a Proof, a reference a Literature Check, a requested
+computation a Python Lab run, and so on, each shown in the conversation. Then:
+
+- a question (what this means, whether it is right, a short computation, code
+  to copy) is answered in the conversation, code in blocks with a **Copy**
+  button; the notes are not changed;
+- a change to the notes (complete, add, correct, restructure, make a checklist)
+  is written into the file by the notes' own writer, once the work it needs is
+  done (a proof, for example, is written in only if its review found no issue).
+  It changes that file only, where you asked unless you say otherwise, and
+  keeps the rest as it is. The notes refresh in the viewer when it is done, and
+  the reply says in a sentence or two what was added and where, rather than a
+  list of changes. **View changes** in its box shows the change, with
+  **Revert** to put the notes back, right after the turn.
+
+The writer keeps notes structured: one block per idea, a heading for each
+topic, a task list (`- [ ] item`) for things to check off, code in fenced
+blocks, mathematics in `$...$` and `$$...$$`. Write-up, Document and Revise are
+not offered in a notes conversation: the notes are the only file it changes. A
+renamed or moved file starts a new conversation. Footnotes are not rendered in
+the block view.
 
 ### Python Lab and the sanity check
 

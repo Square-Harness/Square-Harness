@@ -57,6 +57,8 @@ export const MailIcon = (p: IconProps) => <Icon {...p}><rect x="3.5" y="5.5" wid
 export const ExternalIcon = (p: IconProps) => <Icon {...p}><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></Icon>
 // A panel with its edge: the side a panel slides to (left list, right overview).
 export const PanelLeftIcon = (p: IconProps) => <Icon {...p}><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M9.5 4.5v15" /><path d="M16 10l-2 2 2 2" /></Icon>
+/** A table of contents, its second level indented: a PDF's outline. */
+export const OutlineIcon = (p: IconProps) => <Icon {...p}><path d="M4 6h1M8 6h12M7.5 12h1M11.5 12h8.5M7.5 18h1M11.5 18h8.5" /></Icon>
 export const PanelRightIcon = (p: IconProps) => <Icon {...p}><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M14.5 4.5v15" /><path d="M8 10l2 2-2 2" /></Icon>
 /** Two arrows pointing outwards, to the top right and the bottom left: expand a panel. */
 export const ExpandIcon = (p: IconProps) => <Icon {...p}><path d="M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6" /></Icon>

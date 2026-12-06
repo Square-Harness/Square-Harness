@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { MODE_CALLS, callName, coverOf, modeOptions, modeQuery, typedCall, updateCall, validCall, type ModeCall, type ModeQuery } from '../modeCalls'
+import type { RouteMode } from '../api'
 import { CloseIcon } from './Icons'
 import { Glyph } from './Glyph'
 import './ModeMessage.css'
@@ -18,10 +19,12 @@ function usePhone() {
   }, onPhone)
 }
 
-export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disabled, placeholder }: {
+export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disabled, placeholder, exclude }: {
   value: string; onChange: (value: string) => void
   /** The field's hint on a wide screen (the start page and a project page have their own). */
   placeholder?: string
+  /** Skills this conversation does not offer (a notes conversation's writers). */
+  exclude?: RouteMode[]
   call: ModeCall | null; onCall: (call: ModeCall | null) => void
   onSend: () => void; disabled: boolean
   /** Keys the skill menu did not take (message recall); returns true when it handled the key. */
@@ -45,7 +48,7 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
   }, [pinned])
-  const options = query ? modeOptions(query.query) : []
+  const options = query ? modeOptions(query.query, exclude) : []
   const open = !disabled && options.length > 0
   useLayoutEffect(() => {
     const caret = selectedCaret.current

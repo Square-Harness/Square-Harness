@@ -569,7 +569,8 @@
 .workspace-open > span { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
 .composer-chip-label { color: var(--text-3); }
 .composer-chip:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
-.composer-chip select { min-width: 0; max-width: 220px; padding: 0 20px 0 0; border: 0; border-radius: 0; background-color: transparent; background-position: right 0 center; color: var(--text); font: inherit; font-weight: 700; cursor: pointer; text-overflow: ellipsis; }
+/* As wide as the chosen name (not the longest option) where the browser can. */
+.composer-chip select { field-sizing: content; min-width: 0; max-width: 220px; padding: 0 20px 0 0; border: 0; border-radius: 0; background-color: transparent; background-position: right 0 center; color: var(--text); font: inherit; font-weight: 700; cursor: pointer; text-overflow: ellipsis; }
 .composer-chip select:focus { outline: none; }
 .composer-chip select:disabled { cursor: not-allowed; }
 
@@ -868,6 +869,8 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .project-row { margin-bottom: 2px; border-radius: var(--r-control); }
 .project-open { min-height: 34px; padding: 0 4px 0 8px; font: var(--ui); }
 .project-open > svg { color: var(--text-2); }
+/* The conversation of Markdown notes: a document mark before its title, in the colour of the project marks. */
+.side-notes-mark { display: inline-flex; vertical-align: -2px; margin-inline-end: 6px; color: var(--text-2); }
 .project-count { min-width: 0; padding: 0 4px; border-radius: 0; background: none; color: var(--text-3); font: var(--label); font-weight: 400; }
 .project-row-open { background: var(--sheet); box-shadow: inset 0 0 0 1px var(--line); }
 .project-row-open:hover { background: var(--sheet); }

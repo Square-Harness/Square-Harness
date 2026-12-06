@@ -13,13 +13,13 @@ import { href, notebook, projectHref, type Mode, type Route } from '../router'
 import { deleteConversation, refreshLists, refreshStatus, useApp, useNow, type AppState } from '../store'
 import { BrandMark } from './ModelMark'
 import { ModelPicker } from './ModelPicker'
-import { ProjectNav } from './Projects'
+import { openProject, ProjectNav } from './Projects'
 import { ErrorNote, Meter, Modal } from './common'
 import { PersonalizationSettings } from './Personalization'
 import { FolderBrowser } from './FolderBrowser'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { Glyph } from './Glyph'
-import { ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, TrashIcon } from './Icons'
+import { ChevronIcon, CloseIcon, FileIcon, FolderIcon, InfoIcon, MenuIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, ProjectIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, TrashIcon } from './Icons'
 import { clearDrafts } from '../drafts'
 import { ScrollThumb } from './ScrollThumb'
 import { CountSquares, proofLook, researchLook, reviewStatusLook, Square } from './Square'
@@ -178,6 +178,9 @@ function SideList({ route, app }: { route: Route; app: AppState }) {
 }
 
 /** Text with the part a search matched marked; plain text only (titles with mathematics stay typeset). */
+/** A title without LaTeX: its match can be highlighted (one with LaTeX is typeset whole). */
+const plainTitle = (title: string) => !/[$\\]/.test(title)
+
 function Highlighted({ text, query }: { text: string; query: string }) {
   const found = findFolded(text, query)
   if (!found) return <>{text}</>
@@ -240,27 +243,55 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
   if (!app.chats) return <p className="side-empty muted">Loading…</p>
   const project = app.projects?.find((item) => item.id === app.projectFilter)
   const searching = !!query.trim()
+  // A conversation in a project is listed only under that project (Projects, above). A project that is no longer
+  // listed leaves its conversations here; while the projects load, a conversation with a project waits for them.
+  const projectOf = (id?: string | null) => id ? (app.projects ? app.projects.find((item) => item.id === id) ?? null : true) : null
   // Search results keep the live list's rows (status, deletions) and add the server's excerpt; a search stays within
-  // the open project. Otherwise, while a project is open, its conversations are under its row and this list keeps the
-  // ones outside any project.
+  // the open project.
   const live = new Map(app.chats.map((chat) => [chat.id, chat]))
-  const chats = searching ? (search.result?.chats || []).flatMap((hit) => live.has(hit.id) ? [{ ...live.get(hit.id)!, match: hit.match }] : [])
-    .filter((chat) => !project || chat.project_id === project.id)
-    : project ? app.chats.filter((chat) => !chat.project_id) : app.chats
+  const hits = searching ? (search.result?.chats || []).flatMap((hit) => live.has(hit.id) ? [{ ...live.get(hit.id)!, match: hit.match }] : []) : []
+  const chats = searching ? hits.filter((chat) => project ? chat.project_id === project.id : !projectOf(chat.project_id))
+    : app.chats.filter((chat) => !projectOf(chat.project_id))
+  // Outside a project, a search also shows the projects whose conversations or name match, with the titles of their
+  // matching conversations; opening the project keeps the search, within it.
+  const matched = new Map<string, typeof hits>()
+  if (searching && search.result && !project) {
+    for (const chat of hits) {
+      const owner = projectOf(chat.project_id)
+      if (owner && owner !== true) matched.set(owner.id, [...(matched.get(owner.id) || []), chat])
+    }
+    for (const item of app.projects || []) if (!matched.has(item.id) && findFolded(item.name, query)) matched.set(item.id, [])
+  }
+  const projects = (app.projects || []).filter((item) => matched.has(item.id))
+  const inProjects = app.chats.some((chat) => projectOf(chat.project_id))
   const label = searching ? (project ? 'Matches in this project' : 'Matching conversations') : 'Conversations'
-  return (
+  return <>
+    {projects.length > 0 && <section className="side-section side-project-matches" aria-label="Matching projects">
+      <div className="side-label"><span>Matching projects</span></div>
+      {projects.map((item) => <div key={item.id} className="project-block project-match">
+        <div className="project-row">
+          <button type="button" className="project-open" title={`Open ${item.name}`} onClick={() => openProject(item.id)}>
+            <ProjectIcon size={16} />
+            <span className="project-name">{plainTitle(item.name) ? <Highlighted text={item.name} query={query} /> : item.name}</span>
+          </button>
+        </div>
+        {matched.get(item.id)!.length
+          ? <ChatRows route={route} app={app} chats={matched.get(item.id)!} query={query} nested titles />
+          : <p className="side-empty side-quiet side-nest">Its name matches.</p>}
+      </div>)}
+    </section>}
     <section className="side-section side-conversations" aria-label={label}>
-      <div className="side-label"><span>{label}</span></div>
+      {!(searching && search.result && projects.length && !chats.length) && <div className="side-label"><span>{label}</span></div>}
       {searching && <ErrorNote>{search.error}</ErrorNote>}
       {searching && search.searching && !search.result && <p className="side-empty muted" role="status">Searching…</p>}
-      {searching && search.result && !chats.length && <p className="side-empty muted" role="status">
+      {searching && search.result && !chats.length && !projects.length && <p className="side-empty muted" role="status">
         No conversation{project ? ' in this project' : ''} mentions “{query.trim()}”.{project ? ' Close the project to search everywhere.' : ' Search looks in titles and messages.'}
       </p>}
       {searching && search.result?.truncated && <p className="side-empty muted small">Only the most recent conversations were searched. Use more specific words to search further.</p>}
-      {!searching && !chats.length && <p className="side-empty muted">{project && app.chats.length ? 'Every conversation here belongs to a project.' : MODES.free.empty}</p>}
+      {!searching && !chats.length && <p className="side-empty muted">{inProjects ? 'Every conversation is in a project.' : MODES.free.empty}</p>}
       <ChatRows route={route} app={app} chats={chats} query={searching ? query : ''} />
     </section>
-  )
+  </>
 }
 
 /** The state a conversation row reports with a square: its work running or queued. A conversation at rest shows the
@@ -276,8 +307,11 @@ export function rowState(chat: ChatListItem, app: AppState, now: number) {
   return null
 }
 
-/** Conversation rows: the title, then one status line, with a square only when there is a state to report. */
-function ChatRows({ route, app, chats, query = '', nested = false }: { route: Route; app: AppState; chats: (ChatListItem & { match?: string })[]; query?: string; nested?: boolean }) {
+/** Conversation rows: the title, then one status line, with a square only when there is a state to report. `titles`:
+ * the title alone (the matching conversations of a project a search found). */
+function ChatRows({ route, app, chats, query = '', nested = false, titles = false }: {
+  route: Route; app: AppState; chats: (ChatListItem & { match?: string })[]; query?: string; nested?: boolean; titles?: boolean
+}) {
   const [selected, setSelected] = useState<ChatListItem | null>(null)
   const [actions, setActions] = useState<ChatListItem | null>(null)
   const now = useNow()
@@ -285,7 +319,6 @@ function ChatRows({ route, app, chats, query = '', nested = false }: { route: Ro
   useEffect(() => {
     if (selected && app.chats && !app.chats.some((chat) => chat.id === selected.id)) setSelected(null)
   }, [app.chats, selected])
-  const plainTitle = (title: string) => !/[$\\]/.test(title)
   if (nested && !chats.length) return <p className="side-empty side-quiet side-nest">No conversations yet. Start one from the project's page.</p>
   return (
     <div className={nested ? 'side-nest' : undefined}>
@@ -319,15 +352,16 @@ function ChatRows({ route, app, chats, query = '', nested = false }: { route: Ro
                 }, 0))
               }}>
               <span className="side-body">
-                <span className="side-name">{query && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
-                {query && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}
-                <span className="side-meta">
+                <span className="side-name">{chat.notes && <span className="side-notes-mark" title={'The conversation of the notes ' + chat.notes}><FileIcon size={14} /></span>}
+                  {query && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
+                {!titles && query && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}
+                {!titles && <span className="side-meta">
                   {state ? <><Square variant={state.variant} size={12} label={state.variant === 'running' ? 'Working' : 'Queued'} /><span className="side-status">{state.text}</span></>
                     : <>
                       {chat.kind !== 'free' && <span className="side-kind" title="A conversation from an earlier version">{MODES[chat.kind].label}</span>}
                       {!(query && chat.match) && <span className="side-preview">{/^\s*(?:##\s*)?Investigation report\b/i.test(chat.preview || '') ? 'Investigation report' : chat.preview ? <Inline mathProse limit={80}>{chat.preview}</Inline> : 'No answer yet'}</span>}
                     </>}
-                </span>
+                </span>}
               </span>
             </a>
             <button type="button" className="icon-btn row-more" aria-label={`Conversation options: ${chat.title}`} title="Rename, move or delete"

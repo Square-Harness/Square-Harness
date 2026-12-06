@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, PDF_FIT, type Chat, type ProofDetail, type RecordEntry, type ResearchDetail } from '../api'
+import { api, type Chat, type ProofDetail, type RecordEntry, type ResearchDetail } from '../api'
 import { displayOf } from '../artifacts'
 import { ago, plural } from '../format'
 import type { PaperLinks } from '../mathtext'
@@ -18,6 +18,7 @@ import { Report, Passage, flaggedCitations } from '../views/ResearchView'
 import { TexSource } from '../views/WriteupView'
 import { ArtifactView } from '../views/ChatView'
 import { CodeView } from './CodeEditor'
+import { PdfView, type PdfPoint } from './PdfView'
 import { ErrorNote, useLoad } from './common'
 import { DocumentActions } from './JobDownloads'
 import { Inline, Markdown, MathMacrosProvider } from './Markdown'
@@ -310,6 +311,49 @@ function usePaperLinks(data?: ResearchDetail) {
   }, [data?.references])
 }
 
+/** A line to show in a write-up's LaTeX (its `<job>:tex` result), asked for by a Cmd+click (Ctrl+click) in its PDF,
+ * kept here for the result, which opens after the click or is already open behind the PDF. */
+const resultLines = new Map<string, { line: number; approximate: boolean; key: number }>()
+const RESULT_LINE = 'square-result-line'
+
+function showResultLine(id: string, line: number, approximate: boolean) {
+  resultLines.set(id, { line, approximate, key: Date.now() })
+  window.dispatchEvent(new CustomEvent(RESULT_LINE, { detail: id }))
+}
+
+function useResultLine(id: string) {
+  const [value, setValue] = useState(() => resultLines.get(id))
+  useEffect(() => {
+    setValue(resultLines.get(id))
+    const update = (event: Event) => { if ((event as CustomEvent<string>).detail === id) setValue(resultLines.get(id)) }
+    window.addEventListener(RESULT_LINE, update)
+    return () => window.removeEventListener(RESULT_LINE, update)
+  }, [id])
+  return value
+}
+
+/** A PDF result in the app's viewer. A write-up's or a summary's has its LaTeX one Cmd+click (Ctrl+click) away:
+ * the click opens its .tex at that line (an estimate for a PDF compiled before write-ups kept their SyncTeX map). */
+function ResultPdf({ output }: { output: WorkOutput }) {
+  const [error, setError] = useState('')
+  const latex = output.kind === 'pdf' && (output.mode === 'writeup' || output.mode === 'summarize')
+  const toSource = async (point: PdfPoint) => {
+    setError('')
+    try {
+      const found = await api.researchInverse(output.job, point.page, point.x, point.y, point.fraction)
+      showResultLine(output.job + ':tex', found.line, found.approximate)
+      openResult(output.job + ':tex')
+    } catch (reason) {
+      setError((reason as Error).message)
+    }
+  }
+  return <>
+    <ErrorNote>{error}</ErrorNote>
+    <PdfView url={output.url} name={output.fileName || output.name} version={output.time + ':' + output.status}
+      onSource={latex ? (point) => void toSource(point) : undefined} />
+  </>
+}
+
 /**
  * A document result as the file viewer shows it: the document alone (a PDF, a rendered review or report, coloured
  * LaTeX or BibTeX, a figure), without the notebook's title, request and buttons, which the reader has in the
@@ -341,14 +385,14 @@ function ResultText({ output, chat }: { output: WorkOutput; chat: string }) {
   const flagged = useMemo(() => research ? flaggedCitations(research) : new Set<string>(), [research])
   const issues = useMemo(() => research ? [...new Set([...research.citation_issues, ...research.review_context_issues, ...research.warnings])] : [], [research])
   const display = output.file ? displayOf(output.file.mime_type) : null
+  const target = useResultLine(output.job + ':' + output.kind)
   if (output.office) {
     const { format, name, preview, preview_url, warnings, sources, url } = output.office
     return <OfficeFilePreview format={format} name={name} preview={preview} pdfUrl={preview_url} warnings={warnings} sources={sources}
       pagesUrl={format === 'pdf' ? undefined : url + '/pages?v=' + (output.office.version ?? 0)}
       load={format === 'pdf' ? undefined : async (offset, sheet) => (await api.officeView(url, { sheet, offset })).office} />
   }
-  if (output.kind === 'pdf' || display === 'document')
-    return <iframe className="file-view-frame" title={output.fileName || output.name} src={output.url + (output.kind === 'pdf' ? PDF_FIT : '')} />
+  if ((output.kind === 'pdf' || display === 'document') && output.url) return <ResultPdf output={output} />
   if (output.file && output.url) return <ArtifactView artifact={{ ...output.file, url: output.url }} />
   if (error) return <ErrorNote>{error}</ErrorNote>
   if (!value) return <p role="status" className="muted">Loading the document…</p>
@@ -359,7 +403,12 @@ function ResultText({ output, chat }: { output: WorkOutput; chat: string }) {
       : research ? <Report data={research} flagged={flagged} issues={issues} onCite={setCite} /> : <Markdown>{value.text}</Markdown>}
     {passage}
   </div>
-  return <CodeView name={output.fileName || (output.kind === 'bib' ? 'references.bib' : 'document.tex')} text={value.text} />
+  return <>
+    {target?.approximate && <p className="warning-note" role="status">This source line is an estimate. This PDF was compiled
+      without a SyncTeX map.</p>}
+    <CodeView key={target?.key} name={output.fileName || (output.kind === 'bib' ? 'references.bib' : 'document.tex')} text={value.text}
+      lines={target && { start: target.line, end: target.line }} />
+  </>
 }
 
 function LiteratureReading({ output, data, error }: { output: WorkOutput; data?: ResearchDetail; error: string }) {
@@ -441,8 +490,7 @@ function OutputPreview({ output, chat }: { output: WorkOutput; chat: string }) {
       ['tex', 'body', 'bib'].includes(output.kind) ? <pre className="work-output-source">{text}</pre> : <Markdown>{text}</Markdown>)}
     {cite && research && <CitedPassage data={research} cite={cite} onClose={() => setCite('')} />}
     {output.file && output.url && <ArtifactView artifact={{ ...output.file, url: output.url }} purpose={output.objective} />}
-    {(output.kind === 'pdf' || display === 'document') && <iframe className="work-output-frame" title={output.name}
-      src={output.url} />}
+    {(output.kind === 'pdf' || display === 'document') && output.url && <div className="work-output-pdf"><ResultPdf output={output} /></div>}
     {output.kind === 'source' && <p className="muted">Download the ZIP to inspect the source files.</p>}
     {output.kind === 'document' && output.path && <div className="work-tab-actions">
       <DocumentActions outputs={{ document: output.path, ...(output.pdfPath && { pdf: output.pdfPath }) }} /></div>}

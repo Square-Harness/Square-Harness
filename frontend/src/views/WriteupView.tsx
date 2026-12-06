@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, type ResearchDetail, type WriteupPlan } from '../api'
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { Collapse, ErrorNote, WorkProgressNote, useLoad } from '../components/common'
@@ -13,7 +13,7 @@ import { go, useRouteValue } from '../router'
 import { activeTasks, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
-import { PdfView } from '../components/PdfView'
+import { PdfView, type PdfPoint } from '../components/PdfView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
 import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StreamBody, Thinking, useJobControl, useLiveStream, type Embedded } from './shared'
 
@@ -101,6 +101,19 @@ function WriteupResult({ data, ours, onCite, headFile }: { data: ResearchDetail;
   const [view, setView] = useState<'pdf' | 'tex'>('pdf')
   const showing = pdf && view === 'pdf' ? 'pdf' : 'tex'
   const saved = data.outputs?.tex
+  // Cmd+click (Ctrl+click) in the PDF: the .tex at that line (an estimate for a PDF compiled without a SyncTeX map).
+  const [target, setTarget] = useState<SourceTarget | null>(null)
+  const [error, setError] = useState('')
+  const toSource = async (point: PdfPoint) => {
+    setError('')
+    try {
+      const found = await api.researchInverse(data.id, point.page, point.x, point.y, point.fraction)
+      setTarget({ ...found, key: Date.now() })
+      setView('tex')
+    } catch (reason) {
+      setError((reason as Error).message)
+    }
+  }
   return <>
     {(pdf || saved || data.outputs?.source) && <div className="outputs">
       {pdf && data.document && <span className="segmented writeup-switch" role="group" aria-label="Show">
@@ -112,8 +125,10 @@ function WriteupResult({ data, ours, onCite, headFile }: { data: ResearchDetail;
         title="The PDF, the LaTeX and the code, figures and template files it needs, to compile it yourself">Download all (.zip)</a>}
       {data.outputs?.download && data.outputs.body && <a className="btn btn-small btn-quiet" href={api.researchBodyUrl(data.id)} download={data.outputs.body} title="The text alone, without preamble, title or bibliography: paste it into your paper or \input it. Definitions it needs are listed at its top.">Body .tex</a>}
     </div>}
-    {showing === 'pdf' ? <div className="writeup-pdf"><PdfView url={api.researchPdfUrl(data.id)} name={typeof data.outputs?.pdf === 'string' ? data.outputs.pdf : 'The PDF'} version={data.updated_at} /></div>
-      : <DocumentTab data={data} ours={ours} onCite={onCite} />}
+    <ErrorNote>{error}</ErrorNote>
+    {showing === 'pdf' ? <div className="writeup-pdf"><PdfView url={api.researchPdfUrl(data.id)} name={typeof data.outputs?.pdf === 'string' ? data.outputs.pdf : 'The PDF'} version={data.updated_at}
+        onSource={data.document ? (point) => void toSource(point) : undefined} /></div>
+      : <DocumentTab data={data} ours={ours} onCite={onCite} target={target} />}
     {saved && <p className="muted small">Saved as <code>{saved}</code>{typeof data.outputs?.pdf === 'string' && <>, <code>{data.outputs.pdf}</code></>}{data.outputs?.body && <> and the body alone, <code>{data.outputs.body}</code>,</>} in your folder.</p>}
   </>
 }
@@ -151,7 +166,10 @@ function WriteupDetails({ data, onArtifact }: { data: ResearchDetail; onArtifact
   </>
 }
 
-function DocumentTab({ data, ours, onCite }: { data: ResearchDetail; ours: boolean; onCite: (ref: string) => void }) {
+/** A line of the document to show (from a click in its PDF): `key` tells one click from the next on the same line. */
+type SourceTarget = { line: number; approximate: boolean; key: number }
+
+function DocumentTab({ data, ours, onCite, target }: { data: ResearchDetail; ours: boolean; onCite: (ref: string) => void; target?: SourceTarget | null }) {
   const flagged = flaggedCitations(data)
   const errorLines = new Set((data.compile?.errors || []).filter((e) => e.file === 'document.tex' && e.line).map((e) => e.line as number))
   return (
@@ -162,7 +180,9 @@ function DocumentTab({ data, ours, onCite }: { data: ResearchDetail; ours: boole
           <p className="caveat">{data.conversion_source ? 'Converted from the saved Markdown source.' : data.document.includes('% src:')
             ? <>Model draft. Each <code>% src</code> mark opens the note lines a paragraph came from; red ones cite lines that were never read. TODO comments are left for you.</>
             : <>Model draft: read it before using it. <code>% TODO</code> comments mark points for you to settle.</>}</p>
-          <TexSource text={data.document} onCite={onCite} flagged={flagged} errorLines={errorLines} />
+          {target?.approximate && <p className="warning-note" role="status">This source line is an estimate. This PDF was
+            compiled without a SyncTeX map.</p>}
+          <TexSource text={data.document} onCite={onCite} flagged={flagged} errorLines={errorLines} target={target} />
         </>
       ) : data.sections?.some((s) => s.complete) ? (
         <>
@@ -213,15 +233,24 @@ function highlight(line: string): ReactNode[] {
   return parts
 }
 
-export function TexSource({ text, onCite, flagged, errorLines }: { text: string; onCite: (ref: string) => void; flagged: Set<string>; errorLines: Set<number> }) {
+export function TexSource({ text, onCite, flagged, errorLines, target }: {
+  text: string; onCite: (ref: string) => void; flagged: Set<string>; errorLines: Set<number>
+  /** A line to show, in the middle of the view and marked (a click in the PDF). */
+  target?: SourceTarget | null
+}) {
   const lines = useMemo(() => text.split('\n'), [text])
+  const box = useRef<HTMLPreElement>(null)
+  useLayoutEffect(() => {
+    if (target) box.current?.children[target.line - 1]?.scrollIntoView({ block: 'center' })
+  }, [target])
   return (
-    <pre className="source tex">
+    <pre ref={box} className="source tex">
       {lines.map((line, index) => {
         const provenance = line.match(/^(\s*)%\s*src:\s*(.*)$/)
         const refs = provenance ? [...provenance[2].matchAll(/\[([^\]]+)\]/g)].map((m) => m[1]) : []
         return (
-          <div key={index} className={'source-line' + (errorLines.has(index + 1) ? ' source-error' : '') + (provenance ? ' source-provenance' : '')}>
+          <div key={index} className={'source-line' + (errorLines.has(index + 1) ? ' source-error' : '') + (provenance ? ' source-provenance' : '')
+            + (target?.line === index + 1 ? ' source-target' : '')}>
             <span className="source-number">{index + 1}</span>
             <span className="source-text">
               {provenance ? (

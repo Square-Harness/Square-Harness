@@ -17,12 +17,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from .. import revisions
 from ..ledger import LedgerError, _atomic_write, _directory, _read, _regular
 from ..tools import decode_text, unicode_source
 from ..writeup import compile_latex
+from . import store
 from .store import VIEW_RAW_BYTES, VIEW_TEXT_BYTES, root_file
 
 COMPILE_SECONDS = 90
@@ -255,9 +257,7 @@ def inverse(base, root, pdf_rel, page, x, y, fraction):
     tex = pair_of(base, pdf_rel)
     if tex is None or not tex.lower().endswith('.tex'):  # only from the PDF side of a pair
         raise ValueError('This PDF has no LaTeX source of the same name beside it')
-    if (type(page) is not int or page < 1 or not all(type(v) in (int, float) and abs(v) <= sys.float_info.max
-                                                   for v in (x, y, fraction))):
-        raise ValueError('Give the page and the point in it')
+    _check_point(page, x, y, fraction)
     source, pdf = root_file(base, tex), root_file(base, pdf_rel)
     if source.stat().st_size > VIEW_TEXT_BYTES or pdf.stat().st_size > VIEW_RAW_BYTES:
         raise ValueError('This source or PDF exceeds the viewer file size limit.')
@@ -265,20 +265,71 @@ def inverse(base, root, pdf_rel, page, x, y, fraction):
         meta, data = _record(root, tex)
     if (meta is not None and meta.get('pdf_sha') == _sha(pdf.read_bytes()) and
             meta.get('tex_sha') == _sha(source.read_bytes()) and _inputs_current(source, meta.get('inputs'))):
-        for block in _query(data, ['edit', '-o', f'{page}:{x:.2f}:{y:.2f}:{{pdf}}']):
-            found = _SCRATCH.search(block.get('Input', ''))
-            if not found or not block.get('Line', '').isdigit() or int(block['Line']) < 1:
-                continue
-            name, line = found.group(1), int(block['Line'])
-            if name == 'document.tex':
-                return {'tex': tex, 'line': line, 'approximate': False}
+        found = _source_at(data, page, x, y)
+        if found and found[0] == 'document.tex':
+            return {'tex': tex, 'line': found[1], 'approximate': False}
+        if found:
             # An \input file of the source's folder: open it there.
             folder = tex.rsplit('/', 1)[0] + '/' if '/' in tex else ''
             try:
-                root_file(base, folder + name)
-                return {'tex': folder + name, 'line': line, 'approximate': False}
+                root_file(base, folder + found[0])
+                return {'tex': folder + found[0], 'line': found[1], 'approximate': False}
             except (ValueError, LookupError, OSError):
-                break
+                pass
     count = decode_text(source.read_bytes(), source.name)[0].count('\n') + 1
-    line = round(min(1.0, max(0.0, float(fraction))) * (count - 1)) + 1
-    return {'tex': tex, 'line': line, 'approximate': True}
+    return {'tex': tex, 'line': _estimate(fraction, count), 'approximate': True}
+
+
+def _check_point(page, x, y, fraction):
+    if (type(page) is not int or page < 1 or not all(type(v) in (int, float) and abs(v) <= sys.float_info.max
+                                                   for v in (x, y, fraction))):
+        raise ValueError('Give the page and the point in it')
+
+
+def _estimate(fraction, count):
+    """The line at `fraction` of a source of `count` lines (no SyncTeX data for the PDF)."""
+    return round(min(1.0, max(0.0, float(fraction))) * (count - 1)) + 1
+
+
+def _source_at(data, page, x, y):
+    """(file, line) of the source SyncTeX gives for a point of a page, the file as named in the compile's folder
+    (document.tex, or an \\input file); None when it gives none."""
+    for block in _query(data, ['edit', '-o', f'{page}:{x:.2f}:{y:.2f}:{{pdf}}']):
+        found = _SCRATCH.search(block.get('Input', ''))
+        if found and block.get('Line', '').isdigit() and int(block['Line']) >= 1:
+            return found.group(1), int(block['Line'])
+    return None
+
+
+def _moved(line, before, after):
+    """Line `line` of the text `before` in the text `after` (a later version of it): the same line where it was kept,
+    otherwise the first line of what replaced it, or the line after what was removed."""
+    if before == after:
+        return line
+    old, new = before.split('\n'), after.split('\n')
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if i1 <= line - 1 < i2:
+            return j1 + (line - 1 - i1) + 1 if tag == 'equal' else min(j1 + 1, len(new))
+    return len(new)
+
+
+def job_inverse(root, job_id, page, x, y, fraction):
+    """The line of a write-up's LaTeX (the .tex its job keeps) at a point of a page of its compiled PDF: from the
+    SyncTeX map of that PDF's compile (writeup._record_compile), carried onto the text saved since (export drops the
+    marker lines); otherwise the line at `fraction` of the text. Returns {'line', 'approximate'}."""
+    _check_point(page, x, y, fraction)
+    text = store.research_tex(root, job_id)[1].decode('utf-8')
+    count = text.count('\n') + 1
+    folder = store._job_directory(root, job_id) / 'artifacts'
+    try:
+        meta = json.loads(_read(folder / 'compiled.synctex.json'))
+        pdf = store.research_pdf(root, job_id)
+        with os.fdopen(os.open(folder / 'compiled.synctex.gz', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+            data = stream.read()
+    except (OSError, ValueError, LedgerError, LookupError):
+        meta = None
+    if isinstance(meta, dict) and isinstance(meta.get('tex'), str) and meta.get('pdf_sha256') == _sha(pdf):
+        found = _source_at(data, page, x, y)
+        if found and found[0] == 'document.tex':  # an \input file is not kept with the job: no line of it to show
+            return {'line': min(_moved(found[1], meta['tex'], text), count), 'approximate': False}
+    return {'line': _estimate(fraction, count), 'approximate': True}

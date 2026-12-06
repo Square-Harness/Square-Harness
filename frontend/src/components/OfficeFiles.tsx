@@ -2,12 +2,13 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { Fragment, useState, type ReactNode } from 'react'
-import { fileRawUrl, PDF_FIT, type OfficeCell, type OfficeFormat, type OfficeOutput, type OfficePreview, type OfficeSource, type OfficeTable } from '../api'
+import { type OfficeCell, type OfficeFormat, type OfficeOutput, type OfficePreview, type OfficeSource, type OfficeTable } from '../api'
 import { displayPath } from '../format'
 import { officeOutputId, officeVersion } from '../outputs'
-import { openFile, openResult, useRoute, viewHref } from '../router'
+import { openResult, openViewer, useRoute, viewerHref, type ViewerTarget } from '../router'
 import { useApp } from '../store'
 import { DownloadIcon, FileIcon, PanelRightIcon } from './Icons'
+import { PdfView } from './PdfView'
 import './OfficeFiles.css'
 
 /** A deliverable PDF is always a filled copy of the form the user attached. */
@@ -297,19 +298,21 @@ function OfficeSources({ sources }: { sources: OfficeSource[] }) {
   }
   return <details className="work-fold office-sources">
     <summary>Files read for this result</summary>
-    <ul>{[...links].map(([key, { path, label, page }]) => <li key={key}>{page
-      ? <a href={fileRawUrl(path) + '#page=' + page} target="_blank" rel="noopener noreferrer">{label}</a>
-      : <a href={viewHref(route, path)} onClick={event => {
+    <ul>{[...links].map(([key, { path, label, page }]) => {
+      // A PDF opens at the page read, in the app's viewer.
+      const target: ViewerTarget = { kind: 'file', path, ...(page && { place: { page, y: 0 } }) }
+      return <li key={key}><a href={viewerHref(route, target)} onClick={event => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         event.preventDefault()
-        openFile(path)
-      }}>{label}</a>}</li>)}</ul>
+        openViewer(target)
+      }}>{label}</a></li>
+    })}</ul>
   </details>
 }
 
 /**
  * A Word, Excel or PDF file read for the viewer. `preview` is its first page; `load` reads the following ones
- * (more rows, another sheet, the rest of a document) from the file. A PDF is shown by the browser's viewer.
+ * (more rows, another sheet, the rest of a document) from the file. A PDF is shown by the app's viewer (PdfView).
  */
 export function OfficeFilePreview({ format, name, preview, pdfUrl, pagesUrl, warnings = [], load, sources }: {
   format: OfficeFormat; name: string; preview?: OfficePreview; pdfUrl?: string; warnings?: string[]; load?: LoadOfficePage; sources?: OfficeSource[]
@@ -347,7 +350,7 @@ export function OfficeFilePreview({ format, name, preview, pdfUrl, pagesUrl, war
       </>}
       {!!sources?.length && <OfficeSources sources={sources} />}
     </div>}
-    {frame && <iframe key={frame} className="file-view-frame" title={name} src={frame + PDF_FIT} />}
+    {frame && <PdfView key={frame} url={frame} name={name} version={frame} />}
     {!frame && (!preview || (format === 'pdf' && !pdfInformation)) && <p className="muted file-view-note">Preview unavailable. Download the file to open it.</p>}
   </>
 }

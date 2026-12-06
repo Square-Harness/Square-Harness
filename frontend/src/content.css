@@ -442,6 +442,9 @@
 .source-provenance .cite { margin-right: 4px; }
 .source-error { background: var(--red-soft); }
 .source-error .source-number { color: var(--red); border-right-color: var(--red); }
+/* The line a click in the PDF opened (Write-Up). */
+.source-target { background: var(--ochre-soft); }
+.source-target .source-number { color: var(--ochre); border-right-color: var(--ochre); }
 .live-tex { max-height: 320px; overflow: auto; padding: 8px 12px; white-space: pre-wrap; }
 .macro-list { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
 .macro-list code { padding: 1px 5px; font-size: 12px; background: var(--code-bg); border-radius: 4px; }

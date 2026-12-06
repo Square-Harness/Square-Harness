@@ -46,7 +46,7 @@ from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
 from ..openrouter import model_choices
-from .. import images, revisions
+from .. import images, notes, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, store, texsync
 from .hub import Busy, Hub
@@ -661,6 +661,14 @@ def chat_create(h, body):
     return _chat_view(chat, hub.root)
 
 
+@route('POST', '/api/notes/chat')
+def notes_chat(h, body):
+    """The conversation of a Markdown file of the open folder (`path`, relative to it), created on first use in the
+    notes' project (a new one for notes outside any project): the file viewer's Ask sends its questions there."""
+    hub = h.server.hub
+    return _chat_view(hub.notes_chat(body.get('path')), hub.root)
+
+
 @route('GET', '/api/chats/' + UUID + r'/experiments/(?P<experiment>exp-\d{8}-\d{6}-[0-9a-f]{6})')
 def chat_experiment(h, body, id, experiment):
     return store.saved_chat_experiment(h.server.hub.root, id, experiment)
@@ -847,7 +855,8 @@ def chat_route(h, body, id):
         raise ValueError('Unknown button')
     task = h.server.hub.route(id, content, _files(body, 'files'), required_mode=mode,
                               required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'), queue=bool(_flag(body, 'queue')),
-                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'), button=button)
+                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'), button=button,
+                              notes_anchor=notes.checked_anchor(body.get('notes')))
     # A follow-up queued behind the running turn has state 'queued'; cancel it with /api/queue/<task>/cancel.
     return {'ok': True, 'task': task.summary()}
 
@@ -1015,7 +1024,8 @@ def preview_upload(h, body, id):
 
 @route('GET', '/api/files/view')
 def files_view(h, body):
-    """A file for the viewer (path relative to the interface root) and any supported preview."""
+    """A file for the viewer (path relative to the interface root), any supported preview, and the file it switches
+    with (a LaTeX source and its PDF)."""
     hub = h.server.hub
     path = (h.query.get('path') or [''])[0]
     with hub.uploads.publication:
@@ -1309,6 +1319,12 @@ def research_tex(h, body, id):
     return Streamed
 
 
+@route('POST', '/api/research/' + UUID + '/sync/inverse')
+def research_sync_inverse(h, body, id):
+    """From a point of a page of a write-up's compiled PDF to the line of its LaTeX there."""
+    return texsync.job_inverse(h.server.hub.root, id, body.get('page'), body.get('x'), body.get('y'), body.get('fraction', 0))
+
+
 @route('POST', '/api/research/' + UUID + '/needs')
 def research_needs(h, body, id):
     action = body.get('action')
@@ -1435,6 +1451,7 @@ def _chat_view(chat, root):
             'investigation': _investigation_view(investigation, can_stop, current=bool(state.get('investigation')),
                                                  usage=state.get('budget')),
             'project_id': chat.get('project_id'), 'title_source': chat.get('title_source'),
+            **({'notes': chat['notes']} if isinstance(chat.get('notes'), dict) else {}),
             'images': store.chat_images(chat),
             'created_at': chat['created_at'], 'updated_at': chat['updated_at'],
             'transcript': transcript, 'context_messages': len(chat['history']), **store.assistant_view(chat, root)}
