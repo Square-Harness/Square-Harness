@@ -6,6 +6,8 @@
   changes, builds the PDF of the same name beside it (even when there is none yet) and shows it at the place you
   were editing. A failed build lists its
   errors; each opens its line, marked in red in the margin.
+- A PDF in the viewer zooms with a pinch on the trackpad, around the point under the fingers, as well as with
+  the − and + buttons.
 - The start page's examples keep following one another while the pointer rests over the list of skills; only a
   skill actually pointed at holds its own example, and they go on from that skill when the pointer leaves it.
 - A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,

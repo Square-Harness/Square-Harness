@@ -17,6 +17,8 @@ export type PdfHandle = { current: () => PdfPoint | null }
 const GAP = 12  // between pages, in CSS pixels
 const PAD = 12
 const ZOOM = 1.2
+/** The point of the pages held under the fingers by a pinch: in the scrolled pages, and in the panel's view. */
+type Pinch = { x: number; y: number; left: number; top: number }
 
 type Size = { width: number; height: number }
 type Pdfjs = typeof import('pdfjs-dist')
@@ -103,13 +105,79 @@ export function PdfView({ path, url, name, version, place, onSource, handle }: {
     }) ?? []
   }, [doc, scale])
 
-  // A zoom keeps the point at the top of the panel where it was.
+  // A zoom keeps the point at the top of the panel where it was; a pinch keeps the point under the fingers.
   const previous = useRef(scale)
+  const anchor = useRef<Pinch | null>(null)
   useLayoutEffect(() => {
     const box = scroller.current
-    if (box && previous.current !== scale && width) box.scrollTop = (box.scrollTop - PAD) * (scale / previous.current) + PAD
+    if (box && previous.current !== scale && width) {
+      const ratio = scale / previous.current
+      const held = anchor.current
+      if (held) {
+        box.scrollTop = (held.y - PAD) * ratio + PAD - held.top
+        box.scrollLeft = (held.x - PAD) * ratio + PAD - held.left
+      } else box.scrollTop = (box.scrollTop - PAD) * ratio + PAD
+    }
+    anchor.current = null
     previous.current = scale
   }, [scale, width])
+
+  // A pinch on a trackpad (Chrome and Firefox send it as a wheel with ctrlKey, Safari as gesture events) zooms the
+  // pages at the fingers. The pages scale as a picture while it lasts (the page layout and the bitmaps would be redone
+  // at every event); a short pause then makes the new zoom, drawn sharp.
+  const zoomer = useRef<HTMLDivElement>(null)
+  const latest = useRef(scale)
+  latest.current = scale
+  useEffect(() => {
+    const box = scroller.current
+    if (!box || !doc) return
+    let pinch: (Pinch & { factor: number; base: number; timer?: number }) | null = null
+    const commit = () => {
+      if (!pinch) return
+      const { factor, base, x, y, top, left } = pinch
+      pinch = null
+      if (zoomer.current) { zoomer.current.style.transform = ''; zoomer.current.style.transformOrigin = '' }
+      const next = Math.min(5, Math.max(0.25, base * factor))
+      if (Math.abs(next - latest.current) < 1e-6) return  // already at the limit: nothing will redraw
+      anchor.current = { x, y, top, left }
+      setZoom(next)
+    }
+    const move = (by: number, clientX: number, clientY: number) => {
+      const rect = box.getBoundingClientRect()
+      if (!pinch) {
+        const left = clientX - rect.left, top = clientY - rect.top
+        pinch = { x: box.scrollLeft + left, y: box.scrollTop + top, left, top, factor: 1, base: latest.current }
+      }
+      pinch.factor = Math.min(5 / pinch.base, Math.max(0.25 / pinch.base, pinch.factor * by))
+      if (zoomer.current) {
+        zoomer.current.style.transformOrigin = `${pinch.x - PAD}px ${pinch.y - PAD}px`
+        zoomer.current.style.transform = `scale(${pinch.factor})`
+      }
+      window.clearTimeout(pinch.timer)
+      pinch.timer = window.setTimeout(commit, 140)
+    }
+    const wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return  // a plain wheel scrolls
+      event.preventDefault()  // and the browser does not zoom the whole page
+      move(Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) * 0.01), event.clientX, event.clientY)
+    }
+    let seen = 1
+    const start = (event: Event) => { event.preventDefault(); seen = 1 }
+    const change = (event: Event) => {
+      event.preventDefault()
+      const { scale: total, clientX, clientY } = event as Event & { scale: number; clientX: number; clientY: number }
+      move(total / seen, clientX, clientY)
+      seen = total
+    }
+    box.addEventListener('wheel', wheel, { passive: false })
+    box.addEventListener('gesturestart', start)
+    box.addEventListener('gesturechange', change)
+    return () => {
+      box.removeEventListener('wheel', wheel); box.removeEventListener('gesturestart', start); box.removeEventListener('gesturechange', change)
+      if (pinch) window.clearTimeout(pinch.timer)
+      if (zoomer.current) { zoomer.current.style.transform = ''; zoomer.current.style.transformOrigin = '' }
+    }
+  }, [doc])
 
   // The place asked for: scrolled to a third of the way down the panel, its SyncTeX box flashing. A new build without
   // a new place stays where the reader was.
@@ -201,10 +269,10 @@ export function PdfView({ path, url, name, version, place, onSource, handle }: {
     </div>
     <div ref={scroller} className="pdf-view-pages" tabIndex={0} aria-label={name}>
       {!doc && <Loading />}
-      {doc && doc.sizes.map((size, i) => (
+      {doc && <div ref={zoomer}>{doc.sizes.map((size, i) => (
         <PdfPage key={i} doc={doc} number={i + 1} size={size} scale={scale} root={scroller}
           flash={flash?.page === i + 1 ? flash : null} onClick={(event) => click(event, i + 1)} />
-      ))}
+      ))}</div>}
     </div>
   </div>
 }

@@ -638,8 +638,8 @@ one with a message.
   it with a new build. If compilation fails, the previous PDF stays available.
   An unsaved source draft stays in the editor when you switch to the PDF and
   back. If another edit is saved in the meantime, you can copy your draft or
-  reload the saved version. Use the − and + buttons to zoom and the percentage
-  button to fit the width. Other PDFs open in the browser's viewer.
+  reload the saved version. Use the − and + buttons, or pinch on a trackpad, to zoom
+  (the pages follow your fingers) and the percentage button to fit the width. Other PDFs open in the browser's viewer.
   Closing or leaving an editor with unsaved changes asks first.
   Text files are best saved as UTF-8. Older files in Latin-1 or
   Windows-1252 (accents saved by an older editor) are read too, in the encoding
