@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Web research can open a public URL directly and read JSON, CSV and TSV. Several failed links
+  tried together count as one attempt, and a useful result in the same round keeps the search going.
+  When you ask for a calculation or a plot, Python Lab can use the cited data from the cache.
 - The start page's examples keep following one another while the pointer rests over the list of skills; only a
   skill actually pointed at holds its own example, and they go on from that skill when the pointer leaves it.
 - A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,

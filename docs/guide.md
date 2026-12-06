@@ -907,6 +907,10 @@ card shows the work and its answer appears in the conversation. You can follow u
 about a source or ask a mathematical question about the result. Use Literature
 for a scholarly survey of published results and Check for a particular reference.
 You can also supply a public URL or ask the Assistant to work offline.
+The Assistant can open a public page or query a public API directly. It can
+read JSON, CSV and TSV, including records beyond the opening preview. If you
+ask for a calculation or a plot, Python Lab can use a complete response from
+a cited source when it fits in the sandbox input. The sandbox stays offline.
 For a build failure, attach the source or the compiler's `.log` file. The
 Assistant can use the diagnostic when searching public documentation. Your
 configured model processes the attachment. A search provider receives the

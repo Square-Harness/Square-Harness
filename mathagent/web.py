@@ -20,7 +20,9 @@ from .literature import LiteratureError, MAX_BYTES, MAX_TEXT, _digest, _schema, 
 from .worker_errors import WorkerInputError
 
 
-VERSION = 'web-v5'
+VERSION = 'web-v6'
+DATA_KINDS = ('json', 'csv', 'tsv', 'text')
+INPUT_KINDS = (*DATA_KINDS, 'html')
 PAGE_ID = re.compile(r'page-[0-9a-f]{24}')
 META_BYTES = 12_000_000
 WEB_NAMES = frozenset({'open_url', 'read_page', 'search_page', 'read_references', 'search_web'})
@@ -232,9 +234,22 @@ class _HTMLPage(HTMLParser):
                 anchor_segments.extend((anchor, buffered_chars, buffered_chars + len(value)) for anchor in active_anchors)
             buffered_chars += len(value)
 
-        def flush():
+        def flush(cells=None):
             nonlocal buffered_chars
             self.check()
+            if cells:
+                # Keep a row on one line, including empty columns and links spanning an entire cell.
+                ends = [*cells[1:], len(buffer)]
+                text = '\t'.join(_label(''.join(buffer[i:j])) for i, j in zip(cells, ends))
+                if text.strip():
+                    lines.append(text)
+                    for anchor, _, _ in anchor_segments:
+                        anchor.anchor_start = anchor.anchor_start or len(lines)
+                        anchor.anchor_end = len(lines)
+                buffer.clear()
+                anchor_segments.clear()
+                buffered_chars = 0
+                return
             raw = ''.join(buffer)
             text = _label(raw)
             buffer.clear()
@@ -273,11 +288,19 @@ class _HTMLPage(HTMLParser):
             anchor_segments.clear()
             buffered_chars = 0
 
-        def render(node):
+        def render(node, cells=None):
             if node.hidden():
                 return
+            row = node.tag == 'tr' and cells is None
             if node.tag in _BLOCK:
-                flush()
+                if cells is None:
+                    flush()
+                else:
+                    append(' ')
+            if row:
+                cells = []
+            if cells is not None and node.tag in ('td', 'th'):
+                cells.append(len(buffer))
             node.start = len(lines) + 1
             if node.tag == 'a':
                 active_anchors.append(node)
@@ -286,13 +309,18 @@ class _HTMLPage(HTMLParser):
             else:
                 for child in node.children:
                     if isinstance(child, _Node):
-                        render(child)
+                        render(child, cells)
                     else:
                         append(child)
             if node.tag == 'a':
                 active_anchors.pop()
-            if node.tag in _BLOCK:
-                flush()
+            if row:
+                flush(cells)
+            elif node.tag in _BLOCK:
+                if cells is None:
+                    flush()
+                else:
+                    append(' ')
             node.end = max(node.start, len(lines) + bool(buffer))
 
         render(root)
@@ -456,7 +484,7 @@ class WebTools:
     def schemas(self):
         string, integer = {'type': 'string'}, {'type': 'integer'}
         return [
-            _schema('open_url', 'Read a specified public HTTPS HTML/PDF/text URL or explicit arXiv /src/ source URL; no search key needed. '
+            _schema('open_url', 'Read a public HTTPS URL, including HTML, PDF, plain text, JSON, CSV, TSV and explicit arXiv /src/ sources. '
                     'arXiv source bundles are read without executing TeX, only when site access rules permit. If source download is denied, request an uploaded .tar.gz/.tgz bundle. '
                     'Returns an index and a short opening passage when space permits. Links include navigation and embedded media. Use next_link_offset or next_heading_offset to continue the index. For an oversized entry, follow its index_cursor until next_column is null.', {'url': string, 'link_offset': integer, 'heading_offset': integer, 'index_kind': {'type': 'string', 'enum': ['links', 'headings', 'source_files']}, 'index_offset': integer, 'index_column': integer}, ['url']),
             _schema('read_page', 'Read exact cached page lines and nearby hyperlinks. Use next_line and next_column to '
@@ -542,8 +570,10 @@ class WebTools:
                 self.literature._remaining_timeout()
                 source_kind = 'html'
             else:
-                _, lines = self.literature._document(document['document_id'])
-                text = '\n'.join(lines)
+                # Keep quoted line endings and Unicode separators intact for structured data.
+                _, text = self.literature._document_text(document['document_id'])
+                if document.get('source_kind') not in DATA_KINDS:
+                    text = '\n'.join(text.splitlines())
                 headings, links, references = [], [], []
                 source_kind = document.get('source_kind') or ('pdf' if document['original_file'].endswith('.pdf') else 'text')
                 coverage = {'kind': 'not_detected', 'complete': False,
@@ -587,6 +617,9 @@ class WebTools:
                 result[key] = copy.deepcopy(metadata[key])
         if metadata['source_kind'] == 'tex_source':
             result['next_action'] = 'Read or search the cached source lines, including FILE MANIFEST and file boundaries. TeX includes and macros were not expanded; no source commands were executed.'
+        elif metadata['source_kind'] in DATA_KINDS:
+            result['next_action'] = ('Check the response for data or an API error. Use read_page with next_line and '
+                                     'next_column to continue the preview, including within a single long line.')
         # The full structural lists remain cached; index previews explicitly
         # advertise their limits rather than changing stored bibliography data.
         result.update(link_offset=link_offset, heading_offset=heading_offset,
@@ -637,7 +670,21 @@ class WebTools:
             result['source_files_truncated'] = len(result['source_files']) < len(files)
         return result
 
+    def data_text(self, source):
+        """Read the complete extraction tied to a public source receipt, without network access."""
+        metadata, text = self._page_text(source['page_id'])
+        if (metadata.get('source_kind') not in INPUT_KINDS
+                or metadata['source_kind'] != source['source_kind']
+                or metadata['text_sha256'] != source.get('text_sha256')
+                or metadata['source_url'].partition('#')[0] != source.get('source_url')):
+            raise WebError('Data differs from the opened source.', code='source_integrity_error')
+        return text
+
     def _page(self, page_id):
+        metadata, text = self._page_text(page_id)
+        return metadata, text.splitlines()
+
+    def _page_text(self, page_id):
         if not isinstance(page_id, str) or not PAGE_ID.fullmatch(page_id):
             raise WebError('Unknown page identifier; use open_url first.', code='unknown_page')
         raw = self.literature._read(('web-pages', page_id + '.json'), META_BYTES)
@@ -654,7 +701,7 @@ class WebTools:
             raise WebError('Cached page evidence changed; hash verification failed.', code='source_integrity_error')
         if self.literature.assigned_sources is not None:
             self.literature.document_metadata(metadata['document_id'])
-        return metadata, text.splitlines()
+        return metadata, text
 
     @staticmethod
     def _source(metadata):

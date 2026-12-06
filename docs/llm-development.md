@@ -2717,11 +2717,33 @@ read-only search/page loop, the original turn date and the conversation budget.
 For an attachment-dependent question the planner can inspect local material
 and pass the minimal public diagnostic. A web follow-up can carry the previous
 public search objective and the titles and URLs of pages opened for it.
-Those links are leads that the reader can reopen before citing them. Its tool results distinguish
-candidate URLs, opened pages and labeled links on those pages. The checkpoint
-keeps the full tool receipts. Later model calls retain the passages and use a
-shorter view of earlier search results and navigation. A dependent mathematical
-task can use the saved web result through the ordinary delayed-worker path.
+The reader can construct a public URL, including a query, under the same
+transport, redirect, site access and size limits as any other URL. Discovery
+gives no citation authority. A later attempt sees a bounded list of leads and
+failed origins from completed attempts in this turn. It must open a source
+itself before citing it. The checkpoint keeps the tool receipts. The model
+sees passages, preview cursors and a shorter view of earlier navigation.
+
+Count progress once per completed tool round. Each saved pending call records
+whether it added evidence. Clear the batch and update the counter together on
+resume. Three consecutive rounds without progress end tool use within the
+existing action and time budgets. A different wording of the same web task
+does not by itself count as fresh evidence. The parent can retry an incomplete
+lookup. The planner can mark a single public objective as `whole_request`
+even when rephrased. Only a completed whole-request answer can go straight
+to chat, without an additional model call.
+
+The reader keeps JSON, CSV and TSV as untrusted text with their original
+bytes and decoded text hashed separately. Split lines for display only.
+An HTML table row keeps its cells separated by tabs in the text extraction.
+A dependent task normally starts through the delayed-worker path. For one
+preauthorized Python Lab task after successful prerequisites, the controller
+submits the approved request unchanged through the usual delegation checks.
+The worker can read complete, cited data from this turn in
+`PARAMS["web_data"]`. Assign keys before cache reads, with structured data before HTML. Verify
+the URL, kind and text hash locally and use at most half the sandbox protocol
+allowance. Report unavailable inputs and never substitute a partial response
+or refetch from the sandbox.
 When the planner assigns a single Literature review and has no other obligation,
 deliver its finished or partial review verbatim, with its source qualifications.
 

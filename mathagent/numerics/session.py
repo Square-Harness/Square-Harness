@@ -110,6 +110,7 @@ class NumericsSession:
         self.result_chars = result_budget(None)
         self.runs = 0
         self.reached = {}  # Limits a run of this session ran into: a reason to approve a larger one.
+        self.web_data = None  # Pinned public text from this calculation's prerequisites only.
         self.on_run_change = None
         self.on_record = None  # Set by the interface to show each saved run in the conversation.
         self._lock = threading.Lock()
@@ -218,6 +219,10 @@ class NumericsSession:
             return {'status': 'syntax_error', 'error': detail, 'runs_left': self.runs_left,
                     'message': 'The code does not compile, so it was not run (no sandbox run was used). Fix it and '
                                'send the complete script again, with real line breaks.'}
+        if self.web_data is not None:
+            if parameters is not None and not isinstance(parameters, dict):
+                raise ValueError('parameters must be a JSON object')
+            parameters = {**(parameters or {}), 'web_data': self.web_data}
         limits = resolve(self.policy, {'timeout_seconds': timeout_seconds, 'memory_mb': memory_mb, 'cpus': cpus},
                          self.approve, purpose=purpose, code=code, reached=self.reached)
         with self._lock:

@@ -750,6 +750,11 @@ class ModeOrchestrator(Orchestrator):
                                     + json.dumps(waiting, ensure_ascii=False))
                 retry = self._write_up_waiting(tools)
                 modes_to_start = [task['mode'] for task in startable]
+                if any(c['action']['mode'] == 'web_research' and (c.get('result') or {}).get('status') == 'incomplete'
+                       for c in self.state['children']):
+                    modes_to_start.append('web_research')
+                    instruction += (' An incomplete web task can be retried with a different approach before '
+                                    'starting work that needs its result. Reuse any verified material.')
                 if retry:
                     modes_to_start.append(retry['action']['mode'])
                 # With a part of the plan handed back, the Assistant keeps its tools: that part is its own to do.
@@ -765,7 +770,7 @@ class ModeOrchestrator(Orchestrator):
                     # test showed it then redoes the worker's reading (110 reads beside a quick review).
                     looked = sum(message.get('role') == 'tool' and message.get('tool_name') in FILE_TOOLS
                                  for message in self.state['messages'])
-                    if modes_to_start and looked < FILE_LOOKUPS:
+                    if (startable or retry) and looked < FILE_LOOKUPS:
                         allowed |= FILE_TOOLS
                     if retry:
                         allowed.add('read_conversation')
@@ -1001,6 +1006,39 @@ class ModeOrchestrator(Orchestrator):
         return super()._document_answer()
 
     def _complete_pending(self, allow_tools=True):
+        handoff = self._complete_routing(allow_tools)
+        if handoff is None and allow_tools and not self.state['force_final'] and self._action_room():
+            self._start_ready_calculation()
+        return handoff
+
+    def _start_ready_calculation(self):
+        """Dispatch a single preauthorized calculation unchanged, with its inputs in the worker context."""
+        state = self.state
+        decision = state.get('proof_routing') or {}
+        later = decision.get('later') or []
+        if len(later) != 1 or not later[0].get('authorization') or not routed_python_task(state, later[0]):
+            return
+        if any(decision.get(k) for k in ('unrunnable', 'question', 'assignment_recovery')):
+            return
+        # Only automate the original, fully completed plan. The parent handles retries and partial results.
+        tasks = decision['tasks']
+        if not tasks or len(state['children']) != len(tasks):
+            return
+        for child, task in zip(state['children'], tasks):
+            if (child['status'] != 'complete' or (child.get('result') or {}).get('status') != 'complete'
+                    or any(child['action'][k] != task[k] for k in ('mode', 'request'))):
+                return
+        call_id = state['id'] + '_dependent'
+        if any(call.get('id') == call_id for m in state['messages'] for call in m.get('tool_calls', ())):
+            return
+        task = later[0]
+        args = dict(mode=task['mode'], request=task['request'], files=task['files'],
+                    effort=decision['effort'], reason='The required results are now available.')
+        self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': [
+            {'id': call_id, 'type': 'function', 'function': {'name': 'delegate', 'arguments': args}}]})
+        super()._complete_pending()
+
+    def _complete_routing(self, allow_tools):
         """Finish native transactions, then enforce the DS4 routing decision.
 
         A proof request cannot be silently answered in the parent after the
