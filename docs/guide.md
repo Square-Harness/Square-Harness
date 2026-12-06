@@ -1170,6 +1170,38 @@ Both roles can search scholarly databases directly, open a paper and inspect the
 relevant passage. A request to use only the attached manuscript also applies
 to evidence gathered during that proof.
 
+**Sketch.** In a conversation, a proof that passes its review is shown with a
+short sketch above it: the idea in one sentence, the named results the proof
+uses, and its main steps (for a refutation, only the counterexample). One more
+model call writes it after the review, from the exact text the verifier read.
+That call counts toward the job allowance and is skipped when too little
+remains; if it fails, the proof is shown alone. It sits in a box marked with a
+light bulb. The sketch is not reviewed: the
+line above it says the verifier read the full text below it. The proof itself
+is unchanged, and `proof.md` holds only the proof. The sketch is kept in the
+job's report.
+
+**Summaries above long replies.** Some skills open a long reply with a few
+labelled lines that say what it concludes; today Explain, Explore, Review,
+Literature review and Typo check do (the Typo check's box is counted by the
+harness, with no model call). The format of each other summary is a plain text
+file in `mathagent/skills/summary/` (for example `explain.md`): edit it to change what
+the summary says, empty it to turn that summary off. Start the harness with
+`--no-summary` to show no summary at all. A reply shorter than 300 words gets
+none. A Review report or a literature review that is shown although its work
+stopped early (written with gaps, or a review whose budget ran out) still gets
+its summary, followed by a yellow box marked with a warning sign that says what
+is missing in plain words. For a literature review: statements its sources did
+not confirm and that were left out, or a planned section that could still be
+added (with an offer to go deeper). For a Review report stopped by its token
+allowance: that the report is a preliminary reading, with an offer to resume
+the review with more budget. The wording of that box is in
+`mathagent/skills/summary/incomplete.md` (rules every skill shares) and
+`incomplete-literature.md` / `incomplete-referee.md`. An answer that is not
+shown as written (an unfinished Explore or Explain answer, a proof that did not
+pass its review, a turn with several workers) is rewritten by the Assistant and
+gets no summary.
+
 Every version is kept, and the first answer is never lost. The default is five solver attempts. You can change the attempt and time limits. “Response reviewed” means the verifier found
 no blocking mathematical issue in the selected response; any nonblocking notes
 remain visible in its review and report. The response can prove the statement or
@@ -1239,6 +1271,12 @@ If you ask where the original proves the result, the passage check is part of
 the requested answer. The checker can follow citations when it cannot find
 the passage directly. Explore waits for the result and reports the level
 of evidence it obtained.
+
+A long answer of Explore (300 words or more) opens with a short summary in a
+box marked with a light bulb: the answer in one sentence (true, false,
+conditional or open), the most promising approach and its obstacle, and what
+is established and how (proved, checked numerically only, or sketched). See
+"Summaries above long replies".
 
 When hosted DeepSeek uses a tool, Explore returns the reasoning that led to
 that call alongside the tool result on its next tool-enabled request in the
@@ -1353,7 +1391,7 @@ uses that review's saved records and the full texts it cached.
 
 ### Literature review
 
-Ask the mathematical question you want to investigate. You can specify an audience, a length, or a particular setting. Literature review opens with the problem and what the sources establish. It organises the remaining results around the differences that matter for the answer, such as competing hypotheses, a counterexample or a later improvement. It chooses the works its reader needs. A teaching question can ask for a worked example and a short reading path. A survey can ask for broader coverage or a complete catalogue. A focused question normally calls for 600–1,500 words. A broad survey can use 3,000–4,000. A comparison table is optional. The chat shows the review itself and offers Markdown and BibTeX downloads: **Download review (.md)** is a standalone Markdown file (title, text with numbered citations, numbered reference list with DOI and arXiv links, mathematics as `$…$`), and **BibTeX (.bib)** holds the works the text cites, in citation order, with keys such as `erdos1947theory`.
+Ask the mathematical question you want to investigate. You can specify an audience, a length, or a particular setting. Literature review opens with the problem and what the sources establish. It organises the remaining results around the differences that matter for the answer, such as competing hypotheses, a counterexample or a later improvement. It chooses the works its reader needs. A teaching question can ask for a worked example and a short reading path. A survey can ask for broader coverage or a complete catalogue. A focused question normally calls for 600–1,500 words. A broad survey can use 3,000–4,000. A comparison table is optional. Under its title, a box marked with a light bulb gives the answer to your question in a sentence or two, the three most useful sources (authors, year, title and what each gives) and how the cited works were read (full text, or only an abstract or record, counted by the harness over the works the review cites); one more model call writes it after the review, from its exact text, and the downloads do not contain it (see "Summaries above long replies"). The chat shows the review itself and offers Markdown and BibTeX downloads: **Download review (.md)** is a standalone Markdown file (title, text with numbered citations, numbered reference list with DOI and arXiv links, mathematics as `$…$`), and **BibTeX (.bib)** holds the works the text cites, in citation order, with keys such as `erdos1947theory`.
 
 The search uses zbMATH, arXiv, Crossref and Semantic Scholar. For a key paper available by DOI, it can use OpenAIRE to locate a deposited manuscript. It follows references from relevant works, including papers with different terminology. Search terms, claims in a supplied brief and works recalled by the model are leads to investigate. Each citation in the review points to a retrieved record. A dagger in the references identifies works for which the review used only an abstract or a bibliographic record. The other entries used passages from the paper. A new outline chooses which additional works to recommend under **Further reading**. The references include all works cited in the published text. Older saved outlines can list other works assigned to the plan. A bibliography entry establishes the identity of a work but a precise theorem still depends on its hypotheses and on the passage supporting it.
 
@@ -1457,6 +1495,12 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   job pauses, the completed reading stays available and Resume continues from
   its saved progress.
   Earlier saved reviews resume with the workflow that created them.
+  Below the report's own recommendation, a box marked with a light bulb gives
+  the decisive issue (how many serious issues, the most serious one and where)
+  and the manuscript's strengths. One more model call writes it after the final
+  report, from its exact text; the report itself is unchanged. A report without
+  a recommendation line gets the box at its top. See "Summaries above long
+  replies".
 
   To ask for a separate survey, say “review that paper and compare its results
   with the literature” in the conversation. With online search enabled, the
@@ -1470,7 +1514,11 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   suggested correction is then checked against the paper (a formula change with
   its computation; names and bibliography entries are never "corrected"). No
   proof is checked and there is no recommendation. About 16 calls and 2.5
-  minutes with DS4 for a 3,000-line paper.
+  minutes with DS4 for a 3,000-line paper. Under its first line, a box marked
+  with a light bulb holds a small centred table: one row per heading of the
+  report, with its count and the lines it names (each place once); a clean
+  paper gets "All clear! No typo or presentation problem found." The harness
+  counts it from the report, with no model call; `--no-summary` hides it.
 
 - **Explain**: an explanation of a text for a mathematician from another field:
   a result and its proof, a page, a section, a whole paper, a screenshot, or a
@@ -1484,6 +1532,12 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   conversation; there is no saved report, no effort to choose and no second pass
   that checks the explanation. Explanations saved by the earlier Explain remain
   readable on the Review page; they cannot be resumed.
+  A long explanation (300 words or more) opens with a short summary: the idea in
+  one sentence, then the one thing to keep in mind. One more model call writes
+  it after the explanation, from its exact text, and it counts toward the
+  allowance; if it fails, the explanation is shown alone. The summary sits in
+  a box marked with a light bulb, and the explanation below it is unchanged.
+  See "Summaries above long replies".
 
 You can read earlier reports and resume unfinished reviews with their saved
 pipeline and allowance. The earlier Detailed Review name still opens Review.

@@ -238,6 +238,8 @@ def parser():
                          help='JSON file with sanity-check and python-lab limits, bounded by built-in maxima')
     sandbox.add_argument('--python-concurrency', type=int, default=2, metavar='N',
                          help='Sandbox containers running at once (1–8, default %(default)s); further runs wait their turn')
+    p.add_argument('--no-summary', action='store_true',
+                   help='Show no summary above long replies (the format of each summary is in mathagent/skills/summary/)')
     p.add_argument('--gui', action='store_true', help='Serve the visual interface in your browser instead of the terminal prompt')
     p.add_argument('--gui-host', default='127.0.0.1',
                    help='Interface address (default: %(default)s); 0.0.0.0 lets phones on your network connect with the access token')
