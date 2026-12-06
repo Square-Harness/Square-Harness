@@ -33,7 +33,7 @@ from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBL
                      effort_for, previous_web_context, previous_web_objective)
 from .prompts import NOTEBOOK_DISPLAY_RECEIPT, PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
-from . import charts, texcheck
+from . import charts, memory, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .refcheck import standalone_reference_request
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
@@ -917,6 +917,8 @@ class Orchestrator:
             'Read complete lines from an exact archived previous conversation message. Preserve hypotheses and verify source evidence before relying on it.',
             {'index': {'type': 'integer'}, 'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}},
             ['index', 'start_line', 'end_line'])]
+        if getattr(self.agent, 'memory', None) is not None:
+            tools.append(memory.Memory.schema())
         if self._slides_design() and self._slides_designed_now() is None and not self.state.get('required_mode'):
             tools[0]['function']['parameters']['properties']['talk'] = {
                 'type': 'string', 'enum': list(TALK_CHOICES), 'description':
@@ -1065,6 +1067,14 @@ class Orchestrator:
                 return True
         return False
 
+    def _read_sources(self):
+        """Whether this turn has read anything beyond the conversation and its saved records. A note
+        written now records it: text from a file or a web page must not become a memory unnoticed."""
+        own = {'memory', 'read_conversation', 'read_result', 'file_changes', 'list_index', 'read_index'}
+        turn = self.state['messages'][self.state.get('history_prefix_count', 0):]
+        return bool(self.state['children'] or self.state['files']) or any(
+            message.get('role') == 'tool' and message.get('tool_name') not in own for message in turn)
+
     def _model_messages(self):
         return with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'),
                                       self.state.get('history_prefix_count', 0))
@@ -1135,7 +1145,8 @@ class Orchestrator:
                 if self._document_delivered() else '') + self._slides_note(tools)}]
                 + [{'role': 'user', 'content': value} for value in
                    (getattr(self.agent, 'personal_context', ''), getattr(self.agent, 'project_context', ''),
-                    WORKSPACE_FILES + self.state['workspace_overview'] if self.state.get('workspace_overview') else '')
+                    WORKSPACE_FILES + self.state['workspace_overview'] if self.state.get('workspace_overview') else '',
+                    getattr(self.agent, 'memory_context', '') if getattr(self.agent, 'memory', None) is not None else '')
                    if value]
                 + self._model_messages(),
             'options': {'num_ctx': self.agent.ctx, 'num_predict': predict,
@@ -1306,6 +1317,8 @@ class Orchestrator:
             parts.append(POLICY_WRITE)
         if 'file_changes' in names:
             parts.append(self.agent.file_versions.context())
+        if 'memory' in names:
+            parts.append(memory.POLICY)
         office = getattr(self.agent, 'office', None)
         if office is not None and office.offered:
             parts.append(office.context())
@@ -2030,6 +2043,19 @@ class Orchestrator:
                     value['excerpt'] = EXCERPT_NOTE
                 self.state['tool_cache'][key] = value
                 return value
+            if name == 'memory':
+                notes = getattr(self.agent, 'memory', None)
+                if notes is None:
+                    raise ValueError('Memory is switched off')
+                if args.get('command') not in memory.WRITES:
+                    return notes.execute(args, budget=getattr(self.agent.workspace, 'result_chars', 6000))
+                if isinstance(pending.get('result'), dict):
+                    return copy.deepcopy(pending['result'])  # Resumed: never write the same note twice.
+                result = notes.execute(args, sources=self._read_sources())
+                with self._state_lock:
+                    pending['result'] = copy.deepcopy(result)
+                    self._save()
+                return result
             if name == 'file_changes':
                 versions = getattr(self.agent, 'file_versions', None)
                 if versions is None or set(args) != {'path'} or not isinstance(args['path'], str) or not args['path'].strip():

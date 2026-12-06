@@ -52,6 +52,7 @@ type ServerEvent =
   | { type: 'files'; seq: number; path: string }
   | { type: 'projects'; seq: number }
   | { type: 'personalization'; seq: number }
+  | { type: 'memory'; seq: number }
   | { type: 'thinking'; seq: number; level: string }
 
 const FOLDER_NOTICE = 'square-folder-notice'
@@ -373,6 +374,9 @@ function handle(event: ServerEvent) {
     case 'personalization':
       refreshLists(100)
       bump('personalization')
+      break
+    case 'memory':
+      bump('memory')
       break
     case 'chat_deleted':
       forgetChat(event.chat, event.seq)

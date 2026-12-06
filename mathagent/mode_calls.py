@@ -769,7 +769,7 @@ class ModeOrchestrator(Orchestrator):
             recap = ('Give the requested recap in the conversation, consulting its history and project findings as needed. '
                      'Name findings by topic and evidence. Keep internal identifiers out of the answer and respect the '
                      'requested length. An empty project index establishes only that this project has no saved findings.')
-            record_tools = {'read_conversation', 'list_index', 'read_index', 'read_result', 'read_experiment'}
+            record_tools = {'read_conversation', 'list_index', 'read_index', 'read_result', 'read_experiment', 'memory'}
             if decision.get('chat_recap') and decision.get('route') in ('direct', 'prove'):
                 return super()._payload([t for t in tools if t['function']['name'] in record_tools], instruction=recap)
             if decision.get('route') == 'workers':
@@ -843,7 +843,7 @@ class ModeOrchestrator(Orchestrator):
                     # Every branch that could start has run. The parent reads full results for
                     # synthesis and can start a deferred objective or retry a write-up that asked for material.
                     # file_changes: what the user changed in a file this conversation wrote, for the reply.
-                    allowed = {'read_result', 'read_experiment', 'file_changes'} | ({'delegate'} if modes_to_start else set())
+                    allowed = {'read_result', 'read_experiment', 'file_changes', 'memory'} | ({'delegate'} if modes_to_start else set())
                     # While it still has waiting tasks to delegate, it may find the files they need (FILE_LOOKUPS
                     # calls a turn). It never gets them to wait for running workers or to write the answer: a live
                     # test showed it then redoes the worker's reading (110 reads beside a quick review).

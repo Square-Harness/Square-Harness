@@ -15,11 +15,12 @@ import { BrandMark } from './ModelMark'
 import { ModelPicker } from './ModelPicker'
 import { ProjectNav } from './Projects'
 import { ErrorNote, Meter, Modal } from './common'
+import { MemorySettings } from './Memory'
 import { PersonalizationSettings } from './Personalization'
 import { FolderBrowser } from './FolderBrowser'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { Glyph } from './Glyph'
-import { ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoreIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, TrashIcon } from './Icons'
+import { ChevronIcon, CloseIcon, FolderIcon, InfoIcon, MenuIcon, MoreIcon, NotesIcon, PanelLeftIcon, PauseIcon, PencilIcon, PhoneIcon, PlusIcon, SearchIcon, SlidersIcon, StackIcon, StopIcon, TrashIcon } from './Icons'
 import { clearDrafts } from '../drafts'
 import { ScrollThumb } from './ScrollThumb'
 import { CountSquares, proofLook, researchLook, reviewStatusLook, Square } from './Square'
@@ -554,6 +555,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
   const [parallel, setParallel] = useState(false)
   const [pairing, setPairing] = useState(false)
   const [personalization, setPersonalization] = useState(false)
+  const [memory, setMemory] = useState(false)
   const hasAllowance = Boolean(status?.tester_allowance)
   useEffect(() => {
     if (!hasAllowance || app.auth !== 'ok') return
@@ -603,6 +605,10 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
           <SlidersIcon size={16} />
           <span className="side-menu-label">Personalization</span>
         </button>
+        <button type="button" className="side-menu-item" title="What the Assistant has noted about you and your projects" onClick={() => setMemory(true)}>
+          <NotesIcon size={16} />
+          <span className="side-menu-label">Memory</span>
+        </button>
         <a className="side-menu-item" href={href('about')} aria-current={about ? 'page' : undefined} title="What Square Harness does and the skills you can call">
           <InfoIcon size={16} />
           <span className="side-menu-label">About</span>
@@ -612,6 +618,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
         : allowance && <PilotAllowance allowance={allowance} />}
       {parallel && <ParallelWork onClose={() => setParallel(false)} />}
       {personalization && <PersonalizationSettings onClose={() => setPersonalization(false)} />}
+      {memory && <MemorySettings onClose={() => setMemory(false)} />}
       {pairing && (
         <Modal title="Connect a phone" icon={<PhoneIcon />} onClose={() => setPairing(false)}>
           <p>On a phone connected to the same network, open one of these addresses. It contains this workspace's access token, so share it only with your own devices.</p>

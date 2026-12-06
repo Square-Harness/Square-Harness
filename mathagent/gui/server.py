@@ -46,7 +46,7 @@ from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
 from ..openrouter import model_choices
-from .. import images, revisions
+from .. import images, memory, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, store, texsync
 from .hub import Busy, Hub
@@ -955,6 +955,81 @@ def preferences_save(h, body):
     return value
 
 
+def _notes_folder(hub, scope, project):
+    """Where one scope's notes are kept. A project's notes are reachable only while the project is listed."""
+    if scope == 'user':
+        return memory.user_notes(hub.base)
+    if scope != 'project':
+        raise ValueError('The scope is user or project')
+    try:
+        projects.read_project(hub.root, project)
+    except FileNotFoundError:
+        raise store.NotFound('Unknown project') from None
+    return memory.project_notes(hub.root, project)
+
+
+def _note(function, hub, body):
+    try:
+        return function(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'))
+    except FileNotFoundError as exc:
+        raise store.NotFound(str(exc)) from None
+
+
+@route('GET', '/api/memory')
+def memory_overview(h, body):
+    """The Assistant's notes: the user's, then each listed project's, with whether notes are switched on."""
+    hub = h.server.hub
+    settings = memory.load_settings(hub.base)
+    return {**settings, 'user': memory.notes(memory.user_notes(hub.base)),
+            'projects': [{'id': project['id'], 'name': project['name'],
+                          'notes': memory.notes(memory.project_notes(hub.root, project['id']))}
+                         for project in projects.list_projects(hub.root)]}
+
+
+@route('POST', '/api/memory/settings')
+def memory_settings(h, body):
+    hub = h.server.hub
+    value = memory.save_settings(hub.base, enabled=body.get('enabled'), projects_off=body.get('projects_off'))
+    hub.bus.publish('memory')
+    return value
+
+
+@route('POST', '/api/memory/read')
+def memory_read(h, body):
+    return _note(memory.read, h.server.hub, body)
+
+
+@route('POST', '/api/memory/save')
+def memory_save(h, body):
+    """The user's own edit of a note, or a note they write themselves (`revision` '' for a new one)."""
+    hub = h.server.hub
+    value = memory.write(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'),
+                         description=body.get('description'), kind=body.get('type'), text=body.get('text'),
+                         revision=body.get('revision') if isinstance(body.get('revision'), str) else '')
+    hub.bus.publish('memory')
+    return value
+
+
+@route('POST', '/api/memory/delete')
+def memory_delete(h, body):
+    _note(memory.remove, h.server.hub, body)
+    h.server.hub.bus.publish('memory')
+    return {'deleted': True}
+
+
+@route('POST', '/api/memory/undo')
+def memory_undo(h, body):
+    """Put back what the last change of this note replaced (the Undo of a "Saved to memory" line)."""
+    hub = h.server.hub
+    try:
+        exists = memory.undo(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'),
+                             body.get('revision') if isinstance(body.get('revision'), str) else None)
+    except FileNotFoundError as exc:
+        raise store.NotFound(str(exc)) from None
+    hub.bus.publish('memory')
+    return {'exists': exists}
+
+
 @route('POST', '/api/files/upload', raw=True, body_limit=store.UPLOAD_BYTES)
 def upload(h, body):
     name = (h.query.get('name') or [''])[0]
@@ -1596,7 +1671,7 @@ class Handler(BaseHTTPRequestHandler):
             result = function(self, body, **match.groupdict())
         except Busy as exc:
             return self.error(409, str(exc))
-        except (projects.StaleProject, personalization.StalePersonalization) as exc:
+        except (projects.StaleProject, personalization.StalePersonalization, memory.StaleNote) as exc:
             return self.error(409, str(exc))
         except FileExistsError as exc:
             return self.error(409, _os_message(exc))

@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
+
+import { useState, type FormEvent } from 'react'
+import { api, type MemoryChange, type MemoryNote, type MemoryRef, type MemoryType } from '../api'
+import { useTick } from '../store'
+import { ErrorNote, Loading, Modal, Toggle, useLoad } from './common'
+import { NotesIcon, TrashIcon, UndoIcon } from './Icons'
+
+const TYPES: { id: MemoryType; name: string }[] = [
+  { id: 'user', name: 'About you' },
+  { id: 'feedback', name: 'How to work' },
+  { id: 'project', name: 'Project' },
+  { id: 'reference', name: 'Pointer' },
+]
+const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
+
+/** One note, open for reading and editing. Saving sends the version that was loaded, so that a note the Assistant
+ * changed meanwhile is not replaced unseen. */
+function NoteEditor({ target, onDone }: { target: MemoryRef; onDone: () => void }) {
+  const { data, error } = useLoad(() => api.memoryRead(target), [target.scope, target.project, target.name])
+  const [draft, setDraft] = useState<{ description: string; type: MemoryType; text: string } | null>(null)
+  const [failure, setFailure] = useState('')
+  const [busy, setBusy] = useState(false)
+  const value = draft || data
+  const act = (work: () => Promise<unknown>) => {
+    setBusy(true)
+    setFailure('')
+    work().then(onDone, (reason) => { setFailure(message(reason)); setBusy(false) })
+  }
+  if (!value) return <>{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</>
+  const edit = (change: Partial<{ description: string; type: MemoryType; text: string }>) =>
+    setDraft({ description: value.description, type: value.type, text: value.text, ...change })
+  return (
+    <form className="memory-editor" onSubmit={(event: FormEvent) => {
+      event.preventDefault()
+      act(() => api.memorySave({ ...target, description: value.description, type: value.type, text: value.text, revision: data?.revision || '' }))
+    }}>
+      <ErrorNote>{failure}</ErrorNote>
+      <label className="field">
+        <span className="field-label">Description</span>
+        <span className="field-hint">One line. The Assistant sees it at the start of every conversation.</span>
+        <input className="text-input" maxLength={200} value={value.description} onChange={(event) => edit({ description: event.target.value })} />
+      </label>
+      <label className="field">
+        <span className="field-label">Kind</span>
+        <select value={value.type} onChange={(event) => edit({ type: event.target.value as MemoryType })}>
+          {TYPES.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
+        </select>
+      </label>
+      <label className="field">
+        <span className="field-label">Note</span>
+        <span className="field-hint">The Assistant opens it when the description looks relevant.</span>
+        <textarea rows={8} maxLength={4000} value={value.text} onChange={(event) => edit({ text: event.target.value })} />
+      </label>
+      {data?.sources && <p className="field-hint">Written in a turn that had read files or web pages. Check that it says nothing a source put there.</p>}
+      <div className="memory-editor-actions">
+        <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act(() => api.memoryDelete(target))}><TrashIcon size={14} /> Delete</button>
+        <button type="button" className="btn" disabled={busy} onClick={onDone}>Cancel</button>
+        <button type="submit" className="btn btn-primary" disabled={busy || !draft}>Save</button>
+      </div>
+    </form>
+  )
+}
+
+function Notes({ notes, scope, project, open, onOpen, onDone }: {
+  notes: MemoryNote[]; scope: 'user' | 'project'; project: string | null; open: MemoryRef | null
+  onOpen: (target: MemoryRef) => void; onDone: () => void
+}) {
+  if (!notes.length) return <p className="field-hint">No notes yet.</p>
+  return <ul className="memory-notes">
+    {notes.map((note) => {
+      const target = { scope, project, name: note.name + '.md' }
+      const shown = !!open && open.scope === scope && open.project === project && open.name === target.name
+      return <li key={note.name}>
+        <button type="button" className="memory-note" aria-expanded={shown} onClick={() => shown ? onDone() : onOpen(target)}>
+          <span className="memory-note-text">{note.description || note.name}</span>
+          <span className="field-hint">{TYPES.find((type) => type.id === note.type)?.name}{note.modified ? ' · ' + note.modified.slice(0, 10) : ''}{note.sources ? ' · sources read' : ''}</span>
+        </button>
+        {shown && <NoteEditor target={target} onDone={onDone} />}
+      </li>
+    })}
+  </ul>
+}
+
+/** Everything the Assistant has noted, by scope, with the switches that stop it. */
+export function MemorySettings({ onClose, initial = null }: { onClose: () => void; initial?: MemoryRef | null }) {
+  const tick = useTick('memory')
+  const { data, error } = useLoad(api.memory, [], tick)
+  const [open, setOpen] = useState<MemoryRef | null>(initial)
+  const [failure, setFailure] = useState('')
+  const set = (enabled: boolean, projects_off: string[]) =>
+    api.memorySettings({ enabled, projects_off }).catch((reason) => setFailure(message(reason)))
+  return (
+    <Modal title="Memory" icon={<NotesIcon />} wide onClose={onClose}>
+      <ErrorNote>{error || failure}</ErrorNote>
+      {!data && !error && <Loading />}
+      {data && <div className="memory-page">
+        <p className="field-hint">The Assistant keeps short notes about you and your projects, to use in later conversations. It writes them itself; you can read, change and delete each one. A note is a reminder, never a proof of anything.</p>
+        <Toggle label="Let the Assistant keep and use notes" checked={data.enabled} onChange={(enabled) => { void set(enabled, data.projects_off) }}
+          hint="Off: nothing is saved and no note is given to the Assistant. Existing notes stay here." />
+        <h3 className="appearance-title">About you</h3>
+        <Notes notes={data.user} scope="user" project={null} open={open} onOpen={setOpen} onDone={() => setOpen(null)} />
+        {data.projects.filter((project) => project.notes.length || data.projects_off.includes(project.id)).map((project) => {
+          const off = data.projects_off.includes(project.id)
+          return <section key={project.id}>
+            <h3 className="appearance-title">{project.name}</h3>
+            <Toggle label="Notes for this project" checked={!off} disabled={!data.enabled}
+              onChange={(on) => { void set(data.enabled, on ? data.projects_off.filter((id) => id !== project.id) : [...data.projects_off, project.id]) }} />
+            <Notes notes={project.notes} scope="project" project={project.id} open={open} onOpen={setOpen} onDone={() => setOpen(null)} />
+          </section>
+        })}
+      </div>}
+      <div className="modal-actions">
+        <button type="button" className="btn btn-primary" onClick={onClose}>Done</button>
+      </div>
+    </Modal>
+  )
+}
+
+/** The line a conversation shows when the Assistant changed a note, with what the reader can do about it. */
+export function MemoryNotice({ text, change }: { text: string; change: MemoryChange }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'undone'>('idle')
+  const [failure, setFailure] = useState('')
+  const [page, setPage] = useState(false)
+  const target = { scope: change.scope, project: change.project, name: change.name }
+  const undo = () => {
+    setState('busy')
+    setFailure('')
+    api.memoryUndo({ ...target, revision: change.revision }).then(() => setState('undone'),
+      (reason) => { setFailure(message(reason)); setState('idle') })
+  }
+  return <div className="notice memory-notice">
+    <NotesIcon size={14} /> <span>{text}</span>
+    {state === 'undone' ? <span> · Undone.</span> : <>
+      <button type="button" className="memory-notice-action" disabled={state === 'busy'} onClick={undo}><UndoIcon size={13} /> Undo</button>
+      <button type="button" className="memory-notice-action" onClick={() => setPage(true)}>See notes</button>
+    </>}
+    {failure && <span className="memory-notice-error"> {failure}</span>}
+    {change.first && <p className="memory-notice-first">The Assistant keeps short notes like this one, on your preferences and
+      ongoing work, so that later conversations start informed. They stay on this installation. You can read, edit or
+      delete them, or switch them off, under Memory in the menu.</p>}
+    {page && <MemorySettings onClose={() => setPage(false)} initial={change.action === 'deleted' || state === 'undone' ? null : target} />}
+  </div>
+}

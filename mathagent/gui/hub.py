@@ -56,7 +56,7 @@ from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import bibcheck, briefs, images, revisions
+from .. import bibcheck, briefs, images, memory, revisions
 from . import effort, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -2391,6 +2391,12 @@ class Hub:
             main.unavailable_source_files = unavailable_sources
             main.personal_context = personal_context
             main.project_context = projects.context(project_snapshot)
+            # The Assistant's notes. The list is frozen for the turn; a turn resumes with the list it started with,
+            # and a turn saved without one (before notes existed, or with them switched off) resumes without them.
+            main.memory = self._memory(root, chat_id, project_snapshot) if previous is None or 'memory_context' in previous else None
+            main.memory_context = '' if main.memory is None else (
+                previous['memory_context'] if previous is not None else
+                main.memory.context(memory.context_chars(main.workspace.result_chars)))
             main.notebook_source = notebook_source
             main.notebook_answer = notebook_answer
             images.bind(main, image_refs)
@@ -2437,6 +2443,8 @@ class Hub:
                         state['reasoning_effort'] = task.reasoning_effort
                     if personal_context:
                         state['personal_context'] = personal_context
+                    if main.memory is not None:
+                        state['memory_context'] = main.memory_context
                     if state.get('investigation'):
                         task.investigation_id = state['investigation']['id']
                         task.investigation_phase = state['investigation']['phase']
@@ -2605,6 +2613,30 @@ class Hub:
         finally:
             with self._lock:
                 self.routing.pop(chat_id, None)
+
+    def _memory(self, root, chat_id, project_snapshot):
+        """The notes this turn may read and write, or None when the user switched them off. Each change is
+        shown in the conversation as it happens, whatever becomes of the turn."""
+        settings = memory.load_settings(self.base)
+        if not settings['enabled']:
+            return None
+        project = (project_snapshot or {}).get('id')
+        if project in settings['projects_off']:
+            project = None
+        words = {'saved': 'Saved to memory', 'updated': 'Updated in memory', 'deleted': 'Removed from memory'}
+
+        def changed(event):
+            current = memory.load_settings(self.base)
+            first = event['action'] == 'saved' and not current['explained']
+            if first:  # The first saved note carries the explanation of what the notes are, once.
+                memory.save_settings(self.base, enabled=current['enabled'], projects_off=current['projects_off'], explained=True)
+            store.append_items(root, chat_id, [{
+                'role': 'notice', 'content': f'{words[event["action"]]}: {event["description"]}', 'time': store._now(),
+                'memory': {'action': event['action'], 'scope': event['scope'], 'name': event['name'], 'first': first,
+                           'revision': event['revision'], 'project': project if event['scope'] == 'project' else None}}])
+            self.bus.publish('chat_saved', chat=chat_id)
+            self.bus.publish('memory')
+        return memory.Memory(self.base, root, project, chat_id=chat_id, on_change=changed)
 
     def _open_problem_card(self, suggestion, model=None):
         """A Proof the user starts (Start on the card), never the Assistant, with its cost stated."""

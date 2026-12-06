@@ -192,6 +192,8 @@ class _Snapshot:
             elif role == 'review':
                 title = 'Fresh-context review'
             elif role == 'notice':
+                if item.get('memory'):
+                    continue  # A saved note describes the author beyond this conversation.
                 title = 'Notice'
             elif role == 'route':
                 title = _label(item.get('mode'))
@@ -203,6 +205,8 @@ class _Snapshot:
                 tool = item.get('tool_name') or 'tool'
                 call = calls.pop(0) if calls else {}
                 title = 'Tool · ' + tool.replace('_', ' ')
+                if tool == 'memory':
+                    continue  # The Assistant's notes are never part of a shared page.
                 if tool in _PUBLIC_SOURCE_TOOLS:
                     try:
                         text = _source_text(json.loads(text))

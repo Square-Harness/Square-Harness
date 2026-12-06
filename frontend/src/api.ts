@@ -69,6 +69,15 @@ export type Account = {
 
 export type ChatShare = { url: string | null; shared_at: string | null }
 
+export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
+/** One note of the Assistant's memory, as listed: `name` has no `.md`; `sources` marks a note written in a turn that
+ * had read files or web pages. */
+export type MemoryNote = { name: string; description: string; type: MemoryType; created: string; modified: string; chat: string; sources: boolean; chars: number; revision: string }
+export type MemoryRef = { scope: 'user' | 'project'; project: string | null; name: string }
+/** What a "Saved to memory" line of a conversation carries: the note, and the version that change left. */
+export type MemoryChange = MemoryRef & { action: 'saved' | 'updated' | 'deleted'; revision: string; first?: boolean }
+export type MemoryOverview = { enabled: boolean; projects_off: string[]; user: MemoryNote[]; projects: { id: string; name: string; notes: MemoryNote[] }[] }
+
 export type Personalization = {
   instructions: string
   macros: string
@@ -624,6 +633,8 @@ export type TranscriptItem = AgentOrigin & {
   ended_at?: string
   error_code?: string
   role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment'
+  /** On a notice: the Assistant changed this note of its memory. */
+  memory?: MemoryChange
   content: string
   time: string
   thinking?: string
@@ -992,6 +1003,12 @@ export const api = {
   openFolder: (path: string) => post<{ workspace: string }>('/api/workspace', { path }),
   personalization: () => get<Personalization>('/api/personalization'),
   savePersonalization: (value: Personalization) => post<Personalization>('/api/personalization', value),
+  memory: () => get<MemoryOverview>('/api/memory'),
+  memorySettings: (value: { enabled: boolean; projects_off: string[] }) => post<{ enabled: boolean; projects_off: string[] }>('/api/memory/settings', value),
+  memoryRead: (note: MemoryRef) => post<MemoryNote & { text: string }>('/api/memory/read', note),
+  memorySave: (note: MemoryRef & { description: string; type: MemoryType; text: string; revision: string }) => post<MemoryNote & { text: string }>('/api/memory/save', note),
+  memoryDelete: (note: MemoryRef) => post<{ deleted: boolean }>('/api/memory/delete', note),
+  memoryUndo: (note: MemoryRef & { revision: string }) => post<{ exists: boolean }>('/api/memory/undo', note),
   /** `pending`: dropped on a message box, so the file stays only once that message is sent. */
   upload: async (file: File, project_id?: string | null, pending = false) => {
     const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
