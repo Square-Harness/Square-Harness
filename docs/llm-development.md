@@ -564,7 +564,14 @@ The source of truth for the machine-readable version is
   `Hub._assistant_turn` freezes it in the checkpoint (`standing_context`,
   `memory_tool`), and a checkpoint from before it resumes with its
   `personal_context`. Workers, reviews, write-ups and the direct `Agent` still
-  receive `personal_context` and `project_context` and have no memory tool. The
+  receive `personal_context` and `project_context`. The direct `Agent` (the
+  `@explore` conversation, the terminal) has the tool read-only
+  (`Workspace.notes`), to read a notebook the request names. The list of notes
+  gives each note's text while it fits (`Memory.context`): a live run with
+  descriptions only ignored a saved convention, because the note was never
+  opened. A turn the controller routes straight to a worker never calls the
+  Assistant model, so it cannot save a note (seen live with "from now on …"
+  beside a reference lookup): known gap. The
   standing instructions are the file `user/INSTRUCTIONS.md`;
   `personalization.json` keeps the macros and a copy of the text, from which an
   older installation is migrated on first load. Feedback bundles
@@ -1124,11 +1131,19 @@ see newly saved revisions; model answers do not update the notebook. Notebook
 changes never grant tool permissions. Keep managed project notebooks, including
 retired ones, out of workspace inventories, title extraction and generic file
 tools, including worker pins. Only the saved project assignment supplies standing
-instructions. A plain contents request displays a literal quotation directly.
-Keep the quotation in the visible transcript and a receipt in model history.
-For an interpretation, supply the explicitly selected notebook as a separate
-tool result, frozen for the turn and its workers. Later turns do not inherit
-the notebook as an attachment or as project preferences.
+instructions. Another project's notebook is read by the model with the `memory`
+tool (`/memories/projects/<name>/PROJECT.md`), on the Assistant and on the direct
+chat path alike; the standing context lists those paths by project name, because
+a live run without the list answered that no such notebook existed. No code
+decides from the wording of a request that it concerns a notebook: the lookup by
+regular expressions, its verbatim display and the simulated
+`inspect_project_notebook` call were removed on 2026-12-07 after a paired live
+comparison (they recognised one of five ways of asking). The tool result says
+that the text belongs to another project and sets no preference; `PROJECT_SCOPE`
+keeps the same rule in the system prompt. Later turns do not inherit the
+notebook as an attachment or as project preferences. A turn saved by an earlier
+version may carry `notebook_source` in its state: `with_notebook_evidence` and
+the worker contexts still read it on resume.
 
 Each GUI has ten task slots for running jobs and worker turns, and a shared
 pool of 200 model requests. These limits apply across profiles and to existing
@@ -1501,9 +1516,10 @@ available to a turn. New GUI user messages record `attached_files` for the
 selection and `files` for source resolution. Preserve older records without
 guessing their origin. Combine explicitly named readable documents with selected
 attachments and resolve later document references against the conversation.
-For a project recall question without selected files, use the scoped index and
-notebook. An explicit file or a request to search the workspace keeps its usual
-scope. Independent workers receive their assigned sources.
+For a project recall question the model uses the scoped index and the notebook;
+the router's `chat_recap` decision narrows its tools, and no code recognises
+such a question from its wording. An explicit file or a request to search the
+workspace keeps its usual scope. Independent workers receive their assigned sources.
 When the user asks whether an earlier document is readable, record a real
 `read_file` result before making an access claim. A filename, or a child job
 that merely received the path, does not establish that any text was read.

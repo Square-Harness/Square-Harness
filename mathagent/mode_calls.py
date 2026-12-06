@@ -274,10 +274,9 @@ def waiting_routed_tasks(state):
 
 def _recap_proof_target(state, args, selected):
     """A separate Proof in a prior-work recap keeps the target chosen before retrieval."""
-    from .gui.projects import requests_scoped_record
     decision = state.get('proof_routing') or {}
     query = state['query']
-    if not (decision.get('chat_recap') or requests_scoped_record(query)):
+    if not decision.get('chat_recap'):
         return None
     # A request to prove "the conjecture we found" can need the formulation
     # retrieved by the parent. Substitute the user's words for a longer handoff
@@ -977,10 +976,6 @@ class ModeOrchestrator(Orchestrator):
         super()._new_state(query, files, history)
         if self.button:
             self.state['button'] = self.button
-        if not self.required_mode and not files and getattr(self.agent, 'notebook_answer', None):
-            self.state.pop('notebook_source', None)
-            self.state['notebook_answer'] = self.agent.notebook_answer
-            return
         previous = getattr(self.agent, 'previous_markdown', None)
         compile_job = getattr(self.agent, 'compile_job', None)
         experiments = getattr(self.agent, 'previous_experiments', None)

@@ -31,7 +31,7 @@ from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, p
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
 from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA,
                      effort_for, previous_web_context, previous_web_objective)
-from .prompts import NOTEBOOK_DISPLAY_RECEIPT, PROJECT_SCOPE, with_notebook_evidence
+from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
 from . import charts, memory, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
@@ -672,8 +672,6 @@ class Orchestrator:
         project = getattr(self.agent, 'project_snapshot', None)
         if project is not None:
             self.state['project_snapshot'] = copy.deepcopy(project)
-        if getattr(self.agent, 'notebook_source', ''):
-            self.state['notebook_source'] = self.agent.notebook_source
         workspace = getattr(self.agent, 'workspace', None)
         office = getattr(self.agent, 'office', None)
         if office is not None and office.active:
@@ -1076,6 +1074,7 @@ class Orchestrator:
             message.get('role') == 'tool' and message.get('tool_name') not in own for message in turn)
 
     def _model_messages(self):
+        # `notebook_source`: only in a turn saved before notebooks were read with the memory tool, which resumes with it.
         return with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'),
                                       self.state.get('history_prefix_count', 0))
 
@@ -2760,16 +2759,6 @@ class Orchestrator:
         self.state['status'] = 'running'
         self._save()
         try:
-            answer = self.state.pop('notebook_answer', None)
-            if answer:
-                self.state['answer_source'] = {'kind': 'notebook_display'}
-                self.state['messages'].append({'role': 'assistant', 'content': NOTEBOOK_DISPLAY_RECEIPT})
-                self.agent.history = self.conversation_history()
-                self.agent.last_stats = {}
-                self.emit('start', '')
-                self.emit('text', answer)
-                self.emit('end', '')
-                return self._finish('complete', answer)
             last = self.state.get('last_call') or {}
             # Recover checkpoints written by versions that paused on malformed
             # JSON before saving transport details. Do not reset their budgets.

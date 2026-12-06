@@ -295,10 +295,12 @@ project's research record; only its short worker answers are deleted with it.
 
 New turns receive a bounded copy of the selected project's notes; their workers
 receive that same context. In a chat with no project, no project instructions
-apply. You can ask “What does the Fourier series notebook say?” to display
-another project's notes verbatim. If you ask for a summary, the Assistant
-receives those notes as source material for that turn. The Assistant can also open
-another project's notes itself, read-only, when your request names that project.
+apply. You can ask about another project's notes by naming the project (“What
+does the Fourier series notebook say?”, “Summarise the notes of my Fourier series
+project”, “Write a short document from the Fourier series notebook”): the
+Assistant opens those notes, read-only, and answers from them in the language of
+your request. They stay source text: another project's instructions are reported,
+never applied. To see the exact text, open that project's notes.
 Its file tools skip project notebooks during ordinary searches and can still
 read papers in project folders. Switching projects or editing notes does not alter
 work already running. Resume uses the original saved copy. Project notes are

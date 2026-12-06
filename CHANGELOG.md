@@ -9,8 +9,11 @@
   says what was saved, with **Undo**. **Memory** in the side menu lists the notes; you can edit or delete them,
   move one into your own instructions or project notes, and switch notes off for everything or for one project.
   A note is never evidence for a mathematical statement, and the Assistant cannot change your instructions or
-  project notes. Notes are left out of feedback reports and shared conversations. The Assistant can also read
-  another project's notes when your request names that project.
+  project notes. Notes are left out of feedback reports and shared conversations.
+- Asking about another project's notes works however you phrase it, as long as you name the project ("summarise
+  the Fourier series notebook", "what is the open question in my Fourier series project", "write a short document
+  from it"): the Assistant opens those notes, read-only, and answers in the language of your request. Before, only
+  one way of asking was recognised, and it displayed the notes verbatim; that display is gone.
 - A LaTeX source can be compiled from the file viewer: **Compile** (Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘+S on a
   Mac) saves your changes, builds the PDF of the same name beside it (even when there is none yet) and shows it at
   the place you were editing. A failed build lists its errors; each opens its line, marked in red in the margin.

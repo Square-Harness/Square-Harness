@@ -1872,7 +1872,6 @@ class Hub:
         if not legacy:
             files = [*text_files, *(name for name in files if images.is_image(name))]
         project_snapshot = projects.snapshot(self.root, session.get('project_id'))
-        inspection = projects.inspection_source(self.root, content, attached_files, project_snapshot)
         personal_context = personalization.context(personalization.load(self.base))
         prompt = content + (('\n\nFiles provided by the user (read them with read_file): ' + ', '.join(text_files)) if text_files else '')
 
@@ -1885,9 +1884,10 @@ class Hub:
                 agent.history = store.image_history(fresh)
                 agent.turn_image_refs = attached_images
                 agent.personal_context = personal_context
-                agent.project_context = projects.context(project_snapshot)
-                agent.notebook_source = projects.quoted_inspection(inspection)
-                agent.notebook_answer = projects.verbatim_inspection(content, inspection) if not files else None
+                # Read-only here: this path keeps no notes, and reads another project's notebook when asked about it.
+                agent.workspace.notes = self._memory(self.root, chat_id, project_snapshot)
+                agent.project_context = projects.context(project_snapshot) + (
+                    '\n\n' + agent.workspace.notes.others_context() if agent.workspace.notes is not None else '')
                 images.bind(agent, image_refs)
                 for name in excluded:
                     try:
@@ -1910,8 +1910,7 @@ class Hub:
             previous = previous if (previous.get('signature') == signature
                                     and previous.get('model', self.args.model) == model) else {}
             try:
-                if not agent.notebook_answer or previous:
-                    self._ensure_model(agent)
+                self._ensure_model(agent)
                 if not legacy and (text_files or previous):
                     if previous:
                         check_assistant_transport(previous['transport'], assistant_transport(agent.client))
@@ -1957,7 +1956,7 @@ class Hub:
                 calls = [{'thinking': '', 'stats': dict(agent.last_stats or {})}]
             store.commit_turn(self.root, chat_id, agent.history, calls, capture.notices,
                               echo_user=echo_user, mode=turn_mode, files=files, attached_files=attached_files, source_coverage=coverage,
-                              user_content=content, display_answer=agent.notebook_answer if coverage is None else None,
+                              user_content=content,
                               project_snapshot=project_snapshot, image_refs=attached_images, readings=readings,
                               reasoning_effort=task.reasoning_effort, model=task.model)
             self.bus.publish('chat_saved', chat=chat_id)
@@ -2293,12 +2292,6 @@ class Hub:
             latest = current.get('assistant_state') or {}
             project_snapshot = (copy.deepcopy(latest.get('project_snapshot')) if resume else
                                 projects.snapshot(self.root, current.get('project_id')))
-            if resume:
-                notebook_source, notebook_answer = latest.get('notebook_source', ''), latest.get('notebook_answer')
-            else:
-                inspection = projects.inspection_source(self.root, content, attached_files, project_snapshot)
-                notebook_source = projects.quoted_inspection(inspection)
-                notebook_answer = projects.verbatim_inspection(content, inspection) if not files and selected_mode is None else None
             set_aside = not resume and latest.get('status') in resumable
             self.routing[chat_id] = time.time()
             try:
@@ -2398,16 +2391,10 @@ class Hub:
             main.standing_context = previous.get('standing_context', '') if previous is not None else memory.standing(
                 personal_context, main.project_context,
                 main.memory.context(memory.context_chars(main.workspace.result_chars)) if main.memory is not None else '')
-            main.notebook_source = notebook_source
-            main.notebook_answer = notebook_answer
             images.bind(main, image_refs)
             main.turn_image_refs = attached_images
             text_files = [name for name in files if not images.is_image(name)]
             selected_only = bool(text_files or unavailable_sources) and not requests_workspace_search(content)
-            if project_snapshot and not files and projects.requests_scoped_record(content):
-                # The project's frozen notebook and scoped result index are already available.
-                # An empty record is a valid answer, even if other projects share this folder.
-                selected_only = True
             main.workspace.pin_files(text_files, selected_only=selected_only)
             # This interface draws ```chart blocks, chart files of sandbox runs and ```email blocks.
             main.draws_charts = True
@@ -2423,7 +2410,7 @@ class Hub:
             main.conversion_style_mode = initial_style if local_conversion else None
             # The investigation records its framing checkpoint before contacting
             # the provider, so an unavailable endpoint leaves a paused run to resume.
-            if not main.notebook_answer and not local_conversion and not compile_job and selected_mode != 'investigate':
+            if not local_conversion and not compile_job and selected_mode != 'investigate':
                 self._ensure_model(main)
             checkpoint_lock = threading.RLock()
             parent = None
@@ -2562,8 +2549,7 @@ class Hub:
                     if WRITEUP_NEEDS in notices and WRITEUP_NEEDS not in parent.state.get('warnings', []):
                         notices = [n for n in notices if n != WRITEUP_NEEDS]  # a later write-up delivered its document
                     store.commit_turn(root, chat_id, parent.conversation_history(), capture.calls, notices,
-                                      echo_user=False, mode='free', display_answer=(result['answer'] if
-                                          (parent.state.get('answer_source') or {}).get('kind') == 'notebook_display' else None))
+                                      echo_user=False, mode='free')
                 suggestion = parent.state.get('open_problem_suggestion')
                 if suggestion:
                     store.append_items(root, chat_id, [self._open_problem_card(suggestion, task.model)])
