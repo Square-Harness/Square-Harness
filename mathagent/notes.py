@@ -347,6 +347,29 @@ the only file you can change, and only through notes.
 """
 
 
+def related_block(items):
+    """The conversations a file comes from, for the planners beside the file: each {'title', 'files', 'same'} (its
+    files, and whether it is in this conversation's project). '' when there is none."""
+    if not items:
+        return ''
+    def change(item):
+        last = item.get('change')
+        if not last:
+            return ''
+        made = 'created this file' if last['kind'] == 'create' else 'last changed this file'
+        summary = ' '.join((last.get('summary') or '').split())
+        return (f'\n  It {made} on {(last.get("created") or "")[:16].replace("T", " ")} UTC'
+                + (f', asked as: “{" ".join(last["request"].split())[:300]}”' if last.get('request') else '')
+                + (' (the user reverted it afterwards)' if last.get('reverted') else '')
+                + (f'. Its account of the change: {summary[:600]}{"…" if len(summary) > 600 else ""}' if summary else '.'))
+    lines = [f'- “{item["title"]}”' + (f' (its files: {", ".join(item["files"])})' if item['files'] else '')
+             + ('' if item['same'] else ', outside this conversation\'s project') + change(item) for item in items]
+    return ('\n\nCONVERSATIONS THIS FILE COMES FROM (they wrote or changed it, or it was attached to one of their '
+            'messages): their saved work (proofs, reports, checks, answers) is in this conversation\'s research index, '
+            'marked "from a conversation this file comes from"; consult it for questions about earlier work on the '
+            'file.\n' + '\n'.join(lines))
+
+
 def document_routing_policy(path):
     """The routing step's paragraph for a document conversation."""
     return f"""

@@ -1185,18 +1185,23 @@ class Hub:
             belongs, busy = self._chat_tasks(chat_id, chat)
             if busy:
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
-            store.delete_chat(self.root, chat_id)
-            for item in chat['transcript']:
-                if item.get('role') == 'route':
-                    downloads = list(item.get('previous_downloads') or [])
-                    if item.get('mode') in ('writeup', 'summarize') and item.get('job_id'):
-                        downloads.append(item['job_id'])
-                    for job in set(downloads):
-                        store.discard_download(self.root, job)
-            if self.task and belongs(self.task):
-                self.task = None
+            self._remove_chat(chat, belongs)
         self.bus.publish('chat_deleted', chat=chat_id)
         return {'deleted': chat_id}
+
+    def _remove_chat(self, chat, belongs):
+        """Delete an idle conversation (call with self._lock, its tasks checked): its record, answers, kept versions
+        and the downloads of its write-ups; its jobs stay."""
+        store.delete_chat(self.root, chat['id'])
+        for item in chat['transcript']:
+            if item.get('role') == 'route':
+                downloads = list(item.get('previous_downloads') or [])
+                if item.get('mode') in ('writeup', 'summarize') and item.get('job_id'):
+                    downloads.append(item['job_id'])
+                for job in set(downloads):
+                    store.discard_download(self.root, job)
+        if self.task and belongs(self.task):
+            self.task = None
 
     # -- workspace --------------------------------------------------------
 
@@ -1213,25 +1218,40 @@ class Hub:
         return projects.update_project(self.root, project_id, revision=revision, name=name, notes=notes)
 
     def delete_project(self, project_id):
-        """Retire an idle project: its conversations move to no project; its files stay in place."""
+        """Delete an idle project with its conversations (as delete_chat deletes one: their jobs stay, in the
+        workspace's record). Its notebook is retired; the files in its folder stay in place."""
         with self._lock:
             projects.read_project(self.root, project_id)
-            members = [row['id'] for row in store.list_chats(self.root, self.base) if row.get('project_id') == project_id]
-            pending = list(self._tasks.values()) + list(self.queue)
-            if any(chat in self.routing or any(t.origin_chat == chat or t.target == chat for t in pending) for chat in members):
-                raise Busy('A conversation in this project is still running or queued. Pause it or wait for it to finish first.')
-            projects.delete_project(self.root, project_id)
-            for chat in members:
-                store.set_chat_project(self.root, chat, None)
-        for chat in members:
-            self.bus.publish('chat_saved', chat=chat)
+            members = []
+            for row in store.list_chats(self.root, self.base):
+                if row.get('project_id') == project_id:
+                    chat = store.load_chat(self.root, row['id'])
+                    belongs, busy = self._chat_tasks(chat['id'], chat)
+                    if busy:
+                        raise Busy('A conversation in this project is still running or queued. Pause it or wait for it '
+                                   'to finish first.')
+                    members.append((chat, belongs))
+            projects.delete_project(self.root, project_id)  # first: it refuses a folder that cannot take it
+            deleted, kept = [], []
+            for chat, belongs in members:
+                try:
+                    self._remove_chat(chat, belongs)
+                    deleted.append(chat['id'])
+                except (OSError, ValueError, store.NotFound):
+                    store.set_chat_project(self.root, chat['id'], None)  # never left in a project that is gone
+                    kept.append(chat['id'])
+        for chat_id in deleted:
+            self.bus.publish('chat_deleted', chat=chat_id)
+        for chat_id in kept:
+            self.bus.publish('chat_saved', chat=chat_id)
         self.bus.publish('projects')
-        return {'ok': True, 'moved': len(members)}
+        return {'ok': True, 'deleted': len(deleted), 'kept': len(kept)}
 
-    def notes_chat(self, relative):
-        """The conversation of a notes file (store.notes_chat), created in the notes' project on first use. A
-        conversation the notes come from (it wrote them, or they were attached to it) joins a new project only while
-        idle."""
+    def notes_chat(self, relative, placement=None, project=None):
+        """The conversation of a notes file or a document (store.notes_chat), created on first use in the file's
+        project, or where the user chose (`placement`, `project`) when no project settles it. Returns (conversation,
+        None), or (None, choice): what the user must choose first. A conversation the file comes from (it wrote it,
+        or it was attached to it) joins a new project only while idle."""
         def join(chat_id, project_id):
             with self._lock:
                 pending = list(self._tasks.values()) + list(self.queue)
@@ -1239,7 +1259,10 @@ class Hub:
                     return False
                 store.set_chat_project(self.root, chat_id, project_id)
                 return True
-        chat, settled = store.notes_chat(self.root, relative, not self.args.no_think, self.args.model, join=join)
+        chat, settled = store.notes_chat(self.root, relative, not self.args.no_think, self.args.model, join=join,
+                                         placement=placement, project=project)
+        if chat is None:
+            return None, settled['choose']
         if settled:
             self.bus.publish('projects')
             for path in settled['files']:
@@ -1247,7 +1270,7 @@ class Hub:
             for chat_id in settled['joined']:
                 self.bus.publish('chat_saved', chat=chat_id)
         self.bus.publish('chat_saved', chat=chat['id'])
-        return chat
+        return chat, None
 
     def set_chat_project(self, chat_id, project_id):
         with self._lock:
@@ -2223,6 +2246,29 @@ class Hub:
                                  'Write-Up, Summary and Document are not available here.')
         return path
 
+    def _related(self, chat):
+        """The conversations a file's conversation comes from (`notes.related`) that still exist: their titles, a few
+        of their files, whether they are in its project, and the last change each made to the file (its kept version:
+        when, the request, its list of changes)."""
+        from . import notes_projects
+        path = (chat.get('notes') or {}).get('path')
+        items = []
+        for chat_id in (chat.get('notes') or {}).get('related') or []:
+            try:
+                other = store.load_chat(self.root, chat_id)
+                changes = [record for record in revisions.records(self.root, chat_id)
+                           if record.get('path') in (path, (chat.get('notes') or {}).get('origin'))
+                           and record.get('kind') in ('create', 'revise')]
+            except (OSError, ValueError, store.NotFound):
+                continue  # deleted since
+            files = notes_projects.conversation_files(self.root, other)
+            last = changes[-1] if changes else None
+            items.append({'title': other.get('title') or 'New conversation',
+                          'files': files[:8] + ([f'and {len(files) - 8} more'] if len(files) > 8 else []),
+                          'same': bool(chat.get('project_id')) and other.get('project_id') == chat.get('project_id'),
+                          'change': last and {key: last.get(key) for key in ('kind', 'created', 'request', 'summary', 'reverted')}})
+        return items
+
     def _notes_turn(self, chat, content, anchor, required_mode):
         """A turn of a notes or document conversation (notes.py): the file as the planners read it, with the request
         where the user asked it (`context`), and where that is for the transcript (`item`). None for another
@@ -2235,18 +2281,19 @@ class Hub:
             text = decode_text(file.read_bytes(), file.name)[0]
         except (ValueError, OSError):
             raise ValueError(f'{path} is no longer a file of this folder, so this conversation cannot work on it.') from None
+        related = notes.related_block(self._related(chat))
         if not notes.is_notes(path):
             # The passages selected, found again in the file as it is now (their place, then their text).
             found, missing = notes.locate(text, anchor['selections']) if anchor else ([], [])
             context = {'path': path, 'place': found or None,
-                       'source': notes.document_source(path, text, found, missing, content)}
+                       'source': notes.document_source(path, text, found, missing, content) + related}
             item = {'path': path, **({'selections': [{'start': s['start'], 'end': s['end']} for s in found]} if found else {}),
                     **({'quoted': True} if missing else {})}
             return {'context': context, 'item': item}
         where = notes.place(text, anchor)
         quoted = anchor['text'] if anchor and where is None else ''
         context = {'path': path, 'place': list(where) if where else None,
-                   'source': notes.source(path, text, where, content, quoted)}
+                   'source': notes.source(path, text, where, content, quoted) + related}
         item = {'path': path, **({'start': where[0], 'end': where[1]} if where else {}),
                 **({'quoted': True} if quoted else {})}
         return {'context': context, 'item': item}

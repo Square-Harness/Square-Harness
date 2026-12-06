@@ -2,10 +2,11 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { createContext, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { api, fileDownloadUrl, fileRawUrl, REFRESH_CITATIONS, type CitedDocument, type NotesAnchor, type ViewedFile } from '../api'
+import { api, fileDownloadUrl, fileRawUrl, REFRESH_CITATIONS, type CitedDocument, type FilePlacement, type NotesAnchor, type PlacementChoice, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { AskBubble, NO_SELECTION, newPassageId, SelectionLayer, type SelectionState } from '../components/DocumentAsk'
+import { FilePlacementDialog } from '../components/FileProject'
 import { ErrorNote, Loading, Modal, modalOpen } from '../components/common'
 import { CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
 import { NotesDocument, updateAsked, useAsked, type AskedQuestion, type NotesCell } from '../components/Notes'
@@ -392,12 +393,23 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   /** Send a question asked from this file to the file's own conversation (`conversation`, its path in the open
    * folder), shown here while it is answered (`entry`); the conversation opens beside the file. `place`: the line
    * asked about and its distance from the top of the view, for a new viewer of the file. */
+  const [placing, setPlacing] = useState<{ choice: PlacementChoice; resolve: (value: FilePlacement | null) => void } | null>(null)
   const askIn = async (conversation: string, entry: AskedQuestion, anchor: NotesAnchor, place: { line: number; top: number } | null) => {
     const id = entry.id
     updateAsked(path, (list) => [...list, entry])
     let shown = path
     try {
-      const chat = await api.notesChat(conversation)
+      let reply = await api.notesChat(conversation)
+      if ('choose' in reply) {
+        // A file in no project: where its conversation goes is the user's choice (FileProject.tsx).
+        const offered = reply.choose
+        const chosen = await new Promise<FilePlacement | null>((resolve) => setPlacing({ choice: offered, resolve }))
+        setPlacing(null)
+        if (!chosen) throw new Error('')  // cancelled: the question stays where it was written, unsent
+        reply = await api.notesChat(conversation, chosen)
+        if ('choose' in reply) throw new Error('The conversation of this file could not be created.')
+      }
+      const chat = reply
       // Notes outside a project go into a new project's folder on their first question: the viewer follows them.
       const bound = prefix + (chat.notes?.path || conversation)
       if (bound !== path) {
@@ -743,6 +755,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
             <TrashIcon size={15} /> {deleting === 'busy' ? 'Deleting…' : 'Delete file'}</button>
         </div>
       </Modal>}
+      {placing && <FilePlacementDialog choice={placing.choice} onChoose={(value) => placing.resolve(value)} onCancel={() => placing.resolve(null)} />}
       {rebuilding && file && <Modal title="Recompile this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setRebuilding(null)}>
         <p><strong>{file.name}</strong> is replaced with a PDF compiled from the saved source{parked ? `; the unsaved changes in ${parked} are not compiled` : ''}. If the compilation fails, this PDF stays.</p>
         <div className="modal-actions">

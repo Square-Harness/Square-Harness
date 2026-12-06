@@ -307,9 +307,11 @@ folder. **Files** on the project's page
 lists what the project's folder holds; **Attach** adds a file to your next
 message, and **Add files** saves files from your device in the folder at once. The folder picker shows a project's folder by the project's name and
 does not open it as a separate folder. **Delete project…** in **Project notes**
-removes the project from the list after a confirmation: its conversations move
-to *No project* with their messages, and its files stay in its folder. A project
-with running or queued work cannot be deleted.
+deletes the project after a confirmation, with its conversations and their
+messages, as **Delete conversation** deletes one. The files in its folder stay
+where they are, and so do the proofs, reports and other jobs its conversations
+started (they are listed in the whole folder's record). A project with running
+or queued work cannot be deleted.
 
 Projects organize a single user's existing workspace. They do not add a new
 filesystem sandbox between that user's projects. Hosted testers continue to
@@ -2170,7 +2172,7 @@ the editor, in the colours of **Send**. Notes are shown with lines 20% longer
 than other text; beside their conversation they are a tab of its notebook.
 
 Each such file has a conversation of its own, named after it, at the reasoning
-level you chose (High by default), and always in a project, so that the
+level you chose (High by default), usually in a project, so that the
 conversations about some notes stay together. Your first question creates it,
 and it opens with the notes as a tab of its notebook:
 
@@ -2178,8 +2180,16 @@ and it opens with the notes as a tab of its notebook:
 - notes that come from a conversation of a project (it wrote or changed them
   with Document or Revise, or you attached them to one of its messages) get
   their conversation in that project, and stay where they are;
-- other notes (from conversations outside any project, or put in the folder by
-  you) get a new project, named after their first heading or the file name.
+- for other notes (from conversations outside any project, or put in the folder
+  by you), a dialog asks where the conversation goes, before your question is
+  sent (**Cancel** keeps the question unsent): **a new project**, **an existing
+  project**, or **no project**. Whatever you choose, the conversation keeps the
+  conversations the notes come from: their saved work (proofs, reports, checks,
+  answers) is part of its research record, and the Assistant knows their names
+  and files. With an existing project, the notes are moved or copied into its
+  folder (as below, with the files they link to) and those conversations stay
+  where they are; with no project, the notes stay where they are. A new project
+  is named after their first heading or the file name.
   The notes go into its folder, with copies of the files they link to (their
   links are corrected) and of the files of the conversations they come from:
   what was attached to their messages and the documents their workers made or
@@ -2270,10 +2280,12 @@ The conversation of the file works as a notes conversation does: your first
 question creates it, named after the file, in the file's project (the project
 of its folder, or of the conversation it comes from), and it opens beside the
 file; the question is shown under its passages until it is answered, and
-**Asked in** under it opens the file at the first passage. A file in no project
-gets a new project, named after its LaTeX `\title` or its file name, and the
-conversations it comes from join it; unlike notes, the file is never moved or
-copied, so its inputs, figures and PDF stay beside it.
+**Asked in** under it opens the file at the first passage. For a file in no
+project, the same dialog asks where its conversation goes: a new project (named
+after its LaTeX `\title` or its file name, which the conversations it comes
+from join), an existing project, or no project; in each case the conversation
+keeps the conversations the file comes from as context. Unlike notes, the file
+is never moved or copied, so its inputs, figures and PDF stay beside it.
 
 The Assistant reads the file with your passages marked in it, each with its
 lines and characters, and your question after them: "this" and "here" mean

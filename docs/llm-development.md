@@ -1145,10 +1145,14 @@ omits the field uses the server default at admission. Steps configured to run
 without thinking still use the provider's disabled setting.
 
 `DELETE /api/projects/<id>` (`Hub.delete_project`) is refused with 409 while a
-conversation of the project is active, queued or routing. It renames
-`PROJECT.md` to `PROJECT-deleted.md` (renaming it back restores the project),
-moves the project's conversations to no project and keeps every file where
-saved transcripts cite it. `GET /api/projects/<id>/files` lists the folder
+conversation of the project is busy (`Hub._chat_tasks`, as for deleting one). It
+renames `PROJECT.md` to `PROJECT-deleted.md`, then deletes the project's
+conversations as `Hub.delete_chat` does (`Hub._remove_chat`); one that cannot be
+deleted moves to no project and is counted in `kept`. Every file stays where
+saved transcripts cite it, and the jobs stay: the kept findings of the deleted
+conversations (`store._keep_project_findings`) go back to the workspace's record
+once the project is deleted (`store._kept_findings` skips a retired notebook).
+Renaming the notebook back restores the project, not its conversations. `GET /api/projects/<id>/files` lists the folder
 (hidden names and the notebook excluded, at most 500 entries).
 `projects.folder_label` names project folders for `store.list_folders`;
 `POST /api/workspace` refuses a project folder and the `projects/` folder that
@@ -2548,13 +2552,27 @@ permissions read from the user's own words (Python Lab) never come from the
 notes. A worker that writes a file publishes `files`, and an open viewer
 without unsaved changes loads the file again.
 
-A notes conversation is always in a project (`gui/notes_projects.py`, settled
+A notes conversation goes in a project (`gui/notes_projects.py`, settled
 once, when the conversation is created): the project whose folder holds the
 notes; else the project of a conversation they come from: one that wrote or
 changed them (its kept versions, `revisions.records`, of kind `create` or
 `revise`: `notes_projects.writers`), then one a message of which attached them
 (`attached_files` of its user messages, which exist once a message is sent and
-admitted; `discarded` ones and notes conversations apart: `store._attachers`); else a new project named after the notes. The notes then go into the
+admitted; `discarded` ones and notes conversations apart: `store._attachers`); else
+the user chooses: `POST /api/notes/chat` without `placement` creates nothing and
+answers `{choose: {path, kind, name, sources, copied}}`, the viewer shows
+`FilePlacementDialog` (`components/FileProject.tsx`, before the question is
+routed; Cancel leaves it unsent), and the same call with `placement` (`new`,
+`existing` with `project`, or `none`) creates the conversation
+(`store._settle_notes`). `existing` puts notes in that project's folder like a
+new project (links rewritten, no files of the source conversations) and leaves
+those conversations where they are (`existing_notice`); `none` moves nothing
+(`outside_notice`). In every case `chat['notes']['related']` keeps the
+conversations the file comes from: `briefs.freeze_view` passes them to
+`store.index_view(also=...)`, and `project_index.scoped` adds their entries to the
+conversation's scope with the qualifier "from a conversation this file comes
+from"; `Hub._related` lists their titles and files after the file in the turn's
+`source` (`notes.related_block`). For `new`, a project named after the notes. The notes then go into the
 new project's folder with copies of the files they link to (relative Markdown
 links outside code; links that would no longer point to their file are
 rewritten), then of the files of the conversations they come from

@@ -126,6 +126,9 @@ type ChatSubmission = {
 /** A passage selected in a text file as a request carries it: [line, column] from 1 (columns in characters), the end
  * just after its last character, and its text. */
 export type SelectedPassage = { start: [number, number]; end: [number, number]; text: string }
+/** A file in no project, at its first question: what the user chooses from (store._settle_notes). */
+export type PlacementChoice = { path: string; kind: 'notes' | 'document'; name: string; sources: { id: string; title: string }[]; copied: boolean }
+export type FilePlacement = { placement: 'new' } | { placement: 'existing'; project: string } | { placement: 'none' }
 export type NotesAnchor = { start: number; end: number; text: string } | { selections: SelectedPassage[] }
 
 export type Status = {
@@ -1039,14 +1042,17 @@ export const api = {
   createProject: (name: string, notes = '') => post<{ project: Project }>('/api/projects', { name, notes }),
   saveProject: (id: string, value: { name?: string; notes?: string; revision: string }) => post<{ project: Project }>(`/api/projects/${id}`, value),
   projectFiles: (id: string) => get<{ files: ProjectFile[]; truncated?: boolean }>(`/api/projects/${id}/files`),
-  deleteProject: (id: string) => request<{ ok: boolean; moved: number }>('DELETE', `/api/projects/${id}`),
+  /** Deletes the project with its conversations (`kept`: those that could not be deleted, moved to no project). */
+  deleteProject: (id: string) => request<{ ok: boolean; deleted: number; kept: number }>('DELETE', `/api/projects/${id}`),
   chat: (id: string) => get<Chat>(`/api/chats/${id}`).then((chat) => ({ ...chat, title: chatTitle(chat.title) })),
   chatTitle: (id: string, title: string) => post<Chat>(`/api/chats/${id}/title`, { title }),
   chatProject: (id: string, project_id: string | null) => post<Chat>(`/api/chats/${id}/project`, { project_id }),
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),
   createChat: (mode: string, think?: boolean, project_id: string | null = null, model?: string) => post<Chat>('/api/chats', { mode, think, project_id, model }),
   /** The conversation of Markdown notes (`path` relative to the open folder), created on first use. */
-  notesChat: (path: string) => post<Chat>('/api/notes/chat', { path }),
+  /** The conversation of a file of the folder; for a file in no project, first what the user must choose
+   * (`choose`), then the conversation where they chose (`placement`). */
+  notesChat: (path: string, placement?: FilePlacement) => post<Chat | { choose: PlacementChoice }>('/api/notes/chat', { path, ...placement }),
   chatSettings: (id: string, settings: { think: boolean }) => post<Chat>(`/api/chats/${id}/settings`, settings),
   send: (id: string, message: ChatSubmission) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/messages`, { ...message, queue: true }),

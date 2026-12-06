@@ -667,7 +667,12 @@ def notes_chat(h, body):
     first use in the file's project (a new one for a file outside any project): the file viewer's Ask sends its
     questions there."""
     hub = h.server.hub
-    return _chat_view(hub.notes_chat(body.get('path')), hub.root)
+    placement, project = body.get('placement'), body.get('project')
+    if placement is not None and placement not in store.PLACEMENTS:
+        raise ValueError('placement is new, existing or none')
+    chat, choice = hub.notes_chat(body.get('path'), placement, project)
+    # A file in no project: the viewer asks where its conversation goes (a new project, an existing one, or none).
+    return {'choose': choice} if choice else _chat_view(chat, hub.root)
 
 
 @route('GET', '/api/chats/' + UUID + r'/experiments/(?P<experiment>exp-\d{8}-\d{6}-[0-9a-f]{6})')

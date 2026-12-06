@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Deleting a project deletes its conversations with it, with their messages, as **Delete conversation** deletes one;
+  they no longer come back to the list of conversations. The files in its folder stay, and so do the jobs its
+  conversations started (listed in the whole folder's record once the project is gone).
+- The first question about a file in no project (notes, or another text file) asks where its conversation goes: a
+  new project (as before: the conversations the file comes from join it), an existing project, or no project. In
+  every case the conversation keeps the conversations the file comes from: their saved work is part of its research
+  record, and the Assistant is told their names and files.
 - Every text file of the folder other than Markdown notes (LaTeX, code, plain text) has its own conversation, as notes
   do. **Ask** at the top of the file viewer (or Ctrl+I, ⌘+I on a Mac; again to stop) selects passages of the file:
   drag across one, or double-click where it starts and where it ends; hold Ctrl to add another, Shift+click to

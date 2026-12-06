@@ -279,6 +279,44 @@ def _joined(joined, busy, whose):
     return said
 
 
+def _related(titles, document):
+    """The conversations the file comes from, which did not join this conversation's project: still its context."""
+    if not titles:
+        return []
+    whose = 'it comes' if document else 'they come'
+    many = len(titles) > 1
+    return [f'The conversation{"s" if many else ""} {whose} from '
+            f'({", ".join("“" + one_line(title, 80) + "”" for title in titles)}) '
+            f'{"stay" if many else "stays"} where {"they are" if many else "it is"}; this conversation knows '
+            f'{"them: their" if many else "it: its"} saved work is part of this conversation\'s research record.']
+
+
+def existing_notice(name, relative, placed, titles):
+    """What became of the file added to an existing project (`placed`: notes put in its folder, None for a document),
+    said once at the top of its conversation."""
+    file = PurePosixPath(relative).name
+    if placed is None:
+        said = [f'This conversation of {file} is in the project “{name}”. The file stays where it is ({relative}), with '
+                'the files beside it: this conversation works on it there.']
+    else:
+        said = [f'These notes were added to the project “{name}”.',
+                f'{file} was copied into its folder, since a conversation refers to the original, which stays at '
+                f'{relative}. This conversation works on the copy.' if placed['copied'] else
+                f'{file} was moved into its folder from {relative}.']
+        if placed['linked']:
+            count = len(placed['linked'])
+            said.append(f'The {count} file{"s" if count > 1 else ""} the notes link to {"were" if count > 1 else "was"} '
+                        'copied with them.')
+    return ' '.join(said + _related(titles, placed is None))
+
+
+def outside_notice(relative, titles, document):
+    """The conversation of a file kept outside projects, said once at the top of it."""
+    file = PurePosixPath(relative).name
+    said = [f'This conversation of {file} is in no project; the file stays where it is ({relative}).']
+    return ' '.join(said + _related(titles, document))
+
+
 def document_notice(name, relative, joined, busy):
     """What the new project of a document is, said once at the top of its conversation: the file is not moved."""
     said = [f'{PurePosixPath(relative).name} has its own project, “{name}”. The file stays where it is ({relative}), '
