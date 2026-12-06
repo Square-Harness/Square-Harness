@@ -56,6 +56,12 @@ Signing out ends the browser's Access session; saved files, conversations and
 running work remain on the server. A local installation without the hosted
 gateway keeps its existing interface.
 
+If your session expires while you are working, choose **Sign in again**.
+Sign in with the same account in the new tab, then return to the original tab.
+Your conversation and any unfinished feedback stay open there. Choose
+**Check again** if the prompt is still visible. Check the conversation before
+sending a message again. Square Harness never resends it automatically.
+
 On a hosted installation with sharing enabled, open a saved conversation and
 choose **Share**, then **Create link**. Anyone with the link can read the
 conversation and its files without an account. **Conversation** labels the two

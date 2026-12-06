@@ -2522,6 +2522,16 @@ requests. The local backend answers `{}` (no email), which disables the account 
 after a restored browser-cache entry or an identity change, and lose their old
 content before browser caching; signing out does not mutate server history.
 
+The browser uses manual redirects for private API requests. A redirected
+request makes one check of an uncached `GET /api/account`, and only a redirect
+there triggers the hosted sign-in prompt. A network failure makes no check and
+shows a connection error. A live stream that Access redirects fails for good;
+the status request made before reconnecting then sees the redirect.
+Keep the workspace mounted and locked, pause requests and live updates, and
+open sign-in in a separate tab without an opener. On return, verify the same
+email before resuming reads. An inconclusive check leaves the prompt in place.
+Never replay a submission. Local 401 responses still use device pairing.
+
 The authenticated gateway owns `GET/POST/DELETE /api/chats/<id>/share`.
 On publication it selects the verified owner's backend and reads its private
 `share-export` ZIP. Keep the export limited to that chat's transcript, notebook

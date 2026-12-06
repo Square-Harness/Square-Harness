@@ -543,7 +543,8 @@ export function useHostedAccount(signedIn: boolean, instance?: string) {
     window.addEventListener('focus', focus)
     return () => { current = false; window.removeEventListener('focus', focus) }
   }, [signedIn, instance])
-  return signedIn ? account : null
+  // Keep the last verified identity while the workspace is locked.
+  return account
 }
 
 function WorkspacePanel({ about, account }: { about: boolean; account: Account | null }) {
@@ -555,10 +556,10 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
   const [personalization, setPersonalization] = useState(false)
   const hasAllowance = Boolean(status?.tester_allowance)
   useEffect(() => {
-    if (!hasAllowance) return
+    if (!hasAllowance || app.auth !== 'ok') return
     const timer = window.setInterval(() => { void refreshStatus() }, 5000)
     return () => window.clearInterval(timer)
-  }, [hasAllowance])
+  }, [hasAllowance, app.auth])
   if (!status) return null
   const allowance = status.tester_allowance
   const reachable = status.ollama.reachable

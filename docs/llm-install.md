@@ -141,7 +141,9 @@ The authenticated gateway endpoint `GET /api/account` returns the verified
 email, the configured application's same-origin Access logout URL and, when
 enabled, the sharing capability. It never
 returns a JWT, provider key or workspace token. The frontend uses this optional
-endpoint for its account menu; ordinary local backends answer an empty object
+endpoint for its account menu and to detect when Access requires a new sign-in.
+Keep it behind the same Access policy as the workspace and preserve the login
+redirect for expired sessions. Ordinary local backends answer an empty object
 and keep the local interface. A public presentation website and a protected app subdomain can
 share a domain while only the app is routed through this gateway.
 

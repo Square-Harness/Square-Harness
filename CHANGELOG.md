@@ -5,6 +5,9 @@
 - A LaTeX source can be compiled from the file viewer: **Compile** (Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘+S on a
   Mac) saves your changes, builds the PDF of the same name beside it (even when there is none yet) and shows it at
   the place you were editing. A failed build lists its errors; each opens its line, marked in red in the margin.
+- When a hosted session expires, Square Harness offers to sign you in again.
+  Return to the original tab to continue with your draft or unfinished feedback.
+  Messages and feedback are never sent again automatically.
 - The square of a skill at work turns a quarter each time it empties: it fills, empties by half, fills again,
   empties, then turns, always filling from the bottom of the screen.
 - Web research can open a public URL directly and read JSON, CSV and TSV. Several failed links
