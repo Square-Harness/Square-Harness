@@ -6,7 +6,7 @@ import { api, SessionExpired } from '../api'
 import { clearDrafts } from '../drafts'
 import { login, resumeSession } from '../store'
 import { ErrorNote, Modal } from './common'
-import { ExternalIcon } from './Icons'
+import { ExternalIcon, LockIcon } from './Icons'
 import { BrandMark } from './Shell'
 
 export function Login() {
@@ -77,11 +77,11 @@ export function Reconnect({ email }: { email?: string }) {
     window.addEventListener('focus', focus)
     return () => window.removeEventListener('focus', focus)
   }, [email])
-  return <Modal title="Your session has expired" icon={<ExternalIcon />}>
+  return <Modal title="Your session has expired" icon={<LockIcon />}>
     <div className="session-reconnect">
       <p>Sign in{email ? ' with the same account' : ''} in the new tab. When Square Harness opens, return here.</p>
       <p className="muted">Check your conversation before sending again. Nothing will be resent automatically.</p>
-      {notice && <p role="status">{notice}</p>}
+      {notice && <p className="busy-note" role="status">{notice}</p>}
       <div className="modal-actions">
         <button type="button" className="btn" onClick={check}>Check again</button>
         <a className="btn btn-primary" href="/" target="_blank" rel="noopener noreferrer">Sign in again <ExternalIcon size={15} /></a>

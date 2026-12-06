@@ -3,7 +3,7 @@
 
 // Typed client for the harness's local /api. Shapes mirror mathagent/gui/store.py.
 import type { EffortLevel } from './effort'
-import { chatTitle } from './format'
+import { chatTitle } from './format.ts'
 
 export type Budget = { used: number; limit: number | null; reserved?: number; uncertain?: number }
 
@@ -808,6 +808,10 @@ export function resumeRequests() {
   expired = false
 }
 
+const unreachable = () => new ApiError(0, hosted === false
+  ? 'The harness is not reachable. Check that square-harness --gui is still running.'
+  : 'Could not reach Square Harness. Check your connection and try again.')
+
 export class SessionExpired extends ApiError {
   constructor() { super(0, 'Could not confirm the request. Check whether it went through before trying again.') }
 }
@@ -817,15 +821,18 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
   const account = path === ACCOUNT
   if (expired && !account) throw new SessionExpired()
   const started = generation
-  let response: Response | undefined
+  let response: Response
   try {
     response = await fetch(path, { ...options, credentials: 'same-origin', redirect: 'manual',
       ...(account && { cache: 'no-store', signal: AbortSignal.timeout(8000) }) })
   } catch (error) {
     if (options.signal?.aborted) throw error
+    // Access answers an expired session with a redirect, so a network failure is only a network failure.
+    throw unreachable()
   }
-  if (!response || response.type === 'opaqueredirect') {
-    const login = account ? !!response : hosted !== false && await signInRequired()
+  if (response.type === 'opaqueredirect') {
+    // Private requests never redirect otherwise; the account endpoint confirms the Access boundary.
+    const login = account || hosted !== false && await signInRequired()
     if (login && started === generation) {
       if (!expired) {
         expired = true
@@ -833,9 +840,7 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
       }
       throw new SessionExpired()
     }
-    throw new ApiError(0, hosted === false
-      ? 'The harness is not reachable. Check that square-harness --gui is still running.'
-      : 'Could not reach Square Harness. Check your connection and try again.')
+    throw unreachable()
   }
   if (response.status === 401 && !hosted && !expired && started === generation) {
     authListeners.forEach(listener => listener('needed'))

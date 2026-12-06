@@ -442,7 +442,8 @@ function connect() {
     if (source !== stream) return
     set({ connection: 'reconnecting' })
     if (stream.readyState === EventSource.CLOSED) {
-      // The browser gave up (server stopped, or the token was refused).
+      // The browser gave up (server stopped, token refused, or a sign-in redirect it cannot follow):
+      // the status request tells which, and an expired hosted session shows its prompt from there.
       retry = window.setTimeout(async () => {
         try {
           await api.status()
@@ -454,9 +455,6 @@ function connect() {
           retry = window.setTimeout(() => connect(), 3000)
         }
       }, 2000)
-    } else {
-      // EventSource hides HTTP redirects and can keep retrying on its own.
-      void api.account().catch(() => {})
     }
   }
 }
