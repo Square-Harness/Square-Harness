@@ -2255,9 +2255,13 @@ the gestures:
 - drag a passage's **ends** (the knobs above its start and below its end) to
   move them. Passages that come to overlap are joined.
 
-A bubble under the passage you made last takes your question or request about
-the passages ("is this step right?", "fix this function", "rewrite these two
-sentences"): Enter asks, Shift+Enter starts a new line. While you hold Ctrl or
+A bubble under the passage you made or changed last takes your question or
+request about the passages ("is this step right?", "fix this function",
+"rewrite these two sentences"): Enter asks, Shift+Enter starts a new line. When
+you scroll it out of view, it moves under the lowest passage that ends on screen
+(one with room for it below, when there is one) once 2 seconds have passed
+without scrolling or selecting; it stays where it is when no passage ends on
+screen, and its move scrolls nothing. While you hold Ctrl or
 Shift, the bubble fades and lets you select the text under it. Escape drops the
 passages; a second Escape, Ctrl+I, or a click outside the file stops selecting.
 Scrolling, anywhere, never drops a passage.

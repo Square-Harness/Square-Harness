@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { compare, linesLabel, merged, ordered, stretchNearest, withPassage, wordAt, type Passage, type Pos } from '../selections'
 import { ErrorNote } from './common'
 import { Square } from './Square'
@@ -17,6 +17,10 @@ export const NO_SELECTION: SelectionState = { passages: [], pending: null }
 export type AskedPassages = { id: string; question: string; state: 'sending' | 'working' | 'error'; error?: string; passages: Pick<Passage, 'start' | 'end'>[] }
 
 export const newPassageId = () => Math.random().toString(36).slice(2)
+
+/** How long nothing must happen (no passage made or changed, no scrolling) before a bubble that has left the screen
+ * moves under a passage on it. */
+export const BUBBLE_IDLE_MS = 2000
 
 type Box = { left: number; top: number; width: number; height: number }
 type Shape = { rows: Box[]; first: Box; last: Box }
@@ -361,15 +365,50 @@ export function SelectionLayer({ lines, active, value, onChange, bubble, asked =
   const focusShape = shapes.passages.find((shape) => shape.id === focus?.id)
   const showBubble = active && !!bubble && !!focusShape
 
-  // The bubble comes into view when it appears under a passage (not while the reader scrolls).
+  // The bubble comes into view when it appears under a passage the reader made or changed (not while the reader
+  // scrolls, nor when it moves by itself, below).
   const bubbleBox = useRef<HTMLDivElement>(null)
   const anchor = focusShape ? `${focus?.id}:${Math.round(focusShape.last.top)}` : ''
+  const movedItself = useRef(false)
   useLayoutEffect(() => {
     const element = bubbleBox.current, scroller = element?.closest<HTMLElement>('.code-editor')
+    if (movedItself.current) { movedItself.current = false; return }
     if (!showBubble || !element || !scroller) return
     const box = element.getBoundingClientRect(), view = scroller.getBoundingClientRect()
     if (box.bottom > view.bottom - 8) scroller.scrollTop += Math.min(box.bottom - view.bottom + 12, box.top - view.top - 40)
   }, [anchor, showBubble])
+
+  // Once less than half of the bubble is in the editor's visible part, and nothing has happened for BUBBLE_IDLE_MS (no
+  // passage made or changed, no scrolling), it moves under the lowest passage whose end is on screen with room for it
+  // below (the lowest whose end is on screen, when none has room). It stays when no passage ends on screen, and its
+  // move scrolls nothing.
+  const settle = useEffectEvent(() => {
+    const element = bubbleBox.current, layer = own.current?.parentElement
+    const scroller = element?.closest<HTMLElement>('.code-editor')
+    if (!element || !layer || !scroller || live || bound) return
+    const frame = scroller.getBoundingClientRect()
+    const top = Math.max(frame.top, 0), bottom = Math.min(frame.bottom, window.innerHeight)
+    const box = element.getBoundingClientRect()
+    if (Math.min(box.bottom, bottom) - Math.max(box.top, top) >= box.height / 2) return
+    const origin = layer.getBoundingClientRect().top
+    const ends = shapes.passages.map((shape) => ({ id: shape.id, end: origin + shape.last.top + shape.last.height }))
+      .filter((item) => item.end - 2 > top && item.end <= bottom + 2)
+      .sort((a, b) => b.end - a.end)
+    const lowest = ends.find((item) => item.end + 8 + box.height <= bottom) ?? ends[0]
+    if (!lowest || lowest.id === focus?.id) return
+    movedItself.current = true
+    onChange({ ...value, focus: lowest.id })
+  })
+  useEffect(() => {
+    if (!showBubble) return
+    let timer = window.setTimeout(settle, BUBBLE_IDLE_MS)
+    const again = () => { window.clearTimeout(timer); timer = window.setTimeout(settle, BUBBLE_IDLE_MS) }
+    document.addEventListener('scroll', again, { capture: true, passive: true })  // any scrolling, in the file or around it
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('scroll', again, { capture: true })
+    }
+  }, [showBubble, value.passages, value.pending, live, bound, size])
 
   const marks = (shape: Shape, className: string, key: string) => shape.rows.map((row, index) =>
     <div key={key + ':' + index} className={className} style={{ left: row.left, top: row.top, width: row.width, height: row.height }} />)
