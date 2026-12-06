@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, documents, images, revisions, texcheck, tikz
+from . import bibcheck, briefs, documents, images, revisions, summary, texcheck, tikz
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -21,7 +21,7 @@ from .call_policy import MIN_PROOF_REVIEW_TOKENS, CallContextError
 from .deepinfra import DeepInfraGenerationError, TesterAllowanceInsufficient
 from .format_request import manuscript_append_request, package_removal_target
 from .ledger import ProofStore, _ID, _atomic_write, _bytes, _directory, _now, _read, _regular
-from .litreview import ReviewRunner, review_outcome
+from .litreview import ReviewRunner, review_outcome, summary_facts, summary_limits
 from .mode_calls import USER_MODES, routed_python_task
 from .prompts import MODES
 from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
@@ -32,7 +32,7 @@ from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
 from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker, precise_reference_request
 from .research import _read_state, _job_directory
-from .review import ReviewBase, runner_class as review_runner, runner_for_state
+from .review import ReviewBase, runner_class as review_runner, runner_for_state, summary_limits as review_limits
 from .source_tasks import explore_sources, named_explore_sources, requests_workspace_search
 from .tools import ENCODING_NAMES
 from .worker_errors import WorkerInputError
@@ -522,6 +522,7 @@ def run_worker(host, parent, budget, action, child, save):
             pass  # An unsupported or escaping path was never readable.
     agent.workspace.pin_files(local_files, selected_only=selected_only)
     sandbox_error, unanswered = None, False
+    explore_summary = False  # written once the answer is saved, so a pause during that call loses nothing
     numerical_assignment = routed_python_task(parent.state, action)
     if mode in USER_MODES:
         # Failures are raised inside the worker's try below, so the card reports them.
@@ -760,7 +761,7 @@ def run_worker(host, parent, budget, action, child, save):
                     solver_leads=child.get('brief'), source_passages=passages, source_files=files, max_rounds=level['tries'],
                     max_tokens=allocation, max_seconds=max(0.1, seconds), max_predict=solve,
                     verify_tokens=verify, repair_tokens=repair, min_solve_tokens=minimum,
-                    verify_temperature=host.args.proof_verify_temperature)
+                    verify_temperature=host.args.proof_verify_temperature, sketch=True)
             investigation_view = (partial(_investigation_sources, host, parent, child, save)
                                   if parent.state.get('investigation') else None)
 
@@ -950,6 +951,32 @@ def run_worker(host, parent, budget, action, child, save):
                 result['coverage'] = coverage['summary']
             if (whole_review or mode == 'literature') and runner.state.get('outputs'):
                 result['outputs'] = copy.deepcopy(runner.state['outputs'])
+            # A report or a review shown although its work stopped early still gets its summary, which then
+            # says what is missing (summary.INCOMPLETE): the reason is the job's own.
+            shown = (('referee', ('reviewed',), ('partial', 'budget_exhausted')) if whole_review and not review_companion
+                     else ('literature', ('complete',), ('partial',)) if mode == 'literature' and not review_companion
+                     else None)
+            # A retryable stop leaves the child interrupted: nothing is shown yet, Resume writes the rest.
+            if (shown and result['status'] in shown[1] + shown[2] and not (result_error or {}).get('retryable')
+                    and summary.wanted(host.args, shown[0], result['answer'])):
+                limits = facts = None
+                if result['status'] in shown[2]:
+                    # A review says in plain words what is missing; a report's reason points to its own section.
+                    plain = summary_limits if mode == 'literature' else review_limits
+                    limits = (plain(runner.state)
+                              or str(runner.state.get('stop_reason') or result['status'].replace('_', ' ')))[:1200]
+                if mode == 'literature':
+                    facts = summary_facts(runner.state)
+                _summarize(child, agent, shown[0], context['query'], result['answer'], state_lock, save, limits, facts)
+            if (REVIEW_MODES.get(kind) == 'typos' and not getattr(host.args, 'no_summary', False)
+                    and not (result_error or {}).get('retryable') and hasattr(runner, 'typo_summary')):
+                # A typo check's box is counted by code from its remarks (review.typo_summary): no model call.
+                value = runner.typo_summary()
+                if value:
+                    with state_lock:
+                        child['summary'] = {'mode': 'typo_check', 'source': 'code', 'status': 'complete', 'value': value,
+                                            'reply_sha256': summary.digest(result['answer'])}
+                        save()
             if runner.state.get('progress'):
                 result['progress'] = copy.deepcopy(runner.state['progress'])
             if mode in ('writeup', 'summarize') and runner.state:
@@ -1048,6 +1075,8 @@ def run_worker(host, parent, budget, action, child, save):
                 result['source_excerpt'] = legacy_packet
             outcome = ('Worker finished.' if complete else 'Numerical results saved.' if result['status'] == 'partial'
                        else result['warnings'][-1])
+            explore_summary = (kind == 'explore' and whole and complete and result['status'] == 'complete'
+                               and summary.wanted(host.args, mode, result['answer']))
         if result['status'] == 'paused' and not host.cancel.is_set():
             result.setdefault('error', {'code': 'worker_operation_failed', 'message': outcome,
                                         'retryable': True, 'scope': 'operation', 'details': {'mode': mode}})
@@ -1059,6 +1088,8 @@ def run_worker(host, parent, budget, action, child, save):
         answered = kind in ANSWER_MODES and not unanswered
         if answered:
             _save_answer(root, host.chat_id, child, result, agent, answer_id)
+            if explore_summary:  # after the save: a pause during this optional call keeps the finished answer
+                _summarize(child, agent, mode, context['query'], result['answer'], state_lock, save)
         failed = result['status'] in FAILED or bool(result.get('error'))
         host.update_card(child, status='stopped' if result['status'] == 'paused' else 'failed' if failed else 'done',
                           **({'answer_id': answer_id, 'answer_sha256': hashlib.sha256(result['answer'].encode()).hexdigest()}
@@ -1087,6 +1118,23 @@ def run_worker(host, parent, budget, action, child, save):
         return {'status': 'failed', 'answer': ('The saved Write-Up could not be compiled. ' + str(exc)
                 if parent.state.get('compile_job') else ''), 'warnings': [str(exc)], 'error': error,
                 'job_id': child.get('job_id')}
+
+
+def _summarize(child, agent, mode, request, answer, state_lock, save, limits=None, facts=None):
+    """The summary shown above this worker's answer when that answer is the reply (see summary.py).
+
+    One call, charged to the worker's budget, made once per answer: a resumed worker keeps the saved record. The
+    record stays on the child, out of the result the Assistant model reads, and a reply shows it only when its
+    hash matches the answer shown. A failure only leaves the reason. ``limits`` is why the work stopped early,
+    when the answer is shown all the same: the summary then says what is missing. ``facts`` are counts the code
+    made, which the summary uses as they are."""
+    saved = child.get('summary')
+    if isinstance(saved, dict) and saved.get('reply_sha256') == summary.digest(answer):
+        return
+    entry = summary.record(agent, mode, request, answer, limits, facts)
+    with state_lock:
+        child['summary'] = entry
+        save()
 
 
 def _write_document(host, agent, action, goal, emit, child, state_lock, save, root):

@@ -23,6 +23,7 @@ from .source_tasks import (access_check_source, automatic_source_action, decline
 from .refcheck import standalone_reference_request
 from .writeup import ATTACHED_REQUEST, SUMMARY_REQUEST
 from .model_limits import HOSTED_DS4
+from . import summary
 from .web_research import allowed as web_allowed
 
 # Seconds the routing call waits for a busy provider before the message is answered directly.
@@ -614,12 +615,14 @@ class ModeOrchestrator(Orchestrator):
                 or not isinstance(report, str) or not report.strip()
                 or (companion is not None and companion['status'] != 'complete')):
             return None
+        # The summary written after the report (summary.py), after the report's own recommendation.
+        shown = summary.above(review.get('summary'), report, after=summary.RECOMMENDATION)
         if fan is None:
-            return self._worker_reply(review, report)
+            return self._worker_reply(review, shown)
         if 'section' not in fan:
             fan['section'] = self._position(report, review, companion, fan)
             self._save()  # written once: a resumed turn shows the same text
-        return self._worker_reply(review, report.rstrip() + '\n\n' + fan['section'])
+        return self._worker_reply(review, shown.rstrip() + '\n\n' + fan['section'])
 
     def _position(self, report, review, companion, fan):
         """The part added after the report: the position written from the literature review's records, or the
@@ -1081,6 +1084,8 @@ class ModeOrchestrator(Orchestrator):
             if child is not None and child['status'] == 'complete':
                 answer = (child.get('result') or {}).get('answer')
                 if isinstance(answer, str) and answer.strip():
+                    if mode == 'typo_check':  # its box, counted by code, under its headline (summary.py)
+                        answer = summary.above(child.get('summary'), answer, after=summary.TYPO_HEADLINE)
                     return self._worker_reply(child, answer)
         return super()._document_answer()
 

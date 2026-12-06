@@ -596,9 +596,11 @@ class TypoLanes:
 
     # -- the report
 
-    def _presentation_section(self, items, sid, unread, read_any):
-        if not self._lanes_on() or not items:
-            return super()._presentation_section(items, sid, unread, read_any)
+    def _presentation_groups(self, items):
+        """The report's headings for the lanes (see ReviewBase._presentation_groups): a formula remark is a
+        correction (older jobs) or a place to check."""
+        if not self._lanes_on():
+            return super()._presentation_groups(items)
         blocks = {
             'math': ('Corrections in formulas and notation',  # jobs saved when each remark had a reasoning check
                      '*Each correction was checked against the paper; check it again before changing a formula.*'),
@@ -622,11 +624,19 @@ class TypoLanes:
         out = []
         for name, (title, note) in blocks.items():
             chosen = sorted((c for c in items if block(c) == name), key=lambda c: (c['start_line'], c['end_line']))
-            if not chosen:
-                continue
+            if chosen:
+                out.append((title, note, chosen, name in ('math', 'look')))
+        return out
+
+    def _presentation_section(self, items, sid, unread, read_any):
+        if not self._lanes_on() or not items:
+            return super()._presentation_section(items, sid, unread, read_any)
+        out = []
+        for title, note, chosen, _ in self._presentation_groups(items):
+            patterns = title == 'Repeated patterns'
             out += [f'### {title}', ''] + ([note, ''] if note else [])
             for c in chosen:
-                place = '' if name == 'patterns' else f'{self._place(sid, c["start_line"], c["end_line"])}: '
+                place = '' if patterns else f'{self._place(sid, c["start_line"], c["end_line"])}: '
                 text = '- ' + place + (f'"{c["quote"]}" — ' if c['quote'] else '') + c['comment']
                 out.append(text + (f' *Suggested:* {c["suggestion"]}' if c.get('suggestion') else ''))
             out.append('')

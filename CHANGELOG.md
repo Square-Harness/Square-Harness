@@ -43,6 +43,47 @@
   the interface shows as it is.
 - Skill pages: "counted under Usage" and "Saved model requests in Files" named places that no longer exist; they now
   point to Details.
+- A Typo check shows, under its first line, a light-bulb box with a small
+  table of its remarks (kind of remark, lines), or "All clear!" for a clean paper.
+  It is counted from the report, with no model call.
+- A Review report or a literature review shown although its work stopped early
+  (written with gaps, or a review whose budget ran out) now gets its summary
+  too, followed by a yellow box with a warning sign that says what is missing
+  in plain words. Its wording is in `mathagent/skills/summary/incomplete.md`
+  and the `incomplete-literature.md` / `incomplete-referee.md` beside it.
+- The summary of a Review report names places as "line 19" and lemmas as the
+  manuscript numbers them (no LaTeX labels), and its strengths are the
+  manuscript's, not the report's own repairs.
+- The "Based on" line of a literature review's summary counts the works the
+  review cites, as the harness counted them, not every paper consulted.
+- `\eps` in a title or text shows as ε instead of a red error.
+
+- A finished literature review shows, under its title, a light-bulb box with the
+  answer to the question, the three most useful sources (authors, year, title
+  and what each gives) and how they were read. The downloaded review and
+  BibTeX are unchanged. Format in `mathagent/skills/summary/literature.md`.
+- A finished Review report shows, below its own recommendation, a light-bulb
+  box with the decisive issue (how many serious issues, the most serious one
+  and where) and the manuscript's strengths. Format in
+  `mathagent/skills/summary/referee.md`.
+- A long answer of Explore opens with a short summary in the same light-bulb
+  box: the answer in one sentence (true, false, conditional or open), the most
+  promising approach and its obstacle, and what is established and how. Its
+  format is `mathagent/skills/summary/explore.md`.
+- A long explanation (Explain, 300 words or more) opens with a short summary:
+  the idea in one sentence and the one thing to keep in mind. One more model
+  call writes it after the explanation, counted in the allowance; if it fails,
+  the explanation is shown alone, unchanged. The summary sits in a box marked
+  with a light bulb, like the proof sketch. The format of each summary is a
+  text file in `mathagent/skills/summary/`; empty it to turn that summary off,
+  or start with `--no-summary` to turn every summary off.
+- A proof that passes its review is shown with a short sketch above it: the
+  idea, the named results it uses and its main steps, or the counterexample for
+  a refutation. The sketch is written by one more model call after the review,
+  counted in the proof's allowance and skipped when too little remains; the
+  proof itself is unchanged. The line above the proof now says that the
+  verifier read the full text below the sketch, and that the sketch was not
+  reviewed. The sketch sits in a box marked with a light bulb.
 
 ## 1.1.0 — 2026-12-05
 
