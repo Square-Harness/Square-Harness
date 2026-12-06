@@ -956,7 +956,9 @@ class Hub:
         or stopped it (or the interface is stopping): the conversation's schedule is held. It did not finish: their
         note will say so. Caller holds the lock."""
         by_user = finished.state == 'cancelled' or (finished.state == 'paused' and finished.cancel.is_set())
-        clean = finished.state == 'done' and finished.result_status not in ('failed', 'budget_exhausted', 'paused')
+        # A turn that ended "incomplete" (a broken stream, a reply cut at its limit) did not finish either.
+        clean = finished.state == 'done' and finished.result_status not in ('failed', 'budget_exhausted', 'paused',
+                                                                             'incomplete')
         for task in self.followups.get(chat_id, ()):
             task.unfinished = task.unfinished or not clean
         if by_user:
@@ -1012,6 +1014,27 @@ class Hub:
         if task is not None:
             self._publish_queue()
             threading.Thread(target=self._start_followup, args=(task,), daemon=True, name='square-followup').start()
+
+    def _put_back(self, task, place, held):
+        """A scheduled request whose start was refused is scheduled again at ``place``, with the conversation's wait
+        ``held``. While the interface is closing, the schedule in memory is already cleared (shutdown): the request goes
+        back into the saved file beside the requests saved there, never instead of them, and the next start restores
+        them all. Caller holds the lock."""
+        chat_id = task.target
+        if self._closing:
+            try:
+                record = self._scheduled_record(task)
+                json.dumps(record)
+                saved = [entry for entry in store.load_scheduled(self.root).get(chat_id, [])
+                         if entry.get('id') != task.id]
+                saved.insert(min(place, len(saved)), record)
+                store.save_scheduled(self.root, chat_id, saved)
+            except (TypeError, ValueError, OSError) as exc:
+                print(f'Scheduled request of conversation {chat_id} not saved: {exc}', file=sys.stderr, flush=True)
+            return
+        self.followups.setdefault(chat_id, []).insert(place, task)
+        self._set_hold(chat_id, held)
+        self._save_scheduled(chat_id)
 
     def _release_hold(self, chat_id):
         """Resume clears the hold: the scheduled requests start once the resumed work ends by itself."""
@@ -1132,9 +1155,7 @@ class Hub:
                                      proposal=task.proposal, files=list(files) or None)
         except BaseException:
             with self._lock:  # it could not start: it is scheduled again, where it was, with the wait it had
-                self.followups.setdefault(chat_id, []).insert(place, task)
-                self._set_hold(chat_id, held)
-                self._save_scheduled(chat_id)
+                self._put_back(task, place, held)
             self._publish_queue()
             raise
         with self._lock:
@@ -1605,8 +1626,17 @@ class Hub:
         card = chat['transcript'][index]
         task = self._side_task(chat_id, index, side_id, card.get('request') or '', model, state.get('reasoning_effort'))
         task = self._assistant_turn(side_id, '', resume=True, task=task)
-        self._release_hold(chat_id)
+        # The scheduled requests stop waiting only when the conversation's own turn is not paused: while it is, they
+        # wait for it (_next_scheduled would hold them again), and their cards say so.
+        if not self._own_paused(chat_id):
+            self._release_hold(chat_id)
         return task
+
+    def _own_paused(self, chat_id):
+        """Whether the conversation's own turn is paused: resumable, with no task of its own at work."""
+        with self._lock:
+            working = any(t.kind == 'chat' and t.target == chat_id for t in [*self._tasks.values(), *self.queue])
+        return not working and self._resumable_turn(chat_id) is not None
 
     def _other_work(self, chat_id, chat, now):
         """Every request this conversation had run in parallel and every job started from one of its cards, running
@@ -1671,13 +1701,13 @@ class Hub:
             self._assistant_turn(task.target, content, files, required_mode=mode, required_effort=effort, task=task,
                                  queued_images=frozen, button=button, scheduled=note)
         except Busy:
-            # The conversation was taken meanwhile (a message sent in the instant before this start, an investigation
-            # to resume first): the request is not lost. It is scheduled again, first, and waits for Run now.
+            # The conversation was taken meanwhile (a message sent in the instant before this start) or the interface
+            # is closing: the request is not lost. It is scheduled again, first. When work of the conversation runs
+            # now (that message's turn), the wait stays lifted, as that message lifted it: the request starts once
+            # that work ends by itself. Otherwise it waits for Run now.
             with self._lock:
                 task.followup, task.state = kept, 'queued'
-                self.followups.setdefault(task.target, []).insert(0, task)
-                self._set_hold(task.target, True)
-                self._save_scheduled(task.target)
+                self._put_back(task, 0, held=not self._busy(task.target))
             self._proposal_status(task, 'scheduled', expected='started')
             self._publish_queue()
             self._publish_task(task)
@@ -2975,9 +3005,15 @@ class Hub:
         return self._assistant_turn(chat_id, content, files, required_mode=required_mode, required_effort=required_effort,
                                     reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model, button=button)
 
-    def resume_assistant(self, chat_id):
+    def resume_assistant(self, chat_id, own=False):
         """Resume under the message box: the conversation's own paused turn and every paused turn run in parallel.
-        Returns the first task resumed; refused when nothing is paused."""
+        Returns the first task resumed; refused when nothing is paused. ``own`` (Resume the assistant's turn, under the
+        conversation): that turn only; the scheduled requests stop waiting once nothing else stays paused."""
+        if own:
+            task = self._assistant_turn(chat_id, '', resume=True)
+            if not self._paused_sides(chat_id):
+                self._release_hold(chat_id)
+            return task
         chat = store.load_chat(self.root, chat_id)
         resumed, refusal = [], None
         if (chat.get('assistant_state') or {}).get('status') in ('interrupted', 'running', 'incomplete') or not store.side_chats(chat):

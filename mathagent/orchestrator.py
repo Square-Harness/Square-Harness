@@ -345,6 +345,17 @@ ASIDE_ROUNDS = 8
 ASIDE_TOO_LONG = 'The conversation is too long to answer beside the run: ask again once the work has ended.'
 
 
+# The reply of a side call that fails after its proposal or decision took effect (answer_aside) is the model's last
+# text, or one of these interface sentences saying what was done: the work did start or was proposed.
+ASIDE_PROPOSED = 'The work is proposed below: choose whether to run it in parallel or to schedule it for later.'
+ASIDE_PROPOSED_LATER = 'The work is proposed below: choose whether to schedule it for later.'
+ASIDE_STARTED = 'It has started.'
+ASIDE_SCHEDULED = 'It is scheduled: it starts when the running work ends.'
+# In the side call's controller lines, a worker's objective that is already the whole of a user message of the copied
+# context (the turn's own request) stands as this pointer instead of a second copy. Model context, never shown.
+ASIDE_SAME_REQUEST = 'the request of the user message above, given whole there'
+
+
 class AsideReply(str):
     """The text of a reply given during a run (answer_aside); ``cut``: it reached its output cap."""
 
@@ -1287,6 +1298,14 @@ class Orchestrator:
                 exchanges.append([])
             exchanges[-1].append(copy.deepcopy(message))
         tail = []  # the controller lines and the question: never dropped
+        # A worker's objective that is the whole of a user message above (the turn's own request) is not repeated.
+        asked = {message['content'].strip() for message in messages if message.get('role') == 'user'
+                 and isinstance(message.get('content'), str) and message['content'].strip()}
+
+        def listed():
+            return json.dumps([{**worker, 'objective': ASIDE_SAME_REQUEST}
+                               if isinstance(worker.get('objective'), str) and worker['objective'].strip() in asked
+                               else worker for worker in workers.values()], ensure_ascii=False)
         if beside == 'job':
             # No turn of this Assistant is running (the hub gives the saved conversation as the context): the work of
             # the conversation is what the user started outside the turns, and POLICY_ASIDE's delegations are that.
@@ -1294,15 +1313,14 @@ class Orchestrator:
                          'conversation is made of what the user started outside your turns (requests run in '
                          'parallel, each in a turn of its own, or work started from a card): no '
                          'delegations of yours. Those still at work have returned nothing yet; what those that '
-                         'ended gave is above. What the interface shows of each: '
-                         + json.dumps(list(workers.values()), ensure_ascii=False)})
+                         'ended gave is above. What the interface shows of each: ' + listed()})
         elif workers:
             # Workers not tied to a delegation of this context (an investigation's tasks, requests run in parallel,
             # jobs started from a card): shown as the interface does.
             tail.append({'role': 'user', 'content': 'CONTROLLER: what the interface shows of the other work of '
                          'this conversation (workers of this turn tied to no delegation above, requests the user '
                          'had run in parallel, each in a turn of its own, and jobs started from a card; what those '
-                         'that ended gave is above): ' + json.dumps(list(workers.values()), ensure_ascii=False)})
+                         'that ended gave is above): ' + listed()})
         elif not placed and not children:
             # Asked while the turn chooses its workflow (the routing step) or writes a direct reply: POLICY_ASIDE speaks
             # of delegated workers, and there are none yet.
@@ -1323,66 +1341,85 @@ class Orchestrator:
         head = [{'role': 'system', 'content': system}] + [{'role': 'user', 'content': value} for value in context] + messages
         rounds = []  # the calls made so far in this reply and their results
         acted = False  # one proposal or decision takes effect in a reply, whatever the round
+        spoken, done_note = '', None  # the model's last text so far; what the action that took effect did
         for round_index in range(ASIDE_ROUNDS + 1):
-            offered = tools if round_index < ASIDE_ROUNDS else []
-            # Fitted as the turn fits its own calls (call_policy.allocate_call: the input whole, and room reserved for
-            # the output cap, or for what of it the context leaves; a reply that reaches it is marked cut). When it
-            # cannot fit, the oldest earlier exchange of the run goes first; the turn's context, the controller lines
-            # and the question are never dropped.
-            while True:
-                payload = {'model': self.agent.model, 'stream': True, 'think': False,
-                           'messages': head + [message for exchange in exchanges for message in exchange] + tail + rounds,
-                           'options': {'num_ctx': self.agent.ctx, 'num_predict': ASIDE_PREDICT,
-                                       'temperature': self.agent.temperature, 'top_p': self.agent.top_p}}
-                if offered:
-                    payload['tools'] = offered
-                try:
-                    payload, _ = allocate_call(client, payload, ASIDE_PREDICT)
-                    break
-                except CallContextError:
-                    if not exchanges:
-                        raise AgentError(ASIDE_TOO_LONG) from None
-                    exchanges.pop(0)
-            content, calls, done, reason = '', [], False, None
-            for event in client.stream(payload):
-                message = event.get('message') or {}
-                if isinstance(message.get('content'), str):
-                    content += message['content']
-                calls.extend(copy.deepcopy(message.get('tool_calls') or []))
-                if event.get('done'):
-                    done, reason = True, event.get('done_reason', reason)
-            if not done:
-                raise AgentError('The reply was cut short.')
-            if not calls or not offered:
-                reply = _without_raw_tool_calls(content).strip()
-                if not reply:
-                    raise AgentError('The model returned no reply.')
-                # A reply that reached its output cap is shown as it is, and the interface says it was cut there.
-                return AsideReply(reply, cut=reason == 'length')
-            assistant = {'role': 'assistant', 'content': content, 'tool_calls': []}
-            results = []
-            for index, call in enumerate(calls):
-                function = call.get('function') if isinstance(call, dict) else None
-                if not isinstance(function, dict) or not isinstance(function.get('name'), str):
-                    raise AgentError('Malformed tool call in the reply')
-                arguments = function.get('arguments', {})
-                if isinstance(arguments, str):
+            try:
+                offered = tools if round_index < ASIDE_ROUNDS else []
+                # Fitted as the turn fits its own calls (call_policy.allocate_call: the input whole, and room reserved
+                # for the output cap, or for what of it the context leaves; a reply that reaches it is marked cut).
+                # When it cannot fit, the oldest earlier exchange of the run goes first; the turn's context, the
+                # controller lines and the question are never dropped.
+                while True:
+                    payload = {'model': self.agent.model, 'stream': True, 'think': False,
+                               'messages': head + [message for exchange in exchanges for message in exchange] + tail + rounds,
+                               'options': {'num_ctx': self.agent.ctx, 'num_predict': ASIDE_PREDICT,
+                                           'temperature': self.agent.temperature, 'top_p': self.agent.top_p}}
+                    if offered:
+                        payload['tools'] = offered
                     try:
-                        arguments = loads(arguments)
-                    except (ValueError, TypeError):
-                        arguments = None
-                call_id = call.get('id') if isinstance(call.get('id'), str) else f'aside_{round_index}_{index}'
-                assistant['tool_calls'].append({'id': call_id, 'type': 'function', 'function':
-                                                {'name': function['name'], 'arguments': arguments if isinstance(arguments, dict) else {}}})
-                if function['name'] in ASIDE_ACTIONS and act is not None:
-                    result = self._aside_action(function['name'], arguments, act, acted)
-                    acted = acted or result.get('status') not in ('invalid_action', 'refused')
-                else:
-                    result = self._aside_read(function['name'], arguments, history, children)
-                results.append({'role': 'tool', 'tool_name': function['name'], 'tool_call_id': call_id,
-                                'content': json.dumps(result, ensure_ascii=False)})
-            rounds += [assistant] + results
+                        payload, _ = allocate_call(client, payload, ASIDE_PREDICT)
+                        break
+                    except CallContextError:
+                        if not exchanges:
+                            raise AgentError(ASIDE_TOO_LONG) from None
+                        exchanges.pop(0)
+                content, calls, done, reason = '', [], False, None
+                for event in client.stream(payload):
+                    message = event.get('message') or {}
+                    if isinstance(message.get('content'), str):
+                        content += message['content']
+                    calls.extend(copy.deepcopy(message.get('tool_calls') or []))
+                    if event.get('done'):
+                        done, reason = True, event.get('done_reason', reason)
+                if not done:
+                    raise AgentError('The reply was cut short.')
+                spoken = _without_raw_tool_calls(content).strip() or spoken
+                if not calls or not offered:
+                    reply = _without_raw_tool_calls(content).strip()
+                    if not reply:
+                        raise AgentError('The model returned no reply.')
+                    # A reply that reached its output cap is shown as it is, and the interface says it was cut there.
+                    return AsideReply(reply, cut=reason == 'length')
+                assistant = {'role': 'assistant', 'content': content, 'tool_calls': []}
+                results = []
+                for index, call in enumerate(calls):
+                    function = call.get('function') if isinstance(call, dict) else None
+                    if not isinstance(function, dict) or not isinstance(function.get('name'), str):
+                        raise AgentError('Malformed tool call in the reply')
+                    arguments = function.get('arguments', {})
+                    if isinstance(arguments, str):
+                        try:
+                            arguments = loads(arguments)
+                        except (ValueError, TypeError):
+                            arguments = None
+                    call_id = call.get('id') if isinstance(call.get('id'), str) else f'aside_{round_index}_{index}'
+                    assistant['tool_calls'].append({'id': call_id, 'type': 'function', 'function':
+                                                    {'name': function['name'], 'arguments': arguments if isinstance(arguments, dict) else {}}})
+                    if function['name'] in ASIDE_ACTIONS and act is not None:
+                        result = self._aside_action(function['name'], arguments, act, acted)
+                        if not acted and result.get('status') not in ('invalid_action', 'refused'):
+                            acted, done_note = True, self._aside_done(function['name'], result)
+                    else:
+                        result = self._aside_read(function['name'], arguments, history, children)
+                    results.append({'role': 'tool', 'tool_name': function['name'], 'tool_call_id': call_id,
+                                    'content': json.dumps(result, ensure_ascii=False)})
+                rounds += [assistant] + results
+            except AgentError:
+                if not acted:
+                    raise
+                # The proposal or decision of this reply took effect: the reply does not fail. Its last text, or one
+                # sentence saying what was done.
+                return AsideReply(spoken or done_note)
+        if acted:
+            return AsideReply(spoken or done_note)
         raise AgentError('The model returned no reply.')
+
+    @staticmethod
+    def _aside_done(name, result):
+        """What an action that took effect did, as one interface sentence (the reply when the side call then fails)."""
+        if name == 'propose_work':
+            return ASIDE_PROPOSED if result.get('can_run_in_parallel') else ASIDE_PROPOSED_LATER
+        return ASIDE_SCHEDULED if result.get('status') == 'scheduled' else ASIDE_STARTED
 
     def _aside_read(self, name, args, history, children):
         """The three reads an aside may make, on copies: nothing here touches the running turn."""

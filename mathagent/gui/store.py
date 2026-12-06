@@ -1532,6 +1532,10 @@ def finish_aside(root, chat_id, aside_id, fields, usage=None):
         return item
     item.pop('waiting_model', None)
     item.update(fields, pending=False)
+    if item.get('discarded') and item.get('question'):
+        # A question that got no answer goes back, once, to the message box of a view showing the conversation
+        # (give_back_aside): until then ``given_back`` is false.
+        item['given_back'] = False
     if usage:
         total = chat.setdefault('aside_usage', {'input_tokens': 0, 'output_tokens': 0, 'seconds': 0})
         for key in total:
@@ -1540,6 +1544,21 @@ def finish_aside(root, chat_id, aside_id, fields, usage=None):
                 total[key] = round(total[key] + value, 1) if key == 'seconds' else total[key] + value
     _save_chat(root, chat)
     return item
+
+
+@_locked_chat
+def give_back_aside(root, chat_id, aside_id):
+    """Give the text of a question that got no answer back to a message box, once: the first view that asks gets it
+    (True) and the item records it; any later one gets False. Questions answered, still waiting, or settled before
+    this existed (no ``given_back``) are never given back."""
+    chat = load_chat(root, chat_id)
+    item = next((entry for entry in chat['transcript'] if entry.get('role') == 'aside'
+                 and entry.get('aside_id') == aside_id), None)
+    if item is None or item.get('given_back') is not False:
+        return False
+    item['given_back'] = True
+    _save_chat(root, chat)
+    return True
 
 
 @_locked_chat
@@ -2036,6 +2055,9 @@ def _side_lanes(root, chat, lanes):
         state = side.get('assistant_state') or {}
         status = ended or (SIDE_STATUS.get(state.get('status'), 'failed') if state else 'running')
         usage.append(usage_total(side, assistant_accounting(root, state, side['transcript'])))
+        # The side turn's own working time, pauses left out (the title bar shows it while that turn alone runs).
+        seconds = {'side_seconds': round(turn_seconds(state['budget'], status == 'running'), 1)} \
+            if isinstance(state.get('budget'), dict) else {}
         inner = agent_views.agents(side)
         _agent_receipts(root, side, inner)
         for worker in inner:
@@ -2044,11 +2066,11 @@ def _side_lanes(root, chat, lanes):
             own = side['transcript'][worker['card_index']] if type(worker.get('card_index')) is int and \
                 0 <= worker['card_index'] < len(side['transcript']) else {}
             worker.update(card_index=lane['card_index'], turn_id=lane['turn_id'], batch_id=lane['batch_id'], parallel=True,
-                          side_chat=side_id, task=lane.get('task'), side_status=status,
+                          side_chat=side_id, task=lane.get('task'), side_status=status, **seconds,
                           card_outputs=own.get('outputs') if isinstance(own.get('outputs'), dict) else None)
             if status != 'running' and worker['status'] in ('running', 'waiting'):
                 worker['status'] = 'stopped'
-        result.extend(inner or [{**lane, 'status': _SIDE_LANE[status], 'side_status': status}])
+        result.extend(inner or [{**lane, 'status': _SIDE_LANE[status], 'side_status': status, **seconds}])
     return result, usage
 
 

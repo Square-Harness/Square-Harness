@@ -298,6 +298,10 @@ export type Agent = {
   side_status?: 'running' | 'paused' | 'stopped' | 'finished' | 'failed'
   /** Of such a worker: the files its own card holds (the request's card stands for the whole turn). */
   card_outputs?: TranscriptItem['outputs'] | null
+  /** Of such a worker: its turn's own working time, pauses left out, when the conversation was read. */
+  side_seconds?: number
+  /** Of a scheduled request: the conversation's paused turn is an investigation, so Run now as a new turn is refused. */
+  investigation_paused?: boolean
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }
@@ -665,6 +669,9 @@ export type TranscriptItem = AgentOrigin & {
   waiting_model?: boolean
   /** On an answered aside: the reply reached its output cap and is shown as it was cut. */
   cut?: boolean
+  /** On an aside that got no answer: false until a view showing the conversation has put its question back in an
+   * empty message box, once (`giveBackAside`); absent on asides settled before this existed. */
+  given_back?: boolean
   /** On an answered aside: the new work the Assistant proposed, `id` p1, p2… ('proposed': two buttons until it is
    * answered, the first only when the `skill` can run in `parallel`), and what became of it: kept for when the
    * running work ends ('scheduled'), started beside it ('parallel'), started once that work ended ('started'),
@@ -1068,6 +1075,8 @@ export const api = {
   aside: (id: string, content: string) => post<{ ok: boolean; aside: string }>(`/api/chats/${id}/aside`, { content }),
   /** Cancel a message sent during the run that is still waiting for its answer. */
   cancelAside: (id: string, aside: string) => post<{ ok: boolean }>(`/api/chats/${id}/aside/${aside}/cancel`, {}),
+  /** Take back the text of a message sent during the run that got no answer: `given` for the first view only. */
+  giveBackAside: (id: string, aside: string) => post<{ ok: boolean; given: boolean }>(`/api/chats/${id}/aside/${aside}/give-back`, {}),
   /** The user's answer to a proposal (p1, p2…): now, beside the running work, or when that work ends. Refused once
    * it was answered. */
   decideProposal: (id: string, proposal: string, choice: 'parallel' | 'later') => post<{ ok: boolean; status: string }>(`/api/chats/${id}/proposals/${proposal}`, { choice }),
@@ -1085,7 +1094,9 @@ export const api = {
       `/api/chats/${chat}/revisions/${revision}/revert`, block === undefined ? { force } : { force, block }),
   stopInvestigation: (id: string, expectedId?: string) => post<{ status: string; answer: string }>(
     `/api/chats/${id}/investigation/stop`, expectedId ? { investigation_id: expectedId } : {}),
-  resumeAssistant: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/assistant/resume`),
+  /** Resume the conversation's paused work: its own turn and its requests run in parallel; with `own`, its own turn
+   * only (Resume the assistant's turn). */
+  resumeAssistant: (id: string, own = false) => post<{ task: TaskSummary }>(`/api/chats/${id}/assistant/resume`, own ? { own: true } : {}),
   stopAssistant: (id: string) => post<{ status: string }>(`/api/chats/${id}/assistant/stop`),
   startRoute: (id: string, index: number, body: { model?: string; mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/start`, body),

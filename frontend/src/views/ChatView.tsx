@@ -145,6 +145,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     [data, id, app.proofs, app.research, app.snapshot.queue])
   const work = chatWork(app.snapshot, id)
   const task = work.active?.task
+  // The conversation's own Assistant turn is at work (not only a request run in parallel or a job from a card).
+  const ownRunning = work.all.some((entry) => entry.task.kind === 'chat' && entry.task.target === id)
+  // While a request run in parallel alone is at work: its own turn's working time, pauses left out, as read.
+  const sideSeconds = task && task.kind === 'chat' && task.target !== id
+    ? loaded?.agents?.find((agent) => agent.side_chat === task.target)?.side_seconds : undefined
   const ours = !!task
   // The background (Figures.tsx) works with this conversation when Thinking animations are on: as many as its agents
   // at work, 1 for the assistant alone, nothing while the turn pauses or is paused.
@@ -463,10 +468,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const pausedBeside = free && agentLanes.some((lane) => lane.side_status === 'paused')
   const resumable = paused || pausedBeside
   const pausedInvestigation = paused && !!data?.investigation?.current
-  // The conversation's own turn is paused while other work of the conversation runs (a request run in parallel resumed
-  // from its card, or still going after the turn paused by itself).
-  const pausedBesideWork = paused && !pausedInvestigation && work.all.length > 0
-    && !work.all.some((entry) => entry.task.kind === 'chat' && entry.task.target === id)
+  // The conversation's own turn (an investigation too) is paused while other work of the conversation runs (a request
+  // run in parallel resumed from its card, or still going after the turn paused by itself).
+  const pausedBesideWork = paused && work.all.length > 0 && !ownRunning
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
   const thinking = currentThinking(app)
   // Several requests can be scheduled, one after the other.
@@ -558,7 +562,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const askable = free && !!id && !!task && task.state !== 'pausing'
   const typedQuestion = !!draft.trim() && !attachments.length && !validCall(draft, selectedCall)
   const [asking, setAsking] = useState(false)
-  const asked = useRef<string | null>(null)
   const ask = async () => {
     if (!id || !askable || asking || !typedQuestion) return
     if (answering) { setSendError('Your previous message is still being answered.'); return }
@@ -566,9 +569,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setAsking(true)
     setSendError('')
     try {
-      const { aside } = await api.aside(id, sent.trim())
+      await api.aside(id, sent.trim())
       rememberMessage(sent.trim())
-      asked.current = aside
       saveDraft(id, unsent(loadDraft(id), sent))
       setDraft((now) => unsent(now, sent))
       pinned.current = true
@@ -591,13 +593,18 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     try { await api.decideProposal(id, proposal, choice); pinned.current = true; return true }
     catch (reason) { setSendError((reason as Error).message); return false }
   }
-  // A typed question that got no answer comes back to an empty message box, to be asked again.
+  // A typed question that got no answer comes back to an empty message box, to be asked again: once, in whichever view
+  // shows the conversation first (the server records it: `given_back`), after a reload or in another tab too.
+  const givingBack = useRef(new Set<string>())
   useEffect(() => {
-    const item = asked.current && data?.transcript.find((entry) => entry.role === 'aside' && entry.aside_id === asked.current)
-    if (!item || item.pending) return
-    asked.current = null
-    if (item.discarded && item.question) setDraft((now) => now.trim() ? now : item.question!)
-  }, [data?.transcript])
+    if (!id || data?.id !== id) return
+    for (const item of data.transcript) {
+      if (item.role !== 'aside' || item.given_back !== false || !item.question || !item.aside_id || givingBack.current.has(item.aside_id)) continue
+      const question = item.question
+      givingBack.current.add(item.aside_id)
+      api.giveBackAside(id, item.aside_id).then(({ given }) => { if (given) setDraft((now) => now.trim() ? now : question) }).catch(() => {})
+    }
+  }, [id, data])
   const changeProject = async (project: string | null) => {
     if (sending || resuming || projectSaving || work.blocked) return
     const chatId = id || createdChat.current
@@ -628,6 +635,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSendError('')
     try { await api.resumeAssistant(id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
+  // Resume the conversation's own turn only, leaving the paused requests run in parallel as they are.
+  const resumeOwn = async () => {
+    if (!id || resuming) return
+    setResuming(true)
+    setSendError('')
+    try { await api.resumeAssistant(id, true) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
+  }
   const stopInvestigation = async () => {
     if (!id || resuming) return
     setResuming(true)
@@ -654,7 +668,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   }
   const transcript = data?.transcript || []
   // While paused, the last pause notice is said once, in the line under the conversation, with its time.
-  const pauseNotice = paused && !ours ? transcript.map((item) => item.role === 'notice' && item.content.startsWith(PAUSE_NOTICE)).lastIndexOf(true) : -1
+  const pauseNotice = paused && !ownRunning ? transcript.map((item) => item.role === 'notice' && item.content.startsWith(PAUSE_NOTICE)).lastIndexOf(true) : -1
   const pausedAt = pauseNotice >= 0 ? clock(transcript[pauseNotice].time || '') : ''
   // ↑ in an empty message box recalls what was sent: this conversation's messages, or this tab's in a new one.
   const sentHere = useMemo(() => sentMessages(data?.transcript || []), [data?.transcript])
@@ -705,7 +719,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
-        {!start && <StatusPill started={ours || routing ? task?.started ?? null : undefined} worked={turnSeconds} read={dataRead}
+        {!start && <StatusPill started={ours || routing ? task?.started ?? null : undefined} worked={turnSeconds ?? sideSeconds} read={dataRead}
           paused={resumable && !ours} queued={!!work.queued && !ours && !routing} />}
         <span className="chat-titlebar-space" />
         <div className="chat-actions">
@@ -729,7 +743,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             <div className="turn"><UserMessage item={{ role: 'user', content: firstMessage, time: '' }} /></div>}
           {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
-            waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
+            waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ownRunning} office={data?.office_outputs}
             onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text, button) => send(text, button) : undefined}
             onOffer={free && !ours && !routing && !sending && !work.blocked ? startOffer : undefined}
             schedule={free && !sending && !routing ? { now: !work.blocked, setsAside: paused && !pausedInvestigation, choose } : undefined} />}
@@ -763,9 +777,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
               <ModelMark />
               <div>
                 {/* The Assistant's own turn is paused while a request run in parallel is at work: the buttons under the
-                    message box act on that work, so the turn has its own Resume here. */}
-                <p className="notice">The assistant's own turn is paused; the request run in parallel goes on.</p>
-                <button type="button" className="btn btn-quiet btn-small" disabled={resuming} onClick={resume}>Resume the assistant's turn</button>
+                    message box act on that work, so the turn has its own Resume here, which resumes that turn only. */}
+                <p className="notice">{pausedInvestigation
+                  ? `The investigation ${pausedAt ? 'paused at ' + pausedAt : 'is paused'}; the request run in parallel goes on.`
+                  : `The assistant's own turn ${pausedAt ? 'paused at ' + pausedAt : 'is paused'}; the request run in parallel goes on.`}</p>
+                <button type="button" className="btn btn-quiet btn-small" disabled={resuming} onClick={resumeOwn}>
+                  {pausedInvestigation ? 'Resume the investigation' : 'Resume the assistant\'s turn'}</button>
               </div>
             </div>
           )}
@@ -1258,8 +1275,10 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
         // While paused, the line under the conversation says it once, with this time; afterwards this is history.
         if (index === hiddenPause) continue
         // Once the turn went on (later steps, or it runs again now), the pause is past: say it was resumed.
-        // A later pause means this one was resumed in between.
-        const resumed = running || steps.slice(i + 1).some(({ item: next }) => next.role !== 'notice' || next.content.startsWith(PAUSE_NOTICE))
+        // A later pause means this one was resumed in between. What happened beside the paused turn (messages answered
+        // during the run, requests run in parallel and their results) is no step of it.
+        const resumed = running || steps.slice(i + 1).some(({ item: next }) => next.role === 'notice' ? next.content.startsWith(PAUSE_NOTICE)
+          : next.role !== 'aside' && !(next.role === 'route' && next.parallel))
         blocks.push(<p key={index} className="notice notice-history">Paused{item.time && clock(item.time) ? ` at ${clock(item.time)}` : ''}{resumed ? ', then resumed' : ''}.</p>)
         continue
       }

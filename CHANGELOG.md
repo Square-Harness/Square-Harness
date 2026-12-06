@@ -13,11 +13,28 @@
   refused. A message still waiting for its answer is cancelled only when nothing else of the conversation keeps
   running: the Assistant's own turn ending without finishing, or **Stop** on a single request run in parallel, leaves
   it answered beside the work still going.
+- Requests during a run, the smaller repairs after the third check. A scheduled request behind a turn that ended
+  "incomplete" is told that the work did not finish. Resume on one parallel card while the Assistant's own turn is
+  paused leaves the scheduled requests waiting for that turn, and the pause notice no longer says "then resumed" when
+  only the parallel request went on; the line under the conversation says when the turn paused. A paused investigation
+  beside a running parallel request has that line too, with **Resume the investigation**. **Resume the assistant's
+  turn** resumes that turn only (`/assistant/resume` with `own: true`); Resume under the box still resumes everything.
+  A message that got no answer comes back, once, to an empty text box of whichever window shows the conversation, after
+  a reload or in another tab too (`given_back` on the item, `POST /api/chats/<id>/aside/<aside>/give-back`). Once a
+  reply given during a run has proposed or started work, a later failure no longer makes it fail: its last words, or
+  one sentence saying what was done, stand as the reply; and its context no longer repeats the turn's whole request for
+  each worker whose objective it is. A shutdown at the moment a scheduled request starts no longer drops the requests
+  saved behind it. A message typed in the instant a scheduled request starts no longer leaves that request waiting for
+  **Run now**: it starts once that message's turn ends. Keyboard focus no longer leaves the text box when you went back
+  to it after a button; the conversation list shows no running time for a conversation with no work (after a crash);
+  **Run now** is not shown over a paused investigation, where it was refused; and the title bar's time while a request
+  run in parallel alone runs is that request's own, instead of restarting at 0 after its Resume.
 - Requests during a run, the remaining repairs. The reply given during a run has the main reply's output cap
   (`orchestrator.ASIDE_PREDICT = MAIN_PREDICT`, also for the fallback call) and up to eight rounds of reads
   (`ASIDE_ROUNDS`); a reply that reaches its cap is kept with a line saying it was cut at the length limit (item
   `cut: true`). It has no total time limit (the transport's own guard still ends a dead stream), and a message still
-  waiting for its answer has **Cancel** (`POST /api/chats/<id>/aside/<aside>/cancel`); its text comes back to the box.
+  waiting for its answer has **Cancel** (`POST /api/chats/<id>/aside/<aside>/cancel`); its text comes back to the box
+  (in the window that asked; since the next repairs, in the first window that shows the conversation).
   It sees each worker's last 20 activity lines of 600 characters, objectives and requests whole, and the last 20
   exchanges of the run; each call is fitted to the context as the turn's own calls are, the oldest exchanges dropped
   first, and a plain failure says when the conversation is too long to answer beside the run. Later turns read the
@@ -58,7 +75,8 @@
   conversation and in Agents, and it pauses, resumes and stops with the turn. The offer is taken once (a second press
   starts nothing), and it goes when another request is sent. Answering the reply in words ("yes, start it") starts
   the Proof too: the routing step treats it as an answer to the offer, and a request routed to Proof right after the
-  offer is not offered again. A card of this kind saved by an earlier version, not started yet, is offered and started
+  offer starts the offered Proof (another open problem is offered in its turn, except in a conversation too long for the
+  Proof preparation step, where the request as typed starts). A card of this kind saved by an earlier version, not started yet, is offered and started
   the same way; one that already ran is shown as before. API: the reply carries
   `proof_offer: {request, files, effort, cost, status}`; `POST /api/chats/<id>/proof-offer/<index>` starts it (400 once
   taken or replaced).

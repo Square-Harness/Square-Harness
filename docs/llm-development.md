@@ -1120,9 +1120,15 @@ cards, a turn being admitted), its own turn cannot be resumed, and its schedule 
 conversation (`Hub.schedule_held`, set and lifted by `Hub._set_hold`, mirrored as `held` on each request's summary;
 an empty schedule holds nothing): `Hub._work_ended` sets it for a task the user paused, stopped or cancelled (or that
 the shutdown paused), `_next_scheduled` for a resumable own turn, `_restore_scheduled` after a restart, and a start
-that finds the conversation taken; Resume (`Hub._release_hold`), Run now on the first request and a message the user
-types (`_assistant_turn` with no task, not scheduled) lift it. `Hub._advance` applies the rule each time a task of the
-conversation ends, and `cancel_queued` after a cancel. A task that did not finish marks the requests `unfinished`, and
+refused when nothing of the conversation runs; Resume (`Hub._release_hold`), Run now on the first request and a message
+the user types (`_assistant_turn` with no task, not scheduled) lift it. A request whose start is refused goes back first
+(`Hub._put_back`): with the wait lifted when work of the conversation now runs (a message sent in the instant it
+started: it starts once that turn ends by itself), held otherwise; while the interface closes it is written back into
+`scheduled.json` beside the records saved there, never instead of them. Resume on one card (`resume_side`) lifts the
+wait only when the conversation's own turn is not paused (`Hub._own_paused`), and **Resume the assistant's turn**
+(`/assistant/resume` with `own: true`) only when no request run in parallel stays paused. `Hub._advance` applies the rule each time a task of the
+conversation ends, and `cancel_queued` after a cancel. A task that did not finish (paused, stopped, failed, out of
+budget, or ended `incomplete`) marks the requests `unfinished`, and
 the turn then starts after `orchestrator.SCHEDULED_UNFINISHED` instead of `SCHEDULED_NOTE` (only for a request
 scheduled through the Assistant); that line is added to the turn's own history, so it enters the saved context when
 the turn commits (`store.settle_pairs` saves only what happened outside the turns). A request starts with
@@ -1201,7 +1207,12 @@ parallel carries `schedule.cost` (`Hub._proof_cost` at high effort, an interface
 one task (`Hub.kill`) and the end of the conversation's own turn without finishing (`work` in `_assistant_turn`)
 cancel it only when nothing else of the conversation keeps running (`Hub._alone`). Otherwise the call already made
 goes on, on what it copied of the turn; one that starts after the turn ended answers beside the remaining work
-(`own` in `_answer_aside`: the turn's task no longer at work and no orchestrator registered). An old proposal whose model is gone starts
+(`own` in `_answer_aside`: the turn's task no longer at work and no orchestrator registered). Once a proposal or a
+decision of a reply has taken effect, the reply does not fail (`answer_aside`): a later failure (the context too long,
+a stream cut short, an empty reply) gives the model's last text, or one interface sentence saying what was done
+(`orchestrator.ASIDE_PROPOSED`, `ASIDE_PROPOSED_LATER`, `ASIDE_STARTED`, `ASIDE_SCHEDULED`). In the controller lines, a
+worker whose objective is the whole of a user message of the copied context (the turn's own request) gets
+`orchestrator.ASIDE_SAME_REQUEST` instead of a second copy. An old proposal whose model is gone starts
 with the current model (`decide_proposal`, as `resume_side`).
 
 The limits of the side call (`Orchestrator.answer_aside`, `Hub._answer_aside`):
@@ -1243,7 +1254,10 @@ result item through `store.finish_side`: an aside with `parallel_result`, `outco
 (`useJobControl`'s owner) and approvals (`origin_chat` in their summary) name the parent; the chat view of a side
 conversation gives `side_of`, and the page opens the parent instead. A pause is no end:
 `POST /api/chats/<id>/routes/<index>/resume` (`Hub.resume_side`) resumes one, and `/assistant/resume` resumes the
-parent's turn and every paused side turn. Side conversations are left out of `list_chats` (and so of search and
+parent's turn and every paused side turn, or, with `own: true` (the page's **Resume the assistant's turn**, also worded
+for an investigation, drawn while the own turn is paused beside running work), the parent's turn alone. Each side lane
+carries `side_seconds`, its turn's working time, pauses left out (`store._side_lanes`); the title bar shows it while a
+request run in parallel alone is at work, as it shows `assistant_budget.seconds` for the own turn. Side conversations are left out of `list_chats` (and so of search and
 titles); `Hub.delete_chat` deletes them with the parent; their usage is added to the parent's (`assistant_view`); a
 worker answer, check or computation is served from the parent's address (`store.saved_chat_answer`,
 `store._has_chat_job`). `Hub._end_side` copies on the card the files of the last worker that made a file and the job of
@@ -1267,8 +1281,13 @@ in the last turn, `store.open_proof_offer`), then starts the turn through `Hub.r
 the offer's effort, which skips the routing step; a start that fails offers it again. A typed request expires it
 (`store.append_items(expire=True)`). The next typed turn gets the open offer as `agent.proof_offer_open`
 (`state['proof_offer']`): the gate does not offer it again, and a prepared Proof task that restates the offer passes
-the check against the current request ("yes, start it"); the routing policy (version 17) routes an acceptance to
-prove. A card an earlier version made (`store.legacy_proof_offer`: proposed, prove, not orchestrated, reason starting
+the check against the current request ("yes, start it"); the routing policy (version 18) routes an acceptance to
+prove. A prepared statement that is another famous open problem (routing `open_problem` at medium or high effort, no
+content word shared with the offer: `ModeOrchestrator._another_open_problem`) is offered in its turn instead
+(`_offer_instead`). Both checks run only when the preparation returns a delegation: when it hands off
+(`mode_calls._handoff`: input over `PROOF_PREP_INPUT`, its allowance used up, a malformed reply), the request as typed
+is proved, so in a long conversation another open problem, or a "yes, start it", starts a Proof of the words typed
+(audit finding A, left as it is by the maintainers' decision). A card an earlier version made (`store.legacy_proof_offer`: proposed, prove, not orchestrated, reason starting
 `store.OPEN_PROBLEM_CARD`) is offered and started the same way, then marked `dismissed`. Jobs that ran from such cards
 keep their cards; cards saved with `agent_status` or `report_back` by the previous version of this branch are still
 drawn (`agent_views`), and `report_back` is no longer read.
@@ -1278,7 +1297,14 @@ nothing of the conversation runs, `run_parallel` otherwise). Run now is shown wh
 false), or beside running work when the request's summary says `parallel` (`beside` on its lane); its tooltip says when it sets a paused turn aside
 (`turn_paused`), as **Start it now** does (`Schedule.setsAside`). After a proposal button, **Start the proof** and Run
 now, `focusWhenShown` (`components/common.tsx`) moves the focus to the card (`data-proposal`, `data-side`) or to the new
-turn's user message.
+turn's user message, unless the user has gone to the message box meanwhile. Run now as a new turn is not drawn over a
+paused investigation (`investigation_paused` on the lane), which the server refuses. In the conversation list a row
+shows a running time only while a task of the conversation is at work (`rowState`). A pause notice of the own turn says
+"then resumed" only once that turn went on: what happened beside it (asides, requests run in parallel and their
+results) does not count. An aside that got no answer is saved with `given_back: false` (`store.finish_aside`); the
+first view that shows it takes its question back (`POST /api/chats/<id>/aside/<aside>/give-back`,
+`store.give_back_aside`, under the chat lock) and puts it in an empty message box, so it comes back once, after a
+reload or in another tab too.
 
 Conversation titles run after successful work, one at a time, at the lowest
 priority: the title waits (without registering as an inference owner) until

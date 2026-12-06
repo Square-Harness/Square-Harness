@@ -879,6 +879,16 @@ def chat_aside_cancel(h, body, id, aside):
     return {'ok': True, **h.server.hub.cancel_aside(id, aside)}
 
 
+@route('POST', '/api/chats/' + UUID + r'/aside/(?P<aside>[0-9a-f]{32})/give-back')
+def chat_aside_give_back(h, body, id, aside):
+    """A view showing the conversation takes back the text of a message sent during the run that got no answer, to
+    put it in an empty message box: ``given`` is true for the first view only."""
+    given = store.give_back_aside(h.server.hub.root, id, aside)
+    if given:
+        h.server.hub.bus.publish('chat_saved', chat=id)
+    return {'ok': True, 'given': given}
+
+
 @route('POST', '/api/chats/' + UUID + r'/proposals/(?P<proposal>p\d{1,6})')
 def chat_proposal(h, body, id, proposal):
     """The user's answer to proposal ``p1``, ``p2``… of a reply given during a run: ``choice`` is "parallel" (start
@@ -902,7 +912,9 @@ def assistant_stop(h, body, id):
 
 @route('POST', '/api/chats/' + UUID + '/assistant/resume')
 def assistant_resume(h, body, id):
-    return {'task': h.server.hub.resume_assistant(id).summary()}
+    """Resume the conversation's paused work: its own turn and its requests run in parallel, or, with ``own``, its own
+    turn only (Resume the assistant's turn)."""
+    return {'task': h.server.hub.resume_assistant(id, own=bool(_flag(body, 'own'))).summary()}
 
 
 @route('POST', '/api/chats/' + UUID + r'/routes/(?P<index>\d{1,6})/start')

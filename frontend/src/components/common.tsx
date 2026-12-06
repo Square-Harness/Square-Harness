@@ -324,10 +324,12 @@ export function CopyButton({ text, label, title, className = '' }: { text: strin
 }
 
 /** Move keyboard focus to what replaces a button once it is drawn (the card of a request, the turn it starts): the page
- * redraws on the server's next event, so this looks for it again for a few seconds. The element needs a tabIndex. */
+ * redraws on the server's next event, so this looks for it again for a few seconds. The element needs a tabIndex.
+ * Once the user has gone to the message box meanwhile (to type), focus stays there. */
 export function focusWhenShown(find: () => HTMLElement | null | undefined, timeout = 5000) {
   const end = Date.now() + timeout
   const attempt = () => {
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest('form.composer')) return
     const element = find()
     if (element) element.focus()
     else if (Date.now() < end) window.setTimeout(attempt, 100)

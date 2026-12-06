@@ -589,20 +589,26 @@ one with a message.
   new message would (its tooltip says so); over a paused investigation it is
   refused until you resume the investigation or stop it with a report.
   Scheduled requests are kept when the interface restarts; they then wait the
-  same way (with the model now chosen, when theirs is no longer offered). **Run now**: when nothing of the conversation runs, every
-  scheduled card has it and it starts the request as the next turn; while
+  same way (with the model now chosen, when theirs is no longer offered).
+  **Run now**: when nothing of the conversation runs, every scheduled card
+  has it (except over a paused investigation) and it starts the request as
+  the next turn; while
   other work is still running, it starts the request at once in parallel with
   that work, which only a request of a skill that can run in parallel can do
   (a Revision, a Write-up, a Summary, an investigation, a message that names
-  no skill or one with an image has **Cancel** only, until the work ends). A scheduled request alone does not
+  no skill or one with an image has **Cancel** only, until the work ends).
+  A scheduled request alone does not
   make the conversation busy: you can still move it to another project, open
   another folder (the request stays saved in its own) and start other jobs;
   to delete the conversation, cancel its scheduled requests first.
   **Pause**, **Resume** and **Stop** under the text box act on all the work of
   the conversation: the Assistant's turn and the requests run in parallel. A
   paused request run in parallel also has its own **Resume** on its card;
-  when you resume only that request, the Assistant's turn stays paused and a
-  line under the conversation offers **Resume the assistant's turn**. Work
+  when you resume only that request, the Assistant's turn stays paused (the
+  scheduled requests keep waiting for it) and a line under the conversation
+  says when it paused and offers **Resume the assistant's turn** (**Resume
+  the investigation** for an investigation), which resumes that turn alone.
+  Work
   still waiting for a free place when you press **Pause** or **Stop** is
   cancelled, since it has done nothing yet; its card can start it again. What
   a request run in parallel produced (its files, its checks, its reply, an
@@ -610,7 +616,8 @@ one with a message.
   approvals it asks for lead to this conversation, and a later write-up of the
   conversation includes it. After a button under a reply (a proposal, **Start
   the proof**) or **Run now**, the keyboard focus moves to the card or the turn
-  that replaces it. The **↑** key in an empty text box also recalls the
+  that replaces it, unless you have gone back to the text box meanwhile. The
+  **↑** key in an empty text box also recalls the
   messages you sent during a run. A message with an attached file or a skill
   picked with `@` is not sent to the Assistant during the run: it is scheduled
   as it is, and shown the same way. A message sent while the work is pausing
@@ -621,8 +628,11 @@ one with a message.
   and **Stop** also cancel it when they stop all the work. When other work
   goes on (you pause or stop a single request run in parallel, or the
   Assistant's own turn ends without finishing beside it), it is still
-  answered, beside that work; and a message that gets no answer comes
-  back to the text box. The running work does not see these exchanges, but
+  answered, beside that work. A message that gets no answer comes back,
+  once, to an empty text box of the first window that shows the
+  conversation, after a reload or in another tab too. When an answer has
+  already proposed or started work and then fails, it does not fail: its
+  last words, or one sentence saying what was done, stand as the answer. The running work does not see these exchanges, but
   later turns do. Each answer takes model calls on the whole conversation,
   which count in the conversation's usage, as the requests run in parallel
   do. It works the same while only a request run in parallel, or a job you
@@ -1087,8 +1097,9 @@ request: an ordinary turn of the Assistant, whose Proof card and agent show in
 the conversation and in **Agents** and which pauses, resumes and stops with the
 turn. You can also answer the reply in words ("yes, start it"): the request is
 then not offered a second time, and Proof starts. A request to prove another
-famous open problem instead is offered in its turn, and does not start. The
-offer lasts until you use
+famous open problem instead is offered in its turn, and does not start,
+except in a very long conversation, where that request, and a "yes, start it",
+go to Proof as they are written. The offer lasts until you use
 it or send another request. Selecting **@prove** always starts Proof.
 
 Preparation is charged to the shared Assistant budget and uses the existing

@@ -270,8 +270,10 @@ export function rowState(chat: ChatListItem, app: AppState, now: number) {
   const work = chatWork(app.snapshot, chat.id)
   const running = (chat.agent_statuses || []).filter((agent) => agent.status === 'running')
   const started = work.active?.task.started
-  // The turn's own working time (it survives a pause and a resume), as the title bar shows; else the task's.
-  const seconds = chat.turn_seconds !== undefined ? chat.turn_seconds + (chat.received ? Math.max(0, now - chat.received) / 1000 : 0)
+  // The turn's own working time (it survives a pause and a resume), as the title bar shows; else the task's. Only while
+  // a task of the conversation is at work: a turn saved as running with no task (after a crash) has no clock.
+  const seconds = !work.active ? null
+    : chat.turn_seconds !== undefined ? chat.turn_seconds + (chat.received ? Math.max(0, now - chat.received) / 1000 : 0)
     : started ? now / 1000 - started : null
   const working = running.length > 1 ? `${running.length} agents running` : running.length ? `${skillName(running[0].mode)} running`
     : work.active ? 'Answering' : ''

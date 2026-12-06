@@ -127,7 +127,8 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
           {/* Run now: as the conversation's next turn when nothing of it runs, beside the work in progress otherwise. A
               request the server does not let run beside other work (a Revision, a Write-up, a Summary, an investigation,
               a message that names no skill or has an image) has Run now only once nothing runs, and then always. */}
-          {(!busy || beside) && <button type="button" className="btn skill-card-open"
+          {/* As a new turn it is refused over a paused investigation (resume it, or Stop and report, first). */}
+          {(busy ? beside : !lane.investigation_paused) && <button type="button" className="btn skill-card-open"
             title={busy ? 'Run it now, in parallel with the work in progress: it sees nothing of that work' : asTurn}
             onClick={runNow}>Run now</button>}
           <button type="button" className="btn btn-quiet skill-card-open" title="Take it off: it will not start"
