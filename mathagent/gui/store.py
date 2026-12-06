@@ -1336,6 +1336,8 @@ def list_chats(root, templates_root=None, *, query=None, search=None):
                       'agent_statuses': [{k: lane[k] for k in ('id', 'mode', 'status')}
                                          for lane in agent_views.agents(chat, current_only=True)]
                       if (chat.get('assistant_state') or {}).get('status') == 'running' else [],
+                      **({'turn_seconds': round(turn_seconds((chat.get('assistant_state') or {}).get('budget') or {}, True), 1)}
+                         if (chat.get('assistant_state') or {}).get('status') == 'running' else {}),
                       'messages': sum(1 for item in chat['transcript'] if item.get('role') == 'user'),
                       'preview': one_line(last, 140), 'math_macros': chat['_display_macros'],
                       **({'match': match} if folded_query else {})})
@@ -2050,12 +2052,23 @@ def _side_lanes(root, chat, lanes):
     return result, usage
 
 
+def turn_seconds(budget, running=False):
+    """An Assistant turn's working time, pauses left out. While it runs, the time goes on after its last checkpoint
+    (none is saved while the turn waits for a skill's job)."""
+    seconds = budget.get('seconds', 0)
+    taken = budget.get('seconds_at')
+    if running and isinstance(taken, (int, float)) and not isinstance(taken, bool):
+        seconds += max(0, time.time() - taken)
+    return seconds
+
+
 def budget_view(budget, running=False):
     reserved = budget.get('reserved_tokens', 0) if running else 0
+    seconds = turn_seconds(budget, running)
     return {'tokens': output_totals(budget.get('tokens', 0), budget.get('max_tokens'),
                                     reserved, budget.get('measured_tokens', 0)),
             'input_tokens': _budget(budget.get('input_tokens', 0), budget.get('max_input_tokens')),
-            'seconds': _budget(round(budget.get('seconds', 0), 1), budget.get('max_seconds', 900))}
+            'seconds': _budget(round(seconds, 1), budget.get('max_seconds', 900))}
 
 
 def assistant_view(chat, root=None):

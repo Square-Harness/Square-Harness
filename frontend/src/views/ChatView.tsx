@@ -132,6 +132,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // time replaces it with what changed since (chatAhead.ts).
   const [kept0] = useState(() => (id ? keptChat(id) : null))
   const data = loaded ?? kept0
+  // The running turn's own working time, kept across a pause and a resume (the task restarts its clock on Resume).
+  // Read from the server's answer only: a kept copy may be older.
+  const dataRead = useMemo(() => Date.now(), [loaded])
+  const turnSeconds = loaded?.assistant_status === 'running' ? loaded.assistant_budget?.seconds.used : undefined
   // The hidden conversation of a request run in parallel is no conversation of its own: its address (a link of an
   // older page, say) opens the conversation it served.
   useEffect(() => {
@@ -701,7 +705,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
-        {!start && <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={resumable && !ours} queued={!!work.queued && !ours && !routing} />}
+        {!start && <StatusPill started={ours || routing ? task?.started ?? null : undefined} worked={turnSeconds} read={dataRead}
+          paused={resumable && !ours} queued={!!work.queued && !ours && !routing} />}
         <span className="chat-titlebar-space" />
         <div className="chat-actions">
           {actions}
@@ -855,11 +860,14 @@ function StopButton({ disabled, investigation, onClick }: { disabled: boolean; i
 }
 
 /** The conversation's state in its title bar: how long its work has run, or that it is paused or queued. */
-function StatusPill({ started, paused, queued }: { started?: number | null; paused: boolean; queued: boolean }) {
+/** The turn's working time, pauses left out, goes on from the moment the conversation was read (`read`). Without it
+ * (the work is not an Assistant turn), the time since the task started. */
+function StatusPill({ started, worked, read, paused, queued }: { started?: number | null; worked?: number; read: number; paused: boolean; queued: boolean }) {
   const now = useNow()
+  const seconds = worked !== undefined ? worked + Math.max(0, now - read) / 1000 : started ? now / 1000 - started : null
   // Each state has its square, so that the chip still says it when a narrow title bar keeps only the mark.
   if (started !== undefined) {
-    const text = 'Running' + (started ? ', ' + elapsed(now / 1000 - started) : '')
+    const text = 'Running' + (seconds !== null ? ', ' + elapsed(seconds) : '')
     return <span className="status-pill" role="status" title={text}><Square variant="running" size={14} /><span className="status-pill-text">{text}</span></span>
   }
   if (paused) return <span className="status-pill status-pill-quiet" role="status" title="Paused"><Square variant="paused" size={14} /><span className="status-pill-text">Paused</span></span>

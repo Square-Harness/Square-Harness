@@ -270,9 +270,12 @@ export function rowState(chat: ChatListItem, app: AppState, now: number) {
   const work = chatWork(app.snapshot, chat.id)
   const running = (chat.agent_statuses || []).filter((agent) => agent.status === 'running')
   const started = work.active?.task.started
+  // The turn's own working time (it survives a pause and a resume), as the title bar shows; else the task's.
+  const seconds = chat.turn_seconds !== undefined ? chat.turn_seconds + (chat.received ? Math.max(0, now - chat.received) / 1000 : 0)
+    : started ? now / 1000 - started : null
   const working = running.length > 1 ? `${running.length} agents running` : running.length ? `${skillName(running[0].mode)} running`
     : work.active ? 'Answering' : ''
-  if (working) return { variant: 'running' as const, text: working + (started ? ', ' + elapsed(now / 1000 - started) : '') }
+  if (working) return { variant: 'running' as const, text: working + (seconds !== null ? ', ' + elapsed(seconds) : '') }
   if (work.queued) return { variant: 'ready' as const, text: 'Queued' }
   return null
 }

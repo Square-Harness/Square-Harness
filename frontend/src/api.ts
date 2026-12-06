@@ -611,6 +611,9 @@ export type ChatListItem = {
   created_at: string
   messages: number
   preview: string
+  /** While the Assistant's turn runs: its working time so far, pauses left out; `received` (set by the store) dates it. */
+  turn_seconds?: number
+  received?: number
   math_macros?: Record<string, string>
   /** With a search (`GET /api/chats?q=`): a short excerpt around the first match. */
   match?: string
