@@ -929,9 +929,10 @@ class Orchestrator:
                     'without changes), redesign when it asks for another design. Omit it for anything else.'}
         versions = getattr(self.agent, 'file_versions', None)
         if versions is not None and versions.latest():
-            tools.append(schema('file_changes', 'Show how a file this conversation wrote (a document a worker created, '
-                                'a file a worker modified) changed since that version: the user\'s own edits, or a '
-                                'revert. Use it when the user asks about changes they made to such a file.',
+            tools.append(schema('file_changes', 'Show how a file of this conversation (a document a worker created, '
+                                'a file a worker modified, a file the user attached) changed since that version: the '
+                                'user\'s own edits, or a revert. Use it when the user asks about changes they made to '
+                                'such a file.',
                                 {'path': {'type': 'string'}}, ['path']))
         workspace = getattr(self.agent, 'workspace', None)
         if workspace is not None:

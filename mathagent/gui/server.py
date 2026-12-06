@@ -712,7 +712,10 @@ def chat_answer(h, body, id, answer_id):
 def chat_revision(h, body, id, revision):
     """A file a Revise worker changed: its list of changes, the diff, and where the file stands now."""
     store.load_chat(h.server.hub.root, id)  # the conversation exists; its versions are in its own folder
-    return revisions.view(h.server.hub.root, id, revision)
+    try:
+        return revisions.view(h.server.hub.root, id, revision)
+    except FileNotFoundError:
+        raise store.NotFound(revisions.SUPERSEDED) from None  # a later version of the file replaced its pair
 
 
 @route('POST', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>') + '/revert')

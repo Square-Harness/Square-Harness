@@ -2068,9 +2068,12 @@ keeps the other edits. Point at the block, tab to its button or use the
 visible control on a touch screen. **Revert all** restores the original file.
 If the file has since been edited, this asks for confirmation before replacing
 those later edits. These controls are available until your next message.
-The saved comparison stays in **Results** afterwards. You can also ask for a
-new revision using the earlier changes, for example “undo the change to the
-conclusion and keep the new introduction”.
+The saved comparison stays in **Results** afterwards, until the conversation
+changes the same file again: only the latest change to a file keeps its
+versions, and an earlier card then says "Modified again later in this
+conversation", with a link to the latest changes. You can also ask for a new
+revision that undoes or adjusts the latest change, for example “undo the
+change to the conclusion and keep the new introduction”.
 
 Python and JSON revisions are checked for syntax. A standalone LaTeX
 document is compiled with its local inputs. If the original passed its check
@@ -2114,13 +2117,22 @@ Assistant before the worker starts. If a revision is still asked for content
 it was not given, it leaves that part out and says so in its reply, rather
 than writing an unchecked proof, value or citation.
 
-The conversation keeps the version before and after each change, and the
-version of each file a Document worker created, in its private storage
-(`.mathagent/revisions/`): the folder and the file explorer only ever show the
-latest version, and deleting the conversation deletes the earlier versions (the
-files keep their latest one). The Assistant uses them to see what you changed
-in such a file since its worker wrote it: ask "check what I just changed in
-solver.py" and it compares the file with its own last version.
+The conversation keeps one pair of versions of each file it works on, in its
+private storage (`.mathagent/revisions/`): the version before its latest change
+and the version after it. A file's first version is the one a Document worker
+created, or, for a text file you attached to a message, the file as it was when
+the message was sent. A new change to the file replaces the earlier pair and its
+PDFs, so revising a file many times does not pile up copies. The folder and the
+file explorer only ever show the latest version, and deleting the conversation
+deletes the pairs (the files keep their latest version). From the version the
+conversation last had, the next revision is shown what you changed in the file
+since, as your own edits to keep, and the change before it, to undo or adjust.
+So you can attach a document, write your questions or notes into it, then ask
+"answer the questions I added in paper.tex": the first revision finds them
+where you wrote them. The Assistant sees the same: ask "check what I just
+changed in solver.py" and it compares the file with its own last version.
+Starting the harness with `SQUARE_KEEP_INTERMEDIATE=1` in its environment keeps
+every version, to debug or test.
 
 ### Asking from your notes
 
@@ -2185,7 +2197,9 @@ computation a Python Lab run, and so on, each shown in the conversation. Then:
   keeps the rest as it is. The notes refresh in the viewer when it is done, and
   the reply says in a sentence or two what was added and where, rather than a
   list of changes. **View changes** in its box shows the change, with
-  **Revert** to put the notes back, right after the turn.
+  **Revert** to put the notes back, right after the turn. The notes as they
+  were at your first question are the conversation's first version of them:
+  the writer sees what you changed in them since, yours to keep.
 
 The writer keeps notes structured: one block per idea, a heading for each
 topic, a task list (`- [ ] item`) for things to check off, code in fenced

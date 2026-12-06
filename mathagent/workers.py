@@ -1128,6 +1128,7 @@ def _publish_document(root, host, child, record, state_lock, save):
                     outputs.pop('pdf')
         revisions.update(root, host.chat_id, record['id'], kind='create', warnings=warnings,
                          after_pdf_sha=record.get('after_pdf_sha') if 'pdf' in outputs else None)
+        revisions.prune(root, host.chat_id, record['id'])  # an earlier version of a file at this path
     text, fmt = data.decode('utf-8'), record['format']
     lines = text.count('\n')
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
@@ -1171,6 +1172,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         if not record.get('published'):
             pdf = revisions.blob(root, host.chat_id, record['id'], 'after.pdf') if record.get('pdf') else None
             record = _publish_revision(root, host.chat_id, record, path, after, pdf, warnings, resume=True)
+        revisions.prune(root, host.chat_id, record['id'])
         return _finish_revision(host, agent, action, emit, child, state_lock, save, record, before, after, warnings)
     if not revisions.is_revisable(path):
         raise ValueError(f'{target} is not a text file of this folder that can be modified here')
@@ -1229,7 +1231,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     else:
         table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
         rules = revisions.instructions(target, lines, draft.check_note, look=bool(draft.look), slides=table)
-    note = agent.run(goal + rules + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True,
+    note = agent.run(goal + rules + revisions.changes_since(root, host.chat_id, target, working), emit, fresh=True,
                      recover_empty_tool_answer=True)
     if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
         reason = agent.last_stop_reason or 'the worker stopped before it finished'
@@ -1318,6 +1320,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             save()
         raise ValueError(f'{target} changed while it was being revised (it was edited meanwhile), so the revision '
                          'was not saved. Ask again to revise the file as it is now.') from None
+    revisions.prune(root, host.chat_id, record['id'])  # the conversation's earlier versions of the file
     if record.get('pdf') and checker.synctex_result:
         from .gui import texsync
         try:

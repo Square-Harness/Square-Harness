@@ -46,7 +46,8 @@ import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
 import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
 import { DocumentActions, JobDownloads } from '../components/JobDownloads'
-import { RevisionActions } from '../components/Changes'
+import { LaterRevisions, RevisionActions } from '../components/Changes'
+import { laterRevisions } from '../revisions'
 import { AttachMenu } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
@@ -133,6 +134,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // time replaces it with what changed since (chatAhead.ts).
   const [kept0] = useState(() => (id ? keptChat(id) : null))
   const data = loaded ?? kept0
+  // Revise cards whose file was written again later: only the latest change keeps its versions (revisions.prune).
+  const later = useMemo(() => laterRevisions(data?.transcript), [data?.transcript])
   const agentLanes = useMemo(() => data && data.id === id ? deriveAgents(data, app.proofs || [], app.research || []) : [],
     [data, id, app.proofs, app.research])
   const work = chatWork(app.snapshot, id)
@@ -629,6 +632,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // first message.
   return (
     <MathMacrosProvider definitions={data?.math_macros}>
+    <LaterRevisions.Provider value={later}>
     <div className="chat-workspace">
     <div className={'chat' + (start ? ' chat-start' : '')} ref={column}>
       {/* The start page scrolls as a whole column: its thin bar is the column's, not the inner sheet's. */}
@@ -763,6 +767,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       : id && route.panel && window.matchMedia(NOTEBOOK_BESIDE).matches ? <div className="work-panel work-panel-waiting" aria-hidden="true"
         style={{ width: clampPanel(workPreferences().width ?? 500) }} /> : null}
     </div>
+    </LaterRevisions.Provider>
     </MathMacrosProvider>
   )
 }

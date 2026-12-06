@@ -2388,6 +2388,9 @@ class Hub:
             self.bus.publish('files')
         root = self.root
         if not resume:
+            # The files sent with the message (and a notes conversation's notes) are, as they are now, the
+            # conversation's first version of each it has none of: its first Revise of one sees the edits made since.
+            revisions.keep_attached(root, chat_id, [*attached_files, *([notes_turn['context']['path']] if notes_turn else [])])
             self.bus.publish('chat_saved', chat=chat_id)
 
         def run_turn(task):

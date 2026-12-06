@@ -902,11 +902,31 @@ The source of truth for the machine-readable version is
     digests in `.mathagent/revisions/<chat>/<revision>/` before publication.
     Resume can finish an interrupted source/PDF save using those bytes and
     recognize a file already published at the expected digest. The user
-    receives the saved result through the original worker. Deleting the
-    conversation removes its private versions.
+    receives the saved result through the original worker. A conversation
+    keeps one pair per file: once a version is published (`create`, `revise`),
+    `revisions.prune` deletes its earlier versions of that path with their
+    PDFs; a save that did not finish is not in `records` and stays for its
+    resume. `SQUARE_KEEP_INTERMEDIATE=1` (`revisions.keep_versions`) keeps every
+    version. A file's first version is the one a Document worker created, or an
+    `attach` record: `Hub._assistant_turn` calls `revisions.keep_attached` once
+    the user message is saved, for its `attached_files` (and a notes
+    conversation's notes) that the conversation has no version of yet, when
+    `is_revisable`. The next Revise worker gets `revisions.changes_since`: the
+    diff from the version the conversation last had (`after`) to the text it
+    edits, labelled as the user's edits to keep, then the last `revise` change
+    (its pair, before to after) to undo or adjust; it replaces the last three
+    changes (`earlier_changes`). The main agent sees the same versions
+    (`revisions.Versions`, `file_changes`), `attach` ones included; `attach`
+    records are not writers (`notes_projects.WRITER_KINDS`). Deleting the
+    conversation removes its pairs. Intermediate files (call files, the pages a
+    worker looked at, unfinished saves) are not deleted.
   - The revision endpoint computes the saved diff for every text format,
     including historical Markdown cards. Stored block numbering is preserved
-    when reopening old revisions. The viewer folds very long unchanged runs
+    when reopening old revisions. A revision whose pair a later version
+    replaced answers 404 with `revisions.SUPERSEDED`; its card says "Modified
+    again later in this conversation" with a link to the latest changes
+    (`laterRevisions` in `frontend/src/revisions.ts`, through the
+    `LaterRevisions` context of `ChatView`). The viewer folds very long unchanged runs
     (`revisions.rows`, `CONTEXT` lines kept around each change). `DiffTable` keys
     what is opened of a run by the run's first line in the version before
     (`row.old`); **Hide unchanged lines** (a `diff-block-action` on the first

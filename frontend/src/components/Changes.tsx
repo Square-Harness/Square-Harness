@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { api, ApiError, REVISION_CHANGED, type Chat, type DiffRow, type Revision, type TranscriptItem } from '../api'
 import { ago, plural } from '../format'
 import { colouredLines, languageOf, withMarks } from '../highlight'
@@ -20,12 +20,21 @@ import './Changes.css'
 /** The id of a revision's changes among the conversation's results (outputs.ts). */
 export const changesId = (revision: string) => 'changes:' + revision
 
-/** The live file and the exact saved changes, including revisions saved before prose diffs were available. */
+/** For each Revise card whose file the conversation wrote again later, the latest revision of it (revisions.ts
+ * laterRevisions), provided by the conversation's view. */
+export const LaterRevisions = createContext<Map<string, string>>(new Map())
+
+/** The live file and the exact saved changes, including revisions saved before prose diffs were available. A card
+ * whose file was written again later in the conversation says so instead: only the latest change to a file keeps its
+ * versions. */
 export function RevisionActions({ outputs }: { outputs: NonNullable<TranscriptItem['outputs']> }) {
+  const later = useContext(LaterRevisions).get(outputs.revision || '')
   return <>
-    <DocumentActions outputs={outputs} lead={outputs.revision && <button type="button" className="btn btn-small btn-primary"
-      onClick={() => openResult(changesId(outputs.revision!))}>View changes</button>} />
-    {outputs.reverted && <span className="muted small revision-reverted">Reverted {ago(outputs.reverted)}</span>}
+    <DocumentActions outputs={outputs} lead={outputs.revision && later === undefined && <button type="button"
+      className="btn btn-small btn-primary" onClick={() => openResult(changesId(outputs.revision!))}>View changes</button>} />
+    {later !== undefined ? <span className="muted small revision-later">Modified again later in this conversation
+      {later && <>{': '}<button type="button" className="link-btn" onClick={() => openResult(changesId(later))}>see the latest changes</button></>}</span>
+      : outputs.reverted && <span className="muted small revision-reverted">Reverted {ago(outputs.reverted)}</span>}
   </>
 }
 

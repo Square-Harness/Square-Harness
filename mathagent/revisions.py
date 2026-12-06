@@ -6,10 +6,12 @@ workers wrote.
 
 The worker edits a working copy of the file (Draft); the controller checks the result (a LaTeX document is compiled
 with the files beside it, Python and JSON are parsed), saves it in place and keeps the version before and the version
-after in the conversation's private storage, .mathagent/revisions/<chat>/<revision>/. From those the interface shows
-the changes line by line and can revert them right after the turn, and the main agent sees what the user changed in a
-file since a worker last wrote it (Versions). The folder only ever holds the latest version of a file; deleting the
-conversation deletes the earlier ones.
+after in the conversation's private storage, .mathagent/revisions/<chat>/<revision>/. A conversation keeps one such
+pair per file: saving a new one deletes the earlier ones with their PDFs (prune). The first version of a file is the
+one a Document worker created, or the one the user attached to a sent message (keep_attached). From the pair the
+interface shows the changes line by line and can revert them right after the turn; the main agent and the next Revise
+worker see what changed in the file since the conversation last had it (Versions, changes_since): the user's edits.
+The folder only ever holds the latest version of a file; deleting the conversation deletes the pairs.
 """
 import ast
 import codecs
@@ -50,6 +52,15 @@ DIFF_ROWS = 20000
 EXPANDABLE_CHARS = 1_500_000  # unchanged lines sent with a diff, so that the viewer can unfold them
 CONTEXT = 3
 CHANGED_SINCE = 'changed since these changes were made'
+KEEP_ENV = 'SQUARE_KEEP_INTERMEDIATE'  # set (1): every version is kept, to debug or test (prune deletes none)
+ATTACHED = 'attach'  # the kind of a user's file as it was attached to a sent message: the conversation's first version
+SUPERSEDED = ('The file was modified again later in this conversation: only the latest changes to it are kept, '
+              'on the later card.')
+
+
+def keep_versions():
+    """Whether every version is kept instead of the latest pair of each file (the debugging switch)."""
+    return os.environ.get(KEEP_ENV, '').strip().lower() not in ('', '0', 'false', 'no', 'off')
 
 
 def shows_diff(path):
@@ -1132,7 +1143,7 @@ def records(root, chat_id):
         if _ID.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink():
             try:
                 record = load(root, chat_id, entry.name)
-                if record.get('kind') in ('create', 'revise'):
+                if record.get('kind') in ('create', 'revise', ATTACHED):
                     found.append(record)
             except (OSError, ValueError):
                 continue
@@ -1147,22 +1158,91 @@ def discard(root, chat_id, rev_id):
         shutil.rmtree(folder)
 
 
-def earlier_changes(root, chat_id, path, limit=8000):
-    """This conversation's earlier changes to a file, newest last, for the worker that changes it again: with them
-    it can undo or redo one exactly. '' when there is none."""
-    parts = []
-    for record in [r for r in records(root, chat_id) if r['path'] == path and r.get('kind') == 'revise'][-3:]:
-        name = Path(path).name
-        before = decode_text(blob(root, chat_id, record['id'], 'before') or b'', name)[0].replace('\r\n', '\n')
-        after = decode_text(blob(root, chat_id, record['id'], 'after') or b'', name)[0].replace('\r\n', '\n')
-        head = (f"Change of {record.get('created', '')[:16].replace('T', ' ')} UTC, asked as: {record.get('request', '')}"
-                + (' (the user reverted it afterwards)' if record.get('reverted') else ''))
-        parts.append(head + '\n' + unified(before, after, name, limit=max(500, limit // 3)))
-    if not parts:
+def prune(root, chat_id, keep):
+    """Once the version `keep` of a file is published, delete the conversation's earlier versions of the same file
+    with their PDFs: a conversation keeps one pair per file (the version before its latest change, and after it). A
+    save that did not finish is not a version yet (records) and stays for its resume. With the debugging switch
+    (KEEP_ENV), every version is kept."""
+    if keep_versions():
+        return
+    current = load(root, chat_id, keep)
+    for record in records(root, chat_id):
+        if record['id'] != keep and record['path'] == current['path']:
+            try:
+                discard(root, chat_id, record['id'])
+            except (OSError, ValueError):
+                continue
+
+
+def keep_attached(root, chat_id, paths):
+    """Keep, as the conversation's first version of it, each text file the user gave it (attached to a message it
+    was sent, or the notes of a notes conversation) that it has no version of yet. From that version the first Revise
+    of the file sees the edits the user made since (changes_since), as for a file a worker wrote, and the main agent
+    can show them (Versions). A later version of the file replaces it (prune). Returns the paths kept; a file that is
+    not a revisable text file, or cannot be read, is skipped."""
+    from .tools import Workspace
+    try:
+        workspace = Workspace(root)
+        known = {record['path'] for record in records(root, chat_id)}
+    except (OSError, ValueError):
+        return []
+    kept = []
+    for name in dict.fromkeys(paths):
+        try:
+            path = workspace.path(name)
+            relative = path.relative_to(workspace.root).as_posix()
+            if relative in known or not is_revisable(path):
+                continue
+            data = path.read_bytes()
+            if len(data) > MAX_BYTES:
+                continue
+            save_version(root, chat_id, {'id': new_id(), 'kind': ATTACHED, 'chat_id': chat_id, 'path': relative,
+                                         'format': path.suffix.lower().lstrip('.'), 'created': _now(),
+                                         'after_sha': sha256(data)}, after=data)
+        except (OSError, ValueError):
+            continue
+        known.add(relative)
+        kept.append(relative)
+    return kept
+
+
+def changes_since(root, chat_id, path, current, limit=8000):
+    """For the Revise worker about to change `path`: what changed in the file since this conversation last had it,
+    as a diff from that version to `current`, the text it edits. That version is the one its workers left (a document
+    created, a file revised) or the one the user attached (keep_attached); what changed since is the user's edits (or
+    a revert). Then the last change the conversation made (the kept pair, before to after), to undo or adjust it. ''
+    when the conversation has no version of the file."""
+    record = next((r for r in reversed(records(root, chat_id)) if r['path'] == path), None)
+    if record is None:
         return ''
-    return ('\n\nEARLIER CHANGES TO THIS FILE IN THIS CONVERSATION (oldest first; - the version before a change, + after '
-            'it). Use them when the objective is to undo, redo or adjust one of them; the file may have changed since:\n'
-            + '\n\n'.join(parts))
+    name = Path(path).name
+    left = decode_text(blob(root, chat_id, record['id'], 'after') or b'', name)[0].replace('\r\n', '\n')
+    when = record.get('created', '')[:16].replace('T', ' ')
+    if record.get('kind') == ATTACHED:
+        had, side = f'The user attached this file to this conversation ({when} UTC)', 'the file as the user attached it'
+        heading = f'CHANGES THE USER MADE TO THIS FILE SINCE ATTACHING IT TO THIS CONVERSATION ({when} UTC)'
+    else:
+        made = 'created' if record.get('kind') == 'create' else 'last modified'
+        asked = f", asked as: {record['request']}" if record.get('request') else ''
+        had, side = f'This conversation {made} this file ({when} UTC{asked})', 'the version this conversation left'
+        heading = f'CHANGES SINCE THIS CONVERSATION {made.upper()} THIS FILE ({when} UTC{asked})'
+    # The change itself, from the kept pair: without it a request to undo or adjust it has no version to go back to.
+    last = ''
+    if record.get('kind') == 'revise':
+        before = decode_text(blob(root, chat_id, record['id'], 'before') or b'', name)[0].replace('\r\n', '\n')
+        shown = unified(before, left, name, limit=max(500, limit // 2), labels=('before that change', 'as it left the file'))
+        if shown:
+            last = ('\n\nTHE LAST CHANGE THIS CONVERSATION MADE TO THIS FILE'
+                    + (' (the user reverted it afterwards)' if record.get('reverted') else '')
+                    + ': lines starting with - are the version before it, + the version it left. Use it when the '
+                    'objective is to undo, redo or adjust that change; earlier changes are no longer kept.\n' + shown)
+            limit = max(500, limit // 2)
+    if left == current:
+        return f'\n\n{had}; it has not changed since.' + last
+    return (f'\n\n{heading}: lines starting with - are {side}, + the file now. They are the user\'s own edits (or a '
+            'revert): keep them unless the objective asks otherwise. When the objective refers to what the user added '
+            'or asked in the file, it is in these lines.\n'
+            + unified(left, current, name, limit=limit, labels=(side, 'now')) + last)
 
 
 def delete_chat(root, chat_id):
@@ -1246,7 +1326,10 @@ def _workspace_file(root, relative, pdf=False):
 
 def view(root, chat_id, rev_id):
     """A revision as the interface shows it: its file, request and list of changes, the diff (for a file whose
-    changes are shown line by line), and where the file stands now."""
+    changes are shown line by line), and where the file stands now. FileNotFoundError (SUPERSEDED) when a later
+    version of the file in the conversation replaced its pair (prune)."""
+    if not (_folder(root, chat_id, rev_id) / 'meta.json').exists():
+        raise FileNotFoundError(SUPERSEDED)
     record = load(root, chat_id, rev_id)
     if record.get('kind') != 'revise':
         raise ValueError('This version is not a revision')
@@ -1337,8 +1420,9 @@ def revert_block(root, chat_id, rev_id, block):
 
 
 class Versions:
-    """What the main agent sees of the files its conversation wrote: for each, whether it changed since the version
-    a worker last wrote (the user's edits, a revert), and the diff on request (the file_changes tool)."""
+    """What the main agent sees of the files of its conversation (written by its workers, or attached by the user:
+    keep_attached): for each, whether it changed since the version the conversation last had (the user's edits, a
+    revert), and the diff on request (the file_changes tool)."""
 
     def __init__(self, root, chat_id, workspace=None):
         self.root, self.chat_id, self.workspace = root, chat_id, workspace
@@ -1375,7 +1459,8 @@ class Versions:
         for record in self.latest()[:limit]:
             which, digest = self._baseline(record)
             current = self._current(record)
-            made = ('created by a worker' if record.get('kind') == 'create' else 'modified by a worker')
+            made = {'create': 'created by a worker', ATTACHED: 'attached by the user'}.get(record.get('kind'),
+                                                                                         'modified by a worker')
             if record.get('kind') == 'revise' and record.get('reverted'):
                 made += ', and the user reverted that change'
             elif record.get('kind') == 'revise' and record.get('reverted_blocks'):
@@ -1385,7 +1470,8 @@ class Versions:
             lines.append(f"- {record['path']}: {made} ({record.get('created', '')[:16].replace('T', ' ')} UTC); {state}.")
         if not lines:
             return ''
-        return ('\nFILES THIS CONVERSATION WROTE (paths in the open folder; the latest version of each):\n'
+        return ('\nFILES OF THIS CONVERSATION (its workers wrote them or the user attached them; paths in the open '
+                'folder, the latest version of each):\n'
                 + '\n'.join(lines) + '\nWhen the user asks about changes they made to one of these files, call '
                 'file_changes before answering.\n')
 
@@ -1393,7 +1479,8 @@ class Versions:
         """The changes to a file since the version the conversation left it in, as a unified diff."""
         record = next((r for r in self.latest() if r['path'] == path.strip().lstrip('./')), None)
         if record is None:
-            return (f'No version of {path} was kept in this conversation: its workers did not write it. Read the file '
+            return (f'No version of {path} was kept in this conversation: its workers did not write it and it was not '
+                    'attached to a message. Read the file '
                     'with read_file.')
         which, digest = self._baseline(record)
         current = self._current(record)
@@ -1407,7 +1494,8 @@ class Versions:
         old = decode_text(blob(self.root, self.chat_id, record['id'], which) or b'', name)[0].replace('\r\n', '\n')
         new = decode_text(current, name)[0].replace('\r\n', '\n')
         added, removed = counts(old, new)
-        left = {'before': 'after the revert', 'partial': 'after the user reverted part of it'}.get(which, 'written by a worker')
+        left = ({'before': 'after the revert', 'partial': 'after the user reverted part of it'}.get(which)
+                or ('as the user attached it' if record.get('kind') == ATTACHED else 'written by a worker'))
         head = (f'{path} changed since the version this conversation left it in ({left}): '
                 f'{added} lines added, {removed} removed. Lines starting with - are that version, + the file now.\n')
         return head + unified(old, new, name, limit=max(1000, room - len(head)),

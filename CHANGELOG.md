@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The next revision of a file is shown what changed in it since the conversation last had it (your edits, a revert),
+  as your own edits to keep, and the conversation's last change to it, instead of its last three changes.
+- A text file you attach to a message is kept, as it was when the message was sent, as the conversation's first
+  version of it (and a notes conversation's notes at your first question): its first revision is shown your edits
+  made since, so questions or notes you write into an attached document are found where you wrote them.
+- A conversation keeps one pair of versions per file (before and after its latest change) instead of one pair per
+  change: a new change to the file deletes the earlier pair and its PDFs, and the version a Document worker created
+  or you attached counts as the first. Revising a file many times no longer piles up hidden `.tex` and `.pdf` copies
+  until the conversation is deleted. An earlier card of the same file says it was modified again later, with a link
+  to the latest changes. `SQUARE_KEEP_INTERMEDIATE=1` in the environment keeps every version, to debug or test.
 - The square of a skill at work turns a quarter each time it empties: it fills, empties by half, fills again,
   empties, then turns, always filling from the bottom of the screen.
 - In the file explorer, a project's folder counts the files it lists: its notes (`PROJECT.md`) are no longer counted,
