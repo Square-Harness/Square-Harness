@@ -24,7 +24,7 @@ from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
 
-POLICY_VERSION = 16
+POLICY_VERSION = 17
 OUTPUT_TOKENS = MODEL_OUTPUT_TOKENS
 SCHEMA = {
     'type': 'object',
@@ -41,6 +41,7 @@ SCHEMA = {
                 'files': {'type': 'array', 'items': {'type': 'string'}},
                 'authorization': {'type': 'string'},
                 'continues_web_topic': {'type': 'boolean'},
+                'whole_request': {'type': 'boolean'},
                 'after_results': {'type': 'boolean'}},
             'required': ['mode', 'request'], 'additionalProperties': False}},
         'reason': {'type': 'string', 'minLength': 1},
@@ -73,15 +74,19 @@ after_results. Words such as then, afterwards, using it, with that reference,
 puis or ensuite mark such an order. Shared subject matter alone does not imply a
 dependency. """ + DELIVERABLE_SCOPE + """
 """ + PUBLIC_WEB_SCOPE + """
-Use route=web_lookup only for a focused lookup of an identifiable target or diagnostic;
-give exactly one web_research task in tasks with the public objective and empty files.
+Use route=web_lookup only when a focused public lookup alone delivers the entire answer.
+Give one web_research task with empty files. On a web_research task set whole_request=true
+only if its sourced text alone will answer the entire user request, even if you rephrase it.
+Set it false when the parent must apply the findings to private context or do further work.
 For discovery of unknown options or events, a briefing, or multiple sources to compare,
 use route=workers with ONE web_research task, even for a single requested list.
 Establishing the latest status AND its reception requires that same multi-source worker,
 even when the answer concerns one result.
 A compound request uses route=workers,
-including a web_research task for each independent public-information deliverable;
-mark a mathematical or writing task after_results when it needs the web findings.
+including a web_research task for each independent public-information deliverable.
+Use after_results for every task that needs the web findings. Web workers return sourced
+text only. A requested computation, visualization or file based on public data needs its
+own dependent task, even when the retrieval itself is a single lookup.
 When previous_public_objective is present, set continues_web_topic=true on a web task
 that continues or narrows that subject. The caller transmits the prior public objective
 separately to preserve its field. Leave it false for a different or self-contained new topic.
@@ -196,8 +201,10 @@ or, when one task needs another:
 or, to look at the files before deciding:
 {"route":"inspect","effort":"high","tasks":[],"reason":"Find the paper the user means.",
 "inspect":[{"tool":"search_text","pattern":"blow-up"}]}
-Copy authorization from the actual message. Always include tasks (empty on other routes). For example, if a book request
-has no topic, its only task is {"mode":"clarify","request":"Which subject should the book cover?"}.
+Copy authorization from the actual message. Always include tasks. For route=web_lookup it contains
+exactly one web_research task with the public request, empty files and whole_request=true.
+For route=workers list all assignments. On all other routes use an empty array.
+For example, if a book request has no topic, its only task is {"mode":"clarify","request":"Which subject should the book cover?"}.
 Give a concise reason, at the very end. Stop there.
 
 Use route=investigate for an open-ended mathematical research question where
@@ -478,6 +485,12 @@ def _names_part(request):
     return bool(PAGE_REQUEST.search(text) or SECTION_REQUEST.search(text))
 
 
+def _web_scope(task, query):
+    """A scoped lookup can supply evidence without owning the final answer."""
+    whole = task.get('whole_request', task['request'].split() == query.split())
+    return {'web_answer': True} if whole is True else {}
+
+
 def _validated_tasks(decision, query, files=(), reading=(), known=()):
     """`known`: the workspace paths the routing step was shown; a task may name them like attachments."""
     tasks = decision.get('tasks') or []
@@ -494,7 +507,7 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
         if (isinstance(tasks, list) and len(tasks) == 1 and isinstance(tasks[0], dict)
                 and tasks[0].get('mode') == 'web_research' and isinstance(tasks[0].get('request'), str)
                 and tasks[0]['request'].strip() and not tasks[0].get('files')):
-            return {'web_request': tasks[0]['request'].strip(),
+            return {'web_request': tasks[0]['request'].strip(), **_web_scope(tasks[0], query),
                     **({'continues_web_topic': True} if tasks[0].get('continues_web_topic') is True else {})}
         return {'route': 'other', 'assignment_recovery': True}
     if decision['route'] != 'workers':
@@ -646,6 +659,9 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
             and not (later or questions or incomplete or chat_recap)):
         assignments[0]['request'] = query
     outcome = {'tasks': assignments, 'question': ' '.join(questions)}
+    if (len(tasks) == len(assignments) == 1 and assignments[0]['mode'] == 'web_research'
+            and not (later or questions or incomplete or chat_recap)):
+        outcome.update(_web_scope(tasks[0], query))
     if chat_recap:
         outcome['chat_recap'] = True
     if later:

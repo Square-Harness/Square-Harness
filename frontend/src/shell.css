@@ -480,11 +480,15 @@
 .sq-ready .sq-box { stroke-dasharray: 1.2 2.2; }
 .sq-paused { color: var(--text-2); }
 .sq-spent { color: var(--text-3); }
-/* Working: the square fills and empties, as before the 2026 layout. */
+/* Working: the square fills, empties to half, fills again, empties, then turns a quarter while empty, and starts
+   over. The filling stays vertical (from the bottom of the screen): only the frame turns, and only once the square is
+   empty, so a quarter turn of the symmetric frame joins one cycle to the next. */
 .count-squares { display: inline-flex; align-items: center; gap: 2px; flex: none; vertical-align: -1px; }
 .figure > .count-squares { align-self: flex-start; margin-top: 1px; }
-.sq-pulse { transform-box: view-box; transform-origin: 8px 11px; animation: sq-pulse 1.8s ease-in-out infinite; }
-@keyframes sq-pulse { 0%, 100% { transform: scaleY(0.2); } 50% { transform: scaleY(1); } }
+.sq-pulse { transform-box: view-box; transform-origin: 8px 11px; animation: sq-pulse 4.2s ease-in-out infinite; }
+@keyframes sq-pulse { 0%, 86%, 100% { transform: scaleY(0); } 21%, 64% { transform: scaleY(1); } 43% { transform: scaleY(0.5); } }
+.sq-running .sq-box { transform-box: view-box; transform-origin: 8px 8px; animation: sq-turn 4.2s ease-in-out infinite; }
+@keyframes sq-turn { 0%, 86% { transform: rotate(0deg); } 100% { transform: rotate(90deg); } }
 .modal { min-width: 0; max-width: 100%; }
 .modal-body code { overflow-wrap: anywhere; }
 

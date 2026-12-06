@@ -2726,11 +2726,93 @@ read-only search/page loop, the original turn date and the conversation budget.
 For an attachment-dependent question the planner can inspect local material
 and pass the minimal public diagnostic. A web follow-up can carry the previous
 public search objective and the titles and URLs of pages opened for it.
-Those links are leads that the reader can reopen before citing them. Its tool results distinguish
-candidate URLs, opened pages and labeled links on those pages. The checkpoint
-keeps the full tool receipts. Later model calls retain the passages and use a
-shorter view of earlier search results and navigation. A dependent mathematical
-task can use the saved web result through the ordinary delayed-worker path.
+The reader can construct a public URL, including a query, under the same
+transport, redirect, site access and size limits as any other URL. Discovery
+gives no citation authority. A later attempt sees a bounded list of leads and
+failed origins from completed attempts in this turn. It must open a source
+itself before citing it. The checkpoint keeps the tool receipts. The model
+sees passages, preview cursors and a shorter view of earlier navigation.
+
+Count progress once per completed tool round. Each saved pending call records
+whether it added evidence. Clear the batch and update the counter together on
+resume. Three consecutive rounds without progress end tool use within the
+existing action and time budgets. A different wording of the same web task
+does not by itself count as fresh evidence, and nor does an incomplete web
+lookup that returned no sources. A partial answer from another worker does.
+Each planned web task whose attempt was incomplete may be retried once while the
+parent still has tools; a failed task is not, since a retry cannot change it.
+`routed_attempts` matches this turn's delegations to the plan from what the
+parent knew when it made each call. A retry and a waiting task's start are both
+reworded, so wording never decides. A call answered with an existing child ran
+nothing and is not an attempt. A call with a task's exact mode and request
+takes that task. Reworded calls are read as doing what the parent was asked. In
+one reply, the reworded calls of a mode start its waiting tasks, in order, when
+no task of that mode is unsettled (begun without a result that reports success:
+`complete`, `candidate_complete`, `reviewed`, `answered` or `listed`) and there
+are at least as many calls as those tasks. One reworded call is the retry it was
+offered when the mode has one unsettled task, whose only attempt the parent saw
+incomplete, and no waiting task. Any other reply settles nothing: each
+incomplete task's retry is spent unidentified, and the mode's waiting tasks are
+listed to the parent as possibly delegated already, to start only if no call
+carried them out (or, in the final answer, to say which were not carried out).
+A reworded call that does something else instead, such as another lookup, is
+read the same way. The planner can mark a single public objective as `whole_request`
+even when rephrased. Only a completed whole-request answer can go straight
+to chat, without an additional model call.
+
+The reader keeps JSON, CSV and TSV as untrusted text with their original
+bytes and decoded text hashed separately. Split lines for display only.
+Each HTML table is judged once, after Mozilla Readability's data-table test on
+the table's own rows and cells: a presentation role means layout; a summary,
+caption, `th`, `thead`, `tfoot`, `col` or `colgroup` means data; then a nested
+table, or a single row or column, means layout; otherwise the size decides.
+Each row of a data table is one line with tab-separated cells, placed by the
+HTML table model: a column span leaves empty cells, kept at the end of the row
+only within the table's width (its largest number of cells in a row), and a row
+span repeats its value on the rows it covers within its row group. Rows outside
+`thead`, `tbody` and `tfoot`, bare or inside another element (which an HTML
+parser moves out of the table or closes before them), form an implied `tbody`,
+which any of those (even hidden), a `caption`, a `col` or a `colgroup` ends;
+`_row_groups` decides each row's group once. As in an HTML parser, a table
+section closes the sections, rows and cells left open before it, and a cell
+outside a row starts one. In a table without header markup,
+a value that spans its whole row group labels the group (the number of a
+multi-line equation) and is shown once; with headers it is repeated. Only values
+that fit on one 180-character line are repeated. Span attributes follow the HTML
+integer rules and limits, and a row is at most 1000 columns wide. The columns
+that data rows place count against the 4 MB text limit, so span attributes cost
+no more than text could. A layout row without page structure (a heading, a list
+item, a nested table) is also one tab-separated line when its cells hold only
+inline content (an equation and its number) or fit on one line; other layout
+rows, such as a comment thread, are read cell by cell as blocks, and each nested
+table is judged on its own. A nested table inside a data cell reads as text of
+that cell. The extraction records the first and last line and the row count of
+each data table read one row per line (`tables` in the page metadata, under the
+structure hash). The extraction stops as soon as it passes the 4 MB text limit. On a
+MediaWiki page the article is the parser output inside `#mw-content-text`, not
+a status badge with the same class.
+A dependent task normally starts through the delayed-worker path. For one
+preauthorized Python Lab task, the controller submits the approved request
+unchanged through the usual delegation checks once every planned prerequisite
+has a complete result: its own, or its retry's after an incomplete one. A retry
+that cannot be identified leaves the start to the parent. A Python Lab
+delegation whose request differs from the planned ones is refused with those
+requests quoted, so the parent can copy one. If a reworded call read as a
+retry was another lookup, the calculation starts with the data that arrived and
+its worker reports any input it lacks.
+The worker can read complete, cited data from this turn in
+`PARAMS["web_data"]`. Assign keys before cache reads, with structured data before HTML. Verify
+the URL, kind and text hash locally and use at most half the sandbox protocol
+allowance. Report unavailable inputs and never substitute a partial response
+or refetch from the sandbox. The worker's instruction shows, for each input,
+the expression that reads it, its type, length, URL and opening and, for HTML, the lines, row
+count and first row of its largest data tables, as the extraction recorded them, then the lines
+of the others as space allows and a bound on the rows of any left out. The experiment record keeps each
+input's URL, page, kind, text hash and size, never the data itself, and an
+empty mapping when no cited source was available. These references are outside
+the evidence digest, which older versions compute without them; the retained
+copy keeps them. `python -m mathagent.numerics rerun` reloads the text from the
+workspace cache after the same checks, and refuses when it is gone or changed.
 When the planner assigns a single Literature review and has no other obligation,
 deliver its finished or partial review verbatim, with its source qualifications.
 

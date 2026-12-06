@@ -6,6 +6,16 @@
   changes, builds the PDF of the same name beside it (even when there is none yet) and shows it at the place you
   were editing. A failed build lists its
   errors; each opens its line, marked in red in the margin.
+- The square of a skill at work turns a quarter each time it empties: it fills, empties by half, fills again,
+  empties, then turns, always filling from the bottom of the screen.
+- Web research can open a public URL directly and read JSON, CSV and TSV. Several failed links
+  tried together count as one attempt, and a useful result in the same round keeps the search going.
+  When you ask for a calculation or a plot, Python Lab can use the cited data from the cache.
+- Web pages: a data table reads one row per line with its columns aligned, repeating a row-spanned
+  value on every row it covers (in a table without headers, a multi-line equation's number appears
+  once), and a table used for page layout reads as text. Semi-protected
+  Wikipedia articles are read in full instead of as their protection badge. A Python Lab record
+  names the web data it used without storing a copy; `rerun` reloads it from the workspace cache.
 - The start page's examples keep following one another while the pointer rests over the list of skills; only a
   skill actually pointed at holds its own example, and they go on from that skill when the pointer leaves it.
 - A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,

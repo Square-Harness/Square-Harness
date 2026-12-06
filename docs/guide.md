@@ -751,7 +751,8 @@ Each skill the assistant delegates shows as a card in the conversation: its
 icon, its name, one status line with its state square and **Open in notebook**
 (and a write-up's document buttons). **Open in notebook** opens the skill's own
 tab at once. Every skill's tab has the same layout. Its head is one line with
-the state square, the state in a short sentence and, on the right, the one
+the state square (while the skill works, the square fills, empties by half,
+fills again, empties, and turns a quarter before it starts over), the state in a short sentence and, on the right, the one
 action that state calls for (**Resume** when paused, **Download** when
 finished, none while it works) and a **⋯** button for the others (**Resume with
 more budget…**, **Delete…**, **Pause** while it works); under it, one quiet line
@@ -915,6 +916,10 @@ card shows the work and its answer appears in the conversation. You can follow u
 about a source or ask a mathematical question about the result. Use Literature
 for a scholarly survey of published results and Check for a particular reference.
 You can also supply a public URL or ask the Assistant to work offline.
+The Assistant can open a public page or query a public API directly. It can
+read JSON, CSV and TSV, including records beyond the opening preview. If you
+ask for a calculation or a plot, Python Lab can use a complete response from
+a cited source when it fits in the sandbox input. The sandbox stays offline.
 For a build failure, attach the source or the compiler's `.log` file. The
 Assistant can use the diagnostic when searching public documentation. Your
 configured model processes the attachment. A search provider receives the
@@ -2160,7 +2165,7 @@ The experiment record identifies a selected skill as `explicit`, a requested Pyt
 Each run is saved under `.mathagent/experiments/<id>/`. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
 The model can page through a record using `read_experiment` and the returned `next_offset`. A structured `RESULT` that fits the per-run output allowance is returned in full. A larger one shares the available artifact bytes with plots and files. If the value exceeds both allowances, the record says so and the experiment can return it in separate runs.
 Manage runs with `python -m mathagent.numerics list`,
-`show <id>`, `rerun <id>` (same code, seed, parameters and limits) and `clean`
+`show <id>`, `rerun <id>` (same code, seed, parameters, limits and cited web data) and `clean`
 (remove stopped containers and those left by a server that is no longer
 running; a live run of another interface is never touched), adding
 `--workspace <folder>` to `list`, `show` and `rerun`. `--no-python-sandbox`
