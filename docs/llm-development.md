@@ -2590,16 +2590,20 @@ open folder). **Ask** at the top of the viewer, or Ctrl/⌘+I, starts selecting
 passages (`components/DocumentAsk.tsx`, pure logic in `frontend/src/selections.ts`):
 `CodeEditor` sets its textarea aside (`selecting`), forces line numbering, and
 draws `SelectionLayer` over the text (`overlay`). Places are measured on the
-numbered lines (`posFromPoint`: the line's box, then `caretPositionFromPoint`;
-`domPoint` and `Range.getClientRects` draw them). A drag, two double-clicks
+numbered lines from their geometry alone, never by hit testing, which the handles
+and the bubble drawn above the text would distort (`posFromPoint`: the line's box,
+then a binary search over its characters' boxes, a screen row being a line box;
+`domPoint` and `Range.getClientRects` draw them). A handle keeps the pointer's
+offset from its end at the grab, so grabbing its knob moves nothing. A drag, two double-clicks
 (`pending` holds the first word), Ctrl/⌘ to add, Shift+click to stretch the
 nearest (`stretchNearest`) and handle drags all end in `merged` (overlaps
 joined). A click outside the file (`pointerdown` and `pointerup` within 6 px,
 not on a scroll bar: `onScrollbar`, `.scroll-rail`) or Escape twice ends it;
 scrolling changes nothing. The request carries `notes: {selections: [{start:
 [line, column], end, text}]}`, columns in code points from 1, the end
-exclusive (`selectionsOf`; `notes.checked_selections` validates them and moves an
-end at a line's start to the end of the line before). `Hub._notes_turn` finds
+exclusive (`selectionsOf`; an end at a line's start is shown there and sent as
+the end of the line before, `asked`; `notes.checked_selections` validates them,
+does the same, and drops a passage that was only a line break). `Hub._notes_turn` finds
 each passage again (`notes.locate`: its place while it holds its text, else the
 nearest occurrence; overlaps joined; the others quoted as missing), and
 `notes.document_source` gives the planners the numbered file with the passages

@@ -121,8 +121,12 @@ def checked_selections(items):
         if end[1] == 1 and end[0] > start[0]:  # up to the start of a line: to the end of the line before
             lines.pop()
             text, end = '\n'.join(lines), [end[0] - 1, (start[1] if len(lines) == 1 else 1) + len(lines[-1])]
+            if not text:
+                continue  # a line break alone
         total += len(text)
         out.append({'start': list(start), 'end': list(end), 'text': text})
+    if not out:
+        raise ValueError('The selected passages hold no text')
     if total > SELECTION_CHARS:
         raise ValueError(f'The selected passages hold more than {SELECTION_CHARS} characters: select less')
     return sorted(out, key=lambda item: (item['start'], item['end']))

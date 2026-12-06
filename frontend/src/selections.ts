@@ -24,14 +24,18 @@ export function clampPos(lines: string[], pos: Pos): Pos {
   return { line, ch: Math.min(Math.max(0, pos.ch), (lines[line - 1] ?? '').length) }
 }
 
-/** A passage with its bounds in order, inside the file; one that ends at the start of a line ends at the end of the
- * line before (the line break is not selected). */
+/** A passage with its bounds in order, inside the file. It is shown as it was selected: an end at the start of a
+ * line stays there while it is moved (sent, it is the end of the line before: `asked`). */
 export function ordered(lines: string[], passage: Passage): Passage {
-  let start = clampPos(lines, earlier(passage.start, passage.end))
-  let end = clampPos(lines, later(passage.start, passage.end))
-  if (end.ch === 0 && end.line > start.line) end = { line: end.line - 1, ch: (lines[end.line - 2] ?? '').length }
-  if (compare(end, start) < 0) start = end
-  return { ...passage, start, end }
+  return { ...passage, start: clampPos(lines, earlier(passage.start, passage.end)), end: clampPos(lines, later(passage.start, passage.end)) }
+}
+
+/** A passage as it is asked about: one that ends at the start of a line ends at the end of the line before (the line
+ * break alone is not a passage). */
+export function asked(lines: string[], passage: Passage): Passage {
+  const own = ordered(lines, passage)
+  return own.end.ch === 0 && own.end.line > own.start.line
+    ? { ...own, end: { line: own.end.line - 1, ch: (lines[own.end.line - 2] ?? '').length } } : own
 }
 
 export const isEmpty = (passage: Passage) => compare(passage.start, passage.end) === 0
@@ -113,7 +117,7 @@ const column = (line: string, ch: number) => Array.from(line.slice(0, ch)).lengt
 /** The passages as a request carries them (notes.checked_selections): [line, column] bounds, the end just after the
  * last character, and their text. */
 export function selectionsOf(lines: string[], passages: Passage[]) {
-  return passages.map((passage) => ({
+  return passages.map((passage) => asked(lines, passage)).filter((passage) => !isEmpty(passage)).map((passage) => ({
     start: [passage.start.line, column(lines[passage.start.line - 1] ?? '', passage.start.ch)] as [number, number],
     end: [passage.end.line, column(lines[passage.end.line - 1] ?? '', passage.end.ch)] as [number, number],
     text: passageText(lines, passage),

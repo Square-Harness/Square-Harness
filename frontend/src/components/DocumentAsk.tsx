@@ -21,24 +21,46 @@ export const newPassageId = () => Math.random().toString(36).slice(2)
 type Box = { left: number; top: number; width: number; height: number }
 type Shape = { rows: Box[]; first: Box; last: Box }
 
-/** The text place (node, offset) under a point of the screen, from the browser. */
-function caretAt(x: number, y: number): { node: Node; offset: number } | null {
-  const doc = document as Document & {
-    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
-    caretRangeFromPoint?: (x: number, y: number) => Range | null
-  }
-  if (doc.caretPositionFromPoint) {
-    const found = doc.caretPositionFromPoint(x, y)
-    return found ? { node: found.offsetNode, offset: found.offset } : null
-  }
-  const range = doc.caretRangeFromPoint?.(x, y)
-  return range ? { node: range.startContainer, offset: range.startOffset } : null
-}
-
 const rowsOf = (pre: HTMLElement) => pre.children as HTMLCollectionOf<HTMLElement>
 
-/** The place in the file under a point of the screen: the line whose box holds it (the nearest one above or below
- * the text), and the character the browser puts the caret before; beside the text, the line's start or end. */
+/** A line's text nodes, each with the offset of its first character in the line (an empty line holds a zero-width
+ * space, which counts for none). */
+function textNodes(row: HTMLElement): { node: Text; from: number; length: number }[] {
+  const out: { node: Text; from: number; length: number }[] = []
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT)
+  let from = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node as Text
+    const length = text.data === '\u200b' ? 0 : text.data.length
+    if (length) out.push({ node: text, from, length })
+    from += length
+  }
+  return out
+}
+
+/** The screen box of character `ch` of a line, from its text nodes (textNodes). */
+function charBox(nodes: ReturnType<typeof textNodes>, ch: number): DOMRect | null {
+  let low = 0, high = nodes.length - 1
+  while (low < high) {
+    const middle = (low + high + 1) >> 1
+    if (nodes[middle].from <= ch) low = middle
+    else high = middle - 1
+  }
+  const item = nodes[low]
+  if (!item || ch < item.from || ch >= item.from + item.length) return null
+  const range = document.createRange()
+  range.setStart(item.node, ch - item.from)
+  range.setEnd(item.node, ch - item.from + 1)
+  const rects = range.getClientRects()
+  return rects.length ? rects[rects.length - 1] : null
+}
+
+/**
+ * The place in the file under a point of the screen, from the geometry of the text alone (nothing drawn above it,
+ * a handle or the bubble, can change it): the line whose box holds the point (the first or last line beyond the
+ * text), then the characters before the point in reading order, found by halving: those on the screen rows above
+ * it (a wrapped line has several), and on its row those whose middle is left of it.
+ */
 export function posFromPoint(pre: HTMLElement, x: number, y: number, lines: string[]): Pos {
   const rows = rowsOf(pre)
   const count = Math.min(rows.length, Math.max(1, lines.length))
@@ -52,15 +74,21 @@ export function posFromPoint(pre: HTMLElement, x: number, y: number, lines: stri
     else high = middle - 1
   }
   const row = rows[low], box = row.getBoundingClientRect(), text = lines[low] ?? ''
-  const inside = Math.min(Math.max(y, box.top + 1), box.bottom - 1)
-  const caret = caretAt(Math.min(Math.max(x, box.left), box.right - 1), inside)
-  if (caret && row.contains(caret.node)) {
-    const range = document.createRange()
-    range.setStart(row, 0)
-    range.setEnd(caret.node, caret.offset)
-    return { line: low + 1, ch: Math.min(range.toString().replace(/​/g, '').length, text.length) }
+  const at = Math.min(Math.max(y, box.top), box.bottom - 0.5)
+  // A screen row is a line box (line-height), taller than the characters' own boxes: a character is on the point's
+  // row when the point is within half a line box of the character's middle.
+  const height = parseFloat(getComputedStyle(pre).lineHeight) || 20
+  const nodes = textNodes(row)
+  let first = 0, last = Math.min(text.length, nodes.reduce((sum, item) => sum + item.length, 0))
+  while (first < last) {
+    const middle = (first + last) >> 1
+    const char = charBox(nodes, middle)
+    const centre = char ? (char.top + char.bottom) / 2 : at
+    const before = !!char && (at >= centre + height / 2 || (at >= centre - height / 2 && (char.left + char.right) / 2 < x))
+    if (before) first = middle + 1
+    else last = middle
   }
-  return { line: low + 1, ch: x <= box.left ? 0 : text.length }
+  return { line: low + 1, ch: first }
 }
 
 /** The text node and offset of a line's character `ch` (an empty line holds a zero-width space). */
@@ -157,14 +185,17 @@ export function SelectionLayer({ lines, active, value, onChange, bubble, asked =
     if (!active || !layer || !pre) return
     const scroller = layer.closest<HTMLElement>('.code-editor')
     type Drag = { pointer: number; x: number; y: number; fromX: number; fromY: number; moved: boolean
-      origin?: Pos; add?: boolean; handle?: { id: string; which: 'start' | 'end' } }
+      origin?: Pos; add?: boolean; handle?: { id: string; which: 'start' | 'end' }; dx?: number; dy?: number }
     let drag: Drag | null = null
     let frame = 0
     const at = (x: number, y: number) => posFromPoint(pre, x, y, current.current.lines)
     const inBubble = (target: EventTarget | null) => target instanceof Element && !!target.closest('.doc-ask-bubble')
+    // A handle grabbed by its knob (above the start, below the end) or beside its bar moves its end as the pointer
+    // moves, from where the end was: the offset at the grab is kept.
+    const target = (d: Drag) => at(d.x + (d.dx ?? 0), d.y + (d.dy ?? 0))
     const follow = () => {
       if (!drag?.moved) return
-      const pos = at(drag.x, drag.y)
+      const pos = target(drag)
       if (drag.handle) setBound({ ...drag.handle, pos })
       else if (drag.origin) setLive({ passage: { id: 'live', start: drag.origin, end: pos }, add: !!drag.add })
     }
@@ -183,8 +214,10 @@ export function SelectionLayer({ lines, active, value, onChange, bubble, asked =
       const handle = event.target instanceof Element ? event.target.closest<HTMLElement>('.doc-ask-handle') : null
       if (handle) {
         event.preventDefault()
+        const bar = handle.getBoundingClientRect()  // the height of the end's row, centred on the end
         drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, fromX: event.clientX, fromY: event.clientY, moved: true,
-          handle: { id: handle.dataset.id || '', which: handle.dataset.which === 'start' ? 'start' : 'end' } }
+          handle: { id: handle.dataset.id || '', which: handle.dataset.which === 'start' ? 'start' : 'end' },
+          dx: bar.left + bar.width / 2 - event.clientX, dy: bar.top + bar.height / 2 - event.clientY }
         layer.setPointerCapture(event.pointerId)
         layer.classList.add('doc-ask-dragging')
         return
@@ -224,7 +257,7 @@ export function SelectionLayer({ lines, active, value, onChange, bubble, asked =
       setLive(null)
       setBound(null)
       if (!done.moved || event.type === 'pointercancel') return
-      const pos = at(event.clientX, event.clientY)
+      const pos = target({ ...done, x: event.clientX, y: event.clientY })
       const { value, lines, onChange } = current.current
       if (done.handle) {
         const moved = value.passages.map((passage) => passage.id === done.handle!.id ? { ...passage, [done.handle!.which]: pos } : passage)

@@ -514,7 +514,9 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
       const top = scroller && row ? row.getBoundingClientRect().top - scroller.getBoundingClientRect().top : null
       const entry: AskedQuestion = { id: newPassageId(), start: passages[0].start.line, source: '', question: text, state: 'sending',
         sent: Date.now(), passages: passages.map(({ start, end }) => ({ start, end })) }
-      await askIn(documentPath, entry, { selections: selectionsOf(draftLines, passages) }, top !== null ? { line: passages[0].start.line, top } : null)
+      const selections = selectionsOf(draftLines, passages)
+      if (!selections.length) throw new Error('The passages hold no text: select some.')
+      await askIn(documentPath, entry, { selections }, top !== null ? { line: passages[0].start.line, top } : null)
       setQuestion('')
       leaveSelecting()
     } catch (reason) {
