@@ -3,7 +3,7 @@
 
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
 import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
-import { capacityFull, chatWork, taskById } from '../concurrency'
+import { capacityFull, chatWork, taskById, taskForJob } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { ScrollThumb } from '../components/ScrollThumb'
@@ -1113,6 +1113,9 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
 
   const task = taskById(app.snapshot, item.task)?.task
   const { queued, running } = routeActivity(item, app.snapshot)
+  // The card's job running by itself, under another task than the one the card started (resumed from its page):
+  // its Pause is here too.
+  const own = item.job_id && !queued && !running ? taskForJob(app.snapshot, mode === 'prove' ? 'proof' : 'research', item.job_id)?.task : undefined
   const research = item.job_id ? app.research?.find(job => job.id === item.job_id) : undefined
   const review = mode === 'literature' ? literatureReviewState(research, item.outputs) : null
   const outputs = review?.outputs || research?.outputs || item.outputs
@@ -1134,6 +1137,8 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
   else if (item.status === 'cancelled') { headline = `${info.label} cancelled`; status = 'Removed from the queue'; variant = 'spent' }
   else if (queued) { headline = `${info.label} queued`; status = 'Starts when a chat slot opens'; variant = 'ready' }
   else if (running && task?.state === 'pausing') { headline = `Stopping ${info.noun}`; status = 'At the next checkpoint'; variant = 'running' }
+  else if (own?.state === 'pausing') { headline = `Stopping ${info.noun}`; status = 'At the next checkpoint'; variant = 'running' }
+  else if (own) { headline = `Running ${info.noun}`; status = 'By itself, resumed from its page'; variant = 'running' }
   else if (running) { headline = kind === 'answer' && !item.orchestrated ? 'Answering here' : kind === 'check' && !item.orchestrated ? 'Checking references' : `${item.job_id || item.orchestrated ? 'Running' : 'Starting'} ${info.noun}`; status = ''; variant = 'running' }
   else if (item.status === 'stopped') { headline = kind === 'answer' && !item.orchestrated ? 'The answer was stopped' : `${info.label} stopped`; status = status || 'Paused'; variant = 'paused' }
   else if (item.orchestrated && item.status === 'done') { headline = `${info.label} returned`; if (!item.job_id) { status = ''; variant = 'ready' } }
@@ -1152,6 +1157,12 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
           {status && <span className="route-status">{status}</span>}
         </div>
         <div className="route-actions">
+          {own && (
+            <button type="button" className="btn btn-small" disabled={acting || own.state === 'pausing'}
+              title="Pause it at the next checkpoint; its work is saved and resumes from its page" onClick={() => act(() => api.pause(own.id))}>
+              <PauseIcon size={14} /> Pause
+            </button>
+          )}
           {(queued || running) && (
             <button type="button" className="btn btn-small" disabled={acting || task?.state === 'pausing'}
               title={queued ? 'Take it out of the queue' : item.orchestrated ? 'Pause the assistant and its current task; their work is saved' : 'Stop at the next checkpoint; the job is kept and can be resumed from its page'}
@@ -1161,7 +1172,7 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
           )}
           {item.outputs?.revision ? <RevisionActions outputs={item.outputs} />
             : item.outputs?.document ? <DocumentActions outputs={item.outputs} />
-            : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} lead={!queued && !running}
+            : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} lead={!queued && !running && !own}
               partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
           {link && <a className="btn btn-small btn-quiet" href={link.url}>{link.label}</a>}
           {mode !== 'critic' && mode !== 'free' && !item.orchestrated && ['proposed', 'failed', 'cancelled'].includes(item.status || '') && (

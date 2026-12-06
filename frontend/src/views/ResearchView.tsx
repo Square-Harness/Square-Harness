@@ -14,7 +14,7 @@ import { go, useRouteValue } from '../router'
 import { activeTasks, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, RunningFor, StreamBody, roleInfo, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, OwnPause, PauseStop, Prompt, ResumeButton, RunningFor, StreamBody, roleInfo, useJobControl, useLiveStream, type Embedded } from './shared'
 import { FIXED_VARIANTS, READINGS_PIPELINE, PIPELINE_STEPS, VARIANT_CAVEATS, VARIANT_NAMES, VARIANT_STEP_NAMES, VARIANT_STEPS, VERDICTS, resumeAdditionalSeconds } from '../review'
 
 const STEPS = ['plan', 'investigate', 'draft', 'review', 'revise', 'done']
@@ -70,7 +70,7 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
   const partialReview = !['complete', 'reviewed'].includes(data.status)
   const download = data.outputs?.review ? <a className="btn" href={api.reviewMarkdownUrl(data.id)} download>{partialReview ? 'Download partial review (.md)' : 'Download review (.md)'}</a>
     : data.outputs?.bib ? <a className="btn" href={api.researchBibDownloadUrl(data.id)} download>BibTeX (.bib)</a> : null
-  const action = ours ? null
+  const action = ours ? <OwnPause control={control} />
     : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true, additionalSeconds))}
         alone={!!shownIn} what="work" name={kindName.toLowerCase()} extra={additionalSeconds ? ` (+${extensionLabel} min)` : ''} />
     : download

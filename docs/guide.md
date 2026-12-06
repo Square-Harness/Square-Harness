@@ -778,10 +778,15 @@ tab at once. Every skill's tab has the same layout. Its head is one line with
 the state square (while the skill works, the square fills, empties by half,
 fills again, empties, and turns a quarter before it starts over), the state in a short sentence and, on the right, the one
 action that state calls for (**Resume** when paused, **Download** when
-finished, none while it works) and a **⋯** button for the others (**Resume with
-more budget…**, **Delete…**, **Pause** while it works); under it, one quiet line
+finished, **Pause** while the job runs by itself, none while the Assistant runs
+it: the message box's **Pause** pauses the Assistant and the job) and a **⋯**
+button for the others (**Resume with more budget…**, **Delete…**, **Pause** and
+**Stop** while the Assistant runs it); under it, one quiet line
 with the progress in squares (attempt 1 of 5, review round 2 of 3) and the
-working time. Then the same five views, always in this order, each shown only
+working time. A job resumed from its own page (or started with **Start** on its
+card) runs by itself: its card and its line in the notebook say so, with
+**Pause** on the card and in the head of its page. Then the same five views,
+always in this order, each shown only
 when it has something, with its count beside its name:
 
 - **Result**: what you got. For a proof, the selected answer and its verdict

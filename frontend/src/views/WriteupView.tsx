@@ -15,7 +15,7 @@ import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
 import { PdfView, type PdfPoint } from '../components/PdfView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StreamBody, Thinking, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, OwnPause, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StreamBody, Thinking, useJobControl, useLiveStream, type Embedded } from './shared'
 
 const STEPS = ['style', 'outline', 'draft', 'compile', 'review', 'export']
 const CONVERSION_STEPS = ['convert_markdown', 'compile', 'export']
@@ -50,7 +50,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const waiting = !ours && !data.running && data.status === 'needs_input'
   const needs = (data.needs || []).filter((need) => need.blocking)
   const decide = (choice: 'waive' | 'stop') => { setDeciding(true); act(api.writeupNeeds(data.id, choice).finally(() => setDeciding(false))) }
-  const action = ours ? null
+  const action = ours ? <OwnPause control={control} />
     : waiting ? <><button type="button" className="btn btn-primary" disabled={deciding} onClick={() => decide('waive')}>Write anyway</button>
         <button type="button" className="btn" disabled={deciding} onClick={() => decide('stop')}>Stop</button></>
     : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true))} alone={!!shownIn} what="write-up" />

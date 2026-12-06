@@ -14,7 +14,7 @@ import { researchModeName } from '../outputs'
 import { go, useRouteValue } from '../router'
 import { taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ReviewBody, ROLES, RunningFor, StreamBody, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, OwnPause, PauseStop, Prompt, ResumeButton, ReviewBody, ROLES, RunningFor, StreamBody, useJobControl, useLiveStream, type Embedded } from './shared'
 
 const KINDS: Record<string, string> = {
   initial: 'initial solve', repair: 'repair', continue: 'continuation', retry: 'fresh solve',
@@ -90,7 +90,7 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
     : selected && data.answer !== null && !data.running ? (selected.review_status === 'no_issue_found' ? 'Finished: the review found no blocking issue'
       : selected.review_status === 'issues_found' ? 'Finished, with open objections' : look.label)
     : look.label)
-  const action = ours ? null
+  const action = ours ? <OwnPause control={control} />
     : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeProof(data.id, true))} alone={!!shownIn} what="proof" />
     : selected && data.answer ? <DownloadAnswer text={data.answer} /> : null
   const list = attempts(data).reverse()

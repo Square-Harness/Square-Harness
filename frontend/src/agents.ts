@@ -48,9 +48,12 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const status = agent.status
     const operational = status === 'failed' || status === 'stopped'
     let look = { label: agentLabels[status], variant: agentSquares[status] }
-    // A worker stopped by pausing the Assistant waits for Resume: paused, not failed.
-    const pausedHere = status === 'stopped' && chat.assistant_status === 'paused' && chat.assistant_resumable !== false
-    if (pausedHere && agent.error?.code !== 'worker_budget_exhausted') look = { label: 'Paused', variant: 'paused' }
+    // A worker stopped by pausing the Assistant waits for Resume: paused, not failed. Its job may have been resumed
+    // by itself from its page meanwhile: it runs, and its page has its Pause.
+    const alone = status === 'stopped' && !!(proof?.running || job?.running)
+    const pausedHere = !alone && status === 'stopped' && chat.assistant_status === 'paused' && chat.assistant_resumable !== false
+    if (alone) look = proof ? proofLook(proof.status, true, proof.version) : researchLook(job!.status, true, job!.kind)
+    else if (pausedHere && agent.error?.code !== 'worker_budget_exhausted') look = { label: 'Paused', variant: 'paused' }
     else if (operational && agent.error?.code) {
       if (agent.error.code === 'worker_budget_exhausted') look = { label: 'Work limit reached', variant: 'spent' }
     } else if (status === 'finished') {
@@ -69,6 +72,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     // A Proof that asked for a reference check: the card names the skill at work, then what it is doing.
     const nested = status === 'running' && agent.using ? 'Using ' + skillName(agent.using.mode) : ''
     const step = status === 'waiting' ? 'Waiting to start'
+      : alone ? 'Running by itself, resumed from its page: Pause is there'
       : pausedHere && look.variant === 'paused' ? 'Paused with the Assistant; Resume continues it'
       : operational ? (agent.error?.code === 'worker_budget_exhausted' ? '' : taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || []))
       : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : phase || latest || 'Starting work')

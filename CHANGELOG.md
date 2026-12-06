@@ -18,6 +18,11 @@
   button closes it. ⌘+click (Ctrl+click) in a write-up's or a summary's PDF opens its `.tex` at that line, in the
   notebook or on the write-up's page: write-ups compile with SyncTeX and keep its data with the PDF
   (`POST /api/research/<id>/sync/inverse`); an older write-up's PDF opens the `.tex` at an estimated line.
+- A job resumed from its own page (**Resume this proof**, or a job started from its card) can be paused again: it runs
+  by itself, so the message box has no **Pause** for it, and its page had one only at the end of **Details**. Its
+  page's head now shows **Pause** where **Resume** was; its card shows "Running … by itself, resumed from its page"
+  with **Pause** (the card followed the task it had started, not the one the page resumed); its line in the notebook
+  no longer says "Paused with the Assistant".
 - A proof resumed after its answer was cut off shows how it ended: in **Steps**, an attempt lists each of its answers
   (the unfinished one, then the continued one) and takes its square and its line from the last one and its review, so
   a continued answer the review accepted is green instead of the first answer's "Unfinished answer"; the selection line

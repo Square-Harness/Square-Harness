@@ -100,9 +100,17 @@ export function PauseButton({ task, pausing, act }: { task: TaskSummary; pausing
   return <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>
 }
 
-/** The other actions of a job at work, at the end of Details: Pause, and Stop when an Assistant turn runs the job. */
+/** The head's action while the job runs by itself (resumed from its page, or started from its card): Pause, where
+ * Resume was. No Assistant turn runs it then, so the message box has no Pause for it. */
+export function OwnPause({ control }: { control: ReturnType<typeof useJobControl> }) {
+  if (!control.ours || !control.task || control.task.kind === 'chat') return null
+  return <PauseButton task={control.task} pausing={control.pausing} act={control.act} />
+}
+
+/** The other actions of a job at work, at the end of Details, when an Assistant turn runs the job: Pause (as the
+ * message box's), and Stop. A job running by itself has its Pause in the head (OwnPause). */
 export function PauseStop({ control }: { control: ReturnType<typeof useJobControl> }) {
-  if (!control.ours || !control.task) return null
+  if (!control.ours || !control.task || control.task.kind !== 'chat') return null
   return <><PauseButton task={control.task} pausing={control.pausing} act={control.act} /><StopTurn task={control.task} onError={control.setActionError} /></>
 }
 
