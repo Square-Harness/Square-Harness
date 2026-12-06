@@ -1638,15 +1638,17 @@ def _aside_item(chat, aside_id):
 
 
 @_locked_chat
-def add_proposal(root, chat_id, aside_id, request, skill, parallel):
+def add_proposal(root, chat_id, aside_id, request, skill, parallel, *, cost=None):
     """Record the new work a reply proposes (``schedule`` on its aside, still pending): returns its id, ``p1``, ``p2``,
-    … counted per conversation. It can be answered once the reply has reached the user."""
+    … counted per conversation. It can be answered once the reply has reached the user. ``cost``: what running it in
+    parallel may use (a Proof: an interface sentence shown under its buttons)."""
     chat = load_chat(root, chat_id)
     item = _aside_item(chat, aside_id)
     if item is None or not item.get('pending'):
         raise NotFound('This reply is no longer being written.')
     ident = aside.next_proposal_id(chat['transcript'])
-    item['schedule'] = {'id': ident, 'request': request, 'skill': skill, 'parallel': bool(parallel), 'status': 'proposed'}
+    item['schedule'] = {'id': ident, 'request': request, 'skill': skill, 'parallel': bool(parallel), 'status': 'proposed',
+                        **({'cost': cost} if cost else {})}
     _save_chat(root, chat)
     return ident
 

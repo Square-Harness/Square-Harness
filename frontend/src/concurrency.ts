@@ -45,12 +45,17 @@ export function chatWork(snapshot: TaskSnapshot, id: string | null) {
 export const concurrencyLimits = (snapshot: TaskSnapshot, status?: { concurrency?: Concurrency } | null): Concurrency =>
   snapshot.concurrency || status?.concurrency || { chats: 10, requests: 200, active: activeTasks(snapshot).length }
 
-export const capacityFull = (snapshot: TaskSnapshot, status?: { concurrency?: Concurrency } | null) =>
-  activeTasks(snapshot).length >= concurrencyLimits(snapshot, status).chats || snapshot.queue.length > 0
+/** Work waiting for a free place. A request scheduled for when its conversation's work ends waits for no place, and
+ * can wait for days: it is not counted. */
+export const waitingForPlace = (snapshot: TaskSnapshot) => snapshot.queue.filter((task) => !task.followup)
 
-/** Queued work also belongs to the folder it was submitted in. */
+export const capacityFull = (snapshot: TaskSnapshot, status?: { concurrency?: Concurrency } | null) =>
+  activeTasks(snapshot).length >= concurrencyLimits(snapshot, status).chats || waitingForPlace(snapshot).length > 0
+
+/** Queued work also belongs to the folder it was submitted in. A scheduled request is saved in its folder (the server
+ * refuses to open another folder while one could not be saved). */
 export const workspaceBusy = (snapshot: TaskSnapshot) =>
-  activeTasks(snapshot).length > 0 || snapshot.queue.length > 0 || snapshot.routing.length > 0
+  activeTasks(snapshot).length > 0 || waitingForPlace(snapshot).length > 0 || snapshot.routing.length > 0
 
 function updateEntry(snapshot: TaskSnapshot, id: string, seq: number, update: (entry: TaskEntry) => TaskEntry): TaskSnapshot {
   const tasks = activeTasks(snapshot).map((entry) => entry.task.id === id ? update(entry) : entry)

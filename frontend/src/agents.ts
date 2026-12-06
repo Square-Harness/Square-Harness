@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, TaskSummary, TranscriptItem } from './api'
+import { assistantResumable } from './assistant'
 import { proofLook, researchLook, type Variant } from './components/Square'
 import { conversationAnswers, literatureReviewLink, literatureReviewState, researchModeName } from './outputs'
 import { href, PAGE_MODES, type NotebookPage, type PageMode } from './router'
@@ -42,11 +43,14 @@ export type AgentLane = Agent & {
 /** The requests scheduled for when the conversation's work ends, in order, as agents that have not started: the queue
  * holds them (`queue`), under the skill named when each was scheduled. */
 function scheduledAgents(chat: Chat, queue: TaskSummary[]): Agent[] {
+  // Run now as a new turn sets the conversation's paused turn aside (an investigation is refused instead).
+  const turnPaused = assistantResumable(chat) && !chat.investigation?.current
   return queue.filter(item => item.followup && item.target === chat.id).map((task) => {
     const id = 'scheduled-' + task.id
     return { id, turn_id: id, batch_id: id, mode: task.skill || '', objective: task.title, effort: '', status: 'scheduled' as const,
       card_index: null, job_id: null, answer_id: null, started_at: null, ended_at: null, progress: null, allowance: null,
-      usage: {}, error: null, outcome: '', timeline: [], task: task.id, held: !!task.held }
+      usage: {}, error: null, outcome: '', timeline: [], task: task.id, held: !!task.held, turn_paused: turnPaused,
+      proposal: task.proposal || null }
   })
 }
 
@@ -110,8 +114,10 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     // A write-up's or a review's downloads belong to its job; a Document's file has none (outputs.document).
     const documents = outputs && (documentJob || outputs.document) ? { job: documentJob || null, outputs } : null
     const page = agent.job_id && book && (PAGE_MODES as readonly string[]).includes(book) ? { mode: book as PageMode, id: agent.job_id } : null
+    // The proposal it came from: keyboard focus moves to its card once the proposal is answered (ChatView).
+    const proposal = agent.proposal ?? (agent.side_chat ? item?.proposal ?? null : null)
     return { ...agent, step, notebook, page, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
-      result: { ...look, outputId }, documents }
+      result: { ...look, outputId }, documents, proposal }
   })
 }
 

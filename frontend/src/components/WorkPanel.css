@@ -268,6 +268,10 @@
   .bubble { padding: 8px 12px; }
   .skill-card-row { gap: 12px; padding: 10px 10px 10px 12px; }
   .skill-card-open { height: 44px; min-height: 44px; padding: 0 14px; }
+  /* A scheduled card's Run now and Cancel take a row of their own: beside them, at phone width, its status line had
+     about 100px and wrapped word by word. */
+  .skill-card-scheduled .skill-card-row { flex-wrap: wrap; row-gap: 8px; }
+  .skill-card-scheduled .skill-card-actions { flex-basis: 100%; justify-content: flex-end; }
   .skill-card-more, .skill-card-request { padding-left: 12px; }
   .composer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
   .composer-top > .project-selector, .composer .composer-long-label, .composer-top .reasoning-label { display: none; }

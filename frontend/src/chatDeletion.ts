@@ -10,13 +10,19 @@ function belongsToChat(task: TaskSummary | null, id: string) {
   return !!task && (task.target === id || task.origin_chat === id)
 }
 
-/** A legacy delegated job can still be using its originating conversation. */
+/** A legacy delegated job can still be using its originating conversation. A request scheduled for when its work ends
+ * is no work in progress (see chatScheduled). */
 export function chatDeleteBlocked(snapshot: TaskSnapshot, id: string): boolean {
   if (snapshot.routing.includes(id)) return true
   if (activeTasks(snapshot).some((entry) => belongsToChat(entry.task, id) || entry.live?.chat === id)) return true
-  if (snapshot.task?.state === 'queued' && belongsToChat(snapshot.task, id)) return true
-  return snapshot.queue.some((task) => BUSY.has(task.state) && belongsToChat(task, id))
+  if (snapshot.task?.state === 'queued' && !snapshot.task.followup && belongsToChat(snapshot.task, id)) return true
+  return snapshot.queue.some((task) => !task.followup && BUSY.has(task.state) && belongsToChat(task, id))
 }
+
+/** Whether the conversation has a request scheduled for when its work ends: it is cancelled on its card before the
+ * conversation can be deleted (the server refuses otherwise). */
+export const chatScheduled = (snapshot: TaskSnapshot, id: string) =>
+  snapshot.queue.some((task) => !!task.followup && task.target === id)
 
 /** Deletion also retires a finished turn that the task panel still remembers. */
 export function withoutDeletedChat(snapshot: TaskSnapshot, id: string): TaskSnapshot {

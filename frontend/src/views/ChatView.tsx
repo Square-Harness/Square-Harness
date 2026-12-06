@@ -5,7 +5,7 @@ import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState,
 import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
-import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
+import { cardWith, Collapse, CopyButton, ErrorNote, focusWhenShown, Loading, ModelWaitNote, newTurnMessage, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { ScrollThumb } from '../components/ScrollThumb'
 import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
@@ -727,7 +727,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text, button) => send(text, button) : undefined}
             onOffer={free && !ours && !routing && !sending && !work.blocked ? startOffer : undefined}
-            schedule={free && !sending && !routing ? { now: !work.blocked, choose } : undefined} />}
+            schedule={free && !sending && !routing ? { now: !work.blocked, setsAside: paused && !pausedInvestigation, choose } : undefined} />}
           {routing && !live && (
             <div className="entry message message-model">
               <ModelMark thinking />
@@ -1017,7 +1017,7 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   const cover = picked && picked !== 'critic' && picked !== 'free' ? KINDS[kindOf(picked)].cover : null
   return (
     <section className={'message message-user' + (item.discarded ? ' message-discarded' : '')} aria-label="Your message"
-      title={item.time ? 'Sent ' + ago(item.time) : undefined}>
+      title={item.time ? 'Sent ' + ago(item.time) : undefined} tabIndex={-1}>
       {item.content && <CopyButton className="message-user-copy" label="Copy" title="Copy your message" text={item.content} />}
       <div className="message-body bubble">
         {picked && <p className="message-call" title="You selected this skill for the message">
@@ -1040,7 +1040,9 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   )
 }
 
-type Schedule = { now: boolean; choose: (proposal: string, choice: 'parallel' | 'later') => Promise<boolean> }
+/** `now`: nothing runs, so the answer starts the request as the next turn; `setsAside`: that turn sets the conversation's
+ * paused turn aside. */
+type Schedule = { now: boolean; setsAside: boolean; choose: (proposal: string, choice: 'parallel' | 'later') => Promise<boolean> }
 
 /** A message sent while work was running, and the reply the Assistant gave beside it
  * (mathagent/gui/aside.py). It stands where it was asked and is no part of the turn's answer. */
@@ -1061,7 +1063,9 @@ function AsideExchange({ item, schedule, chatId }: { item: TranscriptItem; sched
   const plan = item.schedule?.status === 'proposed' && item.schedule.id && item.schedule.skill ? item.schedule : null
   const choose = (choice: 'parallel' | 'later') => {
     setChosen(true)
-    void schedule!.choose(plan!.id!, choice).then((done) => { if (!done) setChosen(false) })
+    // Keyboard focus follows to what replaces the buttons: the request's card, or the turn it starts.
+    const id = plan!.id!, find = choice === 'later' && schedule!.now ? newTurnMessage() : cardWith('proposal', id)
+    void schedule!.choose(id, choice).then((done) => { if (done) focusWhenShown(find); else setChosen(false) })
   }
   const since = item.time ? new Date(item.time).getTime() / 1000 : NaN
   return (
@@ -1092,8 +1096,12 @@ function AsideExchange({ item, schedule, chatId }: { item: TranscriptItem; sched
                   title="It starts now, as a job of its own beside the work in progress, and sees nothing of that work"
                   onClick={() => choose('parallel')}>Run in parallel</button>}
                 <button type="button" className="btn btn-small" disabled={chosen}
-                  title={schedule.now ? plan.request : 'It starts when the running work ends, and is given its results'}
+                  title={!schedule.now ? 'It starts when the running work ends, and is given its results'
+                    : schedule.setsAside ? 'It starts now, as a new turn: the assistant\'s paused turn will be set aside and cannot be resumed after this'
+                    : plan.request}
                   onClick={() => choose('later')}>{schedule.now ? 'Start it now' : 'Schedule it for later'}</button>
+                {/* Run in parallel starts a Proof as if called with @prove, at high effort: what that may use. */}
+                {plan.parallel && !schedule.now && plan.cost && <p className="proof-offer-cost">{plan.cost}</p>}
               </div>}
               <div className="message-actions"><CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} /></div>
               {item.cut && <span className="message-time">The answer reached its length limit.</span>}
@@ -1112,9 +1120,14 @@ const legacyProofOffer = (item: TranscriptItem) => item.role === 'route' && item
  * an Assistant turn with Proof selected; the server takes the offer once. */
 function ProofOffer({ cost, onStart }: { cost?: string; onStart: () => Promise<boolean> }) {
   const [sending, setSending] = useState(false)
+  // Keyboard focus then moves to the turn the button starts.
+  const start = () => {
+    setSending(true)
+    const turn = newTurnMessage()
+    void onStart().then((done) => { if (done) focusWhenShown(turn); else setSending(false) })
+  }
   return <div className="aside-schedule" role="group" aria-label="Proof of an open problem">
-    <button type="button" className="btn btn-small" disabled={sending}
-      onClick={() => { setSending(true); void onStart().then((done) => { if (!done) setSending(false) }) }}>Start the proof</button>
+    <button type="button" className="btn btn-small" disabled={sending} onClick={start}>Start the proof</button>
     {cost && <p className="proof-offer-cost">{cost}</p>}
   </div>
 }

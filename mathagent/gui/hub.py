@@ -518,6 +518,8 @@ class Task:
         self.held = False
         # Whether the work a scheduled request waits for did not finish (paused, stopped, failed): its note says so.
         self.unfinished = False
+        # A scheduled request that could not be saved in the workspace (store.save_scheduled): it waits in memory only.
+        self.unsaved = False
 
     def summary(self):
         return {'id': self.id, 'kind': self.kind, 'target': self.target, 'label': self.label,
@@ -1021,7 +1023,9 @@ class Hub:
                 record = self._scheduled_record(task)
                 json.dumps(record)
             except (TypeError, ValueError):
-                continue  # attachments that cannot be saved this way: this one waits in memory only
+                task.unsaved = True  # attachments that cannot be saved this way: this one waits in memory only
+                continue
+            task.unsaved = False
             records.append(record)
         try:
             store.save_scheduled(self.root, chat_id, records)
@@ -1296,7 +1300,11 @@ class Hub:
                 # arguments and lets one call a reply act.
                 if name == 'propose_work':
                     parallel = self._can_run_in_parallel(arguments['skill'])
-                    ident = store.add_proposal(root, chat_id, side.aside_id, arguments['request'], arguments['skill'], parallel)
+                    # Run in parallel starts a Proof as if called with @prove, at high effort: its buttons say what that
+                    # may use (an interface sentence).
+                    cost = self._proof_cost('high', turn.model) + '.' if arguments['skill'] == 'prove' and parallel else None
+                    ident = store.add_proposal(root, chat_id, side.aside_id, arguments['request'], arguments['skill'], parallel,
+                                               cost=cost)
                     return {'status': 'proposed', 'proposal': ident, 'can_run_in_parallel': parallel, 'note':
                             'Nothing has started. Now ask the user whether to run it in parallel or to schedule it for '
                             'when the running work ends.' if parallel else 'Nothing has started. This skill cannot run '
@@ -2000,7 +2008,8 @@ class Hub:
             return (getattr(task, 'origin_chat', None) == chat_id
                     or (task.kind == 'chat' and task.target == chat_id)
                     or (task.live or {}).get('chat') == chat_id or task.id in route_tasks)
-        busy = chat_id in self.routing or any(belongs(task) and (
+        # A scheduled request is not work in progress: it can wait for days (Hub.delete_chat refuses it apart).
+        busy = chat_id in self.routing or any(belongs(task) and task.followup is None and (
             task.state in RUNNING + ('queued',)
             or (task.thread is not None and task.thread.is_alive())) for task in tasks)
         return belongs, busy
@@ -2012,6 +2021,8 @@ class Hub:
             belongs, busy = self._chat_tasks(chat_id, chat)
             if busy:
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
+            if self.followups.get(chat_id):
+                raise Busy('This conversation has a scheduled request: cancel it on its card first, then delete the conversation.')
             for _, side_id in store.side_chats(chat):
                 try:  # the turns this conversation had run in parallel go with it
                     store.delete_chat(self.root, side_id)
@@ -2074,6 +2085,10 @@ class Hub:
         with self._lock:
             if self._tasks or self.queue or self.routing:
                 raise Busy('Pause all running jobs and clear the queue before opening another folder.')
+            if any(task.unsaved for task in self._scheduled_tasks()):
+                # It waits in memory only (store.save_scheduled could not keep it): opening another folder would drop it.
+                raise Busy('A scheduled request of this folder could not be saved: run it now or cancel it before '
+                           'opening another folder.')
             if getattr(self, 'folder_lock', None) is not None and target != self.root:
                 from .server import folder_lock
                 lock = folder_lock(target)  # refuses a folder another interface serves
@@ -3501,18 +3516,21 @@ class Hub:
             with self._lock:
                 self.routing.pop(chat_id, None)
 
-    def _proof_offer(self, suggestion, model=None):
-        """The Proof of a famous open problem, offered under the reply that says it is open: the user starts it (Start
-        the proof, or by saying so), never the Assistant, and its cost is stated (an interface sentence)."""
-        level = suggestion['effort']
+    def _proof_cost(self, level, model=None):
+        """What a Proof at effort ``level`` may use, as the start of an interface sentence."""
         budget = effort.limits('prove', level, self.model_args(model))
         cost = [f'{budget["rounds"]} rounds' if budget.get('rounds') else '',
                 f'{budget["tokens"]:,} output tokens' if budget.get('tokens') else '',
                 (f'about {budget["seconds"] / 3600:.0f} h' if budget['seconds'] >= 3600 else
                  f'about {budget["seconds"] / 60:.0f} min') if budget.get('seconds') else '']
+        return 'A ' + level + '-effort Proof may use up to ' + ', '.join(part for part in cost if part)
+
+    def _proof_offer(self, suggestion, model=None):
+        """The Proof of a famous open problem, offered under the reply that says it is open: the user starts it (Start
+        the proof, or by saying so), never the Assistant, and its cost is stated (an interface sentence)."""
+        level = suggestion['effort']
         return {'request': suggestion['request'], 'files': list(suggestion['files']), 'effort': level, 'model': model,
-                'cost': ('A ' + level + '-effort Proof may use up to ' + ', '.join(part for part in cost if part)
-                         + ' and is very unlikely to settle it.')}
+                'cost': self._proof_cost(level, model) + ' and is very unlikely to settle it.'}
 
     def start_proof_offer(self, chat_id, index, *, model=None, reasoning_effort=None):
         """Start the Proof offered at transcript ``index`` (an offer on a reply, or an earlier version's card): an

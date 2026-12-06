@@ -5,7 +5,7 @@ import { readAhead } from '../chatAhead'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type Account, type ChatListItem, type TaskSummary, type TesterAllowance } from '../api'
 import { activeTasks, chatWork, concurrencyLimits, parallelFor } from '../concurrency'
-import { chatDeleteBlocked } from '../chatDeletion'
+import { chatDeleteBlocked, chatScheduled } from '../chatDeletion'
 import { ago, count, elapsed, findFolded, plural } from '../format'
 import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
@@ -351,6 +351,7 @@ function ChatActionsDialog({ chat, app, onClose, onDelete }: { chat: ChatListIte
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const blocked = chatDeleteBlocked(app.snapshot, chat.id)
+  const scheduled = chatScheduled(app.snapshot, chat.id)
   async function save() {
     if (!title.trim() || saving) return
     setSaving(true); setError('')
@@ -366,7 +367,9 @@ function ChatActionsDialog({ chat, app, onClose, onDelete }: { chat: ChatListIte
       <label className="field"><span className="field-label">Project</span><select value={project} disabled={blocked || saving} onChange={(event) => setProject(event.target.value)}>
         <option value="">No project</option>{app.projects?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
-        <span className="field-hint">{blocked ? 'Wait for current work to finish before moving or deleting this conversation. You can still rename it.' : 'New turns use the notes of the project the conversation is in. Resuming paused work keeps its saved context.'}</span>
+        <span className="field-hint">{blocked ? 'Wait for current work to finish before moving or deleting this conversation. You can still rename it.'
+          : scheduled ? 'This conversation has a scheduled request: cancel it on its card before deleting the conversation. You can still rename or move it.'
+          : 'New turns use the notes of the project the conversation is in. Resuming paused work keeps its saved context.'}</span>
       </label>
       <ErrorNote>{error}</ErrorNote>
       <div className="modal-actions">
@@ -383,7 +386,9 @@ function DeleteChatDialog({ chat, app, opener, onClose }: { chat: ChatListItem; 
   const [error, setError] = useState('')
   const body = useRef<HTMLDivElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
-  const blocked = chatDeleteBlocked(app.snapshot, chat.id)
+  // A scheduled request is cancelled on its card first (the server refuses otherwise).
+  const blocked = chatDeleteBlocked(app.snapshot, chat.id) || chatScheduled(app.snapshot, chat.id)
+  const scheduled = !chatDeleteBlocked(app.snapshot, chat.id) && chatScheduled(app.snapshot, chat.id)
   useEffect(() => {
     if (deleting) body.current?.closest<HTMLElement>('[role="dialog"]')?.focus()
   }, [deleting])
@@ -419,7 +424,8 @@ function DeleteChatDialog({ chat, app, opener, onClose }: { chat: ChatListItem; 
       <div ref={body}>
         <p className="delete-chat-title"><strong><Inline>{chat.title}</Inline></strong></p>
         <p>The conversation and its messages will be permanently deleted. Saved proofs, reports and files will remain.</p>
-        {blocked && <p className="muted">Pause this conversation or cancel its queued work before deleting it.</p>}
+        {blocked && <p className="muted">{scheduled ? 'This conversation has a scheduled request: cancel it on its card first, then delete the conversation.'
+          : 'Pause this conversation or cancel its queued work before deleting it.'}</p>}
         <ErrorNote>{error}</ErrorNote>
         <div className="modal-actions">
           <button ref={cancel} type="button" className="btn" disabled={deleting} onClick={onClose}>Cancel</button>
@@ -655,10 +661,12 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
     <li className="work-row">
       {mode ? <span className={`route-cover mode-${mode}`} aria-hidden="true"><Glyph mode={mode} /></span> : <Square variant={queued ? 'ready' : 'running'} size={16} />}
       <div className="work-name">
-        <span className="work-kind">{!queued && <Square variant="running" size={11} />}{beside ? 'Run in parallel' : task.kind === 'chat' ? 'Assistant' : task.label}{queued && (scheduled ? ' · scheduled' : ' · queued')}</span>
+        {/* A scheduled request is named by its skill and the start of its request: several of one conversation differ. */}
+        <span className="work-kind">{!queued && <Square variant="running" size={11} />}{scheduled ? (task.skill ? skillName(task.skill) : 'Assistant') : beside ? 'Run in parallel' : task.kind === 'chat' ? 'Assistant' : task.label}{queued && (scheduled ? ' · scheduled' : ' · queued')}</span>
         {task.target
           ? <a href={taskHref(task, app)} onClick={onOpen}><Inline mathProse limit={90}>{title}</Inline></a>
           : <span><Inline mathProse limit={90}>{title}</Inline></span>}
+        {scheduled && task.title && <span className="work-origin"><Inline mathProse limit={80}>{task.title}</Inline></span>}
         {origin && <span className="work-origin">For the Assistant in <a href={href('free', task.origin_chat)} onClick={onOpen}><Inline mathProse limit={60}>{origin}</Inline></a></span>}
         {!queued && working.length > 0 && <span className="work-origin">Working: {working.join(', ')}</span>}
         <ErrorNote>{error}</ErrorNote>

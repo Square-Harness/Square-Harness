@@ -12,7 +12,7 @@ import {
 import { activeTasks, parallelFor, reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
 import { announceEnd } from './attention'
 import { iconWorking, paintIcon } from './tabIcon'
-import { chatDeleteBlocked, deletedChatDestination, withoutDeletedChat } from './chatDeletion'
+import { chatDeleteBlocked, chatScheduled, deletedChatDestination, withoutDeletedChat } from './chatDeletion'
 
 export type Connection = 'connecting' | 'open' | 'reconnecting'
 
@@ -197,6 +197,9 @@ function forgetChat(id: string, seq?: number) {
 export async function deleteConversation(id: string) {
   if (chatDeleteBlocked(state.snapshot, id)) {
     throw new Error('Pause this conversation or cancel its queued work before deleting it.')
+  }
+  if (chatScheduled(state.snapshot, id)) {
+    throw new Error('This conversation has a scheduled request: cancel it on its card first, then delete the conversation.')
   }
   const result = await api.deleteChat(id)
   forgetChat(result.deleted)

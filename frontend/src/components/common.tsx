@@ -323,6 +323,33 @@ export function CopyButton({ text, label, title, className = '' }: { text: strin
   )
 }
 
+/** Move keyboard focus to what replaces a button once it is drawn (the card of a request, the turn it starts): the page
+ * redraws on the server's next event, so this looks for it again for a few seconds. The element needs a tabIndex. */
+export function focusWhenShown(find: () => HTMLElement | null | undefined, timeout = 5000) {
+  const end = Date.now() + timeout
+  const attempt = () => {
+    const element = find()
+    if (element) element.focus()
+    else if (Date.now() < end) window.setTimeout(attempt, 100)
+  }
+  attempt()
+}
+
+const USER_MESSAGES = '.chat-inner section.message-user:not(.message-aside)'
+
+/** For focusWhenShown: the user message of the turn a button is about to start (called before the button acts). */
+export function newTurnMessage() {
+  const before = document.querySelectorAll(USER_MESSAGES).length
+  return () => {
+    const all = document.querySelectorAll<HTMLElement>(USER_MESSAGES)
+    return all.length > before ? all[all.length - 1] : null
+  }
+}
+
+/** For focusWhenShown: the card of a request (an agent card) that carries this data attribute and value. */
+export const cardWith = (attribute: 'proposal' | 'side', value: string) => () =>
+  document.querySelector<HTMLElement>(`[data-${attribute}="${CSS.escape(value)}"]`)
+
 export function Loading({ children = 'Loading…' }: { children?: ReactNode }) {
   return <p className="loading muted">{children}</p>
 }

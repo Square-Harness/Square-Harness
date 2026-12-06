@@ -285,6 +285,10 @@ export type Agent = {
   task?: string | null
   /** A scheduled request that waits for Run now (the work before it was paused or stopped, or a restart). */
   held?: boolean
+  /** Of a scheduled request: the conversation's own turn is paused, and Run now as a new turn would set it aside. */
+  turn_paused?: boolean
+  /** The proposal a scheduled request or a request run in parallel came from (p1, p2…). */
+  proposal?: string | null
   /** A worker of a request run in parallel: the hidden conversation of its turn, and how that turn stands. */
   side_chat?: string
   side_status?: 'running' | 'paused' | 'stopped' | 'finished' | 'failed'
@@ -659,7 +663,7 @@ export type TranscriptItem = AgentOrigin & {
    * running work ends ('scheduled'), started beside it ('parallel'), started once that work ended ('started'),
    * 'cancelled', 'lost' in a restart, or 'expired' (a new request was sent instead). Older conversations have
    * proposals without `id` ('queued' meant 'scheduled'): they have no buttons. */
-  schedule?: { id?: string; request: string; skill?: string; parallel?: boolean; status: ProposalStatus }
+  schedule?: { id?: string; request: string; skill?: string; parallel?: boolean; status: ProposalStatus; cost?: string }
   /** On a reply saying that a requested proof is a famous open problem: the Proof offered anyway, with its `cost`
    * (an interface sentence); 'proposed' until it is started ('started') or a new request replaces it ('expired'). */
   proof_offer?: { request: string; files?: string[]; effort?: string; cost?: string; status: 'proposed' | 'started' | 'expired' }
@@ -669,6 +673,8 @@ export type TranscriptItem = AgentOrigin & {
    * hidden conversation `side_chat` (a job of its own in older conversations), shown as its workers. */
   parallel?: boolean
   side_chat?: string
+  /** On such a card, and on the result of a request run in parallel: the proposal it came from (p1, p2…). */
+  proposal?: string
   /** On an aside: the end of a request run in parallel, `outcome` 'finished' (its turn's reply is `content`),
    * 'stopped' or 'failed' (with `error`); `card`: the index of its card. */
   parallel_result?: boolean

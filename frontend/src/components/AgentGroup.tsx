@@ -10,7 +10,7 @@ import { fileTabKey, openFile, openNotebookPage, openResult, openWorkPanel, page
 import { useApp, useNow, useTick } from '../store'
 import { chatWork } from '../concurrency'
 import { activityCaption } from '../workNotice'
-import { ErrorNote, useLoad } from './common'
+import { cardWith, ErrorNote, focusWhenShown, newTurnMessage, useLoad } from './common'
 import { candidateLook, proofLook, researchLook } from './Square'
 import { BackIcon, ChevronIcon, PlayIcon } from './Icons'
 import { Glyph } from './Glyph'
@@ -107,7 +107,18 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   // beside that work, which only a known skill allowed in parallel can do; otherwise it starts as the next turn.
   const busy = scheduled && !!chatId && chatWork(app.snapshot, chatId).blocked
   const beside = !!lane.mode && !NOT_IN_PARALLEL.includes(lane.mode)
-  return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '') + (scheduled ? ' skill-card-scheduled' : '')} aria-label={skillName(lane.mode) + (scheduled ? ', scheduled' : ' activity')}>
+  // Run now: the request starts beside the work (focus then goes to its card) or as the next turn (to that turn).
+  const runNow = () => {
+    if (!lane.task) return
+    const turn = newTurnMessage()
+    api.startQueued(lane.task).then(({ task }) => focusWhenShown(task.target && task.target !== chatId ? cardWith('side', task.target) : turn))
+      .catch((reason: Error) => setError(reason.message))
+  }
+  // Without a paused turn to set aside, Run now as a new turn says only that.
+  const asTurn = lane.turn_paused ? 'Run it now, as a new turn: the assistant\'s paused turn will be set aside and cannot be resumed after this'
+    : 'Run it now, as a new turn'
+  return <section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '') + (scheduled ? ' skill-card-scheduled' : '')} aria-label={skillName(lane.mode) + (scheduled ? ', scheduled' : ' activity')}
+    tabIndex={-1} data-proposal={lane.proposal || undefined} data-side={lane.side_chat || undefined}>
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
       <span className="skill-card-text">
@@ -119,8 +130,8 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
               Revision, a Write-up, a Summary or a message that names no skill cannot run beside other work: their card
               has Run now only once nothing runs, and then always. */}
           {(!busy || beside) && <button type="button" className="btn skill-card-open"
-            title={busy ? 'Run it now, in parallel with the work in progress: it sees nothing of that work' : 'Run it now, as a new turn'}
-            onClick={() => { if (lane.task) api.startQueued(lane.task).catch((reason: Error) => setError(reason.message)) }}>Run now</button>}
+            title={busy ? 'Run it now, in parallel with the work in progress: it sees nothing of that work' : asTurn}
+            onClick={runNow}>Run now</button>}
           <button type="button" className="btn btn-quiet skill-card-open" title="Take it off: it will not start"
             onClick={() => { if (lane.task) api.cancelQueued(lane.task).catch((reason: Error) => setError(reason.message)) }}>Cancel</button>
         </span>
@@ -384,7 +395,9 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
   const measured = starts.length > 0 && ends.length > 0
   const title = batchTitle(lanes)
   const sameSkill = lanes.every((lane) => lane.mode === lanes[0].mode)
-  return <section className={'agent-group' + (active ? ' agent-group-active' : '')} aria-label={title}>
+  const side = lanes.find((lane) => lane.side_chat)
+  return <section className={'agent-group' + (active ? ' agent-group-active' : '')} aria-label={title}
+    tabIndex={-1} data-proposal={side?.proposal || undefined} data-side={side?.side_chat || undefined}>
     <button type="button" className="agent-group-toggle" aria-expanded={open} aria-controls={id}
       onClick={() => setFolded({ active, value: !open })}>
       {sameSkill ? <SkillCover mode={lanes[0].mode} /> : <AgentSquares agents={lanes} />}
