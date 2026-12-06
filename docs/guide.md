@@ -634,7 +634,9 @@ one with a message.
   keeps its encoding. If the file changed on disk after you opened it (the model
   edited it, for example), it is not overwritten: reload it, or copy your text
   first. Text files (code, TeX, Markdown being edited) show line numbers in the
-  margin.
+  margin. **Ask** at the top of a text file other than Markdown selects passages
+  of it to ask about them in the file's own conversation (see
+  [Asking from a text file](#asking-from-a-text-file)).
   A LaTeX source that starts a document (`\documentclass`) and the PDF of the
   same name beside it switch with each other, at the same place, as in a LaTeX
   editor: **View PDF** (beside **Save**) opens the PDF where the caret is (or,
@@ -910,7 +912,8 @@ Three skills are not in this table because you do not call them by name:
 - **Summarize** is the summary form of the Write-up. `@writeup` with nothing after it starts it, and so does
   the Assistant when you ask for a summary document; see [Write-up](#write-up).
 - The **notes** writer changes a Markdown file from its own conversation, when you ask about it with **Ask**
-  in the file viewer; see [Asking from your notes](#asking-from-your-notes).
+  in the file viewer; see [Asking from your notes](#asking-from-your-notes). Another text file's conversation
+  changes it with Revise; see [Asking from a text file](#asking-from-a-text-file).
 
 The Assistant and all workers use a sampling temperature of 1 by default, including
 on retries. To run an experiment at a different temperature, pass `--temperature`
@@ -2229,6 +2232,53 @@ blocks, mathematics in `$...$` and `$$...$$`. Write-up, Document and Revise are
 not offered in a notes conversation: the notes are the only file it changes. A
 renamed or moved file starts a new conversation. Footnotes are not rendered in
 the block view.
+
+### Asking from a text file
+
+Any other text file of the open folder that Revise can change (LaTeX, BibTeX,
+Python and other code, plain text, data files) has its own conversation too.
+Markdown notes keep the block-by-block **Ask** above. In the file viewer,
+**Ask** at the top, beside **Save**, starts selecting passages of the file;
+Ctrl+I (⌘+I on a Mac) does the same, and pressing it again stops. If you had
+selected text in the editor before pressing Ctrl+I, that text becomes the first
+passage. While you select, the file is not edited, and a line above it recalls
+the gestures:
+
+- **drag** across a passage (press, move, release), with a mouse or a
+  touchpad; dragging near the top or bottom edge scrolls the file;
+- or **double-click** where the passage starts, then where it ends (scroll in
+  between if you need to): the words you double-click are included;
+- hold **Ctrl** (⌘ on a Mac) to select another passage while keeping the
+  first ones; without it, a new passage replaces them;
+- **Shift+click** stretches the nearest passage, up or down, to where you
+  click (nothing happens before the first passage);
+- drag a passage's **ends** (the knobs above its start and below its end) to
+  move them. Passages that come to overlap are joined.
+
+A bubble under the passage you made last takes your question or request about
+the passages ("is this step right?", "fix this function", "rewrite these two
+sentences"): Enter asks, Shift+Enter starts a new line. While you hold Ctrl or
+Shift, the bubble fades and lets you select the text under it. Escape drops the
+passages; a second Escape, Ctrl+I, or a click outside the file stops selecting.
+Scrolling, anywhere, never drops a passage.
+
+The conversation of the file works as a notes conversation does: your first
+question creates it, named after the file, in the file's project (the project
+of its folder, or of the conversation it comes from), and it opens beside the
+file; the question is shown under its passages until it is answered, and
+**Asked in** under it opens the file at the first passage. A file in no project
+gets a new project, named after its LaTeX `\title` or its file name, and the
+conversations it comes from join it; unlike notes, the file is never moved or
+copied, so its inputs, figures and PDF stay beside it.
+
+The Assistant reads the file with your passages marked in it, each with its
+lines and characters, and your question after them: "this" and "here" mean
+those passages. It plans the work as for any message. A question is answered in
+the conversation; a change is made by Revise, on that file only, at your
+passages unless you say otherwise, once the work it needs is done (a proof, for
+example, after its review): the reply lists the changes, and **View changes**
+shows them. Write-up, Summary, Document and TikZ are not offered there: the
+file is the only one its conversation changes.
 
 ### Python Lab and the sanity check
 

@@ -12,7 +12,7 @@ NOTEBOOK_DISPLAY_RECEIPT = 'The requested project notebook lookup was displayed 
 
 def with_notebook_evidence(messages, source, user_index, name='inspect_project_notebook'):
     """Project the completed controller lookup after its request, outside the saved dialogue: the project notebook,
-    or the notes of a notes conversation (`name` read_notes)."""
+    or the file of a notes or document conversation (`name` read_notes or read_asked_document)."""
     if not source:
         return messages
     call_id = 'current_notebook_lookup' if name == 'inspect_project_notebook' else 'current_' + name

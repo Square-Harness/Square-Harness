@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""The project of a notes conversation (store.notes_chat): asking about notes never leaves a loose conversation in
-the list. The project is settled when the conversation is created, on the first question about a file:
+"""The project of a notes or document conversation (store.notes_chat): asking about a file never leaves a loose
+conversation in the list. The project is settled when the conversation is created, on the first question about a
+file:
 
 - notes in a project's folder: that project;
 - notes that come from a project's conversation (a Document or Revise worker of it wrote or changed them, or one of
@@ -14,6 +15,10 @@ the list. The project is settled when the conversation is created, on the first 
   them; otherwise they are copied, so that the conversations that cite them keep their links and versions, and the
   notes conversation keeps the original's path (`origin`): a question asked from the original reaches it. The other
   files are always copied: other files may link to them, and the conversations' records cite their paths.
+
+A document (a text file other than notes: LaTeX, code) gets a new project in the same cases, named after it
+(document_name), and the conversations it comes from join it; but the file is never moved or copied: its inputs,
+figures, PDF and the files that refer to it stay beside it.
 """
 import os
 import re
@@ -104,6 +109,16 @@ def project_name(text, relative):
                     for match in [_HEADING.match(line.rstrip('\r'))] if match), '')
     heading = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', heading)  # a link keeps its text
     return one_line(re.sub(r'[*`]', '', heading), 100) or one_line(PurePosixPath(relative).stem, 100) or 'Notes'
+
+
+_TITLE = re.compile(r'\\title\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}\n]|\{[^{}\n]*\})+)\}')
+
+
+def document_name(text, relative):
+    """A new project's name for a document: a LaTeX file's \\title, or the file's name without its extension."""
+    found = _TITLE.search(text) if PurePosixPath(relative).suffix.lower() == '.tex' else None
+    title = re.sub(r'\\[A-Za-z]+\*?|[{}~]', ' ', found.group(1)) if found else ''
+    return one_line(title, 100) or one_line(PurePosixPath(relative).stem, 100) or 'Document'
 
 
 def _split(raw):
@@ -246,8 +261,14 @@ def notice(name, relative, placed, joined, busy):
         count = placed['left']
         said.append(f'{count} more file{"s" if count > 1 else ""} {"were" if count > 1 else "was"} not copied: a new '
                     f'project receives at most {LINKED_FILES} files and {LINKED_BYTES // (1024 * 1024)} MB.')
+    return ' '.join(said + _joined(joined, busy, 'they come'))
+
+
+def _joined(joined, busy, whose):
+    """What became of the conversations the file comes from: those that joined the new project, those still working."""
+    said = []
     if joined:
-        said.append(f'The conversation{"s" if len(joined) > 1 else ""} they come from '
+        said.append(f'The conversation{"s" if len(joined) > 1 else ""} {whose} from '
                     f'({", ".join("“" + one_line(title, 80) + "”" for title in joined)}) joined the project.')
     if busy:
         said.append(f'{", ".join("“" + one_line(title, 80) + "”" for title in busy)} '
@@ -255,4 +276,11 @@ def notice(name, relative, placed, joined, busy):
                     f'{"stay" if len(busy) > 1 else "stays"} where {"they are" if len(busy) > 1 else "it is"}: '
                     f'move {"them" if len(busy) > 1 else "it"} to the project from {"their" if len(busy) > 1 else "its"} '
                     'options once done.')
-    return ' '.join(said)
+    return said
+
+
+def document_notice(name, relative, joined, busy):
+    """What the new project of a document is, said once at the top of its conversation: the file is not moved."""
+    said = [f'{PurePosixPath(relative).name} has its own project, “{name}”. The file stays where it is ({relative}), '
+            'with the files beside it: this conversation works on it there.']
+    return ' '.join(said + _joined(joined, busy, 'it comes'))

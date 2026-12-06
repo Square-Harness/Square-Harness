@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import { colour, languageOf, numberedLines, type Language } from '../highlight'
 import { REVEAL_LINES, type LineRange } from '../router'
 import { ErrorNote } from './common'
@@ -11,10 +11,11 @@ import './CodeEditor.css'
 /** Large uncited files fall back to plain text so that typing stays immediate. */
 export const MAX_COLOURED = 400_000
 
-function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false) {
-  const language = syntax ?? languageOf(name)
+function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false, always = false) {
   const start = lines?.start, end = lines?.end
-  const enabled = !!lines || !!syntax || text.length <= MAX_COLOURED
+  // `always`: numbered whatever its size (passages are selected on the numbered lines); a large file then stays plain.
+  const language = always && !lines && !syntax && text.length > MAX_COLOURED ? null : syntax ?? languageOf(name)
+  const enabled = !!lines || !!syntax || text.length <= MAX_COLOURED || always
   // The editable overlay is rebuilt on each keystroke. For a large source, tokenize only the cited passage.
   const rangeOnly = editable && text.length > MAX_COLOURED && language
   const from = rangeOnly && start, to = rangeOnly && end
@@ -104,14 +105,18 @@ export function CodeView({ name, text, lines, syntax }: { name: string; text: st
  * textarea grows with the text and the box around both scrolls, so the two always line up and typing, selection
  * and undo stay the browser's own. The line numbers sit in the copy's left margin, outside the text.
  */
-export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, caret }: {
+export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, caret, selecting = false, overlay }: {
   name: string; value: string; onChange: (value: string) => void; autoFocus?: boolean; lines?: LineRange
   /** Cmd+click (Ctrl+click) on a line: the switch to the PDF at that line (a LaTeX source with its PDF). */
   onSyncClick?: (line: number) => void
   /** Put the caret at the start of this line, a third of the way down (a double-click in rendered notes). */
   caret?: { line: number }
+  /** Passages are being selected (Ask): the text takes the pointer and is not edited (DocumentAsk.tsx). */
+  selecting?: boolean
+  /** Drawn over the text, in its coordinates (the selected passages, the Ask bubble). */
+  overlay?: ReactNode
 }) {
-  const numbered = useNumbered(name, value, lines, undefined, true)
+  const numbered = useNumbered(name, value, lines, undefined, true, selecting || !!overlay)
   const box = useRevealLines(lines)
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { if (autoFocus) input.current?.focus() }, [autoFocus])
@@ -126,7 +131,8 @@ export function CodeEditor({ name, value, onChange, autoFocus = false, lines, on
     if (scroller && row) scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3
   }, [caret])  // once per double-click: `caret` is a new object each time
   const textarea = <textarea ref={input} className={numbered ? 'code-editor-input' : 'file-view-editor'} value={value} spellCheck={false}
-    autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${name}`} onChange={(event) => onChange(event.target.value)}
+    autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${name}`} readOnly={selecting} tabIndex={selecting ? -1 : undefined}
+    onChange={(event) => onChange(event.target.value)}
     onClick={onSyncClick && ((event) => {
       if (!(event.metaKey || event.ctrlKey)) return
       const area = event.currentTarget  // the click has put the caret where it landed
@@ -135,10 +141,11 @@ export function CodeEditor({ name, value, onChange, autoFocus = false, lines, on
   if (!numbered) return textarea
   return <>
     {lines && lines.end > numbered.count && <ErrorNote>The citation extends past the end of this file.</ErrorNote>}
-    <div ref={box} className="code-editor" style={numbered.style}>
+    <div ref={box} className={'code-editor' + (selecting ? ' code-editor-selecting' : '')} style={numbered.style}>
       <div className="code-editor-layer">
         <pre className="code-editor-highlight code-numbered" aria-hidden="true" dangerouslySetInnerHTML={{ __html: numbered.html }} />
         {textarea}
+        {overlay}
       </div>
     </div>
   </>

@@ -2202,19 +2202,31 @@ class Hub:
 
     @staticmethod
     def _notes_request(chat, anchor, required_mode):
-        """The notes of a notes conversation (their path in the folder), None for another conversation; refuses what
-        such a conversation does not take."""
+        """The file of a notes or document conversation (its path in the folder), None for another conversation;
+        refuses what such a conversation does not take."""
         path = (chat.get('notes') or {}).get('path')
-        if path is None and anchor is not None:
-            raise ValueError('Only the conversation of a notes file takes a question about a block of it.')
-        if path is not None and required_mode in notes.WRITERS:
-            raise ValueError('In the conversation of a notes file, ask for the change to the notes themselves: '
-                             'Write-Up, Summary, Document and Revise are not available here.')
+        if path is None:
+            if anchor is not None:
+                raise ValueError('Only the conversation of a file takes a question about a part of it.')
+            return None
+        if notes.is_notes(path):
+            if anchor is not None and 'selections' in anchor:
+                raise ValueError('Ask about a block of the notes, from the notes.')
+            if required_mode in notes.WRITERS:
+                raise ValueError('In the conversation of a notes file, ask for the change to the notes themselves: '
+                                 'Write-Up, Summary, Document and Revise are not available here.')
+        else:
+            if anchor is not None and 'selections' not in anchor:
+                raise ValueError('Ask about passages selected in the file, from the file.')
+            if required_mode in notes.DOCUMENT_WRITERS:
+                raise ValueError('In the conversation of a file, ask for the change to the file itself (Revise): '
+                                 'Write-Up, Summary and Document are not available here.')
         return path
 
     def _notes_turn(self, chat, content, anchor, required_mode):
-        """A turn of a notes conversation (notes.py): the notes as the planners read them, with the request where the
-        user asked it (`context`), and where that is for the transcript (`item`). None for another conversation."""
+        """A turn of a notes or document conversation (notes.py): the file as the planners read it, with the request
+        where the user asked it (`context`), and where that is for the transcript (`item`). None for another
+        conversation."""
         path = self._notes_request(chat, anchor, required_mode)
         if path is None:
             return None
@@ -2223,6 +2235,14 @@ class Hub:
             text = decode_text(file.read_bytes(), file.name)[0]
         except (ValueError, OSError):
             raise ValueError(f'{path} is no longer a file of this folder, so this conversation cannot work on it.') from None
+        if not notes.is_notes(path):
+            # The passages selected, found again in the file as it is now (their place, then their text).
+            found, missing = notes.locate(text, anchor['selections']) if anchor else ([], [])
+            context = {'path': path, 'place': found or None,
+                       'source': notes.document_source(path, text, found, missing, content)}
+            item = {'path': path, **({'selections': [{'start': s['start'], 'end': s['end']} for s in found]} if found else {}),
+                    **({'quoted': True} if missing else {})}
+            return {'context': context, 'item': item}
         where = notes.place(text, anchor)
         quoted = anchor['text'] if anchor and where is None else ''
         context = {'path': path, 'place': list(where) if where else None,

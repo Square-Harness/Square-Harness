@@ -119,10 +119,14 @@ type ChatSubmission = {
   files: string[]
   upload_ids: string[]
   reasoning_effort?: ThinkingLevel | 'none'
-  /** In the conversation of Markdown notes: the block asked about (its lines, and its text as the viewer showed it). */
+  /** In the conversation of Markdown notes: the block asked about (its lines, and its text as the viewer showed it); in
+   * the conversation of another text file, the passages selected in it. */
   notes?: NotesAnchor
 }
-export type NotesAnchor = { start: number; end: number; text: string }
+/** A passage selected in a text file as a request carries it: [line, column] from 1 (columns in characters), the end
+ * just after its last character, and its text. */
+export type SelectedPassage = { start: [number, number]; end: [number, number]; text: string }
+export type NotesAnchor = { start: number; end: number; text: string } | { selections: SelectedPassage[] }
 
 export type Status = {
   version: string
@@ -584,7 +588,7 @@ export type ResearchDetail = {
 export type ChatListItem = {
   agent_statuses?: Pick<Agent, 'id' | 'mode' | 'status'>[]
   project_id?: string | null
-  /** The conversation of Markdown notes: their path in the open folder. */
+  /** The conversation of Markdown notes or of another text file: its path in the open folder. */
   notes?: string
   id: string
   kind: 'critic' | 'explore' | 'free'
@@ -625,8 +629,9 @@ export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literat
 
 export type TranscriptItem = AgentOrigin & {
   /** A message asked from Markdown notes: the notes, and the lines of the block it is about (`quoted`: that block was
-   * no longer in the notes when the turn started). */
-  notes?: { path: string; start?: number; end?: number; quoted?: boolean }
+   * no longer in the notes when the turn started). From another text file: the passages selected in it, [line,
+   * column] bounds (`quoted`: some were no longer in the file). */
+  notes?: { path: string; start?: number; end?: number; quoted?: boolean; selections?: Pick<SelectedPassage, 'start' | 'end'>[] }
   investigation_id?: string
   synthesis?: string
   synthesis_steps?: string[]
@@ -777,7 +782,9 @@ export const REFRESH_CITATIONS = 'square-refresh-citations'
 export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
   size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
   /** The file it switches with: the PDF of the same name beside a LaTeX source that starts a document, or that source. */
-  pair?: string }
+  pair?: string
+  /** A text file of the open folder other than notes: its path there, for its own conversation (Ask). */
+  conversation?: string }
 /** Where a line of a LaTeX source is in its PDF (SyncTeX: page, point and box in PDF points from the page's top left),
  * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
 export type ForwardSync = { pdf: string; compiled: boolean; needs_rebuild?: boolean; note: string; page?: number; x?: number; y?: number

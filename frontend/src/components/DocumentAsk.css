@@ -1,0 +1,48 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* Passages selected in a text file to ask about them (DocumentAsk.tsx): drawn over the editor's coloured text. */
+
+/* While passages are being selected, the text itself takes the pointer (the editor's textarea is set aside): the
+   browser selects nothing, the passages are drawn on the layer above. */
+.code-editor-selecting .code-editor-highlight { pointer-events: auto; cursor: text; user-select: none; -webkit-user-select: none; }
+.code-editor-selecting .code-editor-input { visibility: hidden; pointer-events: none; }
+.code-editor-selecting { outline: 2px solid var(--ink); outline-offset: -1px; }
+
+.doc-ask-layer { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.doc-ask-mark { position: absolute; border-radius: 2px; background: color-mix(in srgb, var(--ink) 20%, transparent); }
+.doc-ask-mark-focus { background: color-mix(in srgb, var(--ink) 28%, transparent); }
+.doc-ask-mark-pending { background: transparent; outline: 1.5px dashed var(--ink); outline-offset: 1px; }
+.doc-ask-mark-asked { background: color-mix(in srgb, var(--ink) 10%, transparent); }
+
+/* A passage's ends: a bar the height of its row with a knob (above the start, below the end), wide enough to grab
+   with a touchpad. */
+.doc-ask-handle { position: absolute; width: 16px; margin-left: -8px; pointer-events: auto; cursor: ew-resize; touch-action: none; }
+.doc-ask-handle::before { content: ''; position: absolute; left: 7px; top: 0; bottom: 0; width: 2px; background: var(--ink); }
+.doc-ask-handle::after { content: ''; position: absolute; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--ink);
+  box-shadow: 0 0 0 2px var(--sheet); }
+.doc-ask-handle-start::after { top: -11px; }
+.doc-ask-handle-end::after { bottom: -11px; }
+
+.doc-ask-pending-note { position: absolute; margin: 0; padding: 2px 8px; border-radius: 6px; background: var(--ink); color: var(--sheet);
+  font: 12.5px/1.5 var(--font-ui); white-space: nowrap; }
+
+/* The question, under the passage last made or changed: it scrolls with the text. */
+.doc-ask-bubble { position: absolute; display: grid; gap: 8px; width: min(520px, calc(100% - var(--gutter-room, 40px) - 16px));
+  padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--sheet); color: var(--text);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.16); pointer-events: auto; cursor: auto; user-select: text; font-family: var(--font-ui); }
+.doc-ask-bubble::before { content: ''; position: absolute; top: -7px; left: 18px; width: 12px; height: 12px; transform: rotate(45deg);
+  border-left: 1px solid var(--line); border-top: 1px solid var(--line); background: var(--sheet); }
+.doc-ask-input { min-height: 54px; resize: vertical; }
+.doc-ask-actions { display: flex; align-items: center; gap: 8px; }
+.doc-ask-actions > .muted { flex: 1; min-width: 0; }
+/* While a passage is being dragged, or Ctrl or Shift is held to add or stretch one, the bubble lets the text under it
+   be reached. */
+.doc-ask-dragging .doc-ask-bubble, .doc-ask-through .doc-ask-bubble { pointer-events: none; opacity: 0.35; }
+
+.doc-asked { position: absolute; max-width: min(520px, calc(100% - 60px)); margin: 0; }
+
+/* The viewer's Ask: pressed while passages are being selected. */
+.doc-ask-toggle[aria-pressed='true'] { box-shadow: inset 0 0 0 1px var(--ink); }
+.doc-ask-hint { margin: 0 0 8px; }
+.doc-ask-hint kbd { padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; font: 11.5px var(--font-mono); }

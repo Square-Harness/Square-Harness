@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Every text file of the folder other than Markdown notes (LaTeX, code, plain text) has its own conversation, as notes
+  do. **Ask** at the top of the file viewer (or Ctrl+I, ⌘+I on a Mac; again to stop) selects passages of the file:
+  drag across one, or double-click where it starts and where it ends; hold Ctrl to add another, Shift+click to
+  stretch the nearest one, drag a passage's ends to move them (passages that overlap are joined). A bubble under the
+  passage takes the question; scrolling never drops a passage, a click outside the file or Escape does. The
+  Assistant reads the file with the passages marked, each with its lines and characters; a change is made by Revise
+  on that file, at the passages. The conversation is created in the file's project, or a new one named after the
+  file, which stays where it is. Markdown notes keep their block-by-block Ask.
 - Editing a file while Revise works on it no longer loses the revision: your saved edits are merged into it line by
   line when it is saved (a block of yours that touches a line the revision changed is dropped and listed), and the
   reply always warns that a merge happened. Edits that break LaTeX compilation (or Python or JSON syntax) are kept

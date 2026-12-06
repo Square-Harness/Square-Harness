@@ -352,7 +352,7 @@ function ChatRows({ route, app, chats, query = '', nested = false, titles = fals
                 }, 0))
               }}>
               <span className="side-body">
-                <span className="side-name">{chat.notes && <span className="side-notes-mark" title={'The conversation of the notes ' + chat.notes}><FileIcon size={14} /></span>}
+                <span className="side-name">{chat.notes && <span className="side-notes-mark" title={(/\.md$/i.test(chat.notes) ? 'The conversation of the notes ' : 'The conversation of the file ') + chat.notes}><FileIcon size={14} /></span>}
                   {query && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline mathProse limit={110}>{chat.title}</Inline>}</span>
                 {!titles && query && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}
                 {!titles && <span className="side-meta">

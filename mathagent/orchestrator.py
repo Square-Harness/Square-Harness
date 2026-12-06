@@ -969,9 +969,14 @@ class Orchestrator:
                              if not self.state.get('notes') or item['function']['name'] == 'inspect_office')
         if self.state.get('notes'):
             modes = tools[0]['function']['parameters']['properties']['mode']['enum']
-            modes[:] = [mode for mode in modes if mode not in notes.WRITERS] + [notes.MODE]
-            tools[0]['function']['parameters']['properties']['target']['description'] = (
-                'notes only: set by the controller to the notes of this conversation.')
+            if notes.is_notes(self.state['notes']['path']):
+                modes[:] = [mode for mode in modes if mode not in notes.WRITERS] + [notes.MODE]
+                tools[0]['function']['parameters']['properties']['target']['description'] = (
+                    'notes only: set by the controller to the notes of this conversation.')
+            else:  # a document conversation: revise is its writer, on its file
+                modes[:] = [mode for mode in modes if mode not in notes.DOCUMENT_WRITERS]
+                tools[0]['function']['parameters']['properties']['target']['description'] = (
+                    'revise only: set by the controller to the file of this conversation.')
         return tools
 
     def _workspace_excerpt(self, workspace, name, args):
@@ -1081,7 +1086,9 @@ class Orchestrator:
     def _model_messages(self):
         at = self.state.get('history_prefix_count', 0)
         messages = with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'), at)
-        return with_notebook_evidence(messages, (self.state.get('notes') or {}).get('source'), at, name='read_notes')
+        asked = self.state.get('notes') or {}
+        return with_notebook_evidence(messages, asked.get('source'), at,
+                                      name='read_notes' if notes.is_notes(asked.get('path') or '') else 'read_asked_document')
 
     def _payload(self, tools, instruction='', output_cap=None, lead_input_limit=None):
         last = self.state.get('last_call') or {}
@@ -1316,7 +1323,8 @@ class Orchestrator:
         if 'write_file' in names:
             parts.append(POLICY_WRITE)
         if self.state.get('notes'):
-            parts.append(notes.assistant_policy(self.state['notes']['path']))
+            path = self.state['notes']['path']
+            parts.append(notes.assistant_policy(path) if notes.is_notes(path) else notes.document_assistant_policy(path))
         if 'file_changes' in names:
             parts.append(self.agent.file_versions.context())
         office = getattr(self.agent, 'office', None)
@@ -1525,14 +1533,21 @@ class Orchestrator:
             from .web_research import allowed
             if args['files'] or self.state.get('required_mode') or not allowed(self.agent.workspace, self.state['query']):
                 raise ValueError('Public web research requires a public objective and permitted online sources.')
-        elif args['mode'] not in JOB_MODES and not (args['mode'] == notes.MODE and self.state.get('notes')):
+        elif args['mode'] not in JOB_MODES and not (args['mode'] == notes.MODE and self.state.get('notes')
+                                                    and notes.is_notes(self.state['notes']['path'])):
             raise ValueError('Unknown worker mode')
-        if self.state.get('notes'):
+        if self.state.get('notes') and notes.is_notes(self.state['notes']['path']):
             if args['mode'] in notes.WRITERS:
                 raise ValueError('This conversation belongs to the notes ' + self.state['notes']['path'] + ': delegate '
                                  'notes to change them. writeup, summarize, document and revise are not available here.')
             if args['mode'] == notes.MODE:
                 args['target'] = self.state['notes']['path']  # the notes of this conversation, whatever was given
+        elif self.state.get('notes'):
+            if args['mode'] in notes.DOCUMENT_WRITERS:
+                raise ValueError('This conversation belongs to the file ' + self.state['notes']['path'] + ': delegate '
+                                 'revise to change it. writeup, summarize and document are not available here.')
+            if args['mode'] == 'revise':
+                args['target'] = self.state['notes']['path']  # the file of this conversation, whatever was given
         if 'target' in args and args['mode'] not in ('revise', notes.MODE):
             del args['target']  # only a revision has a target
         target = self._revision_target(args) if args['mode'] in ('revise', notes.MODE) else None
@@ -1923,7 +1938,8 @@ class Orchestrator:
                                     'Preserve assumptions and conjectures; verify mathematical claims when needed.')
         if args['mode'] != 'web_research' and self.state.get('notebook_source'):
             child['context']['notebook_source'] = self.state['notebook_source']
-        if args['mode'] == notes.MODE:
+        if args['mode'] == notes.MODE or (args['mode'] == 'revise' and self.state.get('notes')):
+            # The file asked from and the place asked about: a block of notes, or the passages selected in a document.
             child['context']['notes'] = {key: self.state['notes'][key] for key in ('path', 'place')}
         if shared_proof_objective:
             child['shared_proof_objective'] = shared_proof_objective

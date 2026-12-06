@@ -972,7 +972,9 @@ The source of truth for the machine-readable version is
     schema drops writeup, summarize, document and revise, `_validate_delegate`
     refuses them, `Hub.route` refuses them as explicit @modes, and `write_file`
     and `create_office` are not offered; `notes` is never a delegate mode
-    elsewhere (not in `router.JOB_MODES`);
+    elsewhere (not in `router.JOB_MODES`). The conversation of another text
+    file (a document conversation, below) has `revise` as its writer instead,
+    forced onto that file;
   - `gui/texsync.py` pairs a standalone LaTeX source with its sibling PDF.
     Source/PDF navigation uses a SyncTeX map when the PDF, saved source and
     recorded local compilation inputs match their recorded digests. A saved
@@ -1349,12 +1351,12 @@ documented together when releasing these features.
 | Assistant | `orchestrator.py` | Owns the conversation, delegates to `router.JOB_MODES`, persists each child before running it and its result before returning it |
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
 | | `review_position.py` | The literature review started beside a review: its question, the own-preprint marks and the "Position in the literature" part of the reply |
-| | `documents.py`, `revisions.py`, `notes.py` | The writers, which only write: a new document (Document); a change to a file of the folder, its kept versions and reverts (Revise); a notes conversation (the notes with the request where it was asked, the routing step's and the Assistant's paragraphs, the notes worker's rules, and the Markdown structure the Document worker also follows) |
+| | `documents.py`, `revisions.py`, `notes.py` | The writers, which only write: a new document (Document); a change to a file of the folder, its kept versions and reverts (Revise); a notes or document conversation (the file with the request where it was asked, or with the selected passages marked, the routing step's and the Assistant's paragraphs, the notes worker's rules, and the Markdown structure the Document worker also follows) |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
 | | `gui/inference.py`, `gui/store.py`, `gui/watch.py`, `gui/effort.py` | Fair model-request admission; read-only job views, chats, settings, uploads, templates; watching `.mathagent/`; effort budgets |
-| | `gui/projects.py`, `gui/notes_projects.py` | Project notebooks and their folders; the project of a notes conversation (its own, or a new one with the notes moved or copied into its folder) |
+| | `gui/projects.py`, `gui/notes_projects.py` | Project notebooks and their folders; the project of a notes or document conversation (its own, or a new one with the notes moved or copied into its folder; a document stays in place) |
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
 | Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
 
@@ -2575,6 +2577,42 @@ asked block's distance from the top of the view, and the new viewer scrolls that
 block back to the same height. `ChatView` opens the notes once when the
 conversation opens on a wide screen. Sidebar rows carry `notes` (the path) and
 show a document mark (`side-notes-mark`, the colour of the project marks).
+
+A document conversation is the same conversation for any other text file the
+Revise worker can change (`notes.is_document`: a `tools.TEXT` suffix other than
+`.md`, and `revisions.is_revisable`): `chat['notes']['path']` binds it, and
+`store.notes_chat` finds or creates it as for notes. Its project is settled the
+same way, except that a document is never moved or copied
+(`notes_projects.document_name` names a new project after a LaTeX `\title` or the
+file name; `document_notice` says the file stays where it is). The viewer learns
+that a file has one from `conversation` in `GET /api/files/view` (its path in the
+open folder). **Ask** at the top of the viewer, or Ctrl/⌘+I, starts selecting
+passages (`components/DocumentAsk.tsx`, pure logic in `frontend/src/selections.ts`):
+`CodeEditor` sets its textarea aside (`selecting`), forces line numbering, and
+draws `SelectionLayer` over the text (`overlay`). Places are measured on the
+numbered lines (`posFromPoint`: the line's box, then `caretPositionFromPoint`;
+`domPoint` and `Range.getClientRects` draw them). A drag, two double-clicks
+(`pending` holds the first word), Ctrl/⌘ to add, Shift+click to stretch the
+nearest (`stretchNearest`) and handle drags all end in `merged` (overlaps
+joined). A click outside the file (`pointerdown` and `pointerup` within 6 px,
+not on a scroll bar: `onScrollbar`, `.scroll-rail`) or Escape twice ends it;
+scrolling changes nothing. The request carries `notes: {selections: [{start:
+[line, column], end, text}]}`, columns in code points from 1, the end
+exclusive (`selectionsOf`; `notes.checked_selections` validates them and moves an
+end at a line's start to the end of the line before). `Hub._notes_turn` finds
+each passage again (`notes.locate`: its place while it holds its text, else the
+nearest occurrence; overlaps joined; the others quoted as missing), and
+`notes.document_source` gives the planners the numbered file with the passages
+marked `⟦n⟧ … ⟦/n⟧` and the request after the last one, with each passage's
+lines and characters (`read_asked_document` for the Assistant, `document_file` for
+the routing step). The writer is `revise`, its target forced to the file
+(`_validate_delegate`, `_validated_tasks`); writeup, summarize and document are
+refused (`notes.DOCUMENT_WRITERS`, also as @modes in `Hub._notes_request`), and
+`write_file` is not offered. The child's `context['notes']` carries the passages,
+and `workers._revise_document` adds `notes.document_place` (the passages found
+again in the working copy, marked) to the Revise rules; the revision is finished
+as any other (its list of changes is the reply). The transcript item's `notes`
+holds `selections` (bounds only); **Asked in** opens the file at the first one.
 
 ### Change how a skill works
 

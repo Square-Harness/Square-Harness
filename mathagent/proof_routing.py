@@ -481,12 +481,12 @@ def _names_part(request):
 
 def _validated_tasks(decision, query, files=(), reading=(), known=(), notes_path=None):
     """`known`: the workspace paths the routing step was shown; a task may name them like attachments. `notes_path`:
-    the notes of a notes conversation, which its writing tasks change (notes.py)."""
+    the file of a notes or document conversation, which its writing tasks change (notes.py)."""
     tasks = decision.get('tasks') or []
     allowed = set(files) | set(known) | ({notes_path} if notes_path else set())
     if notes_path:
-        # The notes worker is the only writer there: a write-up, a document or a revision asked for is a change to the
-        # notes, validated as a revision of them and named notes below.
+        # The file's own writer is the only one there: a write-up, a document or a revision asked for is a change to
+        # the file, validated as a revision of it (named notes below for notes).
         tasks = [{**task, 'mode': 'revise', 'target': notes_path}
                  if isinstance(task, dict) and task.get('mode') in (*notes.WRITERS, notes.MODE) else task
                  for task in tasks] if isinstance(tasks, list) else tasks
@@ -640,7 +640,7 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), notes_path
         (later if waits or document and other_work else assignments).append(assignment)
     if later and not assignments and not questions:
         assignments.append(later.pop(0))  # Nothing in this turn precedes it.
-    if notes_path:
+    if notes_path and notes.is_notes(notes_path):
         for assignment in [*assignments, *later]:
             if assignment['mode'] == 'revise':
                 assignment['mode'] = notes.MODE
@@ -752,13 +752,19 @@ it asks to look at files before deciding (route "inspect"), while inspections su
         material['notebook_inspection'] = ('The answerer already has the turn-specific result of the requested '
                                            'project notebook lookup. No workspace read is needed for it.')
     schema, policy, notes_path = SCHEMA, POLICY, None
-    if notes_context:
+    if notes_context and notes.is_notes(notes_context['path']):
         # A notes conversation (notes.py): the notes with the request in place, and the notes worker for any change.
         notes_path = notes_context['path']
         material['notes_file'] = notes_context['source']
         policy = POLICY + notes.routing_policy(notes_path)
         schema = copy.deepcopy(SCHEMA)
         schema['properties']['tasks']['items']['properties']['mode']['enum'].append(notes.MODE)
+    elif notes_context:
+        # A document conversation: the file with the selected passages marked and the request after them; revise, on
+        # that file, for any change.
+        notes_path = notes_context['path']
+        material['document_file'] = notes_context['source']
+        policy = POLICY + notes.document_routing_policy(notes_path)
     messages = [{'role': 'system', 'content': policy}]
     for item in history:
         if item.get('role') == 'user' and item.get('images'):

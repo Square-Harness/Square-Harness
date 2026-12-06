@@ -16,7 +16,7 @@ import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
 import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
-import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
+import { callName, callPayload, DOCUMENT_EXCLUDED, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
 import { workPreferences } from '../panels'
@@ -715,7 +715,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')} ref={fieldBox}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
-            exclude={data?.notes ? NOTES_EXCLUDED : undefined}
+            exclude={data?.notes ? /\.md$/i.test(data.notes.path) ? NOTES_EXCLUDED : DOCUMENT_EXCLUDED : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
@@ -927,16 +927,22 @@ function sentMessages(transcript: TranscriptItem[]) {
   return sent
 }
 
-/** Where in the notes a question of a notes conversation was asked: opens the notes at that block. */
+/** Where in its file a question of a notes or document conversation was asked: opens the file at that block (notes),
+ * or at the first passage selected (another text file). */
 function NotesPlace({ notes }: { notes: NonNullable<TranscriptItem['notes']> }) {
   const { status } = useApp()
   const route = useRoute()
   const path = (status?.workspace_path ? status.workspace_path + '/' : '') + notes.path
-  const lines = notes.start && notes.end ? { start: notes.start, end: notes.end } : undefined
-  const where = !lines ? (notes.quoted ? ' · a passage since changed' : '') : lines.start === lines.end ? ` · line ${lines.start}` : ` · lines ${lines.start}–${lines.end}`
+  const first = notes.selections?.[0]
+  const lines = first ? { start: first.start[0], end: first.end[0] } : notes.start && notes.end ? { start: notes.start, end: notes.end } : undefined
+  const more = (notes.selections?.length || 0) > 1 ? ` and ${notes.selections!.length - 1} more passage${notes.selections!.length > 2 ? 's' : ''}` : ''
+  const where = !lines ? (notes.quoted ? ' · a passage since changed' : '')
+    : (lines.start === lines.end ? ` · line ${lines.start}` : ` · lines ${lines.start}–${lines.end}`) + more
+  // A text file opens at the passage (its lines marked); notes open rendered (lines would open their source).
+  const target = { kind: 'file' as const, path, ...(notes.selections && lines ? { lines } : {}) }
   return <p className="message-sources message-notes"><span>Asked in</span>{' '}
-    <a href={viewerHref(route, { kind: 'file', path })} title="Show the notes"
-      onClick={(event) => { if (event.button || event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); openViewer({ kind: 'file', path }) }}>
+    <a href={viewerHref(route, target)} title={notes.selections ? 'Show the file at this passage' : 'Show the notes'}
+      onClick={(event) => { if (event.button || event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); openViewer(target) }}>
       <FileIcon size={13} /> {notes.path.split('/').pop()}</a>{where}</p>
 }
 

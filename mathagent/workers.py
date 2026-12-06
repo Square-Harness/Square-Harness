@@ -1233,6 +1233,10 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     else:
         table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
         rules = revisions.instructions(target, lines, draft.check_note, look=bool(draft.look), slides=table)
+        asked = child['context'].get('notes') or {}
+        if asked.get('path') == target and asked.get('place'):
+            # A document conversation: the passages the user selected, found again in the working copy.
+            rules += notes.document_place(working, asked['place'])
     note = agent.run(goal + rules + revisions.changes_since(root, host.chat_id, target, working), emit, fresh=True,
                      recover_empty_tool_answer=True)
     if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:

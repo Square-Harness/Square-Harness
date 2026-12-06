@@ -957,17 +957,19 @@ _notes_lock = threading.Lock()
 
 
 def notes_chat(root, relative, think=True, model='', *, join=None):
-    """The conversation of a notes file: a Markdown file of the folder (`relative` to it), asked about from the file
-    viewer. The conversation bound to that path (or to the copy made of it), otherwise a new Assistant conversation
+    """The conversation of a notes file (a Markdown file of the folder, `relative` to it) or of a document (any other
+    text file the Revise worker can change), asked about from the file viewer. The conversation bound to that path (or to the copy made of it), otherwise a new Assistant conversation
     in the notes' project (notes_projects): their project's, or a new one. `join(chat_id, project_id)` moves a
     conversation the notes come from into a new project, False when it is busy. Returns (conversation, what was
     settled for a new project: its id, the files placed and the conversations moved, or None)."""
-    from .. import notes
-    if not isinstance(relative, str) or not notes.is_notes(relative):
-        raise ValueError('Only a Markdown file (.md) has a notes conversation')
+    from .. import notes, revisions
+    if not isinstance(relative, str) or not notes.has_conversation(relative):
+        raise ValueError('Only a Markdown file or another text file (LaTeX, code, plain text) has a conversation of its own')
     path = Workspace(root).path(relative)
     if not path.is_file() or is_project_notebook(relative):
-        raise ValueError(f'{relative} is not a Markdown file of the open folder')
+        raise ValueError(f'{relative} is not a text file of the open folder')
+    if not notes.is_notes(relative) and not revisions.is_revisable(path):
+        raise ValueError(f'{relative} is not a text file of the open folder that can be changed here')
     relative = path.relative_to(Path(root).resolve()).as_posix()
     with _notes_lock:
         rows = [row for row in list_chats(root) if row.get('notes')]
@@ -1060,6 +1062,19 @@ def _settle_notes(root, relative, path, think, model, join):
     data = path.read_bytes()
     if len(data) > MAX_FILE_BYTES:
         raise ValueError(f'{relative} is too large to be worked on as notes')
+    from .. import notes
+    if not notes.is_notes(relative):
+        # A document stays where it is, with the files beside it (notes_projects): only its conversations join.
+        created = projects.create_project(root, notes_projects.document_name(decode_text(data, path.name)[0], relative))
+        chat = create_chat(root, 'free', think, model, project_id=created['id'], notes={'path': relative})
+        joined, busy = [], []
+        for source in sources:
+            moved = join(source['id'], created['id']) if join else bool(set_chat_project(root, source['id'], created['id']))
+            (joined if moved else busy).append(source)
+        append_items(root, chat['id'], [{'role': 'notice', 'content': notes_projects.document_notice(
+            created['name'], relative, [w['title'] or 'New conversation' for w in joined],
+            [w['title'] or 'New conversation' for w in busy])}])
+        return load_chat(root, chat['id']), {'project': created['id'], 'joined': [w['id'] for w in joined], 'files': []}
     created = projects.create_project(root, notes_projects.project_name(decode_text(data, path.name)[0], relative))
     others = [name for source in sources for name in notes_projects.conversation_files(root, source)]
     placed = notes_projects.place(root, relative, created['id'], data, move=not sources and not _cites(root, relative),

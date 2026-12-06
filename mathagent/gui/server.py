@@ -663,8 +663,9 @@ def chat_create(h, body):
 
 @route('POST', '/api/notes/chat')
 def notes_chat(h, body):
-    """The conversation of a Markdown file of the open folder (`path`, relative to it), created on first use in the
-    notes' project (a new one for notes outside any project): the file viewer's Ask sends its questions there."""
+    """The conversation of a Markdown file or another text file of the open folder (`path`, relative to it), created on
+    first use in the file's project (a new one for a file outside any project): the file viewer's Ask sends its
+    questions there."""
     hub = h.server.hub
     return _chat_view(hub.notes_chat(body.get('path')), hub.root)
 
@@ -1035,7 +1036,19 @@ def files_view(h, body):
     with hub.uploads.publication:
         result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0], offset=_offset(h))
     pair = texsync.pair_of(hub.base, path) if result.get('kind') in ('text', 'pdf') else None
-    return {**result, 'pair': pair} if pair else result
+    if pair:
+        result = {**result, 'pair': pair}
+    if result.get('kind') == 'text' and result.get('editable'):
+        # A text file of the open folder other than notes has a conversation of its own (Ask, notes.py): its path there.
+        try:
+            file = (Path(hub.base) / result['path']).resolve()
+            relative = file.relative_to(Path(hub.root).resolve()).as_posix()
+        except (OSError, ValueError):
+            relative = None
+        if (relative and notes.is_document(relative) and not any(part.startswith('.') for part in relative.split('/'))
+                and revisions.is_revisable(file)):
+            result = {**result, 'conversation': relative}
+    return result
 
 
 @route('POST', '/api/files/sync/forward')

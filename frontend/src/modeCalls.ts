@@ -42,6 +42,8 @@ export const callName = (mode: string) => HANDLES[mode] || mode
 export const callNames = (mode: string) => [...new Set([callName(mode), mode])]
 /** The writers a notes conversation does not offer: its own notes worker is its only writer (notes.py). */
 export const NOTES_EXCLUDED: RouteMode[] = ['writeup', 'summarize', 'document', 'revise', 'tikz']
+/** The writers the conversation of another text file does not offer: Revise, on that file, is its writer. */
+export const DOCUMENT_EXCLUDED: RouteMode[] = ['writeup', 'summarize', 'document', 'tikz']
 /** Exact names and handle prefixes take precedence over words inside a label; `exclude`, modes this conversation lacks. */
 export const modeOptions = (query: string, exclude: RouteMode[] = []) => {
   const names = (item: typeof MODE_CALLS[number]) => callNames(item.mode)

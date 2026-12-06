@@ -4,6 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react'
 import { normalizeMathBlocks } from '../mathtext'
 import { blocksAround, lineAt, noteBlocks, type NoteBlock } from '../notes'
+import type { Passage } from '../selections'
 import { ErrorNote } from './common'
 import { Markdown } from './Markdown'
 import { Square } from './Square'
@@ -12,7 +13,9 @@ import './Notes.css'
 /** A question asked about a block from the notes, shown under that block until its turn ends (`task`, the Assistant
  * turn or queued message that answers it; `seen` once it was seen running). */
 export type AskedQuestion = { id: string; start: number; source: string; question: string; state: 'sending' | 'working' | 'error'
-  error?: string; task?: string; seen?: boolean; sent: number }
+  error?: string; task?: string; seen?: boolean; sent: number
+  /** Asked about passages selected in a text file (DocumentAsk.tsx) rather than a block of notes. */
+  passages?: Pick<Passage, 'start' | 'end'>[] }
 
 // The questions asked from each file, kept while the viewer is replaced (opening the conversation beside the notes).
 const askedByPath = new Map<string, AskedQuestion[]>()
