@@ -721,11 +721,12 @@ def chat_revision(h, body, id, revision):
 @route('POST', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>') + '/revert')
 def chat_revision_revert(h, body, id, revision):
     """Put the file back as it was before the revision, right after its turn; refused (409) if the file changed
-    since, unless force is true. With block (a number from the diff's rows), only that changed block."""
-    block = body.get('block')
-    if block is not None and type(block) is not int:
-        raise ValueError('block is the number of a changed block')
-    return h.server.hub.revert_revision(id, revision, force=body.get('force') is True, block=block)
+    since, unless force is true. With block (a number from the diff's rows) and expected (the digest the diff was
+    read with), only that changed block."""
+    block, expected = body.get('block'), body.get('expected')
+    if block is not None and (type(block) is not int or not isinstance(expected, str)):
+        raise ValueError('block is the number of a changed block, and expected the digest of the file it was read from')
+    return h.server.hub.revert_revision(id, revision, force=body.get('force') is True, block=block, expected=expected)
 
 
 def _offset(h):

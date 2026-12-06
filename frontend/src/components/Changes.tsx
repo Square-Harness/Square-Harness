@@ -38,15 +38,13 @@ export function RevisionActions({ outputs }: { outputs: NonNullable<TranscriptIt
   </>
 }
 
-/** Where the file stands now, when it is no longer as the revision left it. */
+/** What the diff compares, and where the file stands when it is no longer as the revision left it. */
 function stateNote(revision: Revision): ReactNode {
-  if (revision.current === 'missing') return <p className="changes-state">The file is no longer in the folder.</p>
-  if (revision.current === 'changed') return <p className="changes-state">The file was changed after these changes were made: they are shown as the revision saved them.</p>
-  if (revision.reverted && revision.current === 'before') return <p className="changes-state">These changes were reverted {ago(revision.reverted)}.</p>
-  if (revision.current === 'before') return <p className="changes-state">The file is back to its version before these changes.</p>
-  const back = revision.reverted_blocks?.length || 0
-  if (back) return <p className="changes-state">{back === 1 ? 'One change was' : `${back} changes were`} reverted: {back === 1 ? 'it is' : 'they are'} shown faded below.</p>
-  return null
+  if (revision.current === 'missing') return <p className="changes-state">The file is no longer in the folder: the changes are shown as the revision saved them.</p>
+  if (revision.reverted && revision.current === 'before') return <p className="changes-state">These changes were reverted {ago(revision.reverted)}: they are shown faded, as the revision saved them.</p>
+  if (revision.current === 'before') return <p className="changes-state">The file is back to its version before these changes: they are shown faded, as the revision saved them.</p>
+  return <p className="changes-state changes-scope">The file before this revision, compared with the file as it is now
+    {revision.current === 'changed' ? ': the edits made to it since, yours included, are among the changes.' : '.'}</p>
 }
 
 const NONE: number[] = []
@@ -87,8 +85,6 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   // Revert all asks first; `conflict` once the server answered that the file changed after the panel read it.
   const [asking, setAsking] = useState(false)
   const [conflict, setConflict] = useState(false)
-  // The blocks a revert just put back, shown at once; the reading that follows confirms them.
-  const [done, setDone] = useState<number[]>(NONE)
   const refocus = useRef<number | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const path = data?.path || item?.outputs?.document || ''
@@ -107,28 +103,33 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
       else setFailure((reason as Error).message)
     } finally { setBusy(false) }
   }
+  // A block put back is an edit of the file like the user's own: the diff read again no longer has it. A file changed
+  // since the diff was read is refused, and the diff is read again.
+  const digest = data?.digest
   const revertBlock = useCallback(async (block: number) => {
     setBusy(true); setFailure(''); setNote('')
     try {
-      const result = await api.revertRevision(chat.id, revision, false, block)
-      setDone(result.reverted_blocks)
+      const result = await api.revertRevision(chat.id, revision, false, block, digest)
       setNote(result.note || '')
       refocus.current = block
       await load()
-    } catch (reason) { setFailure((reason as Error).message) }
-    finally { setBusy(false) }
-  }, [chat.id, revision, load])
-  // Once a block is put back, the focus its button had goes to the block's "Reverted" tag: the next Tab is the next change.
+    } catch (reason) {
+      setFailure((reason as Error).message)
+      if (reason instanceof ApiError && reason.status === 409) await load()
+    } finally { setBusy(false) }
+  }, [chat.id, revision, load, digest])
+  // Once a block is put back, the focus its button had goes to the next change (the block put back left the diff, and
+  // the next change now has its number), or to the document.
   useEffect(() => {
     const box = scroller.current, block = refocus.current
     if (busy || block === null || !box) return
     refocus.current = null
     if (document.activeElement !== document.body && !box.contains(document.activeElement)) return
-    const tag = box.querySelector<HTMLElement>(`.diff-block-tag[data-block="${block}"]`) || box
-    tag.focus({ preventScroll: true })
+    const next = box.querySelector<HTMLElement>(`tr[data-block="${block}"] .diff-block-action`) || box
+    next.focus({ preventScroll: true })
   }, [busy])
-  const back = useMemo(() => data?.reverted ? 'all' as const
-    : done.length ? [...new Set([...(data?.reverted_blocks || NONE), ...done])] : data?.reverted_blocks || NONE, [data, done])
+  // Changes put back as a whole are shown faded, as the revision saved them.
+  const back = data?.compared === 'saved' && data.current === 'before' ? 'all' as const : NONE
   // The changed blocks, in the document's order, and the one the header's arrows last went to.
   const blocks = useMemo(() => [...new Set((data?.diff && data.rows || []).flatMap((row) => row.type !== 'skip' && row.block !== undefined ? [row.block] : []))], [data])
   const [at, setAt] = useState(-1)
@@ -168,7 +169,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
             ? <details className="work-fold changes-summary"><summary>What changed, in words</summary><Markdown>{data.summary}</Markdown></details>
             : <section className="changes-summary" aria-label="What changed"><Markdown>{data.summary}</Markdown></section>)}
           {data.diff && data.rows && <DiffTable rows={data.rows} path={data.path} reverted={back} current={blocks[at]}
-            onRevert={revertable && data.current === 'after' ? revertBlock : undefined} busy={busy} />}
+            onRevert={revertable && data.compared === 'now' && data.digest ? revertBlock : undefined} busy={busy} />}
           {data.truncated && <p className="muted small">The document stops here: it is too long to show in full.</p>}
         </>}
       </div>
@@ -176,7 +177,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     </div>
     {asking && <Modal title="Revert these changes?" icon={<UndoIcon />} tone="danger" onClose={busy ? undefined : () => setAsking(false)}>
       <p><strong>{name}</strong> is put back as it was before these changes.</p>
-      {changed && <p>The file was changed after these changes were made: reverting also discards those later changes.</p>}
+      {changed && <p>The file was changed after these changes were made, and those edits are among the changes shown: reverting also discards them.</p>}
       <ErrorNote>{failure}</ErrorNote>
       <div className="modal-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => setAsking(false)}>Cancel</button>

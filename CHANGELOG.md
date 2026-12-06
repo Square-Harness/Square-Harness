@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Editing a file while Revise works on it no longer loses the revision: your saved edits are merged into it line by
+  line when it is saved (a block of yours that touches a line the revision changed is dropped and listed), and the
+  reply always warns that a merge happened. Edits that break LaTeX compilation (or Python or JSON syntax) are kept
+  and reported. When another conversation's revision of the same file is saved first, the later one is still not
+  saved, with a message that says so. The same holds for the notes of a notes conversation.
+- **View changes** compares the file before the revision with the file as it is now: your edits since are among the
+  changes shown, and the panel says so. **Revert this change** works on that comparison and counts as an edit of the
+  file: it no longer keeps a copy of its own. Once the file is reverted or gone, the panel shows the change as the
+  revision saved it.
 - The next revision of a file is shown what changed in it since the conversation last had it (your edits, a revert),
   as your own edits to keep, and the conversation's last change to it, instead of its last three changes.
 - A text file you attach to a message is kept, as it was when the message was sent, as the conversation's first

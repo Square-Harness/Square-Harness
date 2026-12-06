@@ -2048,11 +2048,29 @@ When it finishes, the file is saved in place and the reply explains the
 changes in plain words, from the actual difference between the two versions:
 what the document now says (what a new exercise asks and how it is solved, what
 a proof argues), so that you can check the substance without reading the
-source. Nothing is saved if the worker does not finish, or if the file changes
-on disk while it works.
+source. Nothing is saved if the worker does not finish.
 
-Select **View changes** beside the revision to compare the saved versions,
-including Markdown and plain text. The viewer shows deleted and added lines,
+If you (or another program) edit the file while the worker is revising it,
+your edits are merged into the revision when it is saved, line by line:
+changes in different places are all kept, and lines you add at the place
+where the revision adds some go below them. A block of lines you changed that
+touches a line the revision changed (or inside which the revision inserted
+lines) is dropped whole, and the reply lists it. The reply always warns that
+a merge happened, since a sentence or a formula may read wrongly where the
+two meet. If your edits break the LaTeX compilation (or the Python or JSON
+syntax), they are kept and the reply says so; the PDF then shows the revision
+without them. A file deleted or renamed meanwhile, or saved in another
+encoding, is not revised. If another conversation's revision of the same file
+was saved first, this one is not saved: ask again. Only saved edits are
+merged: an editor tab of the file holding unsaved text is not saved over the
+revision, it tells you the file changed, and **Reload it** shows the new
+version.
+
+Select **View changes** beside the revision to compare the file as it was
+before the revision with the file as it is now, including Markdown and plain
+text: edits made since, yours included, are among the changes it shows. Once
+the file is back to its version before (reverted) or gone, the panel shows the
+change as the revision saved it. The viewer shows deleted and added lines,
 highlights the changed words, and displays the line numbers before and after.
 Use the arrows beside "Change 2 of 7", or the strip beside the scroll bar, to
 jump between changes in a long file. Long unchanged stretches are folded (three
@@ -2063,12 +2081,14 @@ The reply
 in the conversation says what changed in words; the panel keeps that account
 folded under **What changed, in words** so that the changes come first.
 
-Once the turn finishes, **Revert this change** restores a single block and
-keeps the other edits. Point at the block, tab to its button or use the
-visible control on a touch screen. **Revert all** restores the original file.
-If the file has since been edited, this asks for confirmation before replacing
-those later edits. These controls are available until your next message.
-The saved comparison stays in **Results** afterwards, until the conversation
+Once the turn finishes, **Revert this change** restores a single block as it
+was before the revision and keeps the other edits. It counts as an edit of the
+file, like your own: nothing more is kept, and it cannot itself be undone from
+the panel. Point at the block, tab to its button or use the visible control on
+a touch screen. **Revert all** restores the original file. If the file has
+since been edited, this asks for confirmation before replacing those later
+edits. These controls are available until your next message.
+The comparison stays in **Results** afterwards, until the conversation
 changes the same file again: only the latest change to a file keeps its
 versions, and an earlier card then says "Modified again later in this
 conversation", with a link to the latest changes. You can also ask for a new
@@ -2199,7 +2219,9 @@ computation a Python Lab run, and so on, each shown in the conversation. Then:
   list of changes. **View changes** in its box shows the change, with
   **Revert** to put the notes back, right after the turn. The notes as they
   were at your first question are the conversation's first version of them:
-  the writer sees what you changed in them since, yours to keep.
+  the writer sees what you changed in them since, yours to keep. Edits you
+  save in the notes while the writer works are merged into its change, as for
+  a revision (see Revise).
 
 The writer keeps notes structured: one block per idea, a heading for each
 topic, a task list (`- [ ] item`) for things to check off, code in fenced

@@ -849,8 +849,24 @@ The source of truth for the machine-readable version is
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
     writer lock and atomically replaces each file. New files are created
-    exclusively. A conflicting source stops a revision. A conflicting PDF
-    stays in place, and the saved source revision reports that warning.
+    exclusively. A conflicting source is merged (`workers._save_revision`):
+    when a revision or document of the same path was published since the
+    worker read the file (`revisions.saved_since`, from the record's `read`
+    and the others' `published_at`) the revision is refused; a deleted file
+    or a changed encoding is refused; otherwise the user's edits are merged
+    line by line (`revisions.merge`: their blocks, adjacent changes joined,
+    that touch a line the revision changed or contain one of its insertions
+    are dropped; insertions at the same place go below the revision's), the
+    merge is checked like the revision and its PDF compiled, and it is
+    written over the file now (retried `MERGE_ATTEMPTS` times if saved again
+    meanwhile). The reply always warns, lists dropped lines, and says when
+    the edits break the check (they are kept; the PDF is then the
+    revision's). The kept pair stays the worker's own version, so the merged
+    edits count as made since; the record notes `merged_sha` and
+    `merged_pdf_sha`, which resume, revert and `Hub._recompile_revision`
+    accept. A refused save discards its unpublished record, as before. A
+    conflicting PDF stays in place, and the saved source revision reports
+    that warning.
     The scratch compile receives the job-name files beside the source
     (`revisions.job_files`: `.bbl`, `.ind`, `.gls`). A build that leaves keys
     undefined which the existing PDF resolves never replaces that PDF, in a
@@ -920,9 +936,11 @@ The source of truth for the machine-readable version is
     records are not writers (`notes_projects.WRITER_KINDS`). Deleting the
     conversation removes its pairs. Intermediate files (call files, the pages a
     worker looked at, unfinished saves) are not deleted.
-  - The revision endpoint computes the saved diff for every text format,
-    including historical Markdown cards. Stored block numbering is preserved
-    when reopening old revisions. A revision whose pair a later version
+  - The revision endpoint diffs the version before the revision against the
+    file now (`compared: 'now'`, with its `digest`), edits since included, for
+    every text format; a file gone or back to the version before shows the
+    saved diff (`'saved'`). Revisions saved before `diff_version` 2 keep the
+    historical matcher (`legacy`). A revision whose pair a later version
     replaced answers 404 with `revisions.SUPERSEDED`; its card says "Modified
     again later in this conversation" with a link to the latest changes
     (`laterRevisions` in `frontend/src/revisions.ts`, through the
@@ -932,9 +950,14 @@ The source of truth for the machine-readable version is
     (`row.old`); **Hide unchanged lines** (a `diff-block-action` on the first
     opened line of a `diff-revealed` tbody) folds it again.
     `POST /api/chats/<id>/revisions/<revision>/revert` permits undo while the
-    chat is idle and has no later user message. A block revert checks the
-    expected current source digest. Full-file undo requires a second
-    confirmation (`force`, after HTTP 409) before discarding later source edits.
+    chat is idle and has no later user message. A block revert names the
+    `digest` it was shown (409 when the file changed since) and puts back
+    one block of that diff; it keeps no copy (only `partial_sha`, the digest
+    it left, for the PDF compiled after it), and it counts as the user's edit:
+    the file is then `changed`, Revert all asks first, and the main agent
+    sees it among the user's changes. Putting back the last differing block
+    reverts the revision. Full-file undo requires a second confirmation
+    (`force`, after HTTP 409) before discarding later source edits.
   - the notes worker of a notes conversation (`notes.py`, mode `notes`, run by
     `workers._revise_document` and finished by `workers._finish_notes`) replaces
     one file in place without an approval, because the user asked from that file:

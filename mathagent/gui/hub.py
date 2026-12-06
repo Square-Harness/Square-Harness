@@ -1346,10 +1346,11 @@ class Hub:
                     break
         return list(dict.fromkeys(selected))
 
-    def revert_revision(self, chat_id, revision_id, force=False, block=None):
+    def revert_revision(self, chat_id, revision_id, force=False, block=None, expected=None):
         """Put back a file as it was before a Revise worker changed it, right after the turn that changed it: the
         conversation is idle and has no later message. `force` also discards changes made to the file since. With
-        `block`, only that changed block is put back (a LaTeX file's PDF is then recompiled, outside the lock)."""
+        `block`, only that block of the changes as shown (the version before against the file now, whose digest is
+        `expected`) is put back (a LaTeX file's PDF is then recompiled, outside the lock)."""
         with self._lock:
             chat = store.load_chat(self.root, chat_id)
             if self._chat_tasks(chat_id, chat)[1]:
@@ -1364,19 +1365,19 @@ class Hub:
             if block is None:
                 record = revisions.revert(self.root, chat_id, revision_id, force=bool(force))
             else:
-                record, text = revisions.revert_block(self.root, chat_id, revision_id, block)
+                record, text = revisions.revert_block(self.root, chat_id, revision_id, block, expected)
             if record.get('reverted'):
                 store.update_item(self.root, chat_id, index,
                                   outputs={**chat['transcript'][index]['outputs'], 'reverted': record['reverted']})
         note = self._recompile_revision(chat_id, record, text) if text is not None and not record.get('reverted') else ''
         self.bus.publish('chat_saved', chat=chat_id)
         self.bus.publish('files', path=record['path'])
-        return {'id': revision_id, 'path': record['path'], 'reverted': record.get('reverted'),
-                'reverted_blocks': record.get('reverted_blocks') or [], 'note': note}
+        return {'id': revision_id, 'path': record['path'], 'reverted': record.get('reverted'), 'note': note}
 
     def _recompile_revision(self, chat_id, record, text):
         """After one block of a LaTeX file was put back: compile it and replace the PDF beside it, if that PDF is still
-        the one the revision (or its last block revert) wrote. Returns a note for the reader, '' when all went well."""
+        one the revision wrote (its own, the one of a merge with edits made meanwhile, or the last block revert's).
+        Returns a note for the reader, '' when all went well."""
         if not record.get('pdf') or record.get('format') != 'tex':
             return ''
         workspace = Workspace(self.root)
@@ -1392,7 +1393,9 @@ class Hub:
                 if (latest.get('reverted') or latest.get('partial_sha') != record['partial_sha']
                         or revisions.sha256(path.read_bytes()) != record['partial_sha']):
                     return 'The source changed again during compilation. The newer revision was preserved.'
-                expected = record.get('partial_pdf_sha') or record['after_pdf_sha']
+                expected = revisions.sha256(pdf_path.read_bytes()) if pdf_path.is_file() else None
+                if expected not in {record.get('partial_pdf_sha'), record.get('merged_pdf_sha'), record['after_pdf_sha']} - {None}:
+                    return 'The PDF was not recompiled: it is no longer the one these changes wrote.'
                 revisions.replace_file(pdf_path, checker.pdf, expected)
                 revisions.update(self.root, chat_id, record['id'], partial_pdf_sha=revisions.sha256(checker.pdf))
                 from . import texsync

@@ -604,13 +604,14 @@ export type ChatListItem = {
 export type DiffRow = { type: 'context' | 'del' | 'add'; old: number | null; new: number | null; text: string; spans?: [number, number][]; block?: number }
   | { type: 'skip'; old: number; new: number; count: number; lines?: string[] }
 /** A file a Revise worker changed: `current` says where the file stands now (still as the revision left it, changed
- * since, back to the version before, or gone). */
+ * since, back to the version before, or gone). The diff (`compared` 'now') goes from the version before the revision
+ * to the file as it is now, edits made since included; `digest` is that file's, which a block revert names. Once the
+ * file is gone or back to the version before, it is the change as the revision saved it (`compared` 'saved'). */
 export type Revision = {
   id: string; path: string; format: string; created: string; request: string; summary: string | null
   added: number; removed: number; reverted: string | null; pdf: string | null; diff: boolean
   current: 'after' | 'changed' | 'before' | 'missing'; rows?: DiffRow[]; truncated?: boolean
-  /** The changed blocks put back one by one (numbers of DiffRow.block). */
-  reverted_blocks?: number[]
+  compared: 'now' | 'saved'; digest?: string
 }
 /** The revert refusal's words when the file changed after the revision. */
 export const REVISION_CHANGED = 'changed since these changes were made'
@@ -1010,11 +1011,12 @@ export const api = {
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
   savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/answers/${answer}`),
   revision: (chat: string, revision: string) => get<Revision>(`/api/chats/${chat}/revisions/${revision}`),
-  /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. With `block`, only that
-   * changed block is put back; `note` says when a LaTeX file's PDF could not be recompiled after it. */
-  revertRevision: (chat: string, revision: string, force = false, block?: number) =>
-    post<{ id: string; path: string; reverted: string | null; reverted_blocks: number[]; note?: string }>(
-      `/api/chats/${chat}/revisions/${revision}/revert`, block === undefined ? { force } : { force, block }),
+  /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. With `block` and
+   * `expected` (the Revision's digest), only that changed block is put back, refused (409) when the file changed since
+   * the diff was read; `note` says when a LaTeX file's PDF could not be recompiled after it. */
+  revertRevision: (chat: string, revision: string, force = false, block?: number, expected?: string) =>
+    post<{ id: string; path: string; reverted: string | null; note?: string }>(
+      `/api/chats/${chat}/revisions/${revision}/revert`, block === undefined ? { force } : { force, block, expected }),
   stopInvestigation: (id: string, expectedId?: string) => post<{ status: string; answer: string }>(
     `/api/chats/${id}/investigation/stop`, expectedId ? { investigation_id: expectedId } : {}),
   resumeAssistant: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/assistant/resume`),
