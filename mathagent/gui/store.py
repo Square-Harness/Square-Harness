@@ -63,6 +63,14 @@ ARTIFACT_MIME = {'.png': 'image/png', '.svg': 'image/svg+xml', '.pdf': 'applicat
                  '.csv': 'text/csv', '.txt': 'text/plain', '.json': 'application/json'}
 
 
+def _unboxed(text):
+    """A reply that opens with its summary box (summary.py, sketch.py) previews the summary's words, not a quotation."""
+    if re.match(r'\s*>\s*(?:\U0001F4A1|\u26A0)', text or ''):
+        text = re.sub(r'(?m)^\s*>[ \t]?', '', text).lstrip()
+        text = re.sub(r'^(?:\U0001F4A1|\u26A0\uFE0F?)\s*', '', text)
+    return text
+
+
 def artifact_url(experiment_id, name):
     return f'/api/artifacts/{experiment_id}/{name}'
 
@@ -1291,7 +1299,7 @@ def list_chats(root, templates_root=None, *, query=None, search=None):
                                          for lane in agent_views.agents(chat, current_only=True)]
                       if (chat.get('assistant_state') or {}).get('status') == 'running' else [],
                       'messages': sum(1 for item in chat['transcript'] if item.get('role') == 'user'),
-                      'preview': one_line(last, 140), 'math_macros': chat['_display_macros'],
+                      'preview': one_line(_unboxed(last), 140), 'math_macros': chat['_display_macros'],
                       **({'match': match} if folded_query else {})})
     return sorted(chats, key=lambda chat: chat['updated_at'], reverse=True)
 

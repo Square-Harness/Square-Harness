@@ -33,9 +33,10 @@ from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBL
                      effort_for, previous_web_context, previous_web_objective)
 from .prompts import NOTEBOOK_DISPLAY_RECEIPT, PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
-from . import charts, texcheck
+from . import charts, summary, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .refcheck import standalone_reference_request
+from .proof import saved_sketch
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
 
@@ -2429,7 +2430,8 @@ class Orchestrator:
 
     def _reviews(self):
         """This turn's finished literature reviews, as (child, review), in delegation order."""
-        return [(child, child['result']['answer']) for child in self.state['children']
+        return [(child, summary.above(child.get('summary'), child['result']['answer'], after=summary.TITLE))
+                for child in self.state['children']
                 if child['action']['mode'] == 'literature' and child['status'] == 'complete'
                 and not child.get('companion')  # the one beside a review feeds the reply; its card holds it
                 and isinstance(child.get('result'), dict) and child['result'].get('status') in ('complete', 'partial')
@@ -2488,7 +2490,8 @@ class Orchestrator:
             value = child.get('result') or {}
             if mode == 'literature' and self._reviews():
                 # A second summary of a finished review can strengthen a theorem beyond its sources.
-                return self._worker_reply(child, value['answer'])
+                review = next((text for owner, text in self._reviews() if owner is child), value['answer'])
+                return self._worker_reply(child, review)
             # A scoped public objective may be only the input for the user's actual deliverable.
             if (mode == 'web_research' and value.get('status') == 'complete' and value.get('answer')
                     and decision.get('web_answer')):
@@ -2614,14 +2617,15 @@ class Orchestrator:
                 or not isinstance(answer, str) or not answer.strip()
                 or child['action']['request'].split() != self.state['query'].split()):
             return None
-        return self._worker_reply(child, answer)
+        return self._worker_reply(child, summary.above(child.get('summary'), answer))
 
     def _proof_answer(self):
         """A requested Proof whose selected candidate passed its review: that text is the reply, verbatim.
 
         Its review is about these exact words; a rewrite by the Assistant would carry the
         label to text the verifier never read. One line before it gives the review and its
-        direction. A recap, other workers or a candidate with objections still go through synthesis.
+        direction. The sketch the Proof saved, if any, goes between that line and the text; the line says it
+        was not reviewed. A recap, other workers or a candidate with objections still go through synthesis.
         """
         decision = self.state.get('proof_routing') or {}
         if (not (self.state.get('required_mode') == 'prove' or decision.get('route') == 'prove'
@@ -2635,10 +2639,12 @@ class Orchestrator:
                 or value.get('review_status') != 'no_issue_found' or not isinstance(answer, str) or not answer.strip()):
             return None
         label = PROOF_OUTCOMES.get(value.get('outcome'))
-        line = (f'**{label}.** A model verifier found no issue in the text below; this is not a formal certification.'
-                if label else '**Model-reviewed response.** A model verifier found no issue in the text below; read it '
+        sketch = saved_sketch(self.agent.workspace.root, child.get('job_id'), answer)
+        scope = 'the full text below the sketch (the sketch itself was not reviewed)' if sketch else 'the text below'
+        line = (f'**{label}.** A model verifier found no issue in {scope}; this is not a formal certification.'
+                if label else f'**Model-reviewed response.** A model verifier found no issue in {scope}; read it '
                 'to tell whether it proves or refutes the statement. This is not a formal certification.')
-        return self._worker_reply(child, line + '\n\n' + answer)
+        return self._worker_reply(child, line + '\n\n' + (sketch + '\n\n' if sketch else '') + answer)
 
     def _hand_backs(self):
         """Write-ups of this turn that stopped for missing material."""

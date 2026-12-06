@@ -5,6 +5,9 @@ import { createContext, useMemo, type ReactNode } from 'react'
 import { renderToString } from 'katex'
 
 export const KATEX = { throwOnError: false, strict: 'ignore', trust: false, maxExpand: 500, maxSize: 20 } as const
+/** Common author macros KaTeX does not know, as titles copied from arXiv carry them ("An $\eps$-regularity criterion").
+ * A definition of the user's own (MathMacrosProvider) replaces them. */
+export const DEFAULT_MACROS: Record<string, string> = { '\\eps': '\\varepsilon' }
 export const MathMacros = createContext<Record<string, string | object>>({})
 
 /** The definitions each macro table was built from, as text. KaTeX keeps what it has read as token objects that point
