@@ -743,7 +743,8 @@ Each skill the assistant delegates shows as a card in the conversation: its
 icon, its name, one status line with its state square and **Open in notebook**
 (and a write-up's document buttons). **Open in notebook** opens the skill's own
 tab at once. Every skill's tab has the same layout. Its head is one line with
-the state square, the state in a short sentence and, on the right, the one
+the state square (while the skill works, the square fills, empties by half,
+fills again, empties, and turns a quarter before it starts over), the state in a short sentence and, on the right, the one
 action that state calls for (**Resume** when paused, **Download** when
 finished, none while it works) and a **⋯** button for the others (**Resume with
 more budget…**, **Delete…**, **Pause** while it works); under it, one quiet line

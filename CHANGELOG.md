@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The square of a skill at work turns a quarter each time it empties: it fills, empties by half, fills again,
+  empties, then turns, always filling from the bottom of the screen.
 - The start page's examples keep following one another while the pointer rests over the list of skills; only a
   skill actually pointed at holds its own example, and they go on from that skill when the pointer leaves it.
 - A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,
