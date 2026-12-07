@@ -72,13 +72,19 @@ export type ChatShare = { url: string | null; shared_at: string | null }
 export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
 /** One note of the Assistant's memory, as listed: `name` has no `.md`; `sources` marks a note written in a turn that
  * had read files or web pages. */
-export type MemoryNote = { name: string; description: string; type: MemoryType; created: string; modified: string; chat: string; sources: boolean; chars: number; revision: string }
+export type MemoryNote = { name: string; description: string; type: MemoryType; created: string; modified: string; chat: string; sources: boolean; chars: number; revision: string
+  /** Who wrote its current text; '' for a note older than the field. */
+  by: '' | 'user' | 'assistant' | 'review' | 'import' }
 export type MemoryRef = { scope: 'user' | 'project'; project: string | null; name: string }
 /** What a "Saved to memory" line of a conversation carries: the note, and the version that change left. With
  * `read`, the line says that the Assistant read the notes of another project (`project`), which it can show, or
  * an earlier conversation (`chat`, of kind `kind`), which it can open. */
 export type MemoryChange = MemoryRef & { action: 'saved' | 'updated' | 'deleted' | 'read'; revision?: string; first?: boolean;
-  chat?: string; kind?: 'critic' | 'explore' | 'free' }
+  chat?: string; kind?: 'critic' | 'explore' | 'free'
+  /** `undone`: the user undid this change, or deleted the note since. `review`: written by the review after the reply. */
+  undone?: boolean; review?: boolean }
+/** A note proposed from another assistant's memory, which the user ticks to keep. */
+export type MemoryProposal = { description: string; type: MemoryType; text: string }
 export type MemoryOverview = { enabled: boolean; projects_off: string[]; user: MemoryNote[]; projects: { id: string; name: string; notes: MemoryNote[] }[] }
 
 export type Personalization = {
@@ -1013,7 +1019,13 @@ export const api = {
   memoryDelete: (note: MemoryRef & { revision: string }) => post<{ deleted: boolean }>('/api/memory/delete', note),
   /** The user moves a note into their own file: their instructions, or the project notebook. */
   memoryPromote: (note: MemoryRef & { revision: string }) => post<{ moved: boolean }>('/api/memory/promote', note),
-  memoryUndo: (note: MemoryRef & { revision: string }) => post<{ exists: boolean }>('/api/memory/undo', note),
+  /** `chat`: the conversation whose line is undone, which then records it. */
+  memoryUndo: (note: MemoryRef & { revision: string; chat?: string }) => post<{ exists: boolean }>('/api/memory/undo', note),
+  memoryImportPropose: (text: string, model?: string) => post<{ proposals: MemoryProposal[]; refused: number; redacted: boolean;
+    usage: { input_tokens: number; output_tokens: number; seconds: number } }>('/api/memory/import/propose', { text, model }),
+  memoryImportSave: (target: { scope: 'user' | 'project'; project: string | null; notes: MemoryProposal[] }) =>
+    post<{ saved: number }>('/api/memory/import/save', target),
+  memoryExport: () => zip('/api/memory/export', {}),
   /** `pending`: dropped on a message box, so the file stays only once that message is sent. */
   upload: async (file: File, project_id?: string | null, pending = false) => {
     const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {

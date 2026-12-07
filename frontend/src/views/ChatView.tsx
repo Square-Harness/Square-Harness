@@ -1035,7 +1035,7 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
         continue
       }
       if (item.memory) {
-        blocks.push(<MemoryNotice key={index} text={item.content} change={item.memory} />)
+        blocks.push(<MemoryNotice key={index} text={item.content} change={item.memory} chatId={chatId} />)
         continue
       }
       blocks.push(<p key={index} className={'notice' + (item.discarded ? ' notice-discarded' : '')}>{item.content}</p>)

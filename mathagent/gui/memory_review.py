@@ -1,0 +1,281 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
+
+"""The memory review, and the import of another assistant's memory.
+
+The review. Once an Assistant conversation is idle after a turn, one background pass reads what was said since the last
+review (a stretch) for what later conversations need and the turn did not save: a fact or a preference stated in
+passing, which a turn busy with the mathematics often misses. It writes through the same tree a turn uses
+(mathagent.memory.Memory, author 'review'), on the model and reasoning level the user chose for the stretch. The hub
+runs one review at a time and cancels it as soon as the user writes in that conversation again: what it saved stays,
+and the stretch is read again with the next one.
+
+The import. The user pastes or uploads a memory file of another assistant (CLAUDE.md, AGENTS.md, a memory export).
+Its credentials are removed, the model proposes notes from it, and nothing is saved until the user ticks them.
+"""
+import json
+
+from .. import memory
+from ..assistant_budget import BudgetClient
+from ..deepinfra import busy_patience, generation_stream
+from ..orchestrator import RECORD_TOOLS
+from ..tools import result_budget
+from . import store
+
+REVIEW_COMMANDS = ('view', 'create', 'str_replace')
+# The calls of one review: the first; one more after it read a note (view), to write what it prepared; one more after
+# a write was refused, to correct it. Each is taken once.
+REVIEW_CALLS = 3
+
+
+def review_tool():
+    string, integer = {'type': 'string'}, {'type': 'integer'}
+    return {'type': 'function', 'function': {
+        'name': 'memory',
+        'description': 'Read and keep the Assistant\'s notes, as files under /memories. view reads a note or lists a '
+                       'folder. create writes a new note at /memories/user/notes/<name>.md or '
+                       '/memories/project/notes/<name>.md, with a one-line description (what the note says), a type and '
+                       'its text. str_replace replaces one exact passage of a note (and its description, when given). '
+                       'Every create and str_replace gives user_words: words copied exactly from one of the user\'s '
+                       'messages of the stretch, which state what the note keeps.',
+        'parameters': {'type': 'object', 'additionalProperties': False, 'required': ['command'], 'properties': {
+            'command': {'type': 'string', 'enum': list(REVIEW_COMMANDS)},
+            'path': string, 'description': string, 'type': {'type': 'string', 'enum': list(memory.TYPES)},
+            'text': string, 'old_str': string, 'new_str': string, 'user_words': string,
+            'start_line': integer, 'end_line': integer}}}}
+
+
+def import_tool():
+    string = {'type': 'string'}
+    return {'type': 'function', 'function': {
+        'name': 'propose_note',
+        'description': 'Propose one note for the user to accept or decline: a one-line description (what it says), a '
+                       'type (user: about the user; feedback: how they want to be helped; project: their work and '
+                       'decisions; reference: where something is), its text, and source_words copied exactly from the file.',
+        'parameters': {'type': 'object', 'additionalProperties': False,
+                       'required': ['description', 'type', 'text', 'source_words'], 'properties': {
+                           'description': string, 'type': {'type': 'string', 'enum': list(memory.TYPES)},
+                           'text': string, 'source_words': string}}}}
+
+
+def _cut(text, chars):
+    """`text` within `chars`: its start and its end, with what was left out counted between them."""
+    if len(text) <= chars:
+        return text
+    head = max(0, chars * 2 // 3)
+    tail = max(0, chars - head)
+    return text[:head] + f'\n[… {len(text) - head - tail} characters left out …]\n' + (text[-tail:] if tail else '')
+
+
+def _fair(lengths, room):
+    """The largest length at which every text longer than it is cut so that all fit in `room` (water filling): a long
+    pasted document is cut before a short message is."""
+    if sum(lengths) <= room:
+        return max(lengths, default=0)
+    left, count = room, len(lengths)
+    for length in sorted(lengths):
+        if length * count > left:
+            return max(0, left // count)
+        left -= length
+        count -= 1
+    return max(lengths, default=0)
+
+
+def _users(items):
+    return [item for item in items if item.get('role') == 'user' and not item.get('discarded')
+            and isinstance(item.get('content'), str)]
+
+
+def read_sources(items):
+    """Whether the turns of a stretch read anything beyond the conversation: attached files, a worker, a tool that is
+    not a record of the harness (as Orchestrator._read_sources decides for a turn)."""
+    return any((item.get('role') == 'user' and (item.get('files') or item.get('attached_files')))
+               or item.get('role') == 'route'
+               or (item.get('role') == 'tool' and item.get('tool_name') not in RECORD_TOOLS)
+               for item in items if not item.get('discarded'))
+
+
+def _changes(items, *, undone):
+    """The lines of the notes changed in `items` (saved or updated), done or undone."""
+    lines = []
+    for item in items:
+        change = item.get('memory') if item.get('role') == 'notice' else None
+        if (isinstance(change, dict) and change.get('action') in ('saved', 'updated')
+                and bool(change.get('undone')) is undone and change.get('scope') in ('user', 'project')):
+            lines.append(f'- {memory.ROOT}/{change["scope"]}/notes/{change.get("name", "")} — {item.get("content", "")}')
+    return list(dict.fromkeys(lines))
+
+
+def material(claim, standing, chars):
+    """The message the review reads: the standing context (instructions, notebook, notes), what the stretch saved and
+    what the user removed, the end of the exchange before it, and the stretch, within `chars` for the stretch. User
+    messages are given in full while they fit; replies, which are context only, are cut to the length of a note."""
+    items = [item for item in claim['items'] if not item.get('discarded')]
+    users = _users(items)
+    replies = [item for item in items if item.get('role') == 'assistant' and isinstance(item.get('content'), str)
+               and item['content'].strip()]
+    said, answered = {id(item) for item in users}, {id(item) for item in replies}
+    reply_chars = min(memory.NOTE_CHARS, chars // 2 // max(1, len(replies)))
+    cards = [item for item in items if item.get('role') == 'route' and isinstance(item.get('request'), str)]
+    card_lines = {id(item): f"[Skill {store.ROUTE_NAMES.get(item.get('mode'), item.get('mode'))}, {item.get('status')}: "
+                            f"{store.one_line(item['request'], 400)}]" for item in cards}
+    used = sum(min(len(item['content']), reply_chars) for item in replies) + sum(len(line) for line in card_lines.values())
+    user_chars = _fair([len(item['content']) for item in users], max(0, chars - used))
+    blocks = []
+    for item in items:
+        if id(item) in said:
+            files = [name for name in item.get('attached_files') or item.get('files') or [] if isinstance(name, str)]
+            blocks.append('## USER' + (f' (attached: {", ".join(files)})' if files else '') + '\n'
+                          + _cut(item['content'], user_chars))
+        elif id(item) in answered:
+            blocks.append('## ASSISTANT\n' + _cut(item['content'], reply_chars))
+        elif id(item) in card_lines:
+            blocks.append(card_lines[id(item)])
+    earlier = [f"## {'USER' if item['role'] == 'user' else 'ASSISTANT'}\n{_cut(item['content'], memory.NOTE_CHARS)}"
+               for item in claim.get('earlier', ()) if item.get('role') in ('user', 'assistant') and not item.get('discarded')
+               and isinstance(item.get('content'), str) and item['content'].strip()]
+    saved, removed = _changes(claim['items'], undone=False), _changes(claim.get('removed', ()), undone=True)
+    parts = [standing or '(No instructions, notebook or notes yet.)',
+             'SAVED DURING THE STRETCH (do not save again):\n' + ('\n'.join(saved) if saved else '(nothing)'),
+             'REMOVED BY THE USER (never save again):\n' + ('\n'.join(removed) if removed else '(nothing)')]
+    if earlier:
+        parts.append('BEFORE THE STRETCH (already read; context only):\n' + '\n\n'.join(earlier))
+    parts.append('THE STRETCH TO READ:\n' + '\n\n'.join(blocks))
+    return '\n\n'.join(parts)
+
+
+def _arguments(call):
+    arguments = (call.get('function') or {}).get('arguments') or {}
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return None
+    return arguments if isinstance(arguments, dict) else None
+
+
+def _call(client, payload):
+    """One model call: (content, thinking, tool calls, final event)."""
+    content, thinking, calls, final = '', '', [], {}
+    for event in generation_stream(client, payload, lambda *_: None):
+        message = event.get('message') or {}
+        if isinstance(message.get('content'), str):
+            content += message['content']
+        if isinstance(message.get('thinking'), str):
+            thinking += message['thinking']
+        calls.extend(call for call in message.get('tool_calls') or [] if isinstance(call, dict))
+        if event.get('done'):
+            final = event
+    return content, thinking, calls, final
+
+
+def _budget(agent, calls, output):
+    """The review's own client: at most `output` tokens in all, one call at a time, and the time of `calls` model calls
+    as the transport allows each."""
+    return BudgetClient(agent.client, max_tokens=output, max_input_tokens=None,
+                        max_seconds=calls * max(1, agent.client.timeout), concurrency=1)
+
+
+def review(agent, claim, standing, execute):
+    """Read one stretch and keep what it holds. `agent`: the engine of the stretch's model. `standing`: the standing
+    context a turn of the conversation receives now (memory.standing). `execute(args)`: runs one memory command for
+    the review (the hub's, which stops at once when the conversation goes on). Returns what it did and cost."""
+    users = [item['content'] for item in _users(claim['items'])]
+    # A note is at most NOTE_CHARS long; a stretch rarely holds more than one per message. The output allowance is
+    # that much text per message and one more, twice over when the model reasons first. It bounds the review.
+    output = (len(users) + 1) * memory.NOTE_CHARS * (2 if agent.think else 1)
+    client = _budget(agent, REVIEW_CALLS, output)
+    messages = [{'role': 'system', 'content': memory.REVIEW},
+                {'role': 'user', 'content': material(claim, standing, result_budget(agent.ctx))}]
+    done = {'calls': 0, 'writes': 0, 'refused': 0}
+    viewed = repaired = False
+    with busy_patience(0):  # in the background: a busy provider is not waited for; the next stretch brings it back
+        while done['calls'] < REVIEW_CALLS:
+            cap = int(min(client.remaining_tokens, agent.predict))
+            if cap <= 0:
+                break
+            payload = {'model': agent.model, 'stream': True, 'think': agent.think, 'messages': messages,
+                       'tools': [review_tool()], 'options': {'num_ctx': agent.ctx, 'num_predict': cap,
+                                                             'temperature': agent.temperature, 'top_p': agent.top_p}}
+            done['calls'] += 1
+            content, thinking, calls, final = _call(client, payload)
+            calls = [call for call in calls if (call.get('function') or {}).get('name') == 'memory']
+            if not calls or final.get('done_reason') == 'length':
+                break
+            messages.append({'role': 'assistant', 'content': content, **({'thinking': thinking} if thinking else {}),
+                             'tool_calls': calls})
+            reads = refused = False
+            for call in calls:
+                args = _arguments(call)
+                try:
+                    if args is None or args.get('command') not in REVIEW_COMMANDS:
+                        raise ValueError('The commands here are ' + ', '.join(REVIEW_COMMANDS))
+                    args = dict(args)
+                    words = args.pop('user_words', None)
+                    if args['command'] != 'view' and not memory.grounded(words, users):
+                        raise ValueError('user_words must be copied exactly from one of the user\'s messages of the '
+                                         'stretch. Keep only what the user said.')
+                    result = execute(args)
+                    if args['command'] == 'view':
+                        reads = True
+                    else:
+                        done['writes'] += 1
+                except ValueError as exc:
+                    refused = True
+                    done['refused'] += 1
+                    result = {'error': str(exc)}
+                messages.append({'role': 'tool', 'tool_name': 'memory', 'content': json.dumps(result, ensure_ascii=False)})
+            if refused and not repaired:
+                repaired = True
+            elif reads and not viewed:
+                viewed = True
+            else:
+                break
+    return {**done, 'usage': store._turn_usage(client.snapshot())}
+
+
+def _parts(text, chars):
+    """`text` in parts of at most `chars`, cut between paragraphs where it can be."""
+    parts, start = [], 0
+    while start < len(text):
+        end = min(len(text), start + chars)
+        if end < len(text):
+            cut = text.rfind('\n\n', start, end)
+            end = cut + 2 if cut > start else end
+        parts.append(text[start:end])
+        start = end
+    return [part for part in parts if part.strip()]
+
+
+def propose(agent, text):
+    """Notes proposed from another assistant's memory file, for the user to tick: [{description, type, text}], with the
+    cost. Credentials are removed before the model reads the file; a proposal must quote the file (source_words) and
+    pass the checks of a note."""
+    from .feedback import scrub
+    clean = scrub(text)
+    proposals, refused, usage = [], 0, {'input_tokens': 0, 'output_tokens': 0, 'seconds': 0}
+    for part in _parts(clean, result_budget(agent.ctx)):
+        # What is proposed is drawn from the part: its length, and a note more, bounds the answer (twice when reasoning).
+        output = (len(part) + memory.NOTE_CHARS) * (2 if agent.think else 1)
+        client = _budget(agent, 1, min(output, agent.predict))
+        payload = {'model': agent.model, 'stream': True, 'think': agent.think,
+                   'messages': [{'role': 'system', 'content': memory.IMPORT},
+                                {'role': 'user', 'content': 'THE FILE' + (' (one part of it)' if len(part) < len(clean) else '')
+                                                            + ':\n\n' + part}],
+                   'tools': [import_tool()], 'options': {'num_ctx': agent.ctx, 'num_predict': int(min(output, agent.predict)),
+                                                          'temperature': agent.temperature, 'top_p': agent.top_p}}
+        _, _, calls, _ = _call(client, payload)
+        for call in calls:
+            args = _arguments(call) if (call.get('function') or {}).get('name') == 'propose_note' else None
+            try:
+                if args is None or not memory.grounded(args.get('source_words'), [part]):
+                    raise ValueError('not quoted from the file')
+                memory._checked(args.get('description'), args.get('type'), args.get('text'))
+            except ValueError:
+                refused += 1
+                continue
+            proposals.append({'description': memory._line(args['description'], memory.DESCRIPTION_CHARS),
+                              'type': args['type'], 'text': args['text'].strip()})
+        for key, value in store._turn_usage(client.snapshot()).items():
+            usage[key] = round(usage[key] + value, 1) if key == 'seconds' else usage[key] + value
+    return {'proposals': proposals, 'refused': refused, 'usage': usage, 'redacted': clean != text}

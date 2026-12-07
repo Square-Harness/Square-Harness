@@ -1005,7 +1005,7 @@ def memory_save(h, body):
     hub = h.server.hub
     value = memory.write(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'),
                          description=body.get('description'), kind=body.get('type'), text=body.get('text'),
-                         revision=body.get('revision') if isinstance(body.get('revision'), str) else '')
+                         revision=body.get('revision') if isinstance(body.get('revision'), str) else '', by='user')
     hub.bus.publish('memory')
     return value
 
@@ -1015,10 +1015,25 @@ def _revision(body):
     return body.get('revision') if isinstance(body.get('revision'), str) else None
 
 
+def _mark_removed(hub, body, chat, revision=None):
+    """Mark the lines of the conversation that announced this note as undone: the review after a turn never saves
+    again what the user removed (memory_review), and the line no longer offers Undo."""
+    if isinstance(chat, str) and chat:
+        try:
+            if store.mark_memory_undone(hub.root, chat, body.get('scope'), body.get('project') if body.get('scope') == 'project'
+                                        else None, body.get('name'), revision):
+                hub.bus.publish('chat_saved', chat=chat)
+        except (OSError, ValueError, store.NotFound):
+            pass  # the conversation is gone: nothing to mark
+
+
 @route('POST', '/api/memory/delete')
 def memory_delete(h, body):
-    _note(lambda folder, name: memory.remove(folder, name, revision=_revision(body)), h.server.hub, body)
-    h.server.hub.bus.publish('memory')
+    hub = h.server.hub
+    note = _note(memory.read, hub, body)
+    _note(lambda folder, name: memory.remove(folder, name, revision=_revision(body)), hub, body)
+    _mark_removed(hub, body, note['chat'])
+    hub.bus.publish('memory')
     return {'deleted': True}
 
 
@@ -1058,8 +1073,37 @@ def memory_undo(h, body):
         exists = memory.undo(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'), _revision(body))
     except FileNotFoundError as exc:
         raise store.NotFound(str(exc)) from None
+    _mark_removed(hub, body, body.get('chat'), _revision(body) or None)
     hub.bus.publish('memory')
     return {'exists': exists}
+
+
+@route('POST', '/api/memory/import/propose')
+def memory_import_propose(h, body):
+    """Notes proposed from a memory file of another assistant, for the user to tick. Nothing is saved here."""
+    return h.server.hub.propose_import(body.get('text'), body.get('model'))
+
+
+@route('POST', '/api/memory/import/save')
+def memory_import_save(h, body):
+    """Save the proposals the user ticked, each as a new note marked as imported."""
+    hub = h.server.hub
+    folder = _notes_folder(hub, body.get('scope'), body.get('project'))
+    chosen = body.get('notes')
+    if not isinstance(chosen, list) or not chosen or not all(isinstance(note, dict) for note in chosen):
+        raise ValueError('Tick the notes to import')
+    saved = memory.import_notes(folder, [(note.get('description'), note.get('type'), note.get('text')) for note in chosen])
+    hub.bus.publish('memory')
+    return {'saved': len(saved)}
+
+
+@route('POST', '/api/memory/export')
+def memory_export(h, body):
+    hub = h.server.hub
+    data = memory.archive(hub.base, hub.root, projects.list_projects(hub.root))
+    h.send_bytes(200, data, 'application/zip', [('Content-Disposition', 'attachment; filename="memories.zip"'),
+                                              ('Cache-Control', 'private, no-store')])
+    return Streamed
 
 
 @route('POST', '/api/files/upload', raw=True, body_limit=store.UPLOAD_BYTES)

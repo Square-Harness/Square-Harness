@@ -162,6 +162,23 @@ def _text(value):
     return value
 
 
+def scrub(text):
+    """`text` with every credential a report removes replaced by a marker (an import of another assistant's memory)."""
+    return _text(text)
+
+
+def secret_in(text):
+    """The start of the first credential in `text`, or '': a key this server holds, or a match of the patterns a
+    report removes. A note of the Assistant's memory refuses it (mathagent.memory.secret)."""
+    if any(held in text for held in _held_secrets()):
+        return 'a key this application uses'
+    for pattern, _ in _PATTERNS:
+        found = pattern.search(text)
+        if found:
+            return '“' + ' '.join(found.group(0).split())[:24] + '…”'
+    return ''
+
+
 def _redact(value):
     if isinstance(value, dict):
         value = {key: item for key, item in value.items() if key not in ('index_view', 'dependency_entries', 'standing_context', 'notes_context', 'tool_cache')}

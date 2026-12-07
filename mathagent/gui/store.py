@@ -940,8 +940,11 @@ def _read_chat(path):
     return json.loads(data.decode('utf-8'))
 
 
-def _save_chat(root, chat):
-    chat['updated_at'] = _now()
+def _save_chat(root, chat, touch=True):
+    """`touch`: the change is the conversation's own (it moves up the list and counts as its last change). A
+    background record about it, such as the memory review's, is saved with False."""
+    if touch:
+        chat['updated_at'] = _now()
     data = json.dumps(chat, ensure_ascii=False, indent=1).encode('utf-8')
     if len(data) > CHAT_BYTES:
         raise ValueError('This chat reached the 16 MB storage limit; start a new chat')
@@ -1469,8 +1472,9 @@ def record_discarded(root, chat_id, content, reason, *, files=(), attached_files
 
 
 @_locked_chat
-def append_items(root, chat_id, items, *, images=None, assistant_state=None):
-    """Append display items (Default mode messages and route cards); returns the first index."""
+def append_items(root, chat_id, items, *, images=None, assistant_state=None, touch=True, review_from=False):
+    """Append display items (Default mode messages and route cards); returns the first index. `review_from`: a
+    conversation the memory review has never followed is followed from these items on (memory_review)."""
     chat = load_chat(root, chat_id)
     if images is not None:
         chat['images'] = [dict(ref) for ref in images]
@@ -1478,11 +1482,69 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None):
         _set_assistant(chat, assistant_state)
     index = len(chat['transcript'])
     chat['transcript'].extend(items)
+    if review_from:
+        chat.setdefault('memory_review', {'cursor': index})
     if not chat['title']:
         first = next((item['content'] for item in items if item.get('role') == 'user'), '')
         chat['title'] = one_line(first, 80) if first else ''
-    _save_chat(root, chat)
+    _save_chat(root, chat, touch=touch)
     return index
+
+
+def without_memory_lines(transcript):
+    """The transcript without the lines that announce a change of a note: the memory review adds them in the
+    background, and an undo marks them, while the conversation itself stays as it was."""
+    return [item for item in transcript if not (isinstance(item, dict) and item.get('role') == 'notice'
+                                                and isinstance(item.get('memory'), dict) and item['memory'].get('action') != 'read')]
+
+
+@_locked_chat
+def claim_memory_review(root, chat_id):
+    """What the memory review of an Assistant conversation has not read yet, or None: the transcript items from
+    its cursor on, when a message of the user is among them. Nothing is written: the hub runs one review per
+    conversation at a time, and finish_memory_review moves the cursor."""
+    chat = load_chat(root, chat_id)
+    review = chat.get('memory_review')
+    if chat.get('mode') != 'free' or not isinstance(review, dict) or type(review.get('cursor')) is not int:
+        return None
+    cursor, end = review['cursor'], len(chat['transcript'])
+    items = chat['transcript'][cursor:end]
+    users = [item for item in items if item.get('role') == 'user' and not item.get('discarded')]
+    if not users:
+        return None
+    return {'cursor': cursor, 'end': end, 'items': copy.deepcopy(items), 'project_id': chat.get('project_id'),
+            'model': users[-1].get('model'), 'reasoning_effort': users[-1].get('reasoning_effort'),
+            'earlier': copy.deepcopy(chat['transcript'][max(0, cursor - 2):cursor]),
+            'removed': [copy.deepcopy(item) for item in chat['transcript'] if item.get('role') == 'notice'
+                        and isinstance(item.get('memory'), dict) and item['memory'].get('undone')]}
+
+
+@_locked_chat
+def finish_memory_review(root, chat_id, end, usage=None):
+    """Move the review's cursor past what it read, and add what it cost, without moving the conversation."""
+    chat = load_chat(root, chat_id)
+    review = chat.setdefault('memory_review', {'cursor': end})
+    review['cursor'] = max(review.get('cursor', 0), end)
+    for key, value in (usage or {}).items():
+        review.setdefault('usage', {})[key] = review.get('usage', {}).get(key, 0) + value
+    _save_chat(root, chat, touch=False)
+
+
+@_locked_chat
+def mark_memory_undone(root, chat_id, scope, project, name, revision=None):
+    """Mark the conversation's lines of a change the user undid (`revision`: the version it left), or of every change
+    of a note the user deleted (None), so that the lines and the memory review know it."""
+    chat = load_chat(root, chat_id)
+    marked = False
+    for item in chat['transcript']:
+        change = item.get('memory') if item.get('role') == 'notice' else None
+        if (isinstance(change, dict) and change.get('action') != 'read' and change.get('scope') == scope
+                and change.get('project') == project and change.get('name') == name and not change.get('undone')
+                and (revision is None or change.get('revision') == revision)):
+            change['undone'] = marked = True
+    if marked:
+        _save_chat(root, chat, touch=False)
+    return marked
 
 
 @_locked_chat
@@ -1567,9 +1629,11 @@ def _archive_turn_record(chat, next_state):
 
 
 def usage_total(chat, budget):
-    """Usage over every recorded turn of the conversation and the current one."""
+    """Usage over every recorded turn of the conversation and the current one, and the memory reviews after them."""
     total = {'input_tokens': 0, 'output_tokens': 0, 'seconds': 0}
-    for usage in [record.get('usage') or {} for record in chat.get('turn_records', [])] + [_turn_usage(budget)]:
+    review = chat.get('memory_review') if isinstance(chat.get('memory_review'), dict) else {}
+    for usage in ([record.get('usage') or {} for record in chat.get('turn_records', [])] + [_turn_usage(budget)]
+                  + [review.get('usage') if isinstance(review.get('usage'), dict) else {}]):
         for key in total:
             value = usage.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):

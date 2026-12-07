@@ -46,6 +46,7 @@ def command(name, argument, args, ui):
         options = copy.copy(args)
         options.terminal_investigation = True
         options.gui_auto_titles = False
+        options.gui_memory_review = False  # the process ends with the investigation
         hub = Hub(options)
         try:
             if record:

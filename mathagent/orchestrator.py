@@ -591,6 +591,11 @@ class WorkerInterrupted(AgentError):
     """The worker recorded the cause and checkpointed its open delegation."""
 
 
+# Tools that read only the conversation and its saved records: a turn that used no other has read no source
+# (Orchestrator._read_sources, gui.memory_review).
+RECORD_TOOLS = frozenset({'memory', 'read_conversation', 'read_result', 'file_changes', 'list_index', 'read_index'})
+
+
 class Orchestrator:
     """Drive a short main agent and a finite number of nonrecursive workers.
 
@@ -1107,7 +1112,7 @@ class Orchestrator:
     def _read_sources(self):
         """Whether this turn has read anything beyond the conversation and its saved records. A note
         written now records it: text from a file or a web page must not become a memory unnoticed."""
-        own = {'memory', 'read_conversation', 'read_result', 'file_changes', 'list_index', 'read_index'}
+        own = RECORD_TOOLS
         turn = self.state['messages'][self.state.get('history_prefix_count', 0):]
         # An earlier conversation read with the memory tool counts: it can quote any file or page read then.
         return bool(self.state['children'] or self.state['files']) or any(

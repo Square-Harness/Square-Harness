@@ -58,7 +58,7 @@ from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
 from .. import bibcheck, briefs, images, memory, revisions
-from . import effort, office, personalization, projects, store, thinking
+from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
 from .store import one_line
@@ -587,6 +587,9 @@ class Hub:
         self._models = (0.0, None)
         self._titles = {}
         self._title_queue = collections.OrderedDict()
+        # The memory review (memory_review): one conversation at a time, after its turn, in the background.
+        self._review = None
+        self._review_queue = collections.OrderedDict()
         self.uploads = PendingUploads()
         # DS4 default reasoning effort for new work; the interface's Thinking picker sets it.
         self.thinking = thinking.load(self.base)
@@ -840,6 +843,8 @@ class Hub:
                              name='square-followup').start()
         if finished is not None and finished.origin_chat and finished.state == 'done':
             self._schedule_title(self.root, finished.origin_chat)
+        if finished is not None and finished.origin_chat:
+            self._schedule_review(finished.origin_chat)
 
     def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids=(),
                         button=None):
@@ -1004,6 +1009,127 @@ class Hub:
         task.thread = threading.Thread(target=work, daemon=True, name='mathagent-title')
         task.thread.start()
 
+    def _chat_busy(self, chat_id):
+        """Whether a turn, a job or a queued message of this conversation is pending (call with self._lock)."""
+        return (chat_id in self.routing or chat_id in self.followups
+                or any(t.origin_chat == chat_id or t.target == chat_id for t in [*self._tasks.values(), *self.queue]))
+
+    def _schedule_review(self, chat_id=None):
+        """Read what an idle Assistant conversation said since its last review, for notes its turns did not save
+        (memory_review). One review at a time, at the lowest priority: it waits for a free model-request slot, and a
+        new message in the conversation stops it (_cancel_review). A conversation still busy is left: the end of its
+        turn brings it back, with the stretch grown."""
+        if not getattr(self.args, 'gui_memory_review', True):
+            return
+        with self._lock:
+            if chat_id is not None:
+                self._review_queue[(str(self.root), chat_id)] = None
+            if self._closing or self._review is not None:
+                return
+            claim = None
+            while self._review_queue and claim is None:
+                (root, chat_id), _ = self._review_queue.popitem(last=False)
+                if root != str(self.root) or self._chat_busy(chat_id):
+                    continue
+                try:
+                    claim = store.claim_memory_review(root, chat_id)
+                except (OSError, ValueError, store.NotFound):
+                    continue
+            if claim is None:
+                return
+            task = Task('memory', chat_id, 'Memory review', model=claim['model'],
+                        reasoning_effort=claim['reasoning_effort'])
+            self._review = task
+            root = Path(root)
+
+        def work():
+            outcome, publish = None, []
+            try:
+                while not self.inference.free():
+                    if task.cancel.wait(0.5):
+                        return
+                with self._lock:
+                    if self._closing or task.cancel.is_set():
+                        return
+                    self.inference.register(task.id)
+                notes, snapshot = self._review_notes(root, chat_id, claim, publish)
+                if notes is None:  # notes switched off, or the project gone: nothing to read for
+                    store.finish_memory_review(root, chat_id, claim['end'])
+                    return
+                agent, _ = self._engine(task)
+
+                def execute(args):
+                    # A new message stops the review before its next write, never in the middle of one.
+                    with self._lock:
+                        if task.cancel.is_set():
+                            raise KeyboardInterrupt
+                        return notes.execute(args, sources=memory_review.read_sources(claim['items']))
+                outcome = memory_review.review(agent, claim, self._review_standing(notes, snapshot, agent.ctx), execute)
+                if not task.cancel.is_set():
+                    store.finish_memory_review(root, chat_id, claim['end'],
+                                               {**outcome['usage'], 'runs': 1, 'calls': outcome['calls'],
+                                                'writes': outcome['writes'], 'refused': outcome['refused']})
+            except KeyboardInterrupt:
+                pass
+            except (ValueError, store.NotFound) as exc:
+                # A stretch that cannot be read (its model withdrawn, the conversation deleted) is not tried again.
+                try:
+                    store.finish_memory_review(root, chat_id, claim['end'])
+                except (OSError, ValueError, store.NotFound):
+                    pass
+                print(f'Memory review skipped for conversation {chat_id}: {exc}', file=sys.stderr, flush=True)
+            except Exception as exc:
+                # Kept for the next stretch: a busy or failing provider must not lose what the user said.
+                print(f'Memory review failed for conversation {chat_id}: {type(exc).__name__}: {exc}',
+                      file=sys.stderr, flush=True)
+            finally:
+                with self._lock:
+                    if self._review is task:
+                        self._review = None
+                    self.inference.unregister(task.id)
+                for chat in publish:
+                    self.bus.publish('chat_saved', chat=chat)
+                if publish:
+                    self.bus.publish('memory')
+                if outcome is not None:
+                    usage = outcome['usage']
+                    print(f'Memory review of conversation {chat_id}: {outcome["calls"]} calls, {outcome["writes"]} '
+                          f'writes, {outcome["refused"]} refused, {usage["input_tokens"]} input and '
+                          f'{usage["output_tokens"]} output tokens, {usage["seconds"]} s'
+                          + (' (stopped by a new message)' if task.cancel.is_set() else ''), file=sys.stderr, flush=True)
+                self._schedule_review()
+
+        task.thread = threading.Thread(target=work, daemon=True, name='mathagent-memory-review')
+        task.thread.start()
+
+    def _cancel_review(self, chat_id=None):
+        """Stop the review of this conversation (of any, without one). Call with self._lock."""
+        if self._review is not None and chat_id in (None, self._review.target):
+            self._review.cancel.set()
+
+    def _review_notes(self, root, chat_id, claim, publish):
+        """The tree the review writes through, or None when there is nothing to keep notes for: notes switched off
+        (for everything or for the conversation's project) or its project removed."""
+        try:
+            snapshot = projects.snapshot(root, claim['project_id'])
+        except (FileNotFoundError, store.NotFound):
+            return None, None
+
+        def changed(event):
+            # Under the hub lock (execute): the line is saved here and announced once the review lets the lock go.
+            store.append_items(root, chat_id, [self._memory_notice(event, snapshot, review=True)], touch=False)
+            publish.append(chat_id)
+        notes = memory.Memory(self.base, root, (snapshot or {}).get('id'), chat_id=chat_id, on_change=changed,
+                              instructions=personalization.load(self.base)['instructions'],
+                              notebook=(snapshot or {}).get('notes', ''), by='review')
+        return (notes, snapshot) if notes.writable else (None, None)
+
+    def _review_standing(self, notes, snapshot, ctx):
+        """The standing context of the conversation as a turn on this context window receives it now: the user's
+        instructions, the project notebook and the notes."""
+        return memory.standing(personalization.context(personalization.load(self.base)), projects.context(snapshot),
+                               notes.context(memory.context_chars(memory_review.result_budget(ctx))))
+
     def cancel_queued(self, task_id):
         with self._lock:
             followup = next((t for t in self.followups.values() if t.id == task_id), None)
@@ -1115,6 +1241,8 @@ class Hub:
         with self._lock:
             self._closing = True
             self._title_queue.clear()
+            self._review_queue.clear()
+            self._cancel_review()
             # A running turn waiting for a worker slot pauses with the other running tasks.
             queued = [t for t in self.queue if t.thread is None]
             waiting = bool(self.queue or self.followups)
@@ -1130,6 +1258,7 @@ class Hub:
                 task.ready.set()
             tasks = list(self._tasks.values())
             tasks.extend(self._titles.values())
+            tasks.extend([self._review] if self._review is not None else [])
             for task in tasks:
                 task.cancel.set()
         for task in queued:
@@ -1239,6 +1368,9 @@ class Hub:
         with self._lock:
             if self._tasks or self.queue or self.routing:
                 raise Busy('Pause all running jobs and clear the queue before opening another folder.')
+            # The review in the background belongs to the folder being left: it stops, and resumes with the next turn there.
+            self._review_queue.clear()
+            self._cancel_review()
             if getattr(self, 'folder_lock', None) is not None and target != self.root:
                 from .server import folder_lock
                 lock = folder_lock(target)  # refuses a folder another interface serves
@@ -2213,8 +2345,10 @@ class Hub:
                 raise ValueError('This Assistant turn is no longer paused or recoverable.')
             if not resume and latest.get('status') in resumable and latest.get('investigation'):
                 raise ValueError('Resume the investigation or choose Stop and report before sending another message.')
-            if (latest != saved or any(current.get(key) != chat.get(key)
-                    for key in ('transcript', 'images', 'project_id'))):
+            # The lines of note changes are left out: the review after a turn adds them, and an undo marks them,
+            # without changing what the turn is about.
+            if (latest != saved or store.without_memory_lines(current['transcript']) != store.without_memory_lines(chat['transcript'])
+                    or any(current.get(key) != chat.get(key) for key in ('images', 'project_id'))):
                 raise Busy('The conversation changed while preparing this turn. Try again with its latest state.')
             return current
 
@@ -2299,6 +2433,7 @@ class Hub:
                                 projects.snapshot(self.root, current.get('project_id')))
             set_aside = not resume and latest.get('status') in resumable
             self.routing[chat_id] = time.time()
+            self._cancel_review(chat_id)
             try:
                 if not resume:
                     items = []
@@ -2313,7 +2448,8 @@ class Hub:
                                   'images': attached_images, 'project_snapshot': project_snapshot, 'time': store._now()})
                     store.append_items(self.root, chat_id, items,
                                        images=None if local_conversion or compile_job else image_refs,
-                                       assistant_state={**latest, 'status': 'set_aside'} if set_aside else None)
+                                       assistant_state={**latest, 'status': 'set_aside'} if set_aside else None,
+                                       review_from=True)
                 # A light Assistant task takes no worker slot. Register it in the admission that saved
                 # its message. A shutdown after this point pauses the accepted turn when it launches.
                 task = task or Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
@@ -2621,17 +2757,9 @@ class Hub:
         conversations, read-only. `on_open(item)`: where the line saying what was read goes, instead of the end of
         the transcript (a turn whose user message is saved only at its end)."""
         project = (project_snapshot or {}).get('id')
-        words = {'saved': 'Saved to memory', 'updated': 'Updated in memory', 'deleted': 'Removed from memory'}
 
         def changed(event):
-            current = memory.load_settings(self.base)
-            first = event['action'] == 'saved' and not current['explained']
-            if first:  # The first saved note carries the explanation of what the notes are, once.
-                memory.save_settings(self.base, enabled=current['enabled'], projects_off=current['projects_off'], explained=True)
-            store.append_items(root, chat_id, [{
-                'role': 'notice', 'content': f'{words[event["action"]]}: {event["description"]}', 'time': store._now(),
-                'memory': {'action': event['action'], 'scope': event['scope'], 'name': event['name'], 'first': first,
-                           'revision': event['revision'], 'project': project if event['scope'] == 'project' else None}}])
+            store.append_items(root, chat_id, [self._memory_notice(event, project_snapshot)])
             self.bus.publish('chat_saved', chat=chat_id)
             self.bus.publish('memory')
         shown = set()
@@ -2664,6 +2792,39 @@ class Hub:
                                              if other['id'] != (project_snapshot or {}).get('id')],
                              conversations=SimpleNamespace(listing=listing, text=lambda chat: store.conversation_text(root, chat))
                              if conversations else None)
+
+    def propose_import(self, text, model=None):
+        """Notes proposed from another assistant's memory file (memory_review.propose), on the model chosen in the
+        interface at the default reasoning level. The user ticks what to keep; nothing is saved here."""
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('Paste the memory to import, or choose its file.')
+        task = Task('memory', None, 'Memory import', model=self.selected_model(model),
+                    reasoning_effort=self._reasoning_effort(None))
+        with self._lock:
+            if self._closing:
+                raise Busy('The interface is shutting down.')
+            self.inference.register(task.id)
+        try:
+            agent, _ = self._engine(task)
+            return memory_review.propose(agent, text)
+        finally:
+            with self._lock:
+                self.inference.unregister(task.id)
+
+    def _memory_notice(self, event, project_snapshot, review=False):
+        """The line a conversation shows for a change of a note (Memory on_change), with what Undo needs. The first
+        note ever saved carries the explanation of what the notes are, once. `review`: written by the review after the
+        turn (memory_review)."""
+        words = {'saved': 'Saved to memory', 'updated': 'Updated in memory', 'deleted': 'Removed from memory'}
+        current = memory.load_settings(self.base)
+        first = event['action'] == 'saved' and not current['explained']
+        if first:
+            memory.save_settings(self.base, enabled=current['enabled'], projects_off=current['projects_off'], explained=True)
+        return {'role': 'notice', 'content': f'{words[event["action"]]}' + (' after the reply' if review else '')
+                + f': {event["description"]}', 'time': store._now(),
+                'memory': {'action': event['action'], 'scope': event['scope'], 'name': event['name'], 'first': first,
+                           'revision': event['revision'], **({'review': True} if review else {}),
+                           'project': (project_snapshot or {}).get('id') if event['scope'] == 'project' else None}}
 
     def _open_problem_card(self, suggestion, model=None):
         """A Proof the user starts (Start on the card), never the Assistant, with its cost stated."""

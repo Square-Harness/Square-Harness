@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, type MemoryChange, type MemoryNote, type MemoryRef, type MemoryType } from '../api'
+import { api, type MemoryChange, type MemoryNote, type MemoryProposal, type MemoryRef, type MemoryType } from '../api'
 import { href } from '../router'
-import { useTick } from '../store'
+import { useApp, useTick } from '../store'
 import { ErrorNote, Loading, Modal, Toggle, useLoad } from './common'
 import { NotesIcon, TrashIcon, UndoIcon } from './Icons'
 
@@ -14,6 +14,7 @@ const TYPES: { id: MemoryType; name: string }[] = [
   { id: 'project', name: 'Project' },
   { id: 'reference', name: 'Pointer' },
 ]
+const AUTHORS: Record<string, string> = { user: 'written by you', review: 'noted after a reply', import: 'imported' }
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
 type Switches = { enabled: boolean; projects_off: string[] }
 
@@ -81,12 +82,83 @@ function Notes({ notes, scope, project, open, onOpen, onDone }: {
       return <li key={note.name}>
         <button type="button" className="memory-note" aria-expanded={shown} onClick={() => shown ? onDone() : onOpen(target)}>
           <span className="memory-note-text">{note.description || note.name}</span>
-          <span className="field-hint">{TYPES.find((type) => type.id === note.type)?.name}{note.modified ? ' · ' + note.modified.slice(0, 10) : ''}{note.sources ? ' · sources read' : ''}</span>
+          <span className="field-hint">{TYPES.find((type) => type.id === note.type)?.name}{note.modified ? ' · ' + note.modified.slice(0, 10) : ''}{AUTHORS[note.by] ? ' · ' + AUTHORS[note.by] : ''}{note.sources && note.by !== 'import' ? ' · sources read' : ''}</span>
         </button>
         {shown && <NoteEditor target={target} onDone={onDone} />}
       </li>
     })}
   </ul>
+}
+
+/** Notes from another assistant's memory (Claude Code, Codex, ChatGPT…): the user pastes or picks the file, the model
+ * proposes notes from it, and only the ticked ones are saved, where the user chooses. */
+function ImportMemory({ projects, onClose }: { projects: { id: string; name: string }[]; onClose: () => void }) {
+  const app = useApp()
+  const [text, setText] = useState('')
+  const [target, setTarget] = useState('')
+  const [found, setFound] = useState<{ proposals: MemoryProposal[]; refused: number; redacted: boolean; usage: { input_tokens: number; output_tokens: number; seconds: number } } | null>(null)
+  const [ticked, setTicked] = useState<boolean[]>([])
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState('')
+  const [saved, setSaved] = useState<number | null>(null)
+  const read = () => {
+    setBusy(true); setFailure('')
+    api.memoryImportPropose(text, app.selectedModel?.id).then((result) => { setFound(result); setTicked(result.proposals.map(() => true)); setBusy(false) },
+      (reason) => { setFailure(message(reason)); setBusy(false) })
+  }
+  const save = () => {
+    if (!found) return
+    setBusy(true); setFailure('')
+    api.memoryImportSave({ scope: target ? 'project' : 'user', project: target || null, notes: found.proposals.filter((_, index) => ticked[index]) })
+      .then((result) => { setSaved(result.saved); setBusy(false) }, (reason) => { setFailure(message(reason)); setBusy(false) })
+  }
+  return (
+    <Modal title="Import memory" icon={<NotesIcon />} wide onClose={onClose}>
+      <ErrorNote>{failure}</ErrorNote>
+      {saved !== null ? <p>{saved === 1 ? 'One note was' : `${saved} notes were`} added. They are marked as imported in the list.</p>
+        : !found ? <>
+          <p className="field-hint">Paste what another assistant keeps about you (a CLAUDE.md or AGENTS.md file, Claude Code memory files, the memory list of ChatGPT…), or choose the file. The model proposes notes from it; nothing is saved until you tick them. Keys and passwords are removed before it reads the file.</p>
+          <label className="field">
+            <span className="field-label">File</span>
+            <input type="file" accept=".md,.txt,.json,text/markdown,text/plain,application/json" disabled={busy}
+              onChange={(event) => { const file = event.target.files?.[0]; if (file) file.text().then(setText, (reason) => setFailure(message(reason))) }} />
+          </label>
+          <label className="field">
+            <span className="field-label">Text</span>
+            <textarea rows={10} value={text} disabled={busy} onChange={(event) => setText(event.target.value)} />
+          </label>
+          {busy && <p className="field-hint">Reading it. This takes up to a minute or two for a long file.</p>}
+        </> : <>
+          {found.redacted && <p className="field-hint">Something that looked like a key, a token or a password was removed before reading.</p>}
+          {!found.proposals.length ? <p>Nothing in it looks useful to keep for your mathematical work.</p> : <>
+            <label className="field">
+              <span className="field-label">Keep them in</span>
+              <select value={target} onChange={(event) => setTarget(event.target.value)}>
+                <option value="">About you (every conversation)</option>
+                {projects.map((project) => <option key={project.id} value={project.id}>Project: {project.name}</option>)}
+              </select>
+            </label>
+            <ul className="memory-notes">
+              {found.proposals.map((proposal, index) => <li key={index}>
+                <label className="memory-proposal">
+                  <input type="checkbox" checked={!!ticked[index]} onChange={(event) => setTicked(ticked.map((value, i) => i === index ? event.target.checked : value))} />
+                  <span><span className="memory-note-text">{proposal.description}</span>
+                    <span className="field-hint"> · {TYPES.find((type) => type.id === proposal.type)?.name}</span>
+                    <span className="memory-proposal-text">{proposal.text}</span></span>
+                </label>
+              </li>)}
+            </ul>
+          </>}
+          <p className="field-hint">Reading it used {found.usage.input_tokens.toLocaleString()} input and {found.usage.output_tokens.toLocaleString()} output tokens.</p>
+        </>}
+      <div className="modal-actions">
+        <button type="button" className="btn" onClick={onClose}>{saved !== null ? 'Done' : 'Cancel'}</button>
+        {saved === null && !found && <button type="button" className="btn btn-primary" disabled={busy || !text.trim()} onClick={read}>Read it</button>}
+        {saved === null && found && !!found.proposals.length && <button type="button" className="btn btn-primary" disabled={busy || !ticked.some(Boolean)} onClick={save}>
+          Save {ticked.filter(Boolean).length} {ticked.filter(Boolean).length === 1 ? 'note' : 'notes'}</button>}
+      </div>
+    </Modal>
+  )
 }
 
 /** Everything the Assistant has noted, by scope, with the switches that stop it. */
@@ -95,6 +167,15 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
   const { data, error } = useLoad(api.memory, [], tick)
   const [open, setOpen] = useState<MemoryRef | null>(initial)
   const [failure, setFailure] = useState('')
+  const [importing, setImporting] = useState(false)
+  const download = () => {
+    setFailure('')
+    api.memoryExport().then((blob) => {
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a'); link.href = url; link.download = 'memories.zip'; link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }, (reason) => setFailure(message(reason)))
+  }
   // The switches as last set here, until the page reloads them: each change starts from the one before, so that
   // two quick changes do not undo each other.
   const pending = useRef<Switches | null>(null)
@@ -130,7 +211,12 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
           </section>
         })}
       </div>}
+      {importing && data && <ImportMemory projects={data.projects} onClose={() => setImporting(false)} />}
       <div className="modal-actions">
+        <button type="button" className="btn btn-quiet" disabled={!data} onClick={() => setImporting(true)}
+          title="Bring in what another assistant (Claude Code, Codex, ChatGPT…) keeps about you">Import…</button>
+        <button type="button" className="btn btn-quiet" disabled={!data} onClick={download}
+          title="Download every note, your instructions and your project notes as Markdown files">Export</button>
         <button type="button" className="btn btn-primary" onClick={onClose}>Done</button>
       </div>
     </Modal>
@@ -155,15 +241,17 @@ function ProjectNotes({ id, onClose }: { id: string; onClose: () => void }) {
 
 /** The line a conversation shows when the Assistant changed a note, with what the reader can do about it; or when
  * it read the notes of another project, with a way to see their exact text. */
-export function MemoryNotice({ text, change }: { text: string; change: MemoryChange }) {
-  const [state, setState] = useState<'idle' | 'busy' | 'undone'>('idle')
+export function MemoryNotice({ text, change, chatId }: { text: string; change: MemoryChange; chatId?: string }) {
+  // The conversation records an undo (and a deletion of the note since), so the line stays undone after a reload.
+  const [state, setState] = useState<'idle' | 'busy' | 'undone'>(change.undone ? 'undone' : 'idle')
+  useEffect(() => { if (change.undone) setState('undone') }, [change.undone])
   const [failure, setFailure] = useState('')
   const [page, setPage] = useState(false)
   const target = { scope: change.scope, project: change.project, name: change.name }
   const undo = () => {
     setState('busy')
     setFailure('')
-    api.memoryUndo({ ...target, revision: change.revision || '' }).then(() => setState('undone'),
+    api.memoryUndo({ ...target, revision: change.revision || '', ...(chatId ? { chat: chatId } : {}) }).then(() => setState('undone'),
       (reason) => { setFailure(message(reason)); setState('idle') })
   }
   if (change.action === 'read') return <div className="notice memory-notice">
