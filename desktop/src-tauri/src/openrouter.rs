@@ -95,7 +95,9 @@ pub fn build_auth_url(
     expiration: Option<&str>,
 ) -> Result<Url, String> {
     let mut url = Url::parse(AUTH_BASE).expect("valid OpenRouter auth URL");
-    let callback_url = format!("http://127.0.0.1:{port}/callback");
+    // OpenRouter documents `localhost` callbacks on any port; the listener stays bound to
+    // 127.0.0.1, which browsers reach for `localhost`.
+    let callback_url = format!("http://localhost:{port}/callback");
     {
         let mut pairs = url.query_pairs_mut();
         pairs
@@ -462,7 +464,7 @@ mod tests {
             .collect();
         assert_eq!(
             pairs.get("callback_url").map(String::as_str),
-            Some(format!("http://127.0.0.1:{port}/callback").as_str())
+            Some(format!("http://localhost:{port}/callback").as_str())
         );
         assert_eq!(
             pairs.get("code_challenge_method").map(String::as_str),

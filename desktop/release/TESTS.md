@@ -431,3 +431,29 @@ No live provider credential or funded account was used.
   on installed packages (CI wiring in task 6).
 - Next: task 3, **Provision TinyTeX and compile real documents**, in
   [PLAN.md](PLAN.md#3-provision-tinytex-and-compile-real-documents).
+
+### Review of task 2 on 2026-12-08
+
+Rechecked at `a21eaf9` before task 3: `cargo fmt --all -- --check` clean,
+`cargo test --workspace --locked` 13 + 3 passed, `--self-test` passed on the
+debug binary, Python suite 17 run, 1 skipped.
+
+Compared the sign-in with OpenRouter's OAuth PKCE guide and API reference
+(read 2026-12-08). Documented and matching: `code_challenge` with `S256`,
+`state` returned unchanged on the callback, `key_label`, `limit` (positive,
+below 1,000,000 USD, at most two decimals), `expiration` (the eight values in
+`VALID_EXPIRATIONS`), `POST /api/v1/auth/keys` with `code`, `code_verifier`
+and `code_challenge_method`, and `GET /api/v1/key` fields. The guide promises
+`localhost` callbacks on any port and does not mention `127.0.0.1`, so the
+callback URL is now `http://localhost:<port>/callback`; the listener stays
+bound to `127.0.0.1`. Not documented: a denial parameter (a refused sign-in
+may simply never call back, which ends in the 5-minute timeout) and whether
+OpenRouter checks the callback host. Only the authorized live sign-in can
+settle both.
+
+Plan acceptance items still unproven: unavailable Secret Service on a real
+desktop session, the GUI and CLI keeping their own provider choices, and a
+queued turn keeping its model. On macOS the key is stored through
+`/usr/bin/security`, so the keychain item trusts that tool rather than the app
+signature; an ad-hoc signed update should not prompt again, and any process
+of the same user can read the item, as with an unlocked Secret Service.
