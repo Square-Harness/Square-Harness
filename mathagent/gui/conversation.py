@@ -1,0 +1,172 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
+
+"""The conversation loop: one Assistant step at a time per conversation, fed by the saved inbox.
+
+A message the user sends is saved at once with a ``message`` event (``Hub.post_message``); a run's end adds a
+``run_end`` or ``run_paused`` event in the write that ends it; Resume all adds ``resume`` events. When no step of the
+conversation is live, the loop takes the oldest event that can start and starts one step of that event's chain
+with every startable event of the same chain (3.3 of the stage-2 specification). It is poked after each of those
+writes and after each step; it never starts at boot and has no timer.
+
+The loop's lock is a leaf lock: never held while calling the store, the hub or the run executor.
+"""
+import threading
+
+from . import runs as _runs, store
+
+STARTABLE = ('message', 'run_end', 'run_paused', 'resume')   # stage 3 adds 'due'
+RUN_EVENTS = ('run_end', 'run_paused')
+# Chains whose rules need a whole batch of results at once wake once the batch has ended (3.8, Q2).
+# The required skills of Orchestrator._required_worker.
+BATCH_MODES = ('explain', 'quick_review', 'referee', 'detailed_review', 'typo_check', 'literature', 'writeup', 'summarize',
+               'document', 'revise', 'tikz', 'python_lab', 'sanity_check')
+
+
+def _batch_open(chat, event, records):
+    """Whether a run event must wait for the other runs of its batch (a review with its literature companion, or a
+    chain whose required skill reads the whole batch)."""
+    record = records.get(event.get('run')) or {}
+    state = store.chain_state(chat, event.get('chain')) or {}
+    child_id = (record.get('origin') or {}).get('child')
+    children = [c for c in state.get('children') or [] if isinstance(c, dict)]
+    child = next((c for c in children if c.get('id') == child_id), None)
+    if child is None:
+        return False
+    batch = [c for c in children if c.get('batch_id') == child.get('batch_id')]
+    together = (state.get('required_mode') in BATCH_MODES
+                or any(c.get('companion') for c in batch))
+    if not together:
+        return False
+    for other in batch:
+        if other.get('id') == child_id:
+            continue
+        found = next((r for r in reversed(list(records.values()))
+                      if (r.get('origin') or {}).get('child') == other.get('id')), None)
+        if found is not None and found.get('state') not in _runs.FINAL:
+            return True
+    return False
+
+
+def startable(chat):
+    """(chain id, [events]) of the step to start now, or None: the oldest event that can start, and every event of
+    that chain that can start, in inbox order."""
+    events = store.inbox(chat)
+    if not events:
+        return None
+    records = store.run_records(chat)
+
+    def can_start(event):
+        if event.get('kind') not in STARTABLE:
+            return False
+        if event.get('kind') in RUN_EVENTS:
+            state = store.chain_state(chat, event.get('chain')) or {}
+            if state.get('held') or _batch_open(chat, event, records):
+                return False
+        return True
+
+    first = next((event for event in events if can_start(event)), None)
+    if first is None:
+        return None
+    chain = first.get('chain')
+    return chain, [event for event in events if event.get('chain') == chain and can_start(event)]
+
+
+class ConversationLoop:
+    def __init__(self, hub):
+        self.hub = hub
+        self._lock = threading.Lock()
+        self._steps = {}        # chat id -> the live step Task
+        self._deciding = set()  # chat ids whose decision thread runs
+        self._again = set()     # chat ids poked while their decision ran
+        self._closed = threading.Condition(self._lock)
+
+    def poke(self, chat_id):
+        """Something may be ready (a message saved, a run ended, a step ended, Resume all): decide in a short thread,
+        so that the caller never waits for a model call."""
+        if not chat_id:
+            return
+        with self._lock:
+            if chat_id in self._deciding:
+                self._again.add(chat_id)
+                return
+            self._deciding.add(chat_id)
+        threading.Thread(target=self._decide, args=(chat_id,), name='square-loop-' + chat_id[:8], daemon=True).start()
+
+    def step_task(self, chat_id):
+        with self._lock:
+            return self._steps.get(chat_id)
+
+    def live(self):
+        with self._lock:
+            return dict(self._steps)
+
+    def attach(self, chat_id, task):
+        """Called by the hub when it registers a step, before the step's thread starts."""
+        with self._lock:
+            self._steps[chat_id] = task
+
+    def step_ended(self, chat_id, task):
+        with self._lock:
+            if self._steps.get(chat_id) is task:
+                del self._steps[chat_id]
+            self._closed.notify_all()
+        self.poke(chat_id)
+
+    def _decide(self, chat_id):
+        while True:
+            try:
+                self._decide_once(chat_id)
+            except Exception as exc:  # noqa: BLE001 - a loop decision must never kill the caller's thread
+                import sys
+                print(f'Conversation {chat_id}: no step started: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+            with self._lock:
+                if chat_id in self._again:
+                    self._again.discard(chat_id)
+                    continue
+                self._deciding.discard(chat_id)
+                self._closed.notify_all()
+                return
+
+    def _decide_once(self, chat_id):
+        hub = self.hub
+        if hub._closing:
+            return
+        with self._lock:
+            if chat_id in self._steps:
+                return
+        try:
+            chat = store.load_chat(hub.root, chat_id)
+        except (OSError, ValueError, store.NotFound):
+            return
+        if chat.get('mode') != 'free':
+            return
+        found = startable(chat)
+        if found is None:
+            hub.loop_idle(chat_id)
+            return
+        chain, events = found
+        hub._start_step(chat_id, chain, events)
+
+    def wait_closed(self, chat_id, chain_id, timeout=None):
+        """Wait until a chain has closed and no step of the conversation is live (the terminal, 5.11). Returns the
+        chain's saved state (or None when the conversation is gone)."""
+        import time
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            try:
+                chat = store.load_chat(self.hub.root, chat_id)
+            except (OSError, ValueError, store.NotFound):
+                return None
+            state = store.chain_state(chat, chain_id)
+            with self._lock:
+                idle = chat_id not in self._steps and chat_id not in self._deciding
+                if idle and (state is None or not store.chain_open(chat, state)
+                             or (state.get('status') in ('interrupted', 'incomplete', 'running')
+                                 and not store.inbox(chat) and not any(
+                                     r.get('state') in ('waiting', 'running', 'pausing')
+                                     for r in store.run_records(chat).values() if r.get('for') == chain_id))):
+                    return state
+                if deadline is not None and time.monotonic() >= deadline:
+                    return state
+                self._closed.wait(0.2)

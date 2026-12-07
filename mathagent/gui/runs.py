@@ -435,7 +435,7 @@ class RunHandle:
 
 # The keys of a chain's child kept in the chain while its run is open (2.4); the rest lives in the record's checkpoint.
 STUB_KEYS = ('id', 'native_id', 'status', 'action', 'job_id', 'batch_id', 'turn_id', 'card_index', 'run', 'call_id',
-             'files_left_out', 'source_key', 'result')
+             'files_left_out', 'source_key', 'result', 'companion')
 # The chain state keys a run's worker reads from its parent (4.2).
 PARENT_KEYS = ('id', 'query', 'images', 'files', 'required_mode', 'required_effort', 'resumed_checkpoint', 'high_effort',
                'workspace_paths', 'proof_routing', 'index_view', 'as_of', 'previous_markdown', 'compile_job',

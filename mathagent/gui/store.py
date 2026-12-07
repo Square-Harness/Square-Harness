@@ -1494,13 +1494,18 @@ def record_discarded(root, chat_id, content, reason, *, files=(), attached_files
 
 @_locked_chat
 def append_items(root, chat_id, items, *, images=None, assistant_state=None, touch=True, review_from=False, expire=False,
-                 stop_runs=None, live=None):
+                 stop_runs=None, live=None, events=(), user_fields=None):
     """Append display items (Default mode messages and route cards); returns the first index. `review_from`: a
     conversation the memory review has never followed is followed from these items on (memory_review). `expire`: a
     new request the user typed, after which a Proof still offered (open_proof_offer) is offered no more.
     `stop_runs`: (turn id, reason): that turn's waiting and paused runs stop in the same write (a new message sets the
-    paused turn aside)."""
+    paused turn aside). `events`: (kind, chain, fields) added to the inbox in the same write (W1). `user_fields`:
+    (chain id, fields) set on that chain's user item."""
     chat = load_chat(root, chat_id)
+    if user_fields is not None:
+        index = chain_user_index(chat, user_fields[0])
+        if index < len(chat['transcript']) and chat['transcript'][index].get('chain') == user_fields[0]:
+            chat['transcript'][index].update(copy.deepcopy(user_fields[1]))
     if stop_runs is not None:
         _stop_turn_runs(chat, *stop_runs, live=live)
     if expire:
@@ -1513,6 +1518,10 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
         _set_chain(chat, assistant_state)
     index = len(chat['transcript'])
     chat['transcript'].extend(items)
+    for kind, chain, fields in events:
+        push_event(chat, kind, chain, **fields)
+    if events:
+        _bump(chat)
     if any(isinstance(item, dict) and item.get('role') == 'user' for item in items):
         # A new turn begins: what the conversation's controls allow changes. The earlier turns' records are saved now
         # (lazy migration), so that this turn's children are never mistaken for an older turn's paused work.
@@ -2152,11 +2161,33 @@ def usage_total(chat, budget):
 
 
 @_locked_chat
-def save_assistant(root, chat_id, state):
-    """Checkpoint the parent and its child identities in the same atomic chat file."""
+def save_assistant(root, chat_id, state, *, taking=()):
+    """Checkpoint the parent and its child identities in the same atomic chat file. `taking`: the inbox events
+    this step took, removed by this write (W3)."""
     chat = load_chat(root, chat_id)
     _set_chain(chat, state)
+    if taking:
+        take_events(chat, taking)
+        _bump(chat)
     _save_chat(root, chat)
+
+
+@_locked_chat
+def drop_message(root, chat_id, chain_id, event_ids, reason=None):
+    """A message whose first step could not start (or stopped before saving anything): its events leave the
+    inbox, its user item is kept but marked not added, with the notice saying why. One write."""
+    chat = load_chat(root, chat_id)
+    take_events(chat, event_ids)
+    if chain_state(chat, chain_id) is None:
+        index = chain_user_index(chat, chain_id)
+        if index < len(chat['transcript']) and chat['transcript'][index].get('chain') == chain_id:
+            chat['transcript'][index]['discarded'] = True
+        if reason:
+            chat['transcript'].append({'role': 'notice', 'content': 'Not added to the conversation: ' + reason,
+                                       'time': _now(), 'discarded': True, 'chain': chain_id})
+    _bump(chat)
+    _save_chat(root, chat)
+    return chat
 
 
 # -- chains: one user message and the steps that answer it ----------------------------------------------------------
@@ -2319,11 +2350,12 @@ def _settle_chains(chat):
 
 
 @_locked_chat
-def checkpoint_investigation(root, chat_id, state, *, stop_runs=None):
+def checkpoint_investigation(root, chat_id, state, *, stop_runs=None, taking=()):
     """Commit the final report and checkpoint together, including after a crash or a repeated stop. `stop_runs`:
     (turn id, reason) when the investigation closes for good: its waiting and paused runs stop in the same write."""
     chat = load_chat(root, chat_id)
     _set_chain(chat, state)
+    take_events(chat, taking)
     if stop_runs is not None:
         _stop_turn_runs(chat, *stop_runs)
     inv = state['investigation']

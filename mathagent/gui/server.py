@@ -802,9 +802,8 @@ def chat(h, body, id):
     result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)
     snapshot = hub.snapshot()
-    result['queued_followup'] = next(({'task': task['id'], 'content': task['title']} for task in snapshot['queue']
-                                      if task.get('followup') and task['target'] == id), None)
-    if any(task['target'] == id and task['state'] == 'queued' and not task.get('followup') for task in snapshot['queue']):
+    result['queued_followup'] = None  # follow-ups are ordinary messages now: saved at once, answered in turn
+    if any(task['target'] == id and task['state'] == 'queued' and task.get('kind') == 'chat' for task in snapshot['queue']):
         # A queued turn has not saved its state yet: the previous turn's status would show (B8).
         result['assistant_status'], result['assistant_resumable'], result['assistant_progress'] = 'queued', False, None
     elif result['assistant_status'] == 'running':
@@ -882,11 +881,13 @@ def chat_route(h, body, id):
     button = body.get('button')
     if button is not None and (button not in TURN_BUTTONS or mode is not None):
         raise ValueError('Unknown button')
-    task = h.server.hub.route(id, content, _files(body, 'files'), required_mode=mode,
-                              required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'), queue=bool(_flag(body, 'queue')),
-                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'), button=button)
-    # A follow-up queued behind the running turn has state 'queued'; cancel it with /api/queue/<task>/cancel.
-    return {'ok': True, 'task': task.summary()}
+    _flag(body, 'queue')  # accepted and ignored: a message is always saved and answered in turn
+    posted = h.server.hub.post_message(id, content, _files(body, 'files'), required_mode=mode,
+                                       required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
+                                       reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
+                                       button=button)
+    return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
+            'waiting_for_reply': posted['waiting_for_reply']}
 
 
 @route('POST', '/api/chats/' + UUID + '/investigation/stop')
