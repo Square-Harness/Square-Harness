@@ -28,6 +28,7 @@ export function ModelPicker({ choices, selected }: { choices: ModelChoice[]; sel
       </button>
       {picker.open && <div className="model-options" {...picker.menu} aria-label="Model for new work">
         <p className="model-menu-label">Model for new work</p>
+        <p className="model-menu-privacy">Every model is served by providers with zero data retention.</p>
         {choices.map(choice => <button key={choice.id} type="button" role="menuitemradio" aria-checked={choice.id === selected.id}
           className="model-option" tabIndex={-1} onClick={() => { selectModel(choice.id); picker.close() }}>
           <Mark model={choice} />
