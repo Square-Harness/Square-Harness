@@ -516,6 +516,9 @@ running work, which you can resume at the next launch.
 - **Releases and Updates** opens the Releases page. The app does not update
   itself: download the new version and replace the old one.
 
+On Linux, **Download** opens a **Save As** dialog. Choose a destination or cancel.
+The dialog asks before replacing an existing file.
+
 **Limits.**
 
 - The app ignores proxy settings, so it can't reach DeepInfra on a network that

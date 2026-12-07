@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On Linux, desktop downloads open a Save As dialog and leave the app responsive.
 - Desktop app for macOS (Apple silicon and Intel) and Linux (`desktop/`), built by the
   Desktop app workflow and attached to releases. It bundles its own Python, so users need
   no separate Python setup. It includes the Word and Excel file libraries. It creates a

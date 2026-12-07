@@ -1285,6 +1285,14 @@ documented together when releasing these features.
 | Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
 | Desktop app (in progress) | `desktop/build-backend.sh`, `desktop/src-tauri/`, `desktop/pages/` | Tauri launcher for macOS and Linux. The script bundles a pinned python-build-standalone with the package and its research and Office extras. The launcher runs `python3.12 -I -B -u -m mathagent --gui` with the same arguments and scrubbed variables as `scripts/start-deepinfra.py` (keep them in sync), drains its output into a private, token-redacted log, stops orphaned harnesses, pauses work on close or SIGTERM, and keeps the WebView on the harness origin: external links open in the browser, same-origin windows stay in the app. The bundled `desktop/pages/` are the only pages with IPC. `desktop/helper/mint.py` creates the scoped DeepInfra token with the functions of `scripts/setup-deepinfra.py` (key on stdin only; $1–$500, 30–365 days) and records its model and expiry, so the launcher asks for renewal when it expires or `MODEL` changes. Packaging: `.github/workflows/desktop.yml` runs `build-backend.sh`, `build-notices.sh` (cargo-about) and `tauri build` for macOS arm64/x64 (`.dmg`, ad-hoc signed) and Linux x64 (`.deb`, `.AppImage`), and attaches them to published releases; `release-version.py` checks the tag against `__version__` (PEP 440) and keeps `CFBundleShortVersionString` numeric |
 
+On Linux, `desktop/src-tauri/src/linux_download.rs` chooses the destination
+for the existing WebKit download, which keeps the workspace session cookie.
+It registers once on the main WebKit context, shared by related windows.
+Handle WebKitGTK's asynchronous destination signal before Wry's default
+handler so the GTK main loop can deliver the save dialog's response. Cancel
+the transfer if the dialog closes without a choice. Leave overwrite disabled
+unless GTK confirmed the selected destination.
+
 ### How a skill runs
 
 1. An entry point builds the engine (`Agent` with a client from

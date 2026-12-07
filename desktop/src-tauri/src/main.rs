@@ -3,6 +3,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod harness;
+#[cfg(target_os = "linux")]
+mod linux_download;
 mod logfile;
 mod mint;
 mod settings;
@@ -363,6 +365,8 @@ fn main() {
             let autostart = settings.workspace.is_some() && matches!(access, Access::Ok | Access::Expiring);
             let first = if autostart { "starting" } else if settings.workspace.is_some() { "access" } else { "setup" };
             let window = webview::build(&handle, "main", WebviewUrl::App(format!("index.html?view={first}").into()), origin).build()?;
+            #[cfg(target_os = "linux")]
+            linux_download::install(&window)?;
             window.on_window_event({
                 let handle = handle.clone();
                 move |event| {

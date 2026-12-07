@@ -9,7 +9,9 @@
 //! - Downloads ask where to save with a native panel.
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
-use tauri::webview::{DownloadEvent, NewWindowResponse};
+#[cfg(not(target_os = "linux"))]
+use tauri::webview::DownloadEvent;
+use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 use tauri_plugin_opener::OpenerExt;
 use url::{Origin, Url};
@@ -61,7 +63,7 @@ pub fn build<'a>(
 ) -> WebviewWindowBuilder<'a, Wry, AppHandle<Wry>> {
     let (nav_app, nav_origin) = (app.clone(), Arc::clone(&harness));
     let (win_app, win_origin) = (app.clone(), Arc::clone(&harness));
-    WebviewWindowBuilder::new(app, label, url)
+    let builder = WebviewWindowBuilder::new(app, label, url)
         .title("Square Harness")
         .inner_size(1280.0, 860.0)
         .min_inner_size(420.0, 480.0)
@@ -94,30 +96,33 @@ pub fn build<'a>(
                 NewWindowResponse::Deny
             }
             _ => NewWindowResponse::Deny,
-        })
-        .on_download(|_webview, event| match event {
-            DownloadEvent::Requested { destination, .. } => {
-                let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "download".into());
-                let mut dialog = rfd::FileDialog::new().set_file_name(&name);
-                if let Some(folder) = destination.parent().filter(|p| p.is_dir()) {
-                    dialog = dialog.set_directory(folder);
-                }
-                match dialog.save_file() {
-                    Some(path) => {
-                        *destination = path;
-                        true
-                    }
-                    None => false,
-                }
+        });
+    #[cfg(target_os = "linux")]
+    return builder;
+    #[cfg(not(target_os = "linux"))]
+    builder.on_download(|_webview, event| match event {
+        DownloadEvent::Requested { destination, .. } => {
+            let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "download".into());
+            let mut dialog = rfd::FileDialog::new().set_file_name(&name);
+            if let Some(folder) = destination.parent().filter(|p| p.is_dir()) {
+                dialog = dialog.set_directory(folder);
             }
-            DownloadEvent::Finished { success, url, .. } => {
-                if !success {
-                    eprintln!("Download did not finish: {}", crate::logfile::redact(url.as_str()));
+            match dialog.save_file() {
+                Some(path) => {
+                    *destination = path;
+                    true
                 }
-                true
+                None => false,
             }
-            _ => true,
-        })
+        }
+        DownloadEvent::Finished { success, url, .. } => {
+            if !success {
+                eprintln!("Download did not finish: {}", crate::logfile::redact(url.as_str()));
+            }
+            true
+        }
+        _ => true,
+    })
 }
 
 pub fn main_window(app: &AppHandle<Wry>) -> Option<WebviewWindow<Wry>> {
