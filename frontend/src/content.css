@@ -649,6 +649,9 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .composer-send-tall { flex: 1; height: auto; min-height: 72px; }
 .composer-send-tall:not(.btn-primary) { white-space: normal; text-align: center; }
 .composer .queued-note, .composer .error-note, .composer .busy-note, .composer > p { margin-top: 8px; }
+/* An Assistant conversation's three controls, under its message box: always there, enabled by its state. */
+.conversation-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.conversation-controls .btn { display: inline-flex; align-items: center; gap: 6px; }
 /* The assistant thinking: beside its moving logo, the word for what it does and the time since the turn began. */
 .thinking-line { display: flex; align-items: center; gap: 12px; min-height: 28px; margin: 0; font: 13px/20px var(--font-ui); color: var(--text-2); }
 .thinking-line > time { color: var(--text-3); font-variant-numeric: tabular-nums; }

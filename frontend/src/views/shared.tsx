@@ -4,7 +4,7 @@
 import { activityCaption } from '../workNotice'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { activeTasks, capacityFull, concurrencyLimits, taskForJob } from '../concurrency'
-import { api, REVIEW_PIPELINE, type Artifact, type Review, type TaskSummary, type ToolCall } from '../api'
+import { api, REVIEW_PIPELINE, type Artifact, type ConversationState, type JobRun, type Review, type TaskSummary, type ToolCall } from '../api'
 import { Collapse, ErrorNote, Loading, Modal } from '../components/common'
 import { FileIcon } from '../components/Icons'
 import { StopTurn } from '../components/JobActions'
@@ -13,7 +13,7 @@ import { taskHref } from '../components/Shell'
 import { issueLook, Square } from '../components/Square'
 import { bytes, count, firstLine } from '../format'
 import { href, useRouteValue } from '../router'
-import { onStream, useApp } from '../store'
+import { applyConversationState, applyRefusal, conversationAction, onStream, useApp } from '../store'
 
 /** Explains what happens when every chat slot is occupied. */
 export function BusyNote({ queue = false }: { queue?: boolean }) {
@@ -61,35 +61,78 @@ export function useAct() {
   return { act, actionError, setActionError }
 }
 
+/** The conversation the page was opened from, sent with the job's GET as a hint to find its run. */
+export function useChatHint(shownIn: string | null) {
+  const from = useRouteValue((route) => route.from)
+  return shownIn || from || null
+}
+
+type JobData = { id: string; running: boolean; owner_task?: TaskSummary | null; run?: JobRun | null; conversation_state?: ConversationState | null }
+
 /** Who runs the job of a skill page (a proof, a research job, a write-up) and what the page can do about it. `task`:
  * the job's own task, else the one its record names, else the turn of the conversation the page was opened from.
- * `ours`: that task is at work on the job, so the page offers Pause. `owner`: the conversation the job runs for. */
-export function useJobControl(kind: 'proof' | 'research', id: string, data: { id: string; running: boolean; owner_task?: TaskSummary | null } | null | undefined) {
+ * `ours`: that task is at work on the job, so the page offers Pause. `owner`: the conversation the job runs for.
+ * A job a conversation owns (`data.run`) follows its conversation: Pause all, Stop all, and Resume (all). */
+export function useJobControl(kind: 'proof' | 'research', id: string, data: JobData | null | undefined) {
   const app = useApp()
   const from = useRouteValue((route) => route.from)
+  const run = data?.run || null
+  useEffect(() => { applyConversationState(data?.conversation_state) }, [data?.conversation_state])
+  const conversation = run ? app.conversationStates[run.chat] || data?.conversation_state || null : null
   const task = taskForJob(app.snapshot, kind, id)?.task || data?.owner_task || (data?.running && from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === from)?.task : undefined)
-  const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
   const action = useAct()
+  const version = conversation?.version ?? run?.version
+  if (run) {
+    const resumeOptions = { version, chat: run.chat }
+    return {
+      ...action, task, run, conversation, ours: ['waiting', 'running', 'pausing'].includes(run.state), pausing: run.state === 'pausing',
+      owner: run.chat as string | null,
+      busy: capacityFull(app.snapshot, app.status),
+      /** The run waits: for a free slot, or for its conversation's turn to end. */
+      queued: run.state === 'waiting',
+      /** A conversation job: Resume when Resume all would resume it or when the ended job can continue. */
+      resumable: (_standalone: boolean) => run.actions.resume || run.actions.continue,
+      resumeLabel: run.actions.resume ? 'Resume all' : 'Resume',
+      pause: () => action.act(conversationAction(run.chat, 'pause')),
+      stop: () => action.act(conversationAction(run.chat, 'stop')),
+      resume: (_standalone: () => Promise<unknown>) => action.act((kind === 'proof' ? api.resumeProof(id, true, {}, resumeOptions)
+        : api.resumeResearch(id, true, 0, {}, resumeOptions)).then((result) => applyConversationState(result.conversation_state), applyRefusal)),
+    }
+  }
+  const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
   return {
-    ...action, task, ours, pausing: task?.state === 'pausing', owner: task?.kind === 'chat' ? task.target : from,
+    ...action, task, run, conversation, ours, pausing: task?.state === 'pausing', owner: task?.kind === 'chat' ? task.target : from,
     /** Every chat slot is taken: resuming joins the queue. */
     busy: capacityFull(app.snapshot, app.status),
     /** This job already waits in the queue. */
     queued: app.snapshot.queue.some((item) => item.target === data?.id),
+    resumable: (standalone: boolean) => standalone,
+    resumeLabel: '',
+    pause: () => { if (task) action.act(api.pause(task.id)) },
+    stop: () => { if (task) action.act(api.kill(task.id)) },
+    resume: (standalone: () => Promise<unknown>) => action.act(standalone()),
   }
 }
 
 /** The sentence of a skill page's head: what its own task is doing, that paused work is saved, or the view's words. */
-export function jobSentence(control: { ours: boolean; pausing: boolean }, working: string, paused: boolean, otherwise: string) {
-  return control.ours ? (control.pausing ? 'Pausing at the next checkpoint' : working) : paused ? 'Paused. The work is saved.' : otherwise
+export function jobSentence(control: { ours: boolean; pausing: boolean; queued?: boolean }, working: string, paused: boolean, otherwise: string) {
+  return control.ours ? (control.pausing ? 'Pausing at the next checkpoint' : control.queued ? 'Waiting to start' : working)
+    : paused ? 'Paused. The work is saved.' : otherwise
 }
 
 /** Resume, the head's action for paused work. `alone` (the page is a tab of a conversation's notebook): this Resume
  * continues the job by itself, and the Resume under the message box continues the Assistant's paused turn, with the
- * job; they are named apart. `what` names the job in the tooltip, `name` on the button; `extra` ends the label. */
-export function ResumeButton({ queued, busy, onResume, alone = false, what = '', name = what, extra = '' }: {
+ * job; they are named apart. `what` names the job in the tooltip, `name` on the button; `extra` ends the label.
+ * `label`: a conversation job's button (Resume all, or Resume when only this job can continue). */
+export function ResumeButton({ queued, busy, onResume, alone = false, what = '', name = what, extra = '', label = '', conversation = '' }: {
   queued: boolean; busy: boolean; onResume: () => void; alone?: boolean; what?: string; name?: string; extra?: string
+  label?: string; conversation?: string
 }) {
+  if (label) {
+    return <button type="button" className="btn btn-primary" onClick={onResume}
+      title={label === 'Resume all' ? `Resumes every paused job of ${conversation || 'its conversation'}` : `Continue this ${what || 'job'} in ${conversation || 'its conversation'}`}>
+      {label + extra}</button>
+  }
   return <button type="button" className="btn btn-primary" disabled={queued} onClick={onResume}
     title={alone ? `Continue this ${what} by itself. A paused Assistant turn stays paused: the Resume under the message box continues it, with this ${what}.` : undefined}>
     {queued ? 'Waiting in the queue' : (busy ? 'Queue resume' : 'Resume') + (alone ? ' this ' + name : '') + extra}</button>
@@ -100,17 +143,28 @@ export function PauseButton({ task, pausing, act }: { task: TaskSummary; pausing
   return <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(task.id))}>{pausing ? 'Pausing…' : 'Pause'}</button>
 }
 
-/** The other actions of a job at work, at the end of Details: Pause, and Stop when an Assistant turn runs the job. */
+/** The other actions of a job at work, at the end of Details: Pause, and Stop when an Assistant turn runs the job. A
+ * conversation job: Pause all and Stop all of its conversation. */
 export function PauseStop({ control }: { control: ReturnType<typeof useJobControl> }) {
+  if (control.run) {
+    if (!control.ours) return null
+    const title = control.run.chat_title || 'its conversation'
+    return <>
+      <button type="button" className="btn" disabled={control.pausing || control.conversation?.controls.pause_all === false}
+        title={`Pauses every job of ${title}`} onClick={control.pause}>{control.pausing ? 'Pausing…' : 'Pause all'}</button>
+      <StopTurn conversation={title} stopping={!!control.conversation && control.conversation.controls.stop_all === false}
+        onStop={control.stop} />
+    </>
+  }
   if (!control.ours || !control.task) return null
   return <><PauseButton task={control.task} pausing={control.pausing} act={control.act} /><StopTurn task={control.task} onError={control.setActionError} /></>
 }
 
 /** Names the conversation whose Assistant the job runs for, except in that conversation's own notebook (`shownIn`). */
-export function RunningFor({ owner, shownIn }: { owner: string | null; shownIn: string | null }) {
+export function RunningFor({ owner, shownIn, title }: { owner: string | null; shownIn: string | null; title?: string }) {
   const chats = useApp().chats
   if (!owner || owner === shownIn) return null
-  return <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>
+  return <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline mathProse limit={80}>{title || chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>
 }
 
 /** What went wrong on a skill page: an action refused, and a failed refresh, which keeps the page as it was (it may

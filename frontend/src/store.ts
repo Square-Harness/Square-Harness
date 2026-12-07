@@ -8,6 +8,7 @@ import {
   api, ApiError, onUnauthorized, resumeRequests,
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
+  type ConversationState,
 } from './api'
 import { activeTasks, reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
 import { announceEnd } from './attention'
@@ -34,6 +35,8 @@ export type AppState = {
   resync: number
   /** The folder another tab opened, shown once after this tab followed it. */
   folderNotice?: string
+  /** Assistant conversations' page states (turn, open runs, controls, version), newest version kept. */
+  conversationStates: Record<string, ConversationState>
 }
 
 type ServerEvent =
@@ -54,6 +57,7 @@ type ServerEvent =
   | { type: 'personalization'; seq: number }
   | { type: 'memory'; seq: number }
   | { type: 'thinking'; seq: number; level: string }
+  | { type: 'runs'; seq: number; chat: string; state: ConversationState }
 
 const FOLDER_NOTICE = 'square-folder-notice'
 const OWN_SWITCH = 'square-own-folder-switch'
@@ -62,7 +66,7 @@ const EMPTY: TaskSnapshot = { seq: 0, task: null, activity: [], live: null, appr
 let state: AppState = {
   auth: 'checking', status: null, connection: 'connecting', snapshot: EMPTY,
   proofs: null, research: null, chats: null, projects: null, projectFilter: 'all', ticks: {}, resync: 0,
-  folderNotice: takeFolderNotice(),
+  folderNotice: takeFolderNotice(), conversationStates: {},
 }
 const listeners = new Set<() => void>()
 // The tab's logo walks while any work runs, an answer in a conversation included.
@@ -115,6 +119,45 @@ export function useTick(id: string | null | undefined): number {
 function bump(id: string | null | undefined) {
   if (!id) return
   set((s) => ({ ticks: { ...s.ticks, [id]: (s.ticks[id] || 0) + 1 } }))
+}
+
+/** Keep a conversation's page state unless an equal or newer version is already known (an event, an action's
+ * answer, a 409's body or a chat fetch all bring one). */
+export function applyConversationState(value: ConversationState | null | undefined) {
+  if (!value || !value.chat) return
+  const known = state.conversationStates[value.chat]
+  if (known && known.version > value.version) return
+  set((s) => ({ conversationStates: { ...s.conversationStates, [value.chat]: value } }))
+}
+
+/** A conversation action's refusal: apply the state its 409 carries, then rethrow for the caller's error note. */
+export function applyRefusal(reason: unknown): never {
+  if (reason instanceof ApiError && reason.data && typeof reason.data.state === 'object') {
+    applyConversationState(reason.data.state as ConversationState)
+  }
+  throw reason
+}
+
+/** The page state of a conversation, fetched when this tab has none yet. */
+export async function conversationState(chat: string): Promise<ConversationState> {
+  const known = state.conversationStates[chat]
+  if (known) return known
+  const value = await api.conversationState(chat)
+  applyConversationState(value)
+  return state.conversationStates[chat] || value
+}
+
+/** Pause all, Resume all or Stop all of a conversation, with the version this tab shows. */
+export async function conversationAction(chat: string, action: 'pause' | 'resume' | 'stop') {
+  const version = (await conversationState(chat).catch(() => null))?.version
+  try {
+    const result = await (action === 'pause' ? api.pauseAll(chat, version) : action === 'resume' ? api.resumeAll(chat, version)
+      : api.stopAll(chat, version))
+    applyConversationState(result.state)
+    return result
+  } catch (reason) {
+    return applyRefusal(reason)
+  }
 }
 
 // -- live model output ------------------------------------------------------
@@ -412,6 +455,9 @@ function handle(event: ServerEvent) {
     case 'projects':
       refreshLists(50)
       bump('projects')
+      break
+    case 'runs':
+      applyConversationState(event.state)
       break
   }
 }

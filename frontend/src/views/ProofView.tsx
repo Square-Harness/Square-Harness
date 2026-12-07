@@ -14,7 +14,7 @@ import { researchModeName } from '../outputs'
 import { go, useRouteValue } from '../router'
 import { taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ReviewBody, ROLES, RunningFor, StreamBody, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ReviewBody, ROLES, RunningFor, StreamBody, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
 
 const KINDS: Record<string, string> = {
   initial: 'initial solve', repair: 'repair', continue: 'continuation', retry: 'fresh solve',
@@ -56,7 +56,8 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
   const tick = useTick(id)
   // The conversation the page is shown in, as a notebook tab: it need not name itself.
   const shownIn = useRouteValue((route) => embedded ? route.id : null)
-  const { data, error, reload } = useLoad(() => api.proof(id), [id, tick])
+  const hint = useChatHint(shownIn)
+  const { data, error, reload } = useLoad(() => api.proof(id, hint), [id, tick, hint])
   // The job that serves an evidence request saves its own state, not this proof's: while it runs,
   // read the page again so that its output tokens and working time keep growing here.
   const serving = !!data?.running && !!data.evidence_request
@@ -68,13 +69,15 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
   const [artifact, setArtifact] = useState<string | null>(null)
   const seconds = useLiveSeconds(data)
   const control = useJobControl('proof', id, data)
-  const { ours, owner, busy, queued, act } = control
+  const { ours, owner, busy, queued } = control
   const onView = (next: ViewId) => { const value = next === 'result' ? null : next; if (embedded) embedded.onTab(value); else go('prove', id, value) }
 
   if (!data) return <JobLoading error={error} />
   const look = proofLook(data.status, data.running, data.version)
-  const resumable = proofResumable(data.status, data.version)
-  const extendable = !ours && !data.running && !data.legacy && (data.can_add_allowance ?? (resumable || EXTENDABLE.includes(data.status)))
+  const standalone = proofResumable(data.status, data.version)
+  // A proof a conversation owns resumes with its conversation (Resume all), or continues once its run has ended.
+  const resumable = control.resumable(standalone)
+  const extendable = !ours && !data.running && !data.legacy && (data.can_add_allowance ?? (standalone || EXTENDABLE.includes(data.status)))
   const settings = data.settings
   const step = outputCap(settings, settings.max_predict ?? 0) + outputCap(settings, settings.verify_tokens ?? 0)
   const selected = data.candidates.find((candidate) => candidate.id === data.selected_candidate)
@@ -89,7 +92,8 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
       : selected.review_status === 'issues_found' ? 'Finished, with open objections' : look.label)
     : look.label)
   const action = ours ? null
-    : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeProof(data.id, true))} alone={!!shownIn} what="proof" />
+    : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => control.resume(() => api.resumeProof(data.id, true))} alone={!!shownIn && !control.run}
+        what="proof" label={control.resumeLabel} conversation={control.run?.chat_title} />
     : selected && data.answer ? <DownloadAnswer text={data.answer} /> : null
   const list = attempts(data).reverse()
   // Checks: the last review of each answer that raised objections, the selected answer's first.
@@ -124,7 +128,7 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
           {data.recovery_notice && <p className="warning-note">{data.recovery_notice}</p>}
           {/* While another skill serves the proof's request, say which: its usage is counted here. */}
           {data.running && data.evidence_request && <EvidenceNote request={data.evidence_request} />}
-          {data.running && <RunningFor owner={owner} shownIn={shownIn} />}
+          {data.running && <RunningFor owner={owner} shownIn={shownIn} title={control.run?.chat_title} />}
           {data.running && !ours && !owner && <p className="muted small">Running in another process, such as a terminal.</p>}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
           <JobErrors action={control.actionError} refresh={error} />
@@ -219,7 +223,7 @@ function ProofDetails({ data, original, queued, extendable, step, onArtifact }: 
     <Request goal={original} label="The request" more="Show all of it" />
     {original !== data.goal && <Request goal={data.goal} label="The prepared task" more="Show all of it" />}
     <div className="sk-acts">
-      {extendable && <ResumeMore kind="proof" id={data.id} disabled={queued} tokenStep={step}
+      {extendable && <ResumeMore kind="proof" id={data.id} disabled={queued} tokenStep={step} run={data.run}
         usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds, rounds: data.budget.rounds }} />}
       {data.artifacts.length > 0 && <button type="button" className="btn" aria-expanded={files} onClick={() => setFiles(!files)}>All files of this run ({data.artifacts.length})</button>}
       {!data.legacy && !data.running && !queued && <DeleteProof id={data.id} />}

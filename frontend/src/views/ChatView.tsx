@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { api, ApiError, type CardRunState, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
@@ -41,7 +41,7 @@ import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
 import { go, goStart, href, openFile, parse, useRoute, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
-import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useNow, useTick } from '../store'
+import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
@@ -423,6 +423,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setAttachments((items) => [...new Set([...items, ...paths])])
   }, currentProject, true)
   useEffect(() => { if (data) setThink(data.settings.think) }, [data?.id])
+  // The chat fetch brings the conversation's page state (its controls and version) along.
+  useEffect(() => { if (data?.id === id) applyConversationState(data?.conversation_state) }, [data, id])
+  const conversation = id && mode === 'free' ? app.conversationStates[id] || (data?.id === id ? data.conversation_state : undefined) : undefined
 
   // Follow new output while the reader is at the bottom; never yank them back up.
   const liveSize = live ? live.steps.reduce((n, step) => n + (step.type === 'call' ? step.text.length + step.thinking.length : 1), 0) : 0
@@ -558,7 +561,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     if (!id || resuming) return
     setResuming(true)
     setSendError('')
-    try { await api.resumeAssistant(id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
+    try { await conversationAction(id, 'resume') } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
   // Start the Proof offered under a reply that says the problem is open: false when the server refused it.
   const startOffer = async (index: number) => {
@@ -576,14 +579,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSendError('')
     try { await api.stopInvestigation(id, data?.investigation?.id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
-  // Stop for good: a running turn pauses and is then closed; a paused one is closed at once. Saved work is kept.
+  // Stop all, for good: a running turn pauses and is then closed; a paused one is closed at once. Saved work is kept.
   const stop = async () => {
     if (!id || resuming) return
     setSendError('')
-    try {
-      if (task) await api.kill(task.id)
-      else { setResuming(true); await api.stopAssistant(id) }
-    } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
+    setResuming(true)
+    try { await conversationAction(id, 'stop') } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
   const transcript = data?.transcript || []
   // While paused, the last pause notice is said once, in the line under the conversation, with its time.
@@ -607,7 +608,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // Only an Assistant turn is closed by Stop; a job started from a card pauses and resumes from its own page.
   const stoppable = free && task?.kind === 'chat'
   // Nothing running, paused or queued: no Send button, only the Enter key at the end of the field.
-  const keyed = !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
+  // An Assistant conversation always draws its Enter key: Pause all, Resume all and Stop all sit under the box.
+  const keyed = (free && !!id) || (!ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup))
   const ready = !((blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support))
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
@@ -659,7 +661,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {firstMessage && !transcript.some((item) => item.role === 'user') && !live?.user &&
             <div className="turn"><UserMessage item={{ role: 'user', content: firstMessage, time: '' }} /></div>}
           {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
-          {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
+          {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text, button) => send(text, button) : undefined}
             onOffer={free && !ours && !routing && !sending && !work.blocked ? startOffer : undefined} />}
@@ -682,7 +684,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
                 {/* One line: when it paused (the notice in the transcript is not repeated above) and what can be done. */}
                 <p className="notice">{pausedAt ? `Paused at ${pausedAt}. ` : ''}{pausedInvestigation
                   ? (pausedAt ? 'Resume the plan or finish with a report on the evidence collected so far.' : 'The investigation is paused. Resume the plan or finish with a report on the evidence collected so far.')
-                  : (pausedAt ? 'Resume its saved work, stop it for good, or send a new message to set this turn aside.' : 'The assistant is paused. Resume its saved work, stop it for good, or send a new message to set this turn aside.')}</p>
+                  : (pausedAt ? 'Resume all continues its saved work, Stop all ends it, or send a new message to set this turn aside.' : 'The assistant is paused. Resume all continues its saved work, Stop all ends it, or send a new message to set this turn aside.')}</p>
                 {pausedInvestigation && <button type="button" className="btn btn-quiet btn-small" disabled={resuming || work.blocked}
                   onClick={stopInvestigation}>Stop and report</button>}
               </div>
@@ -740,6 +742,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>
         {start && chips}
         </div>
+        {free && id && <ConversationControls chat={id} state={conversation} onError={setSendError} />}
         <ModelWaitNote taskId={task?.id} />
         {work.queued && (work.active || work.routing || work.queued.followup ? (
           <div className="queued-note" role="status">
@@ -774,6 +777,33 @@ function StopButton({ disabled, investigation, onClick }: { disabled: boolean; i
       : 'Stop this turn for good: it cannot be resumed. Jobs it started keep their saved work.'}>
     <StopIcon size={16} /> <span>Stop</span>
   </button>
+}
+
+/** Pause all, Resume all and Stop all of an Assistant conversation, under its message box. Always shown; each is
+ * enabled by the conversation's page state and sends the version it shows (a refusal brings the current state). */
+function ConversationControls({ chat, state, onError }: { chat: string; state?: ConversationState; onError: (message: string) => void }) {
+  const [pending, setPending] = useState<'pause' | 'resume' | 'stop' | null>(null)
+  const controls = state?.controls
+  const pausing = !!state && (state.turn.status === 'pausing' || state.runs.some((run) => run.state === 'pausing'))
+  const act = async (action: 'pause' | 'resume' | 'stop') => {
+    setPending(action)
+    onError('')
+    try { await conversationAction(chat, action) } catch (reason) { onError((reason as Error).message) } finally { setPending(null) }
+  }
+  return <div className="conversation-controls" role="group" aria-label="This conversation's work">
+    <button type="button" className="btn btn-small" disabled={!controls?.pause_all || !!pending} onClick={() => act('pause')}
+      title="Pause every job of this conversation at its next checkpoint; the work is saved">
+      <PauseIcon size={14} /> <span>{pausing || pending === 'pause' ? 'Pausing…' : 'Pause all'}</span>
+    </button>
+    <button type="button" className="btn btn-small" disabled={!controls?.resume_all || !!pending} onClick={() => act('resume')}
+      title="Resume every paused job of this conversation">
+      <PlayIcon size={14} /> <span>{pending === 'resume' ? 'Resuming…' : 'Resume all'}</span>
+    </button>
+    <button type="button" className="btn btn-small btn-delete" disabled={!controls?.stop_all || !!pending} onClick={() => act('stop')}
+      title="Stop everything in this conversation for good. Jobs keep their saved work.">
+      <StopIcon size={14} /> <span>{pending === 'stop' ? 'Stopping…' : 'Stop all'}</span>
+    </button>
+  </div>
 }
 
 /** The conversation's state in its title bar: how long its work has run, or that it is paused or queued. */
@@ -840,8 +870,9 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hiddenPause, running, office, onAnswer, onOffer }: {
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onOffer }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
+  runStates?: Chat['run_states']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
   onAnswer?: (text: string, button: TurnButton) => Promise<void>
@@ -894,7 +925,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hidde
         <div key={index} className="turn">
           {turn.user && <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
-          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard}
+          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
             onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={index === turns.length - 1 ? onOffer : undefined} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
@@ -976,8 +1007,8 @@ function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
   </div>
 }
 
-function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office, onAnswer, onOffer }: {
-  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; hiddenPause: number; running: boolean; office?: OfficeOutput[]
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer }: {
+  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (index: number) => Promise<boolean>
 }) {
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
@@ -1014,7 +1045,8 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
       const batch = mode === 'free' && item.orchestrated ? groups.get(index) : undefined
       // An earlier version's card offering the Proof of an open problem: offered the new way, in the last turn only.
       if (legacyProofOffer(item)) { if (onOffer && item.status === 'proposed') out.push(<ProofOffer key={'offer' + index} onStart={() => onOffer(index)} />) }
-      else if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
+      else if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item}
+        run={item.run ? runStates?.[item.run] : undefined} />)
       else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {
       if (markFor(item) !== mark) { flush(); mark = markFor(item) }
@@ -1085,7 +1117,7 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
 }
 
 /** What the model started for a message, at which effort, with a way to cancel it. */
-function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode: ChatMode; index: number; item: TranscriptItem }) {
+function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; chatMode: ChatMode; index: number; item: TranscriptItem; run?: CardRunState }) {
   const app = useApp()
   const [error, setError] = useState('')
   const [acting, setActing] = useState(false)
@@ -1127,7 +1159,10 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
   })
 
   const task = taskById(app.snapshot, item.task)?.task
-  const { queued, running } = routeActivity(item, app.snapshot)
+  // A card with a run takes its state from the run: it waits (queued, or deferred until the turn ends), works, pauses.
+  const activity = routeActivity(item, app.snapshot)
+  const queued = run ? run.state === 'waiting' : activity.queued
+  const running = run ? run.state === 'running' || run.state === 'pausing' : activity.running
   const research = item.job_id ? app.research?.find(job => job.id === item.job_id) : undefined
   const review = mode === 'literature' ? literatureReviewState(research, item.outputs) : null
   const outputs = review?.outputs || research?.outputs || item.outputs
@@ -1147,7 +1182,9 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
   else if (item.status === 'proposed') { headline = `${info.label} suggested`; status = 'Not started'; variant = 'ready' }
   else if (item.status === 'failed') { headline = item.orchestrated ? `${info.label} did not finish` : `Could not start ${info.noun}`; variant = 'error' }
   else if (item.status === 'cancelled') { headline = `${info.label} cancelled`; status = 'Removed from the queue'; variant = 'spent' }
-  else if (queued) { headline = `${info.label} queued`; status = 'Starts when a chat slot opens'; variant = 'ready' }
+  else if (queued) { headline = `${info.label} queued`; status = run?.reason === 'after_turn' ? 'Starts when the conversation’s turn ends' : 'Starts when a chat slot opens'; variant = 'ready' }
+  else if (run?.state === 'pausing') { headline = `Pausing ${info.noun}`; status = 'At the next checkpoint'; variant = 'running' }
+  else if (run?.state === 'paused') { headline = `${info.label} paused`; status = run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume all continues it' : 'Resume all continues it'; variant = 'paused' }
   else if (running && task?.state === 'pausing') { headline = `Stopping ${info.noun}`; status = 'At the next checkpoint'; variant = 'running' }
   else if (running) { headline = kind === 'answer' && !item.orchestrated ? 'Answering here' : kind === 'check' && !item.orchestrated ? 'Checking references' : `${item.job_id || item.orchestrated ? 'Running' : 'Starting'} ${info.noun}`; status = ''; variant = 'running' }
   else if (item.status === 'stopped') { headline = kind === 'answer' && !item.orchestrated ? 'The answer was stopped' : `${info.label} stopped`; status = status || 'Paused'; variant = 'paused' }
@@ -1167,7 +1204,10 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
           {status && <span className="route-status">{status}</span>}
         </div>
         <div className="route-actions">
-          {(queued || running) && (
+          {run ? queued && (
+            <button type="button" className="btn btn-small" disabled={acting} title="Take it out of the queue"
+              onClick={() => act(() => api.cancelRoute(chatId, index))}><CloseIcon size={14} /> Cancel</button>
+          ) : (queued || running) && (
             <button type="button" className="btn btn-small" disabled={acting || task?.state === 'pausing'}
               title={queued ? 'Take it out of the queue' : item.orchestrated ? 'Pause the assistant and its current task; their work is saved' : 'Stop at the next checkpoint; the job is kept and can be resumed from its page'}
               onClick={() => act(() => queued ? api.cancelQueued(item.task!) : item.orchestrated ? api.pause(item.task!) : api.cancelRoute(chatId, index))}>
