@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **The Assistant's text box is never blocked by work.** Jobs the Assistant starts run in the background with
+  their cards; it ends its reply and you can keep writing. When a job ends, the Assistant reports its result in a
+  new message (or starts the next piece of work) without being asked; several messages can have work going on at
+  once, and each result goes back to the message it answers. A message sent while a reply is being written is
+  saved at once and read as soon as that reply ends. The follow-up queue, its **Cancel queued turn** and setting a
+  paused turn aside are gone: a paused conversation simply answers your new message.
+- **Stop cancels the reply being written.** While the Assistant writes, the button at the end of the field is
+  **Stop**: that reply is cancelled and jobs already started go on (a reply that had started nothing gives your
+  message back to the box). **Pause all**, **Resume all** and **Stop all** still act on everything.
+- **Ask the Assistant to pause or stop work.** "Pause the proof" or "stop everything" pauses or stops the
+  conversation's jobs; the Assistant does so only when you ask.
+- **Two jobs on one file take turns.** A job that must write a file another job of the conversation is writing
+  waits for it, and its card says which job it waits for. When the model provider pauses a job, the Assistant
+  says so and Resume all continues it.
+- **Investigations run in the background.** An `@investigate` question no longer occupies the conversation: other
+  messages are answered meanwhile and the Plan tab follows it.
+- **Memory with background work.** The review after the reply now also runs while jobs work in the background,
+  and a message sent with notes off keeps its later results out of memory too. Since every message counts, the
+  Undo of a memory line can last only until the next message you send while work goes on.
 - **One set of controls per conversation.** Under the text box, **Pause all**, **Resume all** and **Stop all**
   are always there and act on everything the conversation runs. On the page of a job a conversation started,
   Pause, Resume and Stop act on the whole conversation too, and a job can no longer run twice (once from its page

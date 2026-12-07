@@ -307,7 +307,8 @@ line. Its **Undo**, like the Undo of an update, needs the earlier text, which is
 only for as long as you may want it back: it is erased when you send your next
 message in that conversation (the one after, for a line added after the reply),
 when you delete the conversation, and when the application starts; the line then
-stops offering Undo. A note deleted on the Memory page is erased at once. Deleting
+stops offering Undo. While work goes on in the background, any message you send
+counts, so the window can be short. A note deleted on the Memory page is erased at once. Deleting
 a project erases the notes the Assistant kept for it. Nothing of a forgotten note
 then remains on this installation except its name, which keeps the review after
 the reply from saving it again. A note is a
@@ -319,8 +320,9 @@ conversations. The terminal neither keeps nor uses notes; it reads a project's
 notebook when you name the project.
 
 **After the reply.** A turn busy with the mathematics often lets a fact said in
-passing go ("I formalize everything in Lean 4, so keep that in mind"). Once a
-conversation is idle after a turn, a short review reads what you said since the last
+passing go ("I formalize everything in Lean 4, so keep that in mind"). Once the
+Assistant has no reply to write in a conversation (jobs may still work in the
+background), a short review reads what you said since the last
 review and keeps what the turn did not, with the same notes; its lines read **Saved
 to memory after the reply** and have the same **Undo**. It keeps only what you said
 (a quoted or pasted text, and the Assistant's own replies, give it nothing to keep),
@@ -651,8 +653,12 @@ refused with a short message and the buttons redraw to the current state.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
-- **While the Assistant works**, you can type your next message and press Enter:
-  it is queued and starts when the current turn ends, and **Cancel** removes it.
+- **The text box always works** in a conversation with the Assistant: jobs run in
+  the background and never block it. A message sent while the Assistant is writing
+  a reply is saved at once, and the line under the box says it will be read as soon
+  as that reply ends. While a reply is being written, the button at the end of the
+  field is **Stop**: it cancels that reply only (jobs already started go on; a
+  reply that had started nothing gives your message back to the empty box).
 - **Ask the Assistant about Square Harness** ("what can you do?", "how does the
   review work?", "what happens to my files?"): it reads the matching section of
   this guide and answers from it. A message that calls a skill with `@` is not
@@ -676,11 +682,11 @@ refused with a short message and the buttons redraw to the current state.
   a project's page does not show it.
 - **Send a message** with Enter (Shift+Enter starts a new line) or the Enter
   symbol at the end of the field, which turns to the ink when there is
-  something to send. It stays while work runs: a message sent then waits for
-  the turn, as before. Under the text box of a conversation with the Assistant
+  something to send. Under the text box of a conversation with the Assistant
   there are always three buttons, **Pause all**, **Resume all** and **Stop all**,
-  which act on everything the conversation runs (its turn and every job it or
-  its cards started); each is greyed out when it has nothing to act on. An
+  which act on everything the conversation runs (the reply being written and
+  every job it or its cards started); each is greyed out when it has nothing to
+  act on. An
   Explore conversation keeps its own **Stop**. The start page and a project's page
   keep a **Send** button beside the chips.
 - **Your workspace** is shown above the text box: the agent has access to the
@@ -693,7 +699,7 @@ refused with a short message and the buttons redraw to the current state.
   replaced: the new one is renamed. Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
   stay private to the draft while you preview or remove them. They appear
-  in the folder when Send or Queue succeeds. A rejected send keeps the
+  in the folder when the message is sent. A rejected send keeps the
   attachments available for retry in the same draft. If another file takes
   the displayed name before you send, remove and reattach the draft file to
   get its new name. **Attach files** opens a menu: **From my
@@ -807,18 +813,15 @@ refused with a short message and the buttons redraw to the current state.
   continues in its conversation). **Resume with more budget…** is offered for such
   a job once it has ended. A job never runs twice at once (from its page and from
   its conversation). Jobs started from the New forms keep their own controls. A
-  paused conversation can also take a new message instead: it sets the paused
-  turn aside. **Stop all** ends the conversation's work for good: a paused or
-  running turn cannot be resumed, the conversation is ready for a new message, and
-  the jobs keep their saved work on their own pages. Stopping an
-  investigation finishes it with a report on the evidence collected so far. While a turn
-  is running you can queue one follow-up message: it starts when the turn ends
-  (after a turn you paused, only once you resume or stop it), and you can cancel it in
-  **Parallel work** before it starts. In an empty text box, the up arrow brings back
+  paused conversation still answers a new message; the paused work waits for
+  **Resume all**. **Stop all** ends the conversation's work for good: paused or
+  running work cannot be resumed, and the jobs keep their saved work on their own
+  pages. Stopping an investigation finishes it with a report on the evidence
+  collected so far. In an empty text box, the up arrow brings back
   the last message you sent, as in a terminal; the up and down arrows then walk
   through the earlier messages of the conversation (in a new conversation, those
-  sent from this browser tab). Pause a running turn with **Pause**; **Esc** only
-  closes a menu or a panel. A
+  sent from this browser tab). Pause the conversation's work with **Pause all**;
+  **Esc** only closes a menu or a panel. A
   message you have not sent yet is kept with its conversation while the browser tab
   stays open, so it is still there after a reload or a visit to another
   conversation (attachments are not kept). When work ends while you are looking at
@@ -890,7 +893,7 @@ it as the earlier PDF or by giving its filename. If several uploads could match,
 give the filename you want to use.
 
 Temporary model or source outages leave saved work resumable. Resuming retries
-the same child job; cancelled queued turns leave a clear notice in the chat.
+the same child job.
 
 ### Following agents in a conversation
 
@@ -899,7 +902,8 @@ icon, its name, one status line with its state square and **Open in notebook**
 (and a write-up's document buttons). Cards have no buttons of their own while
 they work: **Pause all**, **Resume all** and **Stop all** under the text box control
 them. A card you started with **Start** keeps **Cancel** while it waits for a free
-slot or for the conversation's turn to end. **Open in notebook** opens the skill's own
+slot. A job that must write a file another job of the conversation is writing
+waits for it, and its card says which job it waits for. **Open in notebook** opens the skill's own
 tab at once. Every skill's tab has the same layout. Its head is one line with
 the state square (while the skill works, the square fills, empties by half,
 fills again, empties, and turns a quarter before it starts over), the state in a short sentence and, on the right, the one
@@ -1054,6 +1058,16 @@ run ("simulate…", "plot…", "compute… numerically"). A suggestion in a docu
 in an earlier turn or from the model never starts it, and neither does a
 message that declines it ("do not run code", "by hand").
 
+**Work in the background.** A job the Assistant starts runs in the background
+with its card; the Assistant ends its reply and you can go on writing. When the
+job ends, the Assistant reads its result and reports it in a new message (or
+starts the next piece of work), without you asking. Several messages can have
+work going on at once; each result goes back to the message it answers. Two jobs
+that write the same file take turns. When the model provider pauses a job (busy,
+rate limit), the Assistant says so and **Resume all** continues it. You can ask
+the Assistant in words to pause or stop a job ("pause the proof", "stop
+everything"); it does so only when you ask.
+
 If you ask how to prove a specific proposition in your draft, the Assistant
 assigns the mathematical work to Proof. You can ask for an outline and say
 whether a related result would also help. If you ask to append the steps,
@@ -1140,7 +1154,7 @@ request, its files and the effort chosen for it: an ordinary turn of the
 Assistant. You can also answer the reply in words ("yes, start it"): Proof then
 starts on the statement offered, with the same files and effort. A request to
 prove another famous open problem is offered in its turn. The offer lasts until
-you use it or send another message; a message you queued while the reply was
+you use it or send another message; a message you sent while the reply was
 being written does not accept it. Selecting **@prove** always starts Proof.
 
 Preparation is charged to the shared Assistant budget and uses the existing
@@ -1154,6 +1168,8 @@ Standalone Proof jobs and raw benchmark calls retain their direct path.
 ### Guided investigations
 
 In an Assistant conversation, type **@investigate** followed by a question.
+The investigation runs in the background like any job: the conversation answers
+your other messages meanwhile, and the Plan tab follows it.
 For example, ask whether a proposed identity holds for all square matrices and
 which hypotheses suffice. The planner can explore counterexamples and check a
 restricted case, then give Proof an exact statement. The plan appears in the

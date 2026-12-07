@@ -677,10 +677,13 @@ The source of truth for the machine-readable version is
   them out of its next request (`Orchestrator._notes_dropped`). Every Assistant call carries the policy text and the
   tool description: keep both short (`tests/test_openrouter.py` fits the answer
   ceiling into a 64k context, which the fixed prompt nearly fills).
-- **Memory review and import** (`gui/memory_review.py`). After any task of an
-  Assistant conversation ends, `Hub._advance` calls `_schedule_review`: one review
-  at a time (`Hub._review`, queue `_review_queue`), only for an idle conversation
-  (`_chat_busy`), started once `InferencePool.free()`. `store.claim_memory_review`
+- **Memory review and import** (`gui/memory_review.py`). When the conversation loop
+  finds nothing to start (`Hub.loop_idle`), and when a card or other non-step task
+  ends (`Hub._advance`), `_schedule_review` runs: one review at a time (`Hub._review`,
+  queue `_review_queue`), only when no step is live or starting and no routing runs
+  (`_chat_busy`; runs and card carriers do not count: the review reads while work
+  goes on), started once `InferencePool.free()`. The conversation is picked and the
+  slot reserved under the hub lock; the claim reads the file outside it. `store.claim_memory_review`
   gives the transcript from `chat['memory_review']['cursor']` when it holds a user
   message; the cursor is set at the first admitted message
   (`append_items(review_from=True)`, so older conversations are reviewed only from
@@ -690,11 +693,16 @@ The source of truth for the machine-readable version is
   note changes (`store.without_memory_lines`), which a review adds and an undo
   marks with `touch=False` (the conversation does not move up the list). A user
   message admitted while notes are off for its scope carries `notes_off: True`,
-  and `store._stretch` marks every item of its turn the same way:
+  and `store._stretch` marks every item of its chain the same way (an item tagged
+  with a chain takes its chain's mark, wake-up replies included; a route card takes
+  its run's chain's; an untagged item, the message before it):
   `memory_review.material` leaves the whole turn out (the reply repeats what the
   user said), also as "previous exchange", so switching notes on later never
-  exposes it (`reviewable(claim)` false moves the cursor without a call). A turn
-  that is paused (`store.PAUSED`) is not reviewed until it ends. Deleting or moving a
+  exposes it (`reviewable(claim)` false moves the cursor without a call). A
+  stretch is not claimed while the inbox holds a startable event; a chain paused or
+  waiting does not hold it. A notes folder found full stays full for the rest of
+  its chain (`state['memory_full']`, the full scopes), and `store.conversation_text`
+  gives one `[Work update rN, <skill>, <state>: <outcome>]` line per work update. Deleting or moving a
   conversation, retiring a project and admission cancel its review;
   `Hub.restart_review` (every Memory-page save, delete, move, undo and import,
   and every change of the memory switches) cancels the running review and queues
@@ -1330,36 +1338,57 @@ notebook as an attachment or as project preferences. A turn saved by an earlier
 version may carry `notebook_source` in its state: `with_notebook_evidence` and
 the worker contexts still read it on resume.
 
-Each GUI has ten task slots for running jobs and worker turns, and a shared
-pool of 200 model requests. These limits apply across profiles and to existing
-workspaces with saved concurrency preferences. An
-Assistant turn starts at once without a slot (`Hub._begin(light=True)`): its
-routing and direct answers only make model calls, which the inference pool
-bounds. Its first delegated worker calls `Hub._hold_slot`, which takes a free
-slot or joins the same FIFO queue as new jobs (a turn the user resumed goes
-ahead of new work, behind earlier resumed turns); the turn keeps the slot until it
-ends, and the wait is excluded from its time allowance (`BudgetClient.waiting`).
-Pause and queue cancellation withdraw a waiting request and pause the turn with
-its saved work; per-conversation refusal is unchanged. Queue entries carry
-`position` and `queued_at`, and each task summary says whether it holds a slot.
-`POST /api/chats/<id>/route` with `queue: true` on a busy conversation holds one
-follow-up per conversation (`Hub.followups`, summary `followup: true`, listed after
-the slot queue; the chat view's `queued_followup`). `Hub._advance` starts it when
-the conversation's last task ends by itself (done, error, or a pause the user did
-not request), through `_assistant_turn(task=...)` so the queued task keeps its ID.
-A turn the user paused keeps it waiting; `/api/queue/<task>/cancel` removes it.
+Each GUI has ten task slots for running jobs and runs, and a shared pool of 200 model requests. These
+limits apply across profiles and to existing workspaces with saved concurrency preferences. A step of an
+Assistant conversation (below) takes no slot: it only makes model calls, which the inference pool bounds. Each
+delegated run takes a slot of its own (`Hub._hold_run_slot`, the same FIFO queue as new jobs; a resumed run
+goes ahead of new work); the wait is not counted in its time. Queue entries carry `position` and
+`queued_at`, and each task summary says whether it holds a slot. `/api/queue/<task>/cancel` removes a slot
+request (card jobs, Explore turns). There are no follow-ups: `queue` on `POST /api/chats/<id>/route` is
+ignored.
+
+**Chains, steps and the inbox** (`gui/conversation.py`, stage 2 of the never-busy redesign). An Assistant
+conversation holds **chains**: one per message, from the message to its final reply. The chain id is the
+state id (`assistant_<hex>`), carried by the message's user item (`chain`) and by every transcript and history
+item the chain writes; `assistant_state` is the newest chain, `chains` the older open ones (`store.chain_state`,
+`open_chains`, `all_chains`). The chat file also holds an **inbox** of events: `message` (W1), `run_end` and
+`run_paused` (W7), `resume` (Resume all). `Hub.post_message` saves the message and its event in one write
+(W1) and pokes the `ConversationLoop`, which runs at most one **step** per conversation: `startable` takes the
+oldest event that can start (a run event of a held chain, or of a batch with runs still open, waits) and every
+startable event of that chain. A step is `first` (a message), `wake` (a run's end reached a waiting chain) or
+`resume` (a chain paused during a step). It is an ordinary `_assistant_turn` on the chain's state: its first
+checkpoint removes the events it took (W3); its end (`store.commit_step`, W5) appends its messages and items,
+saves the chain `waiting` while it has open runs and closes it otherwise. The step never waits for work:
+`delegate` (`parent.background_runs`) starts a run (`RunExecutor.start_delegated`) and returns at once. When the
+run ends, its end and its chain's `run_end` event are one write (W7, `store._wake_event`, only for runs with
+`origin.by == 'step'`); the wake-up step gets the result as a **work update** (an assistant `read_result` call
+and a `delegate` tool result tagged `work_update`), with the other chains' messages since it last looked
+(`foreign`) and the work status line. Pauses and stops by the user wake nothing; a provider pause writes
+`run_paused`. `Hub._start_step` decides first, wake or resume; the loop's lock is a leaf. `Hub.loop_idle` (the
+loop found nothing) schedules the memory review. The writes: W1 message and event; W3 events taken; W4 a
+step's checkpoint; W5 the step's end; W6 old chains settled; W7 a run's end and its event; W8 Stop all in one
+write. Restart: running chains read paused, nothing starts at boot, pending events wait for the next message
+or Resume all.
+
+**Investigations** are runs (`kind investigation`, `origin {by: step, chain}`): an `@investigate` message's
+Task becomes the run's carrier (`Hub._carry_investigation`) instead of a step, so the loop stays free. Its
+workers are records with `origin.by investigation` (no events; Resume all never resumes them alone). The
+terminal (`terminal_investigation.py`) waits on that carrier Task, pauses it on Ctrl-C and resumes it with
+Resume all (`/investigate-resume`); it reads the investigation's chain, not the newest one.
 
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
 (`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,
 `effective`, `summary`, `controls`, `derive_runs`) and the store's run writes (`store.create_run`,
-`apply_runs`, `apply_run`, `end_run`, `close_turn`). A run is `delegated` (a worker the turn started),
-`card` (a card's **Start**) or `page` (a job page's Resume of a job whose run had ended). `transition` is the
-only code that changes a run's state:
+`apply_runs`, `apply_run`, `end_run`). A run is `delegated` (a worker a step started), `card` (a card's
+**Start**), `page` (a job page's Resume of a job whose run had ended) or `investigation`. Each delegated run has
+its own `RunContext` (budget pool, lock, agent; 4.10 of the stage-2 specification): its usage is written with
+its end. `transition` is the only code that changes a run's state:
 
 | # | From | Event | To | Actions |
 |---|---|---|---|---|
-| T1 | — | `create` | `waiting`, reason `slot` (or `after_turn`) | `admit` |
+| T1 | — | `create` | `waiting`, reason `slot` | `admit` |
 | T2 | `waiting` | `admit` | `running` | — |
+| T2b | `waiting`, `running` | `wait_file` | `waiting`, reason `file`, `target {path, holder}` | — |
 | T3 | `waiting` | `pause` | `paused`, reason `user` or `interrupted` | `withdraw` |
 | T4 | `running` | `pause` | `pausing`, same reason | `cancel` |
 | T5 | `running`, `pausing` | `stop` | `pausing`, `stop_requested`, reason `user` | `kill` |
@@ -1370,41 +1399,45 @@ only code that changes a run's state:
 | T10 | `waiting`, `running`, `pausing` | `fail` | `failed`, reason `error`, `error` set | — |
 | T11 | `running`, `pausing` | `pause_by_itself` | `paused`, reason `retryable_error`, `error` set | — |
 | T12 | `paused` | `resume` | `waiting`, reason `resume`; `error`, `value` cleared | `resume_carrier` |
-| T13 | `waiting`, `paused` | `set_aside` | `stopped`, reason `set_aside` (`user` from Stop all) | `withdraw` |
 | T14 | `waiting`, `running`, `pausing` of another boot or with no live carrier | (read) | `paused`, reason `interrupted` (`stopped` if `stop_requested`) | — |
 | T15 | `waiting`, `running`, `pausing` | `orphaned` | as T14 | — |
 
-Internal events: `defer` (a card run restarted from its request while the conversation's turn runs waits,
-reason `after_turn`) and `reconcile` (`turn_ended` closes a run the checkpoint recorded complete when its end
-was never saved). Reasons: `slot`, `resume`, `after_turn` (waiting); `user`, `interrupted` (pausing, paused);
-`retryable_error` (paused); `user`, `set_aside` (stopped); `error` (failed). Every run write that changes a
-control bumps `state_version` and publishes a `runs` event with the page state (`Hub.conversation_state`:
-turn, runs not ended with their effective states, `controls`, `version`). Conversations saved before runs read
-derived records (`runs.derive_runs`) until their first run write; a read never writes.
+`wait_file` (4.7): a run that must write a file another open run of the conversation writes waits for it to
+end or pause, then is admitted again. Internal event: `reconcile` (closes a run the checkpoint recorded complete
+when its end was never saved). Reasons: `slot`, `resume`, `file` (waiting); `user`, `interrupted` (pausing,
+paused); `retryable_error` (paused); `user` (stopped); `error` (failed). `after_turn` and `set_aside` (and the
+old T13 `set_aside` event, the `defer` event and the follow-up queue) are gone; the two reasons are only read
+from records saved before. Every run write that changes a control bumps `state_version` and publishes a `runs`
+event with the page state (`Hub.conversation_state`: `step {live, status, chain, kind}`, `waiting_message`,
+`chains`, `inbox {pending, held}`, runs not ended with their effective states, `controls`, `version`,
+`busy_since`; `turn` stays for older pages). Conversations saved before runs read derived records
+(`runs.derive_runs`) until their first run write; a read never writes.
 
-`RunExecutor` (`Hub.runs`, its lock is a leaf: never take another lock under it) carries runs: the turn's
-`delegate` goes through `RunExecutor.delegate`, which creates the run or re-attaches to it, executes
-`run_worker` in its own thread (`square-run-<id>`) with its own cancel (`RunHandle`; the turn task stays the
-owner for inference and approvals) and returns the run's saved `value` when it already finished (no second
-execution). Card and page runs are carried by ordinary hub Tasks whose `on_update` (`card_update`) maps the
-Task's state to run events. `RunExecutor.live_check` tells the store which runs this process still carries
-(T14 reads the others as paused). A job has at most one live run (`job_owner`): `resume_proof` and
-`resume_research` refuse a job a conversation is running with the owner message, so a job never runs twice.
-Task slots are still taken per turn (`_hold_slot`).
+`RunExecutor` (`Hub.runs`, its lock is a leaf: never take another lock under it) carries runs: a delegated run
+executes `run_worker` in its own thread (`square-run-<id>`) with its own cancel (`RunHandle`, which owns its
+model calls and approvals), and re-attaching to a run that already finished returns its saved `value` (no
+second execution). Investigations keep the blocking `delegate_blocking` for their workers. Card and page runs
+are carried by ordinary hub Tasks whose `on_update` (`card_update`) maps the Task's state to run events.
+`RunExecutor.live_check` tells the store which runs this process still carries (T14 reads the others as
+paused). A job has at most one live run (`job_owner`): `resume_proof` and `resume_research` refuse a job a
+conversation is running with the owner message, so a job never runs twice.
 
 `Hub.control(chat, action, version)` runs **Pause all**, **Resume all** and **Stop all** under the
-conversation's control lock (`POST /api/chats/<id>/pause-all|resume-all|stop-all`, page state at
-`GET /api/chats/<id>/state`). A stale Stop all (`version` older than `state_version`) is refused with 409 and
-the current state; a stale Pause all or Resume all acts if the current state still allows it; nothing to act on
-is 409 too. Pause all pauses the live turn and every waiting or running run; Resume all resumes a paused turn
-(`resume_assistant`; its refusal goes back unchanged), registers the turn's paused delegated runs as expected
-for it, and resumes paused card and page runs (`resume_card`: resume the job, or start it again from its
-request, deferred until the turn ends when the conversation is busy); Stop all kills a live turn (its runs stop
-through their adapters and `Hub._run` closes the turn with `_close_turn`) or closes a paused one
-(`store.close_turn`: `set_aside`, the Stop notice and the turn's runs stopped in one write; an investigation
-closes through `stop_state` with its report), and stops card and page runs. A stopped turn counts as ended for
-the queued follow-up. `POST /api/chats/<id>/assistant/resume` and `/assistant/stop` are aliases with an
-optional version. A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
+conversation's control lock (`Hub._control_lock`; `POST /api/chats/<id>/pause-all|resume-all|stop-all`, page
+state at `GET /api/chats/<id>/state`). A stale Stop all (`version` older than `state_version`) is refused with
+409 and the current state; a stale Pause all or Resume all acts if the current state still allows it; nothing
+to act on is 409 too. Pause all pauses every waiting or running run, holds every open chain (their run events
+wait) and pauses the live step. Resume all, in one write, resumes every paused run it may (not an
+investigation's workers), clears `held` and adds a `resume` event for each chain paused during a step; then the
+carriers start and the loop is poked. Stop all (W8) stops every run not ended and closes every chain paused
+during a step with the Stop notice in one write, and kills the live step; messages in the inbox stay.
+`POST /api/chats/<id>/step/stop` (`Hub.stop_step`, the composer's Stop) kills the live step alone: a first step
+that started nothing closes its chain `stopped` with the Stop notice; a step whose chain has open runs or events
+drops its uncommitted messages and leaves the chain paused and held (Resume all continues it). The Assistant
+can do the same on the user's words: a `first` step gets `pause_run` and `stop_run` (`parent.run_controls` →
+`Hub.control_run`: one run, or `all` without touching the calling step; never with an `@skill`; the result is a
+short fact and a resumed step does not act twice). `POST /api/chats/<id>/assistant/resume` and
+`/assistant/stop` are aliases with an optional version. A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
 hint; `Hub.job_run` finds the conversation): Pause and Stop there are the conversation's; Resume
 (`Hub.resume_job`) is Resume all, and continues an ended job that can go on as a new `page` run
 (`_continue_job`, the only place budget additions apply). A card with a run keeps **Cancel** only while its
