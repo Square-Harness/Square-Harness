@@ -1317,20 +1317,209 @@ class Hub:
         return closed
 
     def stop_assistant(self, chat_id):
-        """Stop a paused Assistant turn for good: it leaves the Resume state, as a new message would make it."""
+        """Stop the conversation's work for good (the old Stop route): Stop all without a version."""
+        result = self.control(chat_id, 'stop', None)
+        return {'status': result.get('status'), 'state': result['state']}
+
+    # -- conversation actions: Pause all, Resume all, Stop all -------------------------------------------------------
+
+    NOTHING = {'pause': 'Nothing is running in this conversation.', 'resume': 'Nothing is paused in this conversation.',
+               'stop': 'Nothing to stop in this conversation.'}
+    STALE = 'The conversation changed. The buttons now show its current state.'
+
+    def control(self, chat_id, action, version=None):
+        """One conversation action, under the conversation's control lock. `version`: the page's state version; a
+        stale Stop all is refused, a stale Pause all or Resume all acts if the current state still allows it.
+        Returns {'state': page state, ...} ('task' for resume, 'status' for stop)."""
+        if action not in self.NOTHING:
+            raise ValueError('Unknown conversation action')
+        if version is not None and (type(version) is not int or version < 0):
+            raise ValueError('version must be a nonnegative integer')
+        chat = store.load_chat(self.root, chat_id)
+        if chat['mode'] != 'free':
+            raise ValueError('Only Assistant conversations have these controls.')
         with self._lock:
-            if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id
-                                              for t in [*self._tasks.values(), *self.queue]):
-                raise Busy('The Assistant is still working on this conversation. Stop its running turn instead.')
-            state = self._close_turn(chat_id)
-            if state is None:
-                raise ValueError('This Assistant turn is not paused.')
-            followup = None if self._closing else self.followups.pop(chat_id, None)
+            if self._closing:
+                raise Busy('The interface is shutting down.')
+            lock = self._controls.setdefault(chat_id, threading.Lock())
+        with lock:
+            state = self.conversation_state(chat_id, chat)
+            allowed = state['controls'][action + '_all']
+            if version is not None and version != state['version'] and (action == 'stop' or not allowed):
+                raise runs.StaleState(self.STALE, state)
+            if not allowed:
+                raise runs.StaleState(self.NOTHING[action], state)
+            result = getattr(self, '_' + action + '_all')(chat_id, state)
+            try:
+                saved = store.bump_state_version(self.root, chat_id)
+            except (OSError, ValueError, store.NotFound):
+                saved = None
+            state = self.conversation_state(chat_id, saved)
+        self.bus.publish('runs', chat=chat_id, state=state)
         self.bus.publish('chat_saved', chat=chat_id)
+        return {'state': state, **result}
+
+    def pause_all(self, chat_id, version=None):
+        return self.control(chat_id, 'pause', version)
+
+    def resume_all(self, chat_id, version=None):
+        return self.control(chat_id, 'resume', version)
+
+    def stop_all(self, chat_id, version=None):
+        return self.control(chat_id, 'stop', version)
+
+    def _seen_runs(self, chat_id):
+        chat = store.load_chat(self.root, chat_id)
+        return chat, {rid: runs.effective(r, store.BOOT, self.runs.live_check(chat, r))
+                      for rid, r in store.run_records(chat).items()}
+
+    def _run_actions(self, chat_id, applied):
+        """The runtime side of transitions already written: cancel or kill what executes, withdraw what waits."""
+        for rid, record, actions in applied:
+            task = self.runs.task_of(chat_id, rid)
+            for action in actions:
+                try:
+                    if action in ('cancel', 'kill'):
+                        if record.get('kind') == 'delegated':
+                            self.runs.cancel_handle(chat_id, rid, kill=action == 'kill')
+                        elif task is not None:
+                            (self.kill if action == 'kill' else self.pause)(task.id)
+                    elif action == 'withdraw':
+                        with self._lock:
+                            queued = task is not None and task in self.queue and task.thread is None
+                        if queued:
+                            self.cancel_queued(task.id)
+                        else:
+                            self.runs.withdraw_deferred(chat_id, rid)
+                except (ValueError, store.NotFound, Busy):
+                    pass  # it ended meanwhile: its own end is recorded by its carrier
+
+    def _pause_all(self, chat_id, state):
+        _, seen = self._seen_runs(chat_id)
+        changes = [(rid, 'pause', {'reason': 'user'}, {'status': 'stopped'} if r.get('kind') != 'delegated'
+                    and r.get('state') == 'waiting' else None)
+                   for rid, r in seen.items() if r.get('state') in ('waiting', 'running')]
+        _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check)
+        turn = self.runs.live_turn(chat_id)
+        if turn is not None and turn.state in ('starting', 'running'):
+            try:
+                self.pause(turn.id)
+            except ValueError:
+                pass
+        self._run_actions(chat_id, applied)
+        return {}
+
+    def _resume_all(self, chat_id, state):
+        task = None
+        turn = state['turn']
+        if not turn['live'] and turn['resumable']:
+            task = self.resume_assistant(chat_id)  # a refusal (changed provider, busy) goes back unchanged
+        _, seen = self._seen_runs(chat_id)
+        delegated = [rid for rid, r in seen.items() if r.get('kind') == 'delegated' and r.get('state') == 'paused'
+                     and task is not None and r.get('for') == turn['id']]
+        if delegated:
+            self.runs.expect(chat_id, delegated, task)  # carried from now on: their adapters re-attach
+        changes = [(rid, 'resume', {}, None) for rid in delegated]
+        changes += [(rid, 'resume', {}, {'status': 'queued'}) for rid, r in seen.items()
+                    if r.get('kind') != 'delegated' and r.get('state') == 'paused']
+        changes += [(rid, 'set_aside', {}, None) for rid, r in seen.items() if r.get('kind') == 'delegated'
+                    and r.get('state') == 'paused' and rid not in delegated and not (turn['live'] and r.get('for') == turn['id'])]
+        _, applied, refused = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check)
+        with self.runs._lock:
+            for rid, _ in refused:
+                if self.runs._expected.get((chat_id, rid)) is task:
+                    del self.runs._expected[(chat_id, rid)]
+        for rid, record, actions in applied:
+            if 'resume_carrier' in actions and record.get('kind') != 'delegated':
+                self.runs.resume_card(chat_id, record)
+        return {'task': task.summary() if task is not None else None}
+
+    def _stop_all(self, chat_id, state):
+        chat, seen = self._seen_runs(chat_id)
+        turn_task = self.runs.live_turn(chat_id)
+        live = turn_task is not None and turn_task.state in RUNNING
+        turn_id = state['turn']['id']
+        changes = []
+        for rid, r in seen.items():
+            if r.get('state') in runs.FINAL or (r.get('state') == 'pausing' and r.get('stop_requested')):
+                continue
+            if r.get('kind') == 'delegated' and r.get('for') == turn_id and not live and state['turn']['resumable'] \
+                    and r.get('state') in ('waiting', 'paused'):
+                continue  # closed with the paused turn, in its own write (_close_turn)
+            card = None
+            if r.get('kind') != 'delegated' and r.get('state') in ('waiting', 'paused'):
+                card = {'status': 'cancelled' if r.get('state') == 'waiting' else 'stopped'}
+            changes.append((rid, 'stop', {}, card))
+        _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check)
+        status, followup = 'stopped', None
+        if live:
+            try:
+                self.kill(turn_task.id)  # its adapters stop their runs; the turn is closed when it stops (_run)
+            except ValueError:
+                pass
+        elif state['turn']['resumable']:
+            with self._lock:
+                closed = self._close_turn(chat_id)
+                followup = None if self._closing else self.followups.pop(chat_id, None)
+            status = (closed or {}).get('status') or status
+        self._run_actions(chat_id, applied)
         if followup is not None:  # a message queued behind the paused turn starts now, as after any ended turn
             self._publish_queue()
             threading.Thread(target=self._start_followup, args=(followup,), daemon=True, name='square-followup').start()
-        return {'status': state['status']}
+        return {'status': status}
+
+    def resume_job(self, kind, job_id, *, version=None, chat_hint=None, queue=True, additions=None):
+        """A job page's Resume. A job a conversation owns: Resume all of that conversation, and, when the job's run has
+        ended while the job can go on, continue it as a new page run (the only use of budget additions). A standalone
+        job resumes as before. Returns {'task', 'state'}."""
+        additions = {k: v for k, v in (additions or {}).items() if v}
+        found = self.job_run(kind, job_id, chat_hint, scan=True)
+        if found is None:
+            if kind == 'proof':
+                task = self.resume_proof(job_id, queue=queue, add_tokens=additions.get('tokens', 0),
+                                         add_seconds=additions.get('seconds', 0), add_rounds=additions.get('rounds', 0))
+            else:
+                task = self.resume_research(job_id, queue=queue, additional_seconds=additions.get('seconds', 0),
+                                            additional_tokens=additions.get('tokens', 0))
+            return {'task': task.summary(), 'state': None}
+        chat_id, record = found
+        if record.get('state') in runs.ACTIVE:
+            self._job_owner_refusal(job_id, None, 'proof' if kind == 'proof' else 'job')
+            raise Busy('This job is already running or waiting in its conversation.')
+        can_continue = self.job_can_continue(record)
+        if additions and not can_continue:
+            raise Busy('Resume with more budget is available once this job has ended, or after Stop all.')
+        state = self.conversation_state(chat_id)
+        result, task = {}, None
+        if not additions and state['controls']['resume_all']:
+            result = self.control(chat_id, 'resume', version)
+        elif not can_continue:
+            raise runs.StaleState(self.NOTHING['resume'], state)
+        if can_continue:
+            task = self._continue_job(chat_id, record, additions)
+            if task is None:  # it waits for the turn, or its job refused to resume (the run failed with the reason)
+                latest = self.job_run(kind, job_id, chat_id)
+                if latest is not None and latest[1].get('state') == 'failed':
+                    raise ValueError((runs.summary(latest[1])['error'] or {}).get('message') or 'This job cannot resume.')
+        return {'task': task.summary() if task is not None else result.get('task'),
+                'state': self.conversation_state(chat_id)}
+
+    def job_view(self, kind, job_id, chat_hint=None):
+        """The `run` of a job page (None for a standalone job) and its conversation's page state."""
+        found = self.job_run(kind, job_id, chat_hint)
+        if found is None:
+            return None, None
+        chat_id, record = found
+        try:
+            chat = store.load_chat(self.root, chat_id)
+        except (ValueError, OSError, store.NotFound):
+            return None, None
+        state = self.conversation_state(chat_id, chat)
+        return ({'chat': chat_id, 'chat_title': chat.get('title') or '', 'id': record['id'], 'kind': record.get('kind'),
+                 'state': record.get('state'), 'reason': record.get('reason'),
+                 'error': runs.summary(record)['error'], 'version': state['version'],
+                 'actions': {'resume': bool(state['controls']['resume_all']), 'continue': self.job_can_continue(record)}},
+                state)
 
     def shutdown(self, wait=20):
         self.uploads.close()

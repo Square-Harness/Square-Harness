@@ -48,7 +48,8 @@ from ..model_limits import HOSTED_DS4
 from ..openrouter import model_choices
 from .. import images, memory, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
-from . import effort, personalization, projects, store, texsync
+from . import effort, personalization, projects, runs, store, texsync
+from .agent_views import RUN_STATUS
 from .hub import Busy, Hub
 from .watch import Watcher
 
@@ -518,36 +519,61 @@ def proof_start(h, body):
 
 
 def _owner_task(hub, job_id):
+    """The live carrier of the run that owns a job: the turn task for a delegated run, the Task of a card or page run."""
+    owner = hub.runs.job_owner(job_id)
+    if owner is None:
+        return None
+    carrier = runs.owner(owner[2]) if not isinstance(owner[2], str) else hub.runs.live_turn(owner[0])
+    if carrier is None or not hasattr(carrier, 'summary'):
+        return None
+    try:
+        chat = store.load_chat(hub.root, owner[0])
+    except (ValueError, OSError, store.NotFound):
+        return None
     with hub._lock:
-        for task in hub._tasks.values():
-            if task.kind != 'chat' or task.state not in ('starting', 'running', 'pausing'):
-                continue
-            try:
-                chat = store.load_chat(hub.root, task.target)
-            except (ValueError, OSError, store.NotFound):
-                continue
-            if any(c.get('job_id') == job_id and c.get('status') == 'running' for c in (chat.get('assistant_state') or {}).get('children', [])):
-                return {**task.summary(), 'chat': task.target, 'title': chat.get('title') or task.title}
-    return None
+        summary = carrier.summary()
+    return {**summary, 'chat': owner[0], 'title': chat.get('title') or summary.get('title') or ''}
+
+
+def _chat_hint(h):
+    value = (h.query.get('chat') or [None])[0]
+    return value if isinstance(value, str) and store._ID.fullmatch(value) else None
+
+
+def _job_run(h, result, kind, id):
+    """The run of a conversation job (6.5 of the stage-1 specification) and its conversation's page state."""
+    hub = h.server.hub
+    result['owner_task'] = _owner_task(hub, id)
+    result['run'], result['conversation_state'] = hub.job_view(kind, id, _chat_hint(h))
+    return result
+
+
+def _resume_options(body):
+    version, chat = body.get('version'), body.get('chat')
+    if version is not None and (type(version) is not int or version < 0):
+        raise ValueError('version must be a nonnegative integer')
+    if chat is not None and (not isinstance(chat, str) or not store._ID.fullmatch(chat)):
+        raise ValueError('Invalid conversation ID')
+    return version, chat
 
 
 @route('GET', '/api/proofs/' + UUID)
 def proof(h, body, id):
     result = store.proof_detail(h.server.hub.root, id, h.active('proof'))
-    result['owner_task'] = _owner_task(h.server.hub, id)
-    return result
+    return _job_run(h, result, 'proof', id)
 
 
 @route('POST', '/api/proofs/' + UUID + '/resume')
 def proof_resume(h, body, id):
-    unknown = set(body) - {'queue', 'add_tokens', 'add_seconds', 'add_rounds'}
+    unknown = set(body) - {'queue', 'add_tokens', 'add_seconds', 'add_rounds', 'version', 'chat'}
     if unknown:
         raise ValueError('Unknown resume options: ' + ', '.join(sorted(unknown)))
-    task = h.server.hub.resume_proof(id, queue=bool(_flag(body, 'queue')),
-                                     add_tokens=_int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0,
-                                     add_seconds=_added_seconds(body, 'add_seconds'),
-                                     add_rounds=_int(body, 'add_rounds', 0, MAX_ADD_ROUNDS) or 0)
-    return {'task': task.summary(), 'id': id}
+    version, chat = _resume_options(body)
+    result = h.server.hub.resume_job('proof', id, version=version, chat_hint=chat, queue=bool(_flag(body, 'queue')),
+                                     additions={'tokens': _int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0,
+                                                'seconds': _added_seconds(body, 'add_seconds'),
+                                                'rounds': _int(body, 'add_rounds', 0, MAX_ADD_ROUNDS) or 0})
+    return {'task': result['task'], 'id': id, 'conversation_state': result['state']}
 
 
 @route('DELETE', '/api/proofs/' + UUID)
@@ -600,8 +626,7 @@ def research_start(h, body):
 @route('GET', '/api/research/' + UUID)
 def research(h, body, id):
     result = store.research_detail(h.server.hub.root, id, h.active('research'))
-    result['owner_task'] = _owner_task(h.server.hub, id)
-    return result
+    return _job_run(h, result, 'research', id)
 
 
 @route('POST', '/api/research/' + UUID + '/resume')
@@ -611,9 +636,11 @@ def research_resume(h, body, id):
     if body.get('add_seconds') is not None and body.get('additional_seconds') is not None:
         raise ValueError('Give add_seconds or additional_seconds, not both')
     seconds = _added_seconds(body, 'add_seconds') or _seconds(body, 'additional_seconds') or 0
-    task = h.server.hub.resume_research(id, queue=bool(_flag(body, 'queue')), additional_seconds=seconds,
-                                        additional_tokens=_int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0)
-    return {'task': task.summary(), 'id': id}
+    version, chat = _resume_options(body)
+    result = h.server.hub.resume_job('research', id, version=version, chat_hint=chat, queue=bool(_flag(body, 'queue')),
+                                     additions={'seconds': seconds,
+                                                'tokens': _int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0})
+    return {'task': result['task'], 'id': id, 'conversation_state': result['state']}
 
 
 @route('GET', '/api/research/' + UUID + '/review-evidence')
@@ -768,6 +795,10 @@ def chat(h, body, id):
     hub = h.server.hub
     saved = store.load_chat(hub.root, id)
     result = _chat_view(saved, hub.root)
+    # The runs' effective states with this process's carriers (the view above reads every record as live).
+    if saved['mode'] == 'free':
+        result['conversation_state'] = hub.conversation_state(id, saved)
+        result['run_states'] = _run_states(saved, lambda record: hub.runs.live_check(saved, record))
     result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)
     snapshot = hub.snapshot()
@@ -794,6 +825,12 @@ def chat(h, body, id):
             tokens = result['assistant_budget']['tokens']
             tokens['uncertain'] += tokens['reserved']
             tokens['reserved'] = 0
+    for lane in result.get('agents') or []:
+        run = lane.get('run')
+        seen = (result.get('run_states') or {}).get(run['id']) if run else None
+        if seen is not None:  # a lane with a run takes its state from the run's effective state
+            lane['run'] = {**run, **{key: seen[key] for key in ('state', 'reason', 'error')}}
+            lane['status'] = RUN_STATUS.get(seen['state'], lane['status'])
     return result
 
 
@@ -860,14 +897,46 @@ def investigation_stop(h, body, id):
     return h.server.hub.stop_investigation(id, expected)
 
 
+def _version(body):
+    version = body.get('version')
+    if version is not None and (type(version) is not int or version < 0):
+        raise ValueError('version must be a nonnegative integer')
+    return version
+
+
 @route('POST', '/api/chats/' + UUID + '/assistant/stop')
 def assistant_stop(h, body, id):
-    return h.server.hub.stop_assistant(id)
+    """The old Stop route: Stop all, version optional."""
+    result = h.server.hub.control(id, 'stop', _version(body))
+    return {'status': result.get('status'), 'state': result['state']}
 
 
 @route('POST', '/api/chats/' + UUID + '/assistant/resume')
 def assistant_resume(h, body, id):
-    return {'task': h.server.hub.resume_assistant(id).summary()}
+    """The old Resume route: Resume all, version optional; `task` is the turn when it started (else null)."""
+    result = h.server.hub.control(id, 'resume', _version(body))
+    return {'task': result.get('task'), 'state': result['state']}
+
+
+@route('GET', '/api/chats/' + UUID + '/state')
+def chat_state(h, body, id):
+    return h.server.hub.conversation_state(id)
+
+
+@route('POST', '/api/chats/' + UUID + '/pause-all')
+def chat_pause_all(h, body, id):
+    return h.server.hub.control(id, 'pause', _version(body))
+
+
+@route('POST', '/api/chats/' + UUID + '/resume-all')
+def chat_resume_all(h, body, id):
+    result = h.server.hub.control(id, 'resume', _version(body))
+    return {'state': result['state'], 'task': result.get('task')}
+
+
+@route('POST', '/api/chats/' + UUID + '/stop-all')
+def chat_stop_all(h, body, id):
+    return h.server.hub.control(id, 'stop', _version(body))
 
 
 @route('POST', '/api/chats/' + UUID + r'/routes/(?P<index>\d{1,6})/start')
@@ -1637,7 +1706,23 @@ def _chat_view(chat, root):
             'project_id': chat.get('project_id'), 'title_source': chat.get('title_source'),
             'images': store.chat_images(chat),
             'created_at': chat['created_at'], 'updated_at': chat['updated_at'],
-            'transcript': transcript, 'context_messages': len(chat['history']), **store.assistant_view(chat, root)}
+            'transcript': transcript, 'context_messages': len(chat['history']), 'run_states': _run_states(chat),
+            **store.assistant_view(chat, root)}
+
+
+def _run_states(chat, live=None):
+    """{run id: state, reason, error, stop_requested} for every run a transcript card names (effective states; never
+    the raw records). `live(record)`: whether this process still carries it (default: every record of this process)."""
+    records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
+    named = {item.get('run') for item in chat['transcript'] if isinstance(item, dict) and item.get('run')}
+    states = {}
+    for rid in named:
+        record = records.get(rid)
+        if not isinstance(record, dict):
+            continue
+        seen = runs.summary(runs.effective(record, runs.BOOT, True if live is None else bool(live(record))))
+        states[rid] = {key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested')}
+    return states
 
 
 # -- HTTP plumbing ------------------------------------------------------------
@@ -1780,6 +1865,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('The offline setting was retired. To restrict this task to your material, '
                                      'remove the setting and include “Do not search the web” in the request.')
             result = function(self, body, **match.groupdict())
+        except runs.StaleState as exc:
+            return self.json(409, {'error': str(exc), 'state': exc.state})
         except Busy as exc:
             return self.error(409, str(exc))
         except (projects.StaleProject, personalization.StalePersonalization, memory.StaleNote) as exc:
