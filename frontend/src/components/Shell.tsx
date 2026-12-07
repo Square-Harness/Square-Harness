@@ -269,7 +269,10 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
 export function rowState(chat: ChatListItem, app: AppState, now: number) {
   const work = chatWork(app.snapshot, chat.id)
   const running = (chat.agent_statuses || []).filter((agent) => agent.status === 'running')
-  const started = work.active?.task.started
+  // An Assistant conversation's running time is its page state's (since its work began, Q13 of the stage-2
+  // specification); another conversation's is its turn's.
+  const since = app.conversationStates[chat.id]?.busy_since
+  const started = since ? Date.parse(since) / 1000 : work.active?.task.started
   const working = running.length > 1 ? `${running.length} agents running` : running.length ? `${skillName(running[0].mode)} running`
     : work.active ? 'Answering' : ''
   if (working) return { variant: 'running' as const, text: working + (started ? ', ' + elapsed(now / 1000 - started) : '') }

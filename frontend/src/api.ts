@@ -246,7 +246,8 @@ export type TaskSummary = {
   queued_at?: number | null
   slot?: boolean
   id: string
-  kind: 'proof' | 'research' | 'chat'
+  /** `run`: the carrier of a piece of an Assistant conversation's work (its `origin_chat`). */
+  kind: 'proof' | 'research' | 'chat' | 'run'
   target: string | null
   origin_chat?: string | null
   label: string
@@ -275,27 +276,42 @@ export type Approval = {
 export type RunState = 'waiting' | 'running' | 'pausing' | 'paused' | 'finished' | 'failed' | 'stopped'
 export type RunError = { code?: string; message?: string; retryable?: boolean } | null
 export type RunSummary = {
-  id: string; kind: 'delegated' | 'card' | 'page'; skill: string; state: RunState; reason: string | null
+  id: string; kind: 'delegated' | 'card' | 'page' | 'investigation'; skill: string; state: RunState; reason: string | null
   error: RunError; stop_requested: boolean; for: string | null; job: { kind: string; id: string | null } | null
   started_at: string | null; ended_at: string | null; seconds: number
+  /** A run waiting for a file another run writes (reason `file`). */
+  target?: { path: string | null; holder: string | null } | null
   actions: { resume: boolean; continue: boolean }
 }
-/** An Assistant conversation's page state: its turn, the runs not ended, the controls allowed and its version. */
+/** An Assistant conversation's page state: its live step (the Assistant writing a reply), its open chains (one per
+ * message still at work), the runs not ended, its inbox, the controls allowed and its version. `turn` is kept for
+ * older pages. */
 export type ConversationState = {
   chat: string
   version: number
+  step?: { live: boolean; status: string | null; chain: string | null; kind: 'first' | 'wake' | 'resume' | null }
+  /** A message waits while a reply is being written: it is read as soon as that reply ends. */
+  waiting_message?: boolean
+  chains?: { id: string; status: string; held: boolean; runs: string[] }[]
+  inbox?: { pending: number; held: number }
   turn: { id: string | null; status: string; resumable: boolean; live: boolean; investigation: boolean }
   runs: RunSummary[]
   finished_runs: number
   controls: { pause_all: boolean; resume_all: boolean; stop_all: boolean }
   busy: boolean
+  /** Since when the conversation has had work going on (ISO time), or null. */
+  busy_since?: string | null
 }
 /** The run of a conversation job, on its page (null for a standalone job). */
 export type JobRun = {
   chat: string; chat_title: string; id: string; kind: 'delegated' | 'card' | 'page'; state: RunState
   reason: string | null; error: RunError; version: number; actions: { resume: boolean; continue: boolean }
 }
-export type CardRunState = { state: RunState; reason: string | null; error: RunError; stop_requested: boolean }
+export type CardRunState = {
+  state: RunState; reason: string | null; error: RunError; stop_requested: boolean
+  /** A run waiting (reason `file`) for another run to finish writing a file. */
+  target?: { path: string | null; holder: string | null; holder_skill: string | null }
+}
 
 export type LiveStep =
   | { type: 'call'; thinking: string; text: string }
@@ -681,6 +697,10 @@ export type TranscriptItem = AgentOrigin & {
   ended_at?: string
   error_code?: string
   role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment'
+  /** In an Assistant conversation: the chain (the message at work) this item belongs to. */
+  chain?: string
+  /** A tool item that brought a run's end to its chain (a work update): the run's id. */
+  work_update?: string
   /** On a notice: the Assistant changed this note of its memory. */
   memory?: MemoryChange
   content: string
@@ -1127,8 +1147,10 @@ export const api = {
   reviewMarkdownUrl: (id: string) => `/api/research/${id}/download.md`,
   reviewBibtexUrl: (id: string) => `/api/research/${id}/download.bib`,
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
-  route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, queue = false) =>
-    post<{ ok: boolean; task?: TaskSummary }>(`/api/chats/${id}/route`, { ...message, mode_call, queue }),
+  /** Send a message to an Assistant conversation: saved at once and read by the conversation's next step, never
+   * refused because work is going on. */
+  route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }) =>
+    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { ...message, mode_call }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
@@ -1153,6 +1175,8 @@ export const api = {
    * with Proof selected. Refused once it has started or a newer request replaced the offer. */
   startProofOffer: (id: string, index: number, options: { model?: string; reasoning_effort?: string }) =>
     post<{ ok: boolean; task: TaskSummary }>(`/api/chats/${id}/proof-offer/${index}`, options),
+  /** Stop the reply being written (the live step); 409 with the current state when none is. */
+  stopStep: (id: string) => post<{ state: ConversationState }>(`/api/chats/${id}/step/stop`),
   stopAssistant: (id: string) => post<{ status: string; state: ConversationState }>(`/api/chats/${id}/assistant/stop`),
   startRoute: (id: string, index: number, body: { model?: string; mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/start`, body),

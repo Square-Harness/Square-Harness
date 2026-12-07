@@ -1729,6 +1729,12 @@ def _run_states(chat, live=None):
             continue
         seen = runs.summary(runs.effective(record, runs.BOOT, True if live is None else bool(live(record))))
         states[rid] = {key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested')}
+        target = seen.get('target')
+        if target and seen.get('state') == 'waiting':
+            # A run waiting for a file another run writes: the file and that run, for the card's line.
+            holder = records.get(target.get('holder')) if target.get('holder') else None
+            states[rid]['target'] = {'path': target.get('path'), 'holder': target.get('holder'),
+                                     'holder_skill': holder.get('skill') if isinstance(holder, dict) else None}
     return states
 
 
