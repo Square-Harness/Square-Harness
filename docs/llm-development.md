@@ -646,6 +646,67 @@ The source of truth for the machine-readable version is
   revision the editor loaded. Every Assistant call carries the policy text and the
   tool description: keep both short (`tests/test_openrouter.py` fits the answer
   ceiling into a 64k context, which the fixed prompt nearly fills).
+- **Memory review and import** (`gui/memory_review.py`). After any task of an
+  Assistant conversation ends, `Hub._advance` calls `_schedule_review`: one review
+  at a time (`Hub._review`, queue `_review_queue`), only for an idle conversation
+  (`_chat_busy`), started once `InferencePool.free()`. `store.claim_memory_review`
+  gives the transcript from `chat['memory_review']['cursor']` when it holds a user
+  message; the cursor is set at the first admitted message
+  (`append_items(review_from=True)`, so older conversations are reviewed only from
+  their next turn) and moved by `finish_memory_review`, which also accumulates the
+  review's usage (`usage_total` counts it). Admission of a message sets
+  `routing`, calls `_cancel_review` and compares transcripts without the lines of
+  note changes (`store.without_memory_lines`), which a review adds and an undo
+  marks with `touch=False` (the conversation does not move up the list). A user
+  message admitted while notes are off for its scope carries `notes_off: True`:
+  `memory_review._users` skips it, so switching notes on later never exposes it
+  (`reviewable(claim)` false moves the cursor without a call). Deleting or moving a
+  conversation, retiring a project and admission cancel its review;
+  `Hub.restart_review` (every Memory-page save, delete, move, undo and import)
+  cancels the running review and queues its conversation again. A follow-up that
+  `_advance` starts brings the review at its own end. The review
+  writes through `Memory(by='review')` built by `_review_notes` (no other projects,
+  no conversations; None when notes are off for it or the project is gone, which
+  moves the cursor without a call); each command runs under the hub lock after a
+  cancellation check, so nothing is written after a new message is admitted, and
+  its lines are published after the lock is released. `memory_review.review` sends
+  `memory.REVIEW` (built from `memory.SAVE_RULES`, the save rules `memory.POLICY`
+  composes, byte-identical) and `material` (the standing context a turn would get,
+  the lines saved in the stretch and not deleted after, what the user removed
+  (`memory_review.removed`: this conversation's undone lines, plus every note of
+  its scopes deleted since the stretch's first message, `memory.removed(folder,
+  since)`, read from the `.previous-*` copy a deletion keeps), the end of the
+  previous exchange, the stretch: all its texts share `result_budget(ctx)` by one
+  water filling (`_fair`), replies counted at most `NOTE_CHARS`). Tools: view,
+  create and str_replace; every write carries `user_words` that `memory.grounded`
+  finds in a user message of the stretch as whole words pointing to one place
+  (or a whole message), typographic quotes folded; a create at a removed path is
+  refused. A code check cannot judge that the quote supports the note: it stops
+  degenerate quotes and copied replies, not a model that follows an injection.
+  At most `REVIEW_CALLS` calls (the first, one after a view, one to repair a refused
+  write); the output allowance is `(user messages + 1) × NOTE_CHARS`, doubled with
+  reasoning; `busy_patience(0)`. A call cut by its length or the allowance raises
+  `memory_review.Unfinished`; that, a provider failure and a cancellation keep the
+  cursor, an unreadable stretch (model withdrawn, conversation deleted) moves it,
+  and what any review spent is added through `finish_memory_review(end=None)`.
+  Reviews and imports publish no `task` events (`_engine` skips `update_wait` for
+  kind `memory`). `gui_memory_review=False` (the
+  scripted tests, the terminal investigation) turns reviews off. Notes record
+  their author (`memory.AUTHORS`, header `by`); a note the user wrote stays
+  `by: user` whoever edits it; `Memory(by='review')` refuses str_replace on a note
+  by the user or of unknown author. `memory.write` refuses a credential
+  (`feedback.secret_in`: held keys and the precise shapes `feedback._KEYS`, which
+  `scrub` and reports remove first; the wider report patterns would refuse
+  ordinary notes). Undo from a
+  conversation line sends `chat`, and a deletion on the Memory page uses the note's
+  `chat`, to mark the lines `undone` (`store.mark_memory_undone`): the review's
+  "removed by the user" list. Import: `POST /api/memory/import/propose`
+  (`Hub.propose_import`: `feedback.scrub`, parts of `result_budget(ctx)`, one call
+  per part with the `propose_note` tool and `memory.IMPORT`, `source_words`
+  grounded in the part) and `/import/save` (`memory.import_notes`, `by: import`,
+  `sources`, the scope's room checked before the first write); both refuse while
+  notes are off for the target (`server._notes_on`). `POST /api/memory/export` is `memory.archive` (no `.previous-*`,
+  no lock files).
 - **File tools.** New GUI workspaces allow each group in `tools.READ_GROUPS`
   (TeX, PDF, Python, other text and code). The active folder's
   `.mathagent/gui-settings.json` governs implicit discovery and reading.

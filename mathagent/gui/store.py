@@ -1521,10 +1521,12 @@ def claim_memory_review(root, chat_id):
 
 @_locked_chat
 def finish_memory_review(root, chat_id, end, usage=None):
-    """Move the review's cursor past what it read, and add what it cost, without moving the conversation."""
+    """Move the review's cursor past what it read (`end`; None: a review stopped on the way, which keeps it), and add
+    what it cost, without moving the conversation."""
     chat = load_chat(root, chat_id)
-    review = chat.setdefault('memory_review', {'cursor': end})
-    review['cursor'] = max(review.get('cursor', 0), end)
+    review = chat.setdefault('memory_review', {'cursor': end if end is not None else len(chat['transcript'])})
+    if end is not None:
+        review['cursor'] = max(review.get('cursor', 0), end)
     for key, value in (usage or {}).items():
         review.setdefault('usage', {})[key] = review.get('usage', {}).get(key, 0) + value
     _save_chat(root, chat, touch=False)
@@ -1540,7 +1542,7 @@ def mark_memory_undone(root, chat_id, scope, project, name, revision=None):
         change = item.get('memory') if item.get('role') == 'notice' else None
         if (isinstance(change, dict) and change.get('action') != 'read' and change.get('scope') == scope
                 and change.get('project') == project and change.get('name') == name and not change.get('undone')
-                and (revision is None or change.get('revision') == revision)):
+                and (revision is None or (change.get('revision') or '') == revision)):
             change['undone'] = marked = True
     if marked:
         _save_chat(root, chat, touch=False)

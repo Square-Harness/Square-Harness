@@ -1006,6 +1006,7 @@ def memory_save(h, body):
     value = memory.write(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'),
                          description=body.get('description'), kind=body.get('type'), text=body.get('text'),
                          revision=body.get('revision') if isinstance(body.get('revision'), str) else '', by='user')
+    hub.restart_review()
     hub.bus.publish('memory')
     return value
 
@@ -1033,6 +1034,7 @@ def memory_delete(h, body):
     note = _note(memory.read, hub, body)
     _note(lambda folder, name: memory.remove(folder, name, revision=_revision(body)), hub, body)
     _mark_removed(hub, body, note['chat'])
+    hub.restart_review()
     hub.bus.publish('memory')
     return {'deleted': True}
 
@@ -1061,6 +1063,7 @@ def memory_promote(h, body):
                            notes='\n\n'.join(part for part in (current['notes'].rstrip(), note['text'].strip()) if part))
         hub.bus.publish('projects')
     memory.remove(folder, body.get('name'), revision=note['revision'])
+    hub.restart_review()
     hub.bus.publish('memory')
     return {'moved': True}
 
@@ -1073,14 +1076,24 @@ def memory_undo(h, body):
         exists = memory.undo(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'), _revision(body))
     except FileNotFoundError as exc:
         raise store.NotFound(str(exc)) from None
-    _mark_removed(hub, body, body.get('chat'), _revision(body) or None)
+    _mark_removed(hub, body, body.get('chat'), _revision(body))
+    hub.restart_review()
     hub.bus.publish('memory')
     return {'exists': exists}
+
+
+def _notes_on(hub, scope=None, project=None):
+    """Refuse an import while the user has notes switched off, everywhere or for the project it would go to."""
+    settings = memory.load_settings(hub.base)
+    if not settings['enabled'] or (scope == 'project' and project in settings['projects_off']):
+        raise ValueError('Notes are switched off' + (' for this project' if settings['enabled'] else '')
+                         + '. Switch them on to import notes.')
 
 
 @route('POST', '/api/memory/import/propose')
 def memory_import_propose(h, body):
     """Notes proposed from a memory file of another assistant, for the user to tick. Nothing is saved here."""
+    _notes_on(h.server.hub)
     return h.server.hub.propose_import(body.get('text'), body.get('model'))
 
 
@@ -1088,11 +1101,13 @@ def memory_import_propose(h, body):
 def memory_import_save(h, body):
     """Save the proposals the user ticked, each as a new note marked as imported."""
     hub = h.server.hub
+    _notes_on(hub, body.get('scope'), body.get('project'))
     folder = _notes_folder(hub, body.get('scope'), body.get('project'))
     chosen = body.get('notes')
     if not isinstance(chosen, list) or not chosen or not all(isinstance(note, dict) for note in chosen):
         raise ValueError('Tick the notes to import')
     saved = memory.import_notes(folder, [(note.get('description'), note.get('type'), note.get('text')) for note in chosen])
+    hub.restart_review()
     hub.bus.publish('memory')
     return {'saved': len(saved)}
 

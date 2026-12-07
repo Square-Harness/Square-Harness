@@ -843,8 +843,8 @@ class Hub:
                              name='square-followup').start()
         if finished is not None and finished.origin_chat and finished.state == 'done':
             self._schedule_title(self.root, finished.origin_chat)
-        if finished is not None and finished.origin_chat:
-            self._schedule_review(finished.origin_chat)
+        if finished is not None and finished.origin_chat and (followup is None or followup.target != finished.origin_chat):
+            self._schedule_review(finished.origin_chat)  # a follow-up starting now brings the review at its own end
 
     def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids=(),
                         button=None):
@@ -1043,7 +1043,11 @@ class Hub:
             root = Path(root)
 
         def work():
-            outcome, publish = None, []
+            outcome, publish, moved = {}, [], False
+
+            def spent():
+                return ({**outcome['usage'], 'runs': 1, **{key: outcome[key] for key in ('calls', 'writes', 'refused')}}
+                        if outcome.get('usage') else None)
             try:
                 while not self.inference.free():
                     if task.cancel.wait(0.5):
@@ -1053,10 +1057,17 @@ class Hub:
                         return
                     self.inference.register(task.id)
                 notes, snapshot = self._review_notes(root, chat_id, claim, publish)
-                if notes is None:  # notes switched off, or the project gone: nothing to read for
+                if notes is None or not memory_review.reviewable(claim):
+                    # Notes switched off, the project gone, or only messages sent while notes were off: nothing to read.
                     store.finish_memory_review(root, chat_id, claim['end'])
+                    moved = True
                     return
                 agent, _ = self._engine(task)
+                # What the user deleted since the stretch began is never saved again, whoever wrote or deleted it.
+                since = next((item['time'] for item in claim['items'] if item.get('role') == 'user'
+                              and isinstance(item.get('time'), str)), '')
+                claim['deleted'] = [{**note, 'scope': scope} for scope, folder in notes.scopes.items()
+                                    for note in memory.removed(folder, since)]
 
                 def execute(args):
                     # A new message stops the review before its next write, never in the middle of one.
@@ -1064,25 +1075,31 @@ class Hub:
                         if task.cancel.is_set():
                             raise KeyboardInterrupt
                         return notes.execute(args, sources=memory_review.read_sources(claim['items']))
-                outcome = memory_review.review(agent, claim, self._review_standing(notes, snapshot, agent.ctx), execute)
+                memory_review.review(agent, claim, self._review_standing(notes, snapshot, agent.ctx), execute, outcome)
                 if not task.cancel.is_set():
-                    store.finish_memory_review(root, chat_id, claim['end'],
-                                               {**outcome['usage'], 'runs': 1, 'calls': outcome['calls'],
-                                                'writes': outcome['writes'], 'refused': outcome['refused']})
+                    store.finish_memory_review(root, chat_id, claim['end'], spent())
+                    moved = True
             except KeyboardInterrupt:
                 pass
             except (ValueError, store.NotFound) as exc:
                 # A stretch that cannot be read (its model withdrawn, the conversation deleted) is not tried again.
                 try:
-                    store.finish_memory_review(root, chat_id, claim['end'])
+                    store.finish_memory_review(root, chat_id, claim['end'], spent())
+                    moved = True
                 except (OSError, ValueError, store.NotFound):
                     pass
                 print(f'Memory review skipped for conversation {chat_id}: {exc}', file=sys.stderr, flush=True)
             except Exception as exc:
-                # Kept for the next stretch: a busy or failing provider must not lose what the user said.
+                # Kept for the next stretch: a busy or failing provider, or an answer cut short, must not lose what the
+                # user said.
                 print(f'Memory review failed for conversation {chat_id}: {type(exc).__name__}: {exc}',
                       file=sys.stderr, flush=True)
             finally:
+                if not moved and spent():
+                    try:  # what a review stopped on the way cost, with the stretch kept
+                        store.finish_memory_review(root, chat_id, None, spent())
+                    except (OSError, ValueError, store.NotFound):
+                        pass
                 with self._lock:
                     if self._review is task:
                         self._review = None
@@ -1091,12 +1108,13 @@ class Hub:
                     self.bus.publish('chat_saved', chat=chat)
                 if publish:
                     self.bus.publish('memory')
-                if outcome is not None:
+                if outcome.get('usage'):
                     usage = outcome['usage']
                     print(f'Memory review of conversation {chat_id}: {outcome["calls"]} calls, {outcome["writes"]} '
                           f'writes, {outcome["refused"]} refused, {usage["input_tokens"]} input and '
                           f'{usage["output_tokens"]} output tokens, {usage["seconds"]} s'
-                          + (' (stopped by a new message)' if task.cancel.is_set() else ''), file=sys.stderr, flush=True)
+                          + (' (stopped: the conversation went on or the notes changed)' if task.cancel.is_set()
+                             else '' if moved else ' (stretch kept for the next review)'), file=sys.stderr, flush=True)
                 self._schedule_review()
 
         task.thread = threading.Thread(target=work, daemon=True, name='mathagent-memory-review')
@@ -1106,6 +1124,14 @@ class Hub:
         """Stop the review of this conversation (of any, without one). Call with self._lock."""
         if self._review is not None and chat_id in (None, self._review.target):
             self._review.cancel.set()
+
+    def restart_review(self):
+        """The user changed the notes (Memory page, Undo, an import): a review running on what they held starts
+        again, with their change in view."""
+        with self._lock:
+            if self._review is not None and not self._review.cancel.is_set():
+                self._review_queue[(str(self.root), self._review.target)] = None
+                self._review.cancel.set()
 
     def _review_notes(self, root, chat_id, claim, publish):
         """The tree the review writes through, or None when there is nothing to keep notes for: notes switched off
@@ -1312,6 +1338,7 @@ class Hub:
             if busy:
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
             store.delete_chat(self.root, chat_id)
+            self._cancel_review(chat_id)
             for item in chat['transcript']:
                 if item.get('role') == 'route':
                     downloads = list(item.get('previous_downloads') or [])
@@ -1349,6 +1376,7 @@ class Hub:
             projects.delete_project(self.root, project_id)
             for chat in members:
                 store.set_chat_project(self.root, chat, None)
+                self._cancel_review(chat)
         for chat in members:
             self.bus.publish('chat_saved', chat=chat)
         self.bus.publish('projects')
@@ -1360,6 +1388,7 @@ class Hub:
             if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id for t in pending):
                 raise Busy('Wait for this conversation to finish before moving it to a project.')
             result = store.set_chat_project(self.root, chat_id, project_id)
+            self._cancel_review(chat_id)  # it read for the project the conversation leaves
         self.bus.publish('chat_saved', chat=chat_id)
         return result
 
@@ -1558,7 +1587,7 @@ class Hub:
                               pool=self.inference, owner=task.id)
         if isinstance(client, DeepInfra) and task.reasoning_effort is not None:
             client.reasoning_effort = task.reasoning_effort
-        if isinstance(client, DeepInfra) and task.kind != 'title':
+        if isinstance(client, DeepInfra) and task.kind not in ('title', 'memory'):  # not background tasks the hub does not list
             def update_wait(waiting):
                 with self.bus._cond:
                     task.waiting_model_calls += 1 if waiting else -1
@@ -2441,8 +2470,12 @@ class Hub:
                         items.append({'role': 'notice', 'discarded': True, 'time': store._now(),
                                       'content': 'Not added to the conversation: the paused turn was set aside by a new message. '
                                                  'Jobs it started keep their saved work.'})
+                    switches = memory.load_settings(self.base)
+                    notes_off = not switches['enabled'] or (project_snapshot or {}).get('id') in switches['projects_off']
                     items.append({'role': 'user', 'content': content, 'model': model, 'files': files, 'attached_files': attached_files,
                                   **({'reasoning_effort': reasoning_effort} if reasoning_effort is not None else {}),
+                                  # the memory review never keeps anything from a message sent with notes off
+                                  **({'notes_off': True} if notes_off else {}),
                                   **({'local_conversion': True} if local_conversion else {}),
                                   **({'compile_job': compile_job} if compile_job else {}),
                                   'images': attached_images, 'project_snapshot': project_snapshot, 'time': store._now()})

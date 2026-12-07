@@ -28,6 +28,28 @@ MAX_TRACE_BYTES = 32 * 1024 * 1024
 _CATEGORIES = {'bug', 'suggestion', 'math'}
 _ARTIFACT = re.compile(r'^\d{4,}-[A-Za-z0-9][A-Za-z0-9_.-]{0,120}\.(?:md|json|jsonl)$')
 _SECRET_KEYS = re.compile(r'(?:apikey|authorization|cookie|password|credential|webhook|privatekey|accesstoken|guitoken|cfaccessjwtassertion|secret)', re.I)
+# A value that could be a password or key: no space, letters and digits, eight characters or more.
+_SECRET_VALUE = r'''(?=[^\s"'`,;]*[0-9])(?=[^\s"'`,;]*[A-Za-z])[^\s"'`,;]{8,}'''
+# Credentials by their shape alone, precise enough that a note holding one is refused (secret_in), and removed first
+# from a report and from an imported memory file (_text).
+_KEYS = (
+    # Keys whose prefix names their provider.
+    (re.compile(r'\b(?:sk-(?:di-|or-|proj-|ant-)?|hf_|r8_|fw_|gh[pousr]_|github_pat_|glpat-|npm_|xox[abposr]-|xapp-'
+                r'|xoxe\.xox[bp]-|[sr]k_(?:live|test)_|AIza)[A-Za-z0-9._-]{16,}'), '[REDACTED KEY]'),
+    (re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'), '[REDACTED KEY]'),
+    (re.compile(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '[REDACTED JWT]'),
+    (re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)'),
+     '[REDACTED PRIVATE KEY]'),
+    # A password inside an address: scheme://user:password@host.
+    (re.compile(r'(\b[a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+(@)', re.I), r'\1[REDACTED]\2'),
+    # NAME = value, when a part of the name says it holds a credential: GITHUB_TOKEN=..., "api_key": "...".
+    (re.compile(r'''((?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*_?(?:token|secret|password|passwd|pwd|apikey|api[_-]key|'''
+                r'''access[_-]?key|private[_-]?key|authtoken|auth|authorization|credentials?)(?:[_.-][A-Za-z0-9]+)*'''
+                r'''["']?\s*[:=]\s*(?:Bearer\s+)?["']?)''' + _SECRET_VALUE, re.I), r'\1[REDACTED]'),
+    # "the password is ...".
+    (re.compile(r'''(\b(?:password|passphrase|passcode)\s+(?:is|was|=|:)\s+["'\u201c]?)''' + _SECRET_VALUE, re.I),
+     r'\1[REDACTED]'),
+)
 _PATTERNS = (
     (re.compile(r'https://hooks\.slack\.com/[^\s<>"\']+', re.I), '[REDACTED WEBHOOK]'),
     (re.compile(r'\bBearer\s+[A-Za-z0-9._~+/-]+=*', re.I), 'Bearer [REDACTED]'),
@@ -157,7 +179,7 @@ def _text(value):
     held = _HELD.get()
     for secret in _held_secrets() if held is None else held:
         value = value.replace(secret, '[REDACTED]')
-    for pattern, replacement in _PATTERNS:
+    for pattern, replacement in _KEYS + _PATTERNS:
         value = pattern.sub(replacement, value)
     return value
 
@@ -168,11 +190,12 @@ def scrub(text):
 
 
 def secret_in(text):
-    """The start of the first credential in `text`, or '': a key this server holds, or a match of the patterns a
-    report removes. A note of the Assistant's memory refuses it (mathagent.memory.secret)."""
+    """The start of the first credential in `text`, or '': a key this server holds, or a credential by its shape
+    (_KEYS). A note of the Assistant's memory refuses it (mathagent.memory.secret). The wider patterns of a report,
+    which also take long identifiers and digests after a word like "key", would refuse ordinary notes."""
     if any(held in text for held in _held_secrets()):
         return 'a key this application uses'
-    for pattern, _ in _PATTERNS:
+    for pattern, _ in _KEYS:
         found = pattern.search(text)
         if found:
             return '“' + ' '.join(found.group(0).split())[:24] + '…”'

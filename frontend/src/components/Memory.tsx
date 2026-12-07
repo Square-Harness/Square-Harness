@@ -211,10 +211,11 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
           </section>
         })}
       </div>}
-      {importing && data && <ImportMemory projects={data.projects} onClose={() => setImporting(false)} />}
+      {importing && data && current && <ImportMemory projects={data.projects.filter((project) => !current.projects_off.includes(project.id))}
+        onClose={() => setImporting(false)} />}
       <div className="modal-actions">
-        <button type="button" className="btn btn-quiet" disabled={!data} onClick={() => setImporting(true)}
-          title="Bring in what another assistant (Claude Code, Codex, ChatGPT…) keeps about you">Import…</button>
+        <button type="button" className="btn btn-quiet" disabled={!data || !current?.enabled} onClick={() => setImporting(true)}
+          title={current?.enabled === false ? 'Notes are switched off' : 'Bring in what another assistant (Claude Code, Codex, ChatGPT…) keeps about you'}>Import…</button>
         <button type="button" className="btn btn-quiet" disabled={!data} onClick={download}
           title="Download every note, your instructions and your project notes as Markdown files">Export</button>
         <button type="button" className="btn btn-primary" onClick={onClose}>Done</button>

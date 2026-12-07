@@ -302,6 +302,36 @@ write. A note written in a turn that had read files or web pages is marked
 conversations. The terminal neither keeps nor uses notes; it reads a project's
 notebook when you name the project.
 
+**After the reply.** A turn busy with the mathematics often lets a fact said in
+passing go ("I formalize everything in Lean 4, so keep that in mind"). Once a
+conversation is idle after a turn, a short review reads what you said since the last
+review and keeps what the turn did not, with the same notes; its lines read **Saved
+to memory after the reply** and have the same **Undo**. It keeps only what you said
+(a quoted or pasted text, and the Assistant's own replies, give it nothing to keep),
+quotes your words for each note, never changes a note you wrote yourself on the Memory
+page, never saves again a note you undid or deleted (in this conversation or another),
+and never keeps what you said while notes were off, even once you switch them back on. It runs on the model and
+reasoning level of the conversation, one conversation at a time, waits while the
+model provider is busy with your work, and stops the moment you write in that
+conversation again or change your notes on the Memory page; what it had not read is
+read with the next turn. Its cost is
+counted in the conversation's usage. It reads Assistant conversations only, not
+Explore or direct chats, and it does nothing while notes are off for the conversation.
+
+**Bring notes from another assistant, or take yours away.** **Import…** on the Memory
+page takes what another assistant keeps about you: a `CLAUDE.md` or `AGENTS.md`, Claude
+Code memory files, the memory list of ChatGPT. Paste it or choose the file. Keys,
+tokens and passwords are removed before the model reads it; the model proposes notes
+(about you, how you like to be helped, your work), leaving out what only concerns
+another tool or a code base, and you tick those to keep, about you or in a project.
+They are marked **imported**. Import is unavailable while notes are off, and a
+project whose notes are off is not offered. **Export** downloads every note, your instructions and
+your project notes as Markdown files (one note per file, with its header), which you
+can read or give to another assistant. A note that holds what looks like a password
+or a key is refused, whoever writes it. The list says who wrote each note when it was
+not the Assistant in a conversation: **written by you**, **noted after a reply** or
+**imported**.
+
 **Earlier conversations.** The Assistant can read your earlier conversations: those
 of the current project, those held outside any project and, when you name another
 project, that project's. Refer to one as you would with a colleague ("the

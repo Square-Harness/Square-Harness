@@ -19,6 +19,7 @@ Each scope also shows its earlier conversations, read-only, under `conversations
 (`Memory(conversations=...)`), this module only names, lists, windows and searches them.
 """
 from contextlib import contextmanager
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -35,6 +36,7 @@ NOTE_CHARS = 4000  # one note: what Personalization allows for the user's standi
 DESCRIPTION_CHARS = 200  # one line of the list
 MAX_NOTES = 500  # one scope's folder: the bound of a project's file listing
 _NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,63}\.md\Z')
+_LINE_NUMBER = re.compile(r'[1-9][0-9]*: ')  # the start of a line as view shows it (Memory._window)
 _FILE = 'settings.json'
 _FIELDS = ('name', 'description', 'type', 'created', 'modified', 'chat', 'sources', 'by')
 # Who wrote a note's current text: the user (on the Memory page), the Assistant in a turn, the review after a turn
@@ -343,10 +345,15 @@ def read(folder, name):
     return {**meta, 'text': body, 'revision': revision}
 
 
-def _slug(name):
-    """A project's name as a folder of the tree."""
+def _slug(name, default='project'):
+    """A project's name as a folder of the tree, or a description as a note's name: lower-case words joined by
+    hyphens, cut after a whole word."""
     plain = unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode().lower()
-    return re.sub(r'[^a-z0-9]+', '-', plain).strip('-')[:48] or 'project'
+    slug = re.sub(r'[^a-z0-9]+', '-', plain).strip('-')
+    cut = slug[:48]
+    if len(slug) > 48 and '-' in cut:
+        cut = cut[:cut.rindex('-')]
+    return cut.strip('-') or default
 
 
 def fold(text):
@@ -362,6 +369,13 @@ def _unfolded(text, at):
         if count > at:
             return index
     return len(text)
+
+
+def _numbered(text):
+    """`text` without the line numbers view puts before each line ("3: "), or '' when a line lacks one."""
+    lines = text.split('\n')
+    found = [_LINE_NUMBER.match(line) for line in lines]
+    return '\n'.join(line[match.end():] for line, match in zip(lines, found)) if lines and all(found) else ''
 
 
 def _named(name):
@@ -393,13 +407,33 @@ def secret(text):
     return secret_in(text)
 
 
+# Typographic marks a model copying a quotation often writes in their plain form.
+_PLAIN = str.maketrans({'\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b': "'", '\u2032': "'", '\u201c': '"',
+                        '\u201d': '"', '\u201e': '"', '\u00ab': '"', '\u00bb': '"', '\u2010': '-', '\u2011': '-',
+                        '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2212': '-'})
+
+
+def _plain(text):
+    return ' '.join(fold(text).translate(_PLAIN).split())
+
+
 def grounded(words, texts):
-    """Whether `words` occur in one of `texts`, whatever the case, the accents and the spacing: what a model copied
-    from what the user wrote."""
+    """Whether `words` were copied from what the user wrote (`texts`): they occur there as whole words, whatever the
+    case, the accents, the typographic marks and the spacing, and they point to one place, or are one whole text. A
+    word found all over, such as "the", points to nothing and proves nothing."""
     if not isinstance(words, str) or not words.split():
         return False
-    wanted = ' '.join(fold(words).split())
-    return any(wanted in ' '.join(fold(text).split()) for text in texts if isinstance(text, str))
+    wanted = _plain(words)
+    found = re.compile(('(?<!\\w)' if wanted[0].isalnum() else '') + re.escape(wanted)
+                       + ('(?!\\w)' if wanted[-1].isalnum() else ''))
+    places = 0
+    for text in texts:
+        if isinstance(text, str):
+            plain = _plain(text)
+            if plain == wanted:
+                return True
+            places += len(found.findall(plain))
+    return places == 1
 
 
 def _previous(folder, name):
@@ -418,7 +452,8 @@ def _store(folder, name, meta, body):
 
 def write(folder, name, *, description, kind, text, revision=None, chat='', sources=False, replace=True, by=''):
     """Create or replace one note. `revision` is the version an editor loaded ('' for a new note). `by`: who wrote
-    this text (AUTHORS); a note rewritten without it keeps the author it had."""
+    this text (AUTHORS); a note rewritten without it keeps the author it had, and a note the user wrote stays theirs
+    whoever changes it later."""
     if by and by not in AUTHORS:
         raise ValueError('Unknown author of a note')
     _named(name)
@@ -437,7 +472,7 @@ def write(folder, name, *, description, kind, text, revision=None, chat='', sour
                 'created': old[0]['created'] if old and old[0]['created'] else stamp, 'modified': stamp,
                 'chat': chat or (old[0]['chat'] if old else ''),
                 'sources': 'yes' if sources or (old and old[0]['sources']) else '',
-                'by': by or (old[0]['by'] if old else '')}
+                'by': 'user' if old and old[0]['by'] == 'user' else by or (old[0]['by'] if old else '')}
         _store(folder, name, meta, text)
     return read(folder, name)
 
@@ -447,9 +482,13 @@ def import_notes(folder, notes_):
     named after their description, marked as imported. All are checked before the first is written."""
     for description, kind, text in notes_:
         _checked(description, kind, text)
+    held = sum(1 for p in folder.iterdir() if _NAME.fullmatch(p.name)) if _folder(folder) else 0
+    if held + len(notes_) > MAX_NOTES:
+        raise ValueError(f'This scope holds {held} notes, and {len(notes_)} more would pass its {MAX_NOTES}. Merge or '
+                         'delete notes first, or import fewer.')
     saved = []
     for description, kind, text in notes_:
-        stem = _slug(description)[:56].strip('-') or 'note'
+        stem = _slug(description, default='note')
         for number in range(1, MAX_NOTES + 2):
             name = f'{stem}.md' if number == 1 else f'{stem}-{number}.md'
             try:
@@ -503,6 +542,33 @@ def undo(folder, name, revision=None):
             (folder / name).unlink()
         previous.unlink()
         return bool(saved)
+
+
+def removed(folder, since=''):
+    """The notes of a scope deleted at `since` (an ISO time) or later and not written again, as {'name',
+    'description'}: whoever deleted them, the user or the Assistant at their request. A deletion keeps the version it
+    removed for undo (remove), which is what tells it."""
+    if not _folder(folder):
+        return []
+    try:
+        start = datetime.fromisoformat(since).timestamp() if since else None
+    except ValueError:
+        start = None
+    found = []
+    for path in sorted(folder.iterdir()):
+        name = path.name[len('.previous-'):]
+        if not path.name.startswith('.previous-') or not _NAME.fullmatch(name) or (folder / name).exists():
+            continue
+        try:
+            _regular(path)
+            if start is not None and path.stat().st_mtime < start:
+                continue
+            raw = _read(path, limit=4 * NOTE_CHARS + 2000)
+        except (OSError, ValueError):
+            continue
+        if raw.strip():
+            found.append({'name': name, 'description': _line(_parse(raw)[0].get('description', ''), DESCRIPTION_CHARS)})
+    return found
 
 
 def archive(base, root, projects):
@@ -843,10 +909,14 @@ class Memory:
             note = read(folder, name)
         except FileNotFoundError:
             raise ValueError(f'{path} does not exist') from None
-        if self.by == 'review' and note['by'] == 'user':
-            raise ValueError(f'The user wrote {path} on the Memory page: leave it as it is, and keep anything new in '
+        if self.by == 'review' and note['by'] in ('user', ''):
+            raise ValueError(f'{path} may hold the user\'s own words: leave it as it is, and keep anything new in '
                              'another note')
         count = note['text'].count(old)
+        if not count and _numbered(old):
+            # The passage copied from a view with its line numbers ("3: text"), which are not part of the note.
+            old, new = _numbered(old), _numbered(new) if _numbered(new) else new
+            count = note['text'].count(old)
         if count != 1:
             raise ValueError('old_str was not found in the note' if not count else
                              f'old_str occurs {count} times in the note: quote a longer passage')

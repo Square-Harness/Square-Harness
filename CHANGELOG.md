@@ -13,6 +13,17 @@
   project notes. Notes are left out of feedback reports and shared conversations. A note is also written when the
   work of the message goes straight to a skill ("from now on … ; find a reference for …"), and an explanation
   written by Explore follows the notes.
+- **Memory after the reply.** Once an Assistant conversation is idle after a turn, a short review reads what you
+  said since the last one and keeps what the turn let go: a fact, a preference or a decision said in passing. Its
+  lines read "Saved to memory after the reply", with **Undo**. It keeps only your own words (not a quoted text or
+  the Assistant's replies), never changes a note you wrote, never saves again what you undid or deleted, never keeps
+  what you said while notes were off, and stops as soon as you write again in that conversation or change your
+  notes. Its cost is counted in the conversation's usage.
+- **Import and export of memory.** **Import…** on the Memory page reads what another assistant keeps about you (a
+  `CLAUDE.md`, `AGENTS.md`, Claude Code memory files, ChatGPT's memory): keys are removed, the model proposes
+  notes, and only those you tick are saved; it is unavailable while notes are off. **Export** downloads every note
+  and your own files as Markdown. A note holding what looks like a password or key is refused. Undo in a
+  conversation is now remembered after a reload.
 - **Earlier conversations.** The Assistant can read your earlier conversations, read-only: refer to one as you
   would with a colleague ("the counterexample you gave me the other day", "what did we say last time about …",
   "in my Fourier series project we computed …") and it finds the passage and answers from it. A line under the
