@@ -2199,7 +2199,18 @@ class Orchestrator:
                     return notes.execute(args, budget=getattr(self.agent.workspace, 'result_chars', 6000))
                 if isinstance(pending.get('result'), dict):
                     return copy.deepcopy(pending['result'])  # Resumed: never write the same note twice.
-                result = notes.execute(args, sources=self._read_sources())
+                # A folder found full stays full for the whole chain (its wake-ups and resume steps build a new tool).
+                full = getattr(notes, '_full', None)
+                if isinstance(full, set):
+                    full.update(self.state.get('memory_full') or ())
+                try:
+                    result = notes.execute(args, sources=self._read_sources())
+                except memory.Full:
+                    if isinstance(full, set):
+                        with self._state_lock:
+                            self.state['memory_full'] = sorted(full)
+                            self._save()
+                    raise
                 with self._state_lock:
                     pending['result'] = copy.deepcopy(result)
                     self._save()

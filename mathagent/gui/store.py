@@ -1364,6 +1364,19 @@ def conversation_text(root, chat_id):
                     add([f"[Skill {ROUTE_NAMES.get(item.get('mode'), item.get('mode'))}, {status}"
                          + (f" ({one_line(outcome, 200)})" if outcome else '') + f": {one_line(item['request'], 400)}]"])
                 continue
+            if role == 'tool' and item.get('work_update'):
+                # A work update (a background run's end reaching its chain), read from the run: one line, under its
+                # own heading, never under the user's.
+                record = records.get(item['work_update'])
+                if isinstance(record, dict):
+                    state = runs.effective(record, BOOT, True).get('state')
+                    outcome = str((record.get('result') or {}).get('outcome') or '') if isinstance(
+                        record.get('result'), dict) else ''
+                    skill = record.get('skill') or (record.get('job') or {}).get('kind') or 'work'
+                    add([f"[Work update {record.get('id') or item['work_update']}, "
+                         f"{ROUTE_NAMES.get(skill, skill)}, {state}"
+                         + (f": {one_line(outcome, 200)}" if outcome else '') + ']'])
+                continue
             text = item.get('content')
             if role in SEARCH_ROLES and isinstance(text, str) and text.strip():
                 add([f"## {_SPEAKERS[role]}" + (f' ({day})' if day else ''), *text.splitlines()])
@@ -1706,17 +1719,29 @@ def _stretch(chat):
     review = chat.get('memory_review')
     if chat.get('mode') != 'free' or not isinstance(review, dict) or type(review.get('cursor')) is not int:
         return None
-    if (chat.get('assistant_state') or {}).get('status') in PAUSED:
-        # The turn is paused or running: its end, or the message that sets it aside, brings the review back.
+    from .conversation import startable
+    if startable(chat) is not None:
+        # A step is about to start (a message, a run's end, Resume all): the loop's next idle moment brings the review
+        # back. Runs that work and chains that wait or are paused do not hold it (decision 21, Q7); a live step is
+        # the hub's check (Hub._chat_busy).
         return None
     cursor, end = review['cursor'], len(chat['transcript'])
-    # A message sent while notes were switched off takes its whole turn with it: its reply, its cards and its tool
-    # results repeat what it said, and the review reads none of them, in the stretch or before it.
+    # A message sent while notes were switched off takes its whole chain with it: its replies (wake-ups included,
+    # whenever they come), its cards and its tool results repeat what it said, and the review reads none of them, in
+    # the stretch or before it. An item tagged with a chain takes the mark of that chain's message; a card of a run
+    # takes the mark of the run's chain; an untagged item (written before chains) the mark of the message before it.
+    chain_off, records = {}, run_records(chat)
+    for item in chat['transcript'][:end]:
+        if item.get('role') == 'user' and item.get('chain'):
+            chain_off[item['chain']] = bool(item.get('notes_off'))
     marked, off = [], False
     for item in chat['transcript'][:end]:
         if item.get('role') == 'user':
             off = bool(item.get('notes_off'))
-        marked.append(off)
+            marked.append(off)
+            continue
+        chain = item.get('chain') or (records.get(item.get('run')) or {}).get('for')
+        marked.append(chain_off[chain] if chain in chain_off else off)
     items = [{**copy.deepcopy(item), **({'notes_off': True} if marked[cursor + index] else {})}
              for index, item in enumerate(chat['transcript'][cursor:end])]
     users = [item for item in items if item.get('role') == 'user' and not item.get('discarded')]

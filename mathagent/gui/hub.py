@@ -929,8 +929,11 @@ class Hub:
             return
         if finished is not None and finished.origin_chat and finished.state == 'done':
             self._schedule_title(self.root, finished.origin_chat)
-        if finished is not None and finished.origin_chat:
-            self._schedule_review(finished.origin_chat)  # a follow-up starting now brings the review at its own end
+        if finished is not None and finished.origin_chat and (getattr(finished, 'run', None)
+                                                              or getattr(finished, 'step_kind', None) is None):
+            # A card's end may bring a review; a step's end brings it through the loop, once nothing else is to
+            # start (Hub.loop_idle).
+            self._schedule_review(finished.origin_chat)
 
     def _hold_slot(self, task, budget, waiting=None, resumed=False):
         """Give an Assistant turn a task slot before its first worker starts.
@@ -1085,9 +1088,12 @@ class Hub:
         task.thread.start()
 
     def _chat_busy(self, chat_id):
-        """Whether a turn, a job or a queued message of this conversation is pending (call with self._lock)."""
+        """Whether a step of this conversation is live or starting, or its routing runs (call with self._lock). Runs
+        and the Tasks that carry cards do not count: the review reads while work goes on (decision 21); a startable
+        event in the inbox is checked with the stretch (store._stretch)."""
         return (chat_id in self.routing or self.loop.step_task(chat_id) is not None
-                or any(_works_on(t, chat_id) for t in [*self._tasks.values(), *self.queue]))
+                or any(_works_on(t, chat_id) and not getattr(t, 'run', None)
+                       for t in [*self._tasks.values(), *self.queue]))
 
     def _schedule_review(self, chat_id=None):
         """Read what an idle Assistant conversation said since its last review, for notes its turns did not save
@@ -1101,23 +1107,39 @@ class Hub:
                 self._review_queue[(str(self.root), chat_id)] = None
                 while self._review_later:
                     self._review_queue.setdefault(self._review_later.popitem(last=False)[0], None)
-            if self._closing or self._review is not None:
-                return
-            claim = None
-            while self._review_queue and claim is None:
-                (root, chat_id), _ = self._review_queue.popitem(last=False)
-                if root != str(self.root) or self._chat_busy(chat_id):
+        while True:
+            # The conversation is picked and the review slot reserved under the hub lock; its file is read outside it.
+            with self._lock:
+                if self._closing or self._review is not None:
+                    return
+                picked = None
+                while self._review_queue and picked is None:
+                    (root, chat_id), _ = self._review_queue.popitem(last=False)
+                    if root != str(self.root) or self._chat_busy(chat_id):
+                        continue
+                    picked = root
+                if picked is None:
+                    return
+                reserved = Task('memory', chat_id, 'Memory review')
+                self._review = reserved
+            try:
+                claim = store.claim_memory_review(root, chat_id)
+            except (OSError, ValueError, store.NotFound):
+                claim = None
+            with self._lock:
+                if claim is None or self._closing or reserved.cancel.is_set() or self._review is not reserved:
+                    if self._review is reserved:
+                        self._review = None
+                    if self._closing:
+                        return
+                    # Unreadable, or a message came meanwhile (the conversation is busy now and is skipped; the loop's
+                    # next idle moment brings it back): the next conversation in the queue.
                     continue
-                try:
-                    claim = store.claim_memory_review(root, chat_id)
-                except (OSError, ValueError, store.NotFound):
-                    continue
-            if claim is None:
-                return
-            task = Task('memory', chat_id, 'Memory review', model=claim['model'],
-                        reasoning_effort=claim['reasoning_effort'])
-            self._review = task
-            root = Path(root)
+                task = Task('memory', chat_id, 'Memory review', model=claim['model'],
+                            reasoning_effort=claim['reasoning_effort'])
+                self._review = task
+                root = Path(root)
+            break
 
         def work():
             outcome, publish, moved = {}, [], False
@@ -2884,7 +2906,8 @@ class Hub:
             return None
 
     def loop_idle(self, chat_id):
-        """The loop found nothing to start in this conversation."""
+        """The loop found nothing to start in this conversation: the memory review may read it now (6)."""
+        self._schedule_review(chat_id)
 
     def resume_assistant(self, chat_id):
         """Resume the conversation's paused chain (the newest one paused): a `resume` event, then the loop. Returns
