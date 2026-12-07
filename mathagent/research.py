@@ -22,15 +22,16 @@ import uuid
 from .reporting import usage_footer
 from .agent import AgentError
 from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetError
-from .literature import UNLIMITED_SOURCE
+from .literature import LiteratureError, UNLIMITED_SOURCE
 from .source_tasks import scoped_literature
 from .ledger import MAX_FILE_BYTES, _atomic_write, _bytes, _directory, _publish_job, _read, _regular, _now, _ID, MAX_STREAM_BYTES
 from .proof import count_input
 from .tools import schema, unicode_source, is_source_archive
 from .worker_errors import WorkerInputError
 from .call_policy import (allocate_call, CallContextError, interrupted_charge, prefer_different_upstream,
-                          retry_repeated_prompt, streamed_characters)
-from .model_limits import input_limit, is_ds4, output_limit, substantive_output, workflow_budget, HOSTED_DS4, ProviderChanged
+                          retry_repeated_prompt, streamed_characters, wire_output_cap)
+from .model_limits import (input_limit, is_ds4, model_capacity, output_limit, substantive_output, workflow_budget,
+                           HOSTED_DS4, ProviderChanged)
 from .deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, rejected_before_inference, retry_generation_call
 from . import images
 
@@ -258,7 +259,7 @@ class ResearchRunner:
                                    code='goal_too_large', details={'field': 'goal', 'limit_bytes': PINNED_SOURCE_BYTES})
         reference = _reference_snapshot(reference_context) if reference_context is not None else None
         if is_ds4(self.agent) and type(max_rounds) is int:
-            budget = workflow_budget('high')
+            budget = workflow_budget('high', output=model_capacity(self.agent)[1])
             if max_tokens is None:
                 max_tokens = budget['tokens']
             if max_seconds is None:
@@ -563,6 +564,12 @@ class ResearchRunner:
             except WorkerInputError as exc:
                 self.state['status'], self.state['stop_reason'] = 'error', str(exc)
                 self.state['worker_error'] = exc.as_dict()
+            except LiteratureError as exc:
+                retryable = exc.code == 'source_unavailable'
+                self.state['status'] = 'paused' if retryable else 'error'
+                self.state['stop_reason'] = str(exc)
+                self.state['worker_error'] = {'code': exc.code, 'message': str(exc), 'retryable': retryable,
+                                              'scope': 'source', 'details': {'phase': self.state['phase']}}
             except ResearchBudget as exc:
                 self.state['status'] = 'budget_exhausted'
                 self.state['stop_reason'] = str(exc)
@@ -1141,7 +1148,7 @@ class ResearchRunner:
                 return {'text': text, 'calls': [], 'complete': False, 'output_limit': cap, 'stopped': stopped}
             if not done:
                 raise AgentError('Model stream ended without completion; partial output saved')
-            if type(stats.get('eval_count')) is int and stats['eval_count'] > cap:
+            if type(stats.get('eval_count')) is int and stats['eval_count'] > wire_output_cap(client, payload, cap):
                 raise TokenBudgetError(stats, cap)
             for field, counter, reservation in [('eval_count', 'tokens_charged', cap), ('prompt_eval_count', 'input_tokens_charged', estimated)]:
                 count = stats.get(field)

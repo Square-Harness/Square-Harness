@@ -1,0 +1,104 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+
+.office-files { padding: 0; margin: 12px 0 2px; display: grid; gap: 7px; list-style: none; }
+.office-file {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 11px;
+  padding: 10px 12px; min-width: 0; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--sheet); box-shadow: var(--shadow-sm);
+}
+.office-file-mark {
+  flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 6px;
+  background: var(--ink-soft); color: var(--ink);
+}
+.office-file-xlsx .office-file-mark { background: var(--green-soft); color: var(--green-text); }
+.office-file-pdf .office-file-mark { background: var(--red-soft); color: var(--red); }
+.office-file-title { flex: 1 1 12rem; min-width: 0; display: grid; gap: 1px; }
+.office-file-title strong { font: 700 14px/20px var(--font-ui); overflow-wrap: anywhere; }
+.office-file-title small { font: var(--small); color: var(--text-2); }
+.office-file-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.office-file-actions .btn { display: inline-flex; gap: 5px; align-items: center; }
+.office-file-notice {
+  flex: 1 1 100%; margin: 0; padding-inline-start: 47px; font: 12px/16px var(--font-ui); color: var(--text-2);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
+.office-pager { align-items: center; gap: 6px 10px; }
+.office-caption { margin: -4px 0 0; overflow-wrap: anywhere; }
+
+.office-preview { min-width: 0; display: grid; align-content: start; gap: 12px; font: 14px/20px var(--font-ui); }
+.office-preview > :is(p, .work-fold, .warning-note) { margin: 0; }
+.office-preview .office-warnings { padding-inline-start: 28px; overflow-wrap: anywhere; }
+.office-preview .office-warnings > li + li { margin-top: 3px; }
+.office-sheet-head { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.office-sheet-head h3, .office-paper h3 { margin: 0; font: 700 17px/28px var(--font-ui); overflow-wrap: anywhere; }
+.office-sheet-head label { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.office-sheet-head select { min-width: 0; max-width: 100%; }
+.office-table-scroll { max-width: 100%; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.office-table-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.office-table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--sheet); text-align: start; }
+.office-table :is(td, th) { padding: 6px 9px; vertical-align: top; }
+.office-table tr > * + * { border-inline-start: 1px solid var(--line); }
+.office-table thead tr > * { border-block-end: 1px solid var(--line); }
+.office-table tbody tr + tr > * { border-block-start: 1px solid var(--line); }
+.office-table th { font-weight: 700; }
+.office-table thead th, .office-table .office-row-number { background: var(--paper-2); color: var(--text-2); }
+.office-table .office-row-number {
+  position: sticky; inset-inline-start: 0; text-align: end; white-space: nowrap; border-inline-end: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.office-table .office-row-number + * { border-inline-start: 0; }
+.office-table td { min-width: max(42px, 3ch); max-width: 34ch; overflow-wrap: anywhere; }
+.office-table td.office-row-number { min-width: 0; }
+.office-table td.office-number { text-align: end; white-space: nowrap; }
+/* A sheet: lettered columns and numbered rows frame the cells, as in a spreadsheet. */
+.office-grid thead th { text-align: center; font-weight: 400; font-size: 12px; }
+.office-grid .office-row-number { font-weight: 400; font-size: 12px; }
+.office-grid-strong td { font-weight: 700; }
+.office-grid-gap td { color: var(--text-2); font-size: 12px; background: var(--paper-2); }
+.office-table td.office-formula { color: var(--text-2); font: 12px/16px var(--font-mono); }
+.office-number { font-variant-numeric: tabular-nums; }
+
+.office-totals, .office-fields { margin: 0; }
+.office-totals { display: flex; flex-wrap: wrap; gap: 7px; }
+.office-totals > div { min-width: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); }
+.office-totals dt { color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.office-totals dd { margin: 0; font-size: 17px; font-weight: 700; overflow-wrap: anywhere; }
+.office-fields > div {
+  display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 5fr); gap: 12px;
+  padding: 6px 0; border-block-end: 1px solid var(--line); overflow-wrap: anywhere;
+}
+.office-fields dt { font-weight: 700; }
+.office-fields dd { margin: 0; white-space: pre-wrap; }
+.office-paper {
+  display: grid; gap: 11px; min-width: 0; padding: clamp(12px, 3vw, 22px); border: 1px solid var(--line);
+  border-radius: 6px; background: var(--sheet); font: 17px/28px var(--font-text); overflow-wrap: anywhere;
+}
+.office-paper > p { margin: 0; white-space: pre-wrap; }
+.office-paper > .office-doc-title { margin: 0; font: 700 20px/28px var(--font-text); }
+.office-paper > .office-doc-subtitle { color: var(--text-2); font-style: italic; }
+.office-paper > .office-doc-heading { margin: 2px 0 0; font: 700 17px/28px var(--font-text); }
+.office-paper .office-table { font: 14px/20px var(--font-ui); }
+.office-sources ul { margin: 6px 0 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.office-sources li + li { margin-top: 3px; }
+.office-preview-pdf:empty { display: none; }
+
+.office-chart {
+  min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--sheet);
+}
+.office-chart figcaption { margin: 0 0 6px; font-weight: 700; overflow-wrap: anywhere; }
+.office-chart ul { margin: 0; padding: 0; display: grid; gap: 5px; list-style: none; }
+.office-chart li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(32px, 2fr) minmax(2ch, max-content); align-items: center; gap: 7px; }
+.office-chart li > span { overflow-wrap: anywhere; }
+.office-chart li > strong { text-align: end; }
+.office-chart-track { height: 8px; border-radius: 2px; background: var(--paper-3); }
+.office-chart-track > div { height: 100%; border-radius: 2px; background: var(--green); }
+
+@media (max-width: 480px) {
+  .office-file-title { flex-basis: calc(100% - 48px); }
+  .office-file-actions { margin-inline-start: 47px; }
+  .office-pager { margin-inline-start: 0; }
+  .office-chart li { grid-template-columns: minmax(0, 1fr) minmax(28px, 1fr) minmax(2ch, max-content); }
+}
+
+/* Pages or text: the switch above a Word or Excel file. */
+.office-modes { align-self: flex-start; margin: 0 0 10px; }

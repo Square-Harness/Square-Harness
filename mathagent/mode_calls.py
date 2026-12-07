@@ -11,27 +11,24 @@ from .agent import AgentError
 from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
-from .orchestrator import Orchestrator
-from .proof_routing import route_request
+from .orchestrator import TURN_BUTTONS, WORKER_SUCCESS, Orchestrator
+from .proof_routing import route_request, writer_needs_proof, writer_proof_objective
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
                               bounded_json, copied_phrases, literature_goal, manuscript_head, missing_position, own_marks,
                               position_prompt, render_position)
-from .router import JOB_MODES, EFFORTS, LEGACY_EFFORTS, effort_for
-from .source_tasks import (access_check_source, automatic_source_action, excludes_external_sources, _instruction_text,
+from .router import EXPLICIT_MODES, JOB_MODES, EFFORTS, LEGACY_EFFORTS, call_handle, call_tokens, effort_for
+from .source_tasks import (access_check_source, automatic_source_action, declines_lookup, excludes_external_sources, _instruction_text,
                            requests_literature_position, simple_manuscript_review, _source_text)
 from .refcheck import standalone_reference_request
 from .writeup import ATTACHED_REQUEST, SUMMARY_REQUEST
 from .model_limits import HOSTED_DS4
+from .web_research import allowed as web_allowed
 
 # Seconds the routing call waits for a busy provider before the message is answered directly.
 ROUTING_PATIENCE = 20
 
 
-_NO_SEARCH = re.compile(
-    r"\b(?:from memory|memory only|no search|(?:do not|don.t) (?:search|check|verify|browse)|"
-    r'without (?:searching|checking|browsing)|without looking (?:it up|online)|'
-    r'no (?:online|web) (?:search|lookup)|sans (?:chercher|verifier|recherche)|de memoire)\b')
 _SEARCH_ALLOWED = re.compile(
     r'\b(?:(?:please )?(?:search|check|verify|browse) (?:online|the web|the internet)|'
     r'(?:use|enable|allow) (?:online|web) search|you (?:can|may) (?:search|browse)|'
@@ -51,6 +48,11 @@ NO_POSITION_NOTE = ('CONTROLLER REVIEW AND LITERATURE: no literature review was 
 
 # Sandbox modes stay out of general delegation. A scoped, routed execution can also start Python Lab.
 USER_MODES = ('python_lab', 'sanity_check')
+# Modes a new message can no longer select. The sanity check is the Python check that Explore, Proof and Review run
+# themselves; a summary is @writeup with nothing after it, or a job the Assistant delegates. Both stay worker modes:
+# the Assistant still delegates summarize, and saved turns that selected either one still open and resume.
+RETIRED_CALLS = {'sanity_check': '@sanity_check is no longer a command: ask Explore to test the claim numerically.',
+                 'summarize': '@summarize is no longer a command: use @writeup with nothing after it, or ask for a summary.'}
 PROOF_PREP_OUTPUT = 2048
 PROOF_PREP_CALLS = 2
 PROOF_PREP_INPUT = 16384
@@ -64,6 +66,25 @@ PROOF_HANDOFF = ('You are the Proof child. Prove the exact original user request
 NAMING = ('Refer to runs, worker results and earlier records by what they computed or establish. Their '
           'identifiers (experiment, job, task and record ids) and tool names are for tool calls only: '
           'never write them in the answer.')
+
+# A selected @document or @revise is prepared by the main agent, as the routing step plans a routed one: the writer
+# only writes, so the content other workers produce is obtained first. A revise also needs its file.
+DOCUMENT_NEW = ('The controller saves a new file and automatically adds -2, -3, etc. if its name is taken. '
+                'An existing file of the requested name is therefore never a blocker. Do not read it just to check '
+                'for a name collision, request overwrite permission, or ask the user to rename the output. ')
+REVISE_FILE = ('The message names {target}: that is the file to change, unless it clearly means another one. ')
+REVISE_FIND = ('Identify the one file of the folder the message asks to change (it may be described rather than named, '
+               'or be a file this conversation produced). Of several versions of one document (an old copy, numbered '
+               'drafts), the newest is meant unless the message is about the earlier state. If no file, or different '
+               'documents, could be meant, ask the user which file instead. ')
+WRITE_PREPARE = ('CONTROLLER: the user selected @{mode}. {file}The {worker} only writes: it cannot search, prove or '
+                 'compute. Plan what it is to write as you would if the user asked for it in the conversation. If that '
+                 'needs a worker (a proof, or the path or outline of the proof of a result that is not proved, from '
+                 'prove, written in only if its review found no issue; a reference from '
+                 'check; earlier work from literature; the typos of a file from typo_check; where the error is in a '
+                 'proof, when the message does not say, from quick_review; a computation from the python_lab run the '
+                 'user asked for, else ask them to run one), delegate it first, then {mode} with its result in the '
+                 'request. Otherwise delegate {mode} now, with every requested point in the request.')
 
 PROOF_PREPARATION = """
 You are the main mathematical assistant preparing one task for a Proof child.
@@ -133,7 +154,7 @@ def automatic_reference_action(query, files=(), history=()):
                    if isinstance(item, dict) and item.get('role') == 'user'] + [query]
     for human in human_texts:
         instruction = _instruction_text(human)
-        if _NO_SEARCH.search(instruction):
+        if declines_lookup(human):
             search_allowed = False
         elif _SEARCH_ALLOWED.search(instruction):
             search_allowed = True
@@ -143,40 +164,112 @@ def automatic_reference_action(query, files=(), history=()):
             'reason': 'Find an appropriate scholarly reference for the exact request and verify its bibliographic metadata.'}
 
 
+def _handed_back(decision):
+    """What the Assistant is told about planned workers that could not start: their task is now its own."""
+    refused = decision.get('unrunnable')
+    if not refused:
+        return ''
+    return ('\nThe routing step planned these workers, and they could not start for the reason given. Do that part of '
+            'the request yourself with your own tools, or delegate it in a way that can run; a nontrivial proof still '
+            'goes to Proof. Do not mention this handover unless the part cannot be done.\n' + json.dumps(refused, ensure_ascii=False))
+
+
 def _routed_tasks(decision):
     """The validated assignments of a workers decision: those started at once, then those that wait for a result."""
     return [*decision.get('tasks', ()), *decision.get('later', ())]
 
 
-def waiting_routed_tasks(state):
-    """Deferred objectives without an admitted delegate in this turn, including a delegate still working."""
-    remaining = list((state.get('proof_routing') or {}).get('later') or [])
-    if not remaining:
-        return []
+def routed_attempts(state):
+    """This turn's delegations matched to the routing plan, as the Assistant knew the results when it made each.
+
+    Returns three lists. The children of each planned task, in the order of _routed_tasks: a task started at once
+    has its routed delegate first, a deferred task the delegate that took it; then at most one retry, None when
+    the retry cannot be identified. The deferred tasks that no delegate took, including one still working. The
+    deferred tasks that a reworded delegate may have taken.
+
+    A call is never matched by its wording, since a retry and a deferred task's start are both reworded. A call
+    the controller answered with an existing child (a repeat) is no attempt. A call with a task's exact mode and
+    request takes it. In one reply, the reworded calls of a mode are read as doing what the Assistant was asked:
+    - with no task of that mode unsettled (begun without a result that reports success; a partial or failed one
+      may be redone), they start its waiting tasks in order, unless there are fewer calls than those tasks (which
+      ones started is then unknown);
+    - with exactly one such task, whose only attempt the Assistant saw incomplete, and no waiting task of the mode,
+      one call is the retry it was offered;
+    - otherwise nothing is settled: each incomplete task's retry is spent unidentified, and its waiting tasks of
+      the mode may have started.
+    A reworded call that does something else instead (another lookup) is read the same way; the Assistant still
+    sees every call and result.
+    """
+    decision = state.get('proof_routing') or {}
+    planned = _routed_tasks(decision)
+    tasks = len(decision.get('tasks') or ())
+    attempts = [[] for _ in planned]
+    waiting, unsure = list(range(tasks, len(planned))), set()
     messages = state.get('messages', [])[state.get('history_prefix_count', 0):]
     routed = state['id'] + '_routed_'
-    admitted = {p['call']['id'] for p in state.get('pending_calls', []) if p.get('child_id')}
+    children = {p['call']['id']: p['child_id'] for p in state.get('pending_calls', []) if p.get('child_id')}
     for message in messages:
         if message.get('role') == 'tool' and message.get('tool_name') == 'delegate':
-            try:
-                receipt = json.loads(message['content'])
-            except (TypeError, ValueError):
-                continue
-            if isinstance(receipt, dict) and receipt.get('child_id'):
-                admitted.add(message.get('tool_call_id'))
+            receipt = _receipt(message)
+            if receipt.get('child_id'):
+                children[message.get('tool_call_id')] = receipt['child_id']
+    key = lambda task: (task.get('mode'), task.get('request'))
+    seen = {}  # Child id -> the result status in its receipt, once the Assistant has read it.
+    known = set()  # Children of earlier calls: a call answered with one of them ran nothing.
     for message in messages:
-        for call in message.get('tool_calls', []):
-            if call['id'] not in admitted or call['id'].startswith(routed):
+        if message.get('role') == 'tool' and message.get('tool_name') == 'delegate':
+            receipt = _receipt(message)
+            if receipt.get('child_id') and isinstance(receipt.get('result'), dict):
+                seen[receipt['child_id']] = receipt['result'].get('status')
+            continue
+        reworded = {}
+        for call in message.get('tool_calls', ()):
+            child, args = children.get(call['id']), call['function'].get('arguments')
+            if not child or not isinstance(args, dict) or child in known:
                 continue
-            args = call['function'].get('arguments')
-            if not isinstance(args, dict):
+            known.add(child)
+            if call['id'].startswith(routed):
+                index = next((i for i in range(tasks) if not attempts[i] and key(planned[i]) == key(args)), None)
+                if index is not None:
+                    attempts[index].append(child)
                 continue
-            same_mode = [t for t in remaining if t.get('mode') == args.get('mode')]
-            if same_mode:
-                # The Assistant may extend the planned wording with a prerequisite's result.
-                match = next((t for t in same_mode if t.get('request') == args.get('request')), same_mode[0])
-                remaining.remove(match)
-    return remaining
+            index = next((i for i in waiting if key(planned[i]) == key(args)), None)
+            if index is not None:
+                waiting.remove(index)
+                unsure.discard(index)
+                attempts[index].append(child)
+            elif not any(key(task) == key(args) for task in planned):
+                reworded.setdefault(args.get('mode'), []).append(child)
+        for mode, calls in reworded.items():
+            unsettled = [i for i, task in enumerate(planned) if task.get('mode') == mode and attempts[i]
+                         and seen.get(attempts[i][-1]) not in WORKER_SUCCESS]
+            incomplete = [i for i in unsettled if len(attempts[i]) == 1 and seen.get(attempts[i][0]) == 'incomplete']
+            pending = [i for i in waiting if planned[i].get('mode') == mode]
+            if not unsettled and len(calls) >= len(pending):
+                for index, child in zip(pending, calls):
+                    waiting.remove(index)
+                    unsure.discard(index)
+                    attempts[index].append(child)
+            elif len(calls) == len(unsettled) == len(incomplete) == 1 and not pending:
+                attempts[incomplete[0]].append(calls[0])
+            else:
+                for index in incomplete:
+                    attempts[index].append(None)
+                unsure.update(pending)
+    return attempts, [planned[i] for i in waiting if i not in unsure], [planned[i] for i in waiting if i in unsure]
+
+
+def _receipt(message):
+    try:
+        receipt = json.loads(message['content'])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    return receipt if isinstance(receipt, dict) else {}
+
+
+def waiting_routed_tasks(state):
+    """Deferred objectives no delegate of this turn took, as far as the controller can tell (see routed_attempts)."""
+    return routed_attempts(state)[1]
 
 
 def _recap_proof_target(state, args, selected):
@@ -300,18 +393,17 @@ def validated_mode_call(content, selection, files=()):
     mode, start = selection['mode'], selection['start']
     if not isinstance(mode, str) or mode not in JOB_MODES + USER_MODES + ('investigate',) or type(start) is not int:
         raise ValueError('Unknown selected mode call')
-    token = '@' + mode
-    if mode == 'referee' and content.startswith('@review', start):
-        token = '@review'
-    end = start + len(token)
-    if (start < 0 or content[start:end] != token
-            or (start and _word(content[start - 1]))
-            or (end < len(content) and _word(content[end]))):
+    if mode in RETIRED_CALLS:
+        raise ValueError(RETIRED_CALLS[mode])
+    # The handle as shown (@proof_check) or the mode's own name (@quick_review), which stays accepted.
+    end = next((start + len(token) for token in call_tokens(mode) if start >= 0 and content.startswith(token, start)
+                and not (start + len(token) < len(content) and _word(content[start + len(token)]))), None)
+    if end is None or start < 0 or (start and _word(content[start - 1])):
         raise ValueError('The selected mode call no longer matches the message')
     query = (content[:start] + content[end:]).strip()
     if not query and mode == 'writeup' and files:
         return ATTACHED_REQUEST, 'writeup'  # a bare @writeup with files: write them up
-    if not query and mode in ('writeup', 'summarize'):
+    if not query and mode == 'writeup':
         # Nothing narrows the write-up: summarize what the conversation obtained.
         return SUMMARY_REQUEST, 'summarize'
     if not query:
@@ -331,9 +423,14 @@ class ModeOrchestrator(Orchestrator):
     modes and narrow source/reference requests keep their existing seeded calls.
     """
 
-    def __init__(self, *args, required_mode=None, required_effort=None, local_markdown_conversion=False, **kwargs):
+    def __init__(self, *args, required_mode=None, required_effort=None, local_markdown_conversion=False, button=None,
+                 **kwargs):
         if required_mode is not None and required_mode not in JOB_MODES + USER_MODES:
             raise ValueError('Unknown selected mode call')
+        if button is not None and button not in TURN_BUTTONS:
+            raise ValueError('Unknown button')
+        # The button of the interface that sent this message (TURN_BUTTONS), as data beside its text.
+        self.button = button
         if required_effort is not None and required_effort not in EFFORTS + LEGACY_EFFORTS:
             raise ValueError('Unknown selected effort')
         self.required_mode = required_mode
@@ -367,10 +464,18 @@ class ModeOrchestrator(Orchestrator):
                                  else f'@{selected} was selected')
                 raise ValueError(f'{selected_note} and its worker did not finish. Retry @{selected} with a '
                                  'narrower objective, or answer with what it saved and say that it did not finish.')
+        if mode in EXPLICIT_MODES and mode != selected:
+            raise ValueError(f'@{mode} runs only when the user selects it')
         if mode in USER_MODES:
             if (mode != (self.required_mode or (self.state or {}).get('required_mode'))
                     and not routed_python_task(self.state, args)):
-                raise ValueError('Unknown worker mode')
+                decision = (self.state or {}).get('proof_routing') or {}
+                planned = [t['request'] for t in _routed_tasks(decision) if t.get('mode') == mode]
+                if planned and routed_python_task(self.state, {'mode': mode, 'request': planned[0]}):
+                    raise ValueError(f'@{mode} is authorized in this turn only for the requests the routing step planned. '
+                                     'Delegate one with its request copied unchanged; the worker receives the earlier '
+                                     'results: ' + json.dumps(planned, ensure_ascii=False))
+                raise ValueError(f'@{mode} runs only when the user selects it or the routing step plans it for this request.')
             return super()._validate_delegate({**args, 'mode': 'explore'})
         super()._validate_delegate(args)
 
@@ -407,6 +512,25 @@ class ModeOrchestrator(Orchestrator):
         state = self.state
         delegates = [p for p in state['pending_calls'] if p['call']['function']['name'] == 'delegate'
                      and isinstance(p['call']['function']['arguments'], dict)]
+        writer = next((p for p in delegates if p['status'] == 'pending'
+                       and p['call']['function']['arguments'].get('mode') in ('document', 'revise')), None)
+        if writer and writer_needs_proof(state['query']) and not self._writer_proof_child():
+            # Ordinary delegation without a prior router plan (also older checkpoints). Run the prerequisite
+            # instead of accepting a proof invented in a writing delegation. Other writers in a batch wait too.
+            proposal = writer['call']['function']['arguments']
+            state.setdefault('write_prepare', {'mode': proposal['mode'], 'target': None})
+            try:
+                action = self._writer_proof_action(state['files'], proposal.get('target'))
+            except ValueError:
+                action = None  # The ordinary admission check rejects an unknown or out-of-scope target.
+            if action and not any(p['call']['function']['arguments'].get('request') == action['request'] for p in delegates):
+                writer['call']['function']['arguments'] = action
+                for message in reversed(state['messages']):
+                    call = next((c for c in message.get('tool_calls', []) if c['id'] == writer['call']['id']), None)
+                    if call:
+                        call['function']['arguments'] = copy.deepcopy(action)
+                        break
+                self._save()
         pending = next((p for p in delegates if p['status'] == 'pending'
                         and p['call']['function']['arguments'].get('mode') in REVIEW_MODES), None)
         if (pending is None or state.get('review_fanout') is not None or not requests_literature_position(state['query'])
@@ -418,7 +542,7 @@ class ModeOrchestrator(Orchestrator):
         goal = None
         if not (library and library.online):
             reason = 'online search is off, so no literature review was started beside the report'
-        elif _NO_SEARCH.search(_instruction_text(state['query'])) or excludes_external_sources(state['query']):
+        elif declines_lookup(state['query']) or excludes_external_sources(state['query']):
             reason = 'the request excludes online search, so no literature review was started beside the report'
         else:
             goal, reason = self._literature_goal(pending['call']['function']['arguments'])
@@ -613,6 +737,13 @@ class ModeOrchestrator(Orchestrator):
         if self.state.get('open_problem_suggestion'):
             return super()._payload([], instruction=OPEN_PROBLEM_NOTE)
         payload = self._mode_payload(tools)
+        prepare = self.state.get('write_prepare')
+        if prepare and 'messages' in payload and not any(c['action']['mode'] == prepare['mode'] for c in self.state['children']):
+            # Until the writer is delegated: what other workers must produce first, and a revision's file.
+            target = prepare.get('target')
+            payload['messages'].append({'role': 'user', 'content': WRITE_PREPARE.format(
+                mode=prepare['mode'], worker='revision' if prepare['mode'] == 'revise' else 'document worker',
+                file=DOCUMENT_NEW if prepare['mode'] == 'document' else REVISE_FILE.format(target=target) if target else REVISE_FIND)})
         fan = self.state.get('review_fanout')
         if fan and 'messages' in payload and any(c['action']['mode'] in REVIEW_MODES and c['status'] == 'complete'
                                                  and (c.get('result') or {}).get('answer') for c in self.state['children']):
@@ -628,7 +759,9 @@ class ModeOrchestrator(Orchestrator):
         if workspace is None or tool not in ('search_text', 'read_file'):
             return 'Tool error: file inspection is unavailable here'
         self.emit('progress', 'Looking at the workspace files…')
-        return workspace.execute(tool, arguments)
+        excerpt = self._workspace_excerpt(workspace, tool, arguments)
+        frames = self._presentation_frames(workspace, tool, arguments, excerpt, remember=False)
+        return excerpt + ('\n\n' + frames if frames else '')
 
     def _mode_payload(self, tools):
         if not self._proof_pending():
@@ -649,6 +782,10 @@ class ModeOrchestrator(Orchestrator):
                                'verified source qualifications and report unfinished branches explicitly. '
                                'When a document could not be extracted, request a readable copy of that document. '
                                'Do not use another file as a substitute or infer pagination from extracted lines.')
+                if any(t['mode'] == 'web_research' for t in _routed_tasks(decision)):
+                    instruction += (' For the web branch, answer directly with its verified links, dates and limitations. '
+                                    'Use only sourced developments. Keep a failed or incomplete lookup qualified. '
+                                    'Distinguish reported announcements from checked mathematical claims.')
                 instruction += ' ' + NAMING
                 if decision.get('inspected'):
                     # Why the routing step gave these tasks their files: what it saw, so that the answer does not
@@ -658,6 +795,7 @@ class ModeOrchestrator(Orchestrator):
                                                                   for item in decision['inspected']))
                 if decision.get('chat_recap'):
                     instruction += ' ' + recap
+                instruction += _handed_back(decision)
                 if decision.get('question'):
                     instruction += ('\nThis branch is waiting for the user to specify its subject. Ask the '
                                     'following question directly. Do not guess titles or make claims about '
@@ -665,12 +803,13 @@ class ModeOrchestrator(Orchestrator):
                 if decision.get('assignment_recovery'):
                     instruction += (' Some proposed assignments could not be validated. Read the original request '
                                     'and use the available ordinary tools for its remaining objectives.')
-                waiting = waiting_routed_tasks(self.state)
-                startable = waiting if tools and not self.state.get('force_final') else []
+                attempts, waiting, unsure = routed_attempts(self.state)
+                can_start = bool(tools) and not self.state.get('force_final')
+                startable = waiting if can_start else []
                 if startable:
                     instruction += (
                         '\nThese objectives of the current request needed an earlier result and have not started. '
-                        'The results above are now available. Delegate them now with the listed mode and files. '
+                        'The results above are now available. Delegate them now with the listed mode and files (and format, for a document; target, for a revise). '
                         f'Use high effort for literature and {decision["effort"]} for other tasks. '
                         'Put in each request what it needs from those results. '
                         'Copy a python_lab request exactly. If the result an objective needs is missing or failed, '
@@ -678,21 +817,39 @@ class ModeOrchestrator(Orchestrator):
                 elif waiting:
                     instruction += ('\nThese objectives of the current request were not started. Say so plainly.\n'
                                     + json.dumps(waiting, ensure_ascii=False))
+                if unsure:
+                    # A reworded delegation above may have carried these out: the parent knows which, the controller does not.
+                    instruction += ('\nThese objectives may already have been delegated above in other words. '
+                                    + ('Delegate one only if no call above carried it out.\n' if can_start else
+                                       'Say plainly which of them no call above carried out.\n')
+                                    + json.dumps(unsure, ensure_ascii=False))
                 retry = self._write_up_waiting(tools)
-                modes_to_start = [task['mode'] for task in startable]
+                modes_to_start = [task['mode'] for task in (startable + unsure if can_start else [])]
+                # One retry for each planned web task whose attempt was incomplete. A failed task does not change
+                # on a retry; the final answer has no tools.
+                status = {c['id']: (c.get('result') or {}).get('status') for c in self.state['children']}
+                if (can_start and not self._blocked('web_research', None)
+                        and any(t.get('mode') == 'web_research' and len(tried) == 1 and status.get(tried[0]) == 'incomplete'
+                                for t, tried in zip(_routed_tasks(decision), attempts))):
+                    modes_to_start.append('web_research')
+                    instruction += (' An incomplete web task can be retried with a different approach before '
+                                    'starting work that needs its result. Reuse any verified material.')
                 if retry:
                     modes_to_start.append(retry['action']['mode'])
-                narrowed = bool(self.state.get('children')) and not decision.get('assignment_recovery')
+                # With a part of the plan handed back, the Assistant keeps its tools: that part is its own to do.
+                narrowed = (bool(self.state.get('children')) and not decision.get('assignment_recovery')
+                            and not decision.get('unrunnable'))
                 if narrowed:
                     # Every branch that could start has run. The parent reads full results for
                     # synthesis and can start a deferred objective or retry a write-up that asked for material.
-                    allowed = {'read_result', 'read_experiment'} | ({'delegate'} if modes_to_start else set())
+                    # file_changes: what the user changed in a file this conversation wrote, for the reply.
+                    allowed = {'read_result', 'read_experiment', 'file_changes'} | ({'delegate'} if modes_to_start else set())
                     # While it still has waiting tasks to delegate, it may find the files they need (FILE_LOOKUPS
                     # calls a turn). It never gets them to wait for running workers or to write the answer: a live
                     # test showed it then redoes the worker's reading (110 reads beside a quick review).
                     looked = sum(message.get('role') == 'tool' and message.get('tool_name') in FILE_TOOLS
                                  for message in self.state['messages'])
-                    if modes_to_start and looked < FILE_LOOKUPS:
+                    if (startable or retry or can_start and unsure) and looked < FILE_LOOKUPS:
                         allowed |= FILE_TOOLS
                     if retry:
                         allowed.add('read_conversation')
@@ -700,6 +857,10 @@ class ModeOrchestrator(Orchestrator):
                         allowed.update(record_tools)
                     if self.state['files']:
                         allowed.add('read_file')
+                    office = getattr(self.agent, 'office', None)
+                    if office is not None and office.active and office.can_create:
+                        # The worker produces the measurements. The Assistant writes the requested file.
+                        allowed.update(('inspect_office', 'create_office'))
                     tools = [tool for tool in tools if tool['function']['name'] in allowed]
                 for tool in tools:
                     if tool['function']['name'] == 'delegate' and modes_to_start:
@@ -712,8 +873,10 @@ class ModeOrchestrator(Orchestrator):
                     'the document briefly from that text and address any outstanding document question in context. '
                     'Use further reads for claims beyond this excerpt. If extraction failed or produced no text, '
                     'describe that file’s limitation and ask for a readable copy if needed. Do not substitute '
-                    'another workspace file. A filename by itself is not evidence of its contents.'))
-            return super()._payload(tools, instruction=NAMING if self.state.get('children') else '')
+                    'another workspace file. A filename by itself is not evidence of its contents.'
+                    + (' For the selected PDF, use inspect_office to try local OCR before reporting it unreadable.'
+                       if self.state.get('unreadable_pdfs') else '')))
+            return super()._payload(tools, instruction=(NAMING if self.state.get('children') else '') + _handed_back(decision))
         if not tools:
             raise AgentError('Proof needs a prepared delegation, but further actions are unavailable; saved work is unchanged')
         prep = self._preparation()
@@ -800,10 +963,20 @@ class ModeOrchestrator(Orchestrator):
         self._save()
         return assistant, ''
 
+    def _writer_proof_action(self, files, target=None):
+        refs = list(files)
+        if target and target not in refs:
+            target = self._revision_target({'target': target})
+            refs.append(target)
+        return {'mode': 'prove', 'request': writer_proof_objective(self.state['query']), 'files': refs,
+                'effort': 'high', 'reason': 'Obtain a reviewed proof before writing it into the requested file.'}
+
     def _new_state(self, query, files, history):
         if self.required_effort or self.required_mode:
             self.required_effort = 'high'
         super()._new_state(query, files, history)
+        if self.button:
+            self.state['button'] = self.button
         if not self.required_mode and not files and getattr(self.agent, 'notebook_answer', None):
             self.state.pop('notebook_source', None)
             self.state['notebook_answer'] = self.agent.notebook_answer
@@ -824,7 +997,21 @@ class ModeOrchestrator(Orchestrator):
         if self.required_mode is not None:
             action = {'mode': self.required_mode, 'request': query, 'files': list(files),
                       'effort': effort_for(self.required_mode, self.required_effort or 'high'),
-                      'reason': 'User explicitly selected @' + self.required_mode + '.'}
+                      'reason': 'User explicitly selected @' + call_handle(self.required_mode) + '.'}
+            if self.required_mode in ('document', 'revise'):
+                # Never seeded: the main agent prepares it (WRITE_PREPARE), as the routing step plans a routed one.
+                from .revisions import named_target
+                workspace = getattr(self.agent, 'workspace', None)
+                target = (named_target(query, files, workspace) if self.required_mode == 'revise' and workspace is not None
+                          else None)
+                self.state.update(required_mode=self.required_mode, required_effort=action['effort'],
+                                  write_prepare={'mode': self.required_mode, 'target': target})
+                if writer_needs_proof(query) and (target or files or self.required_mode == 'document'):
+                    action = self._writer_proof_action(files, target)
+                    self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': [{
+                        'id': self.state['id'] + '_writer_proof', 'type': 'function',
+                        'function': {'name': 'delegate', 'arguments': action}}]})
+                return
         elif compile_job:
             action = {'mode': 'writeup', 'request': query, 'files': [], 'effort': 'high',
                       'reason': 'Compile the saved Write-Up with its original sources.'}
@@ -844,9 +1031,11 @@ class ModeOrchestrator(Orchestrator):
                     'id': self.state['id'] + '_source_access', 'type': 'function',
                     'function': {'name': 'read_file', 'arguments': {'path': source, 'start_line': 1, 'end_line': 40}}}]})
                 return
-            action = automatic_source_action(query, files) or automatic_reference_action(query, files, history)
+            office = getattr(self.agent, 'office', None)
+            source_action = None if office is not None and office.active else automatic_source_action(query, files)
+            action = source_action or automatic_reference_action(query, files, history)
             if (action and getattr(self.agent.client, 'profile', 'default') in HOSTED_DS4
-                    and not (action['mode'] == 'referee' and len(files) == 1 and simple_manuscript_review(query))):
+                    and not (action['mode'] == 'referee' and len(files) <= 1 and simple_manuscript_review(query))):
                 # A source/reference match may describe only one clause. Ask the normal
                 # whole-turn router whether it covers every requested deliverable.
                 self.state['suggested_specialist'] = action
@@ -877,6 +1066,16 @@ class ModeOrchestrator(Orchestrator):
         if reply is not None:
             return reply
         mode = self.state.get('required_mode')
+        if (mode in ('document', 'revise') or self.state.get('write_prepare')
+                or any(t.get('mode') in ('document', 'revise') for t in (self.state.get('proof_routing') or {}).get('later', []))):
+            proof = self._writer_proof_child()
+            if (proof and proof.get('status') == 'complete' and not self._writer_proof_text(proof)
+                    and len(self.state['children']) == 1):
+                result = proof.get('result') or {}
+                reason = ('The reviewed argument refuted the statement.' if result.get('outcome') == 'refuted'
+                          else 'Proof finished with status ' + str(result.get('status') or 'unavailable').replace('_', ' ') +
+                          ' and did not return a proof accepted by its verifier.')
+                return self._worker_reply(proof, reason + ' The requested proof was not written. The files are unchanged.')
         if mode in ('referee', 'detailed_review', 'typo_check'):
             child = next((c for c in reversed(self.state['children']) if c['action']['mode'] == mode), None)
             if child is not None and child['status'] == 'complete':
@@ -886,6 +1085,40 @@ class ModeOrchestrator(Orchestrator):
         return super()._document_answer()
 
     def _complete_pending(self, allow_tools=True):
+        handoff = self._complete_routing(allow_tools)
+        if handoff is None and allow_tools and not self.state['force_final'] and self._action_room():
+            self._start_ready_calculation()
+        return handoff
+
+    def _start_ready_calculation(self):
+        """Dispatch a single preauthorized calculation unchanged, with its inputs in the worker context."""
+        state = self.state
+        decision = state.get('proof_routing') or {}
+        later = decision.get('later') or []
+        if len(later) != 1 or not later[0].get('authorization') or not routed_python_task(state, later[0]):
+            return
+        if any(decision.get(k) for k in ('unrunnable', 'question', 'assignment_recovery')):
+            return
+        tasks, children = decision['tasks'], state['children']
+        attempts, waiting, _ = routed_attempts(state)
+        if not tasks or later[0] not in waiting or any(c['status'] != 'complete' for c in children):
+            return
+        # Every planned prerequisite needs a complete result: its own, or its retry's after an incomplete one.
+        # A retry that cannot be told apart, and partial results, stay with the parent.
+        status = {c['id']: (c.get('result') or {}).get('status') for c in children}
+        if not all(tried and status.get(tried[-1]) == 'complete' for tried in attempts[:len(tasks)]):
+            return
+        call_id = state['id'] + '_dependent'
+        if any(call.get('id') == call_id for m in state['messages'] for call in m.get('tool_calls', ())):
+            return
+        task = later[0]
+        args = dict(mode=task['mode'], request=task['request'], files=task['files'],
+                    effort=decision['effort'], reason='The required results are now available.')
+        self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': [
+            {'id': call_id, 'type': 'function', 'function': {'name': 'delegate', 'arguments': args}}]})
+        super()._complete_pending()
+
+    def _complete_routing(self, allow_tools):
         """Finish native transactions, then enforce the DS4 routing decision.
 
         A proof request cannot be silently answered in the parent after the
@@ -900,6 +1133,9 @@ class ModeOrchestrator(Orchestrator):
             # Proof. Its saved budget still governs the controller handoff.
             allow_tools = True
         super()._complete_pending(allow_tools=allow_tools)
+        if self._slides_steps(allow_tools):
+            super()._complete_pending(allow_tools=allow_tools)
+            return
         state = self.state
         if (getattr(self.agent.client, 'profile', 'default') not in HOSTED_DS4
                 or self.required_mode is not None or state.get('required_mode')
@@ -918,6 +1154,7 @@ class ModeOrchestrator(Orchestrator):
             self.emit('progress', 'Selecting the appropriate workflow…')
             try:
                 current = next(message for message in reversed(state['messages']) if message.get('role') == 'user')
+                office = getattr(self.agent, 'office', None)
                 # Routing has a fallback (the answer call, which can still delegate), so it waits only briefly
                 # for a busy provider; the answer call then waits the full patience, visibly.
                 with busy_patience(ROUTING_PATIENCE):
@@ -927,7 +1164,10 @@ class ModeOrchestrator(Orchestrator):
                                              suggested_mode=(state.get('suggested_specialist') or {}).get('mode'),
                                              overview=state.get('workspace_overview', ''),
                                              notebook_inspection=bool(state.get('notebook_source')),
-                                             known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect)
+                                             known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
+                                             web_context={'as_of_utc': state.get('as_of'),
+                                                          'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
+                                             **({'office_context': True} if office is not None and office.offered else {}))
             except AgentError as exc:
                 if not provider_busy(exc):
                     state['proof_routing'] = {'status': 'error', 'error': str(exc)}
@@ -944,6 +1184,15 @@ class ModeOrchestrator(Orchestrator):
                 self.emit('progress', '')
             state['proof_routing'] = decision = {'status': 'complete', **decision}
             self._save()
+        if decision['route'] == 'web_lookup':
+            call_id = state['id'] + '_web_lookup'
+            if not any(m.get('tool_call_id') == call_id for m in state['messages']):
+                self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': [{
+                    'id': call_id, 'type': 'function', 'function': {
+                        'name': 'web_lookup', 'arguments': {'request': decision['web_request'],
+                            **({'continues_web_topic': True} if decision.get('continues_web_topic') else {})}}}]})
+                super()._complete_pending(allow_tools=allow_tools)
+            return
         if decision['route'] in ('suggested', 'workers'):
             if any(call.get('id') == state['id'] + '_routed_0' for message in state['messages']
                    for call in message.get('tool_calls', [])):
@@ -954,14 +1203,42 @@ class ModeOrchestrator(Orchestrator):
                 actions = [state['suggested_specialist']]
             else:
                 actions = [dict(mode=task['mode'], request=task['request'], files=list(task.get('files', state['files'])),
-                                effort=decision['effort'], reason='An independent objective from the current request.')
+                                effort=decision['effort'], reason='An independent objective from the current request.',
+                                **({key: task[key] for key in ('format', 'target') if task.get(key)}),
+                                **({'continues_web_topic': True} if task.get('continues_web_topic') else {}))
                            for task in decision['tasks']]
             if not actions:
                 state['force_final'] = True
                 self._save()
                 return
+            if decision['route'] == 'workers' and self._slides_documents():
+                # Slides about an attached document are not routed to a worker here: the controller starts their
+                # reading (_slides_steps), and a design that awaits the user's answer is carried out by the Assistant.
+                return
+            # A plan chosen before the Assistant's first call can name a worker that cannot run as planned (a
+            # source it does not read, a file that is not there). That is never the end of the turn: the
+            # Assistant gets the reason and does that part with its own tools, or delegates it another way.
+            runnable, refused = [], []
             for action in actions:
-                self._validate_delegate(action)
+                try:
+                    self._validate_delegate(action)
+                except ValueError as exc:
+                    refused.append({'mode': action['mode'], 'request': action['request'], 'files': action['files'],
+                                    'reason': str(exc)})
+                else:
+                    runnable.append(action)
+            if refused:
+                decision['unrunnable'] = refused
+                if decision['route'] == 'workers':
+                    planned = {(task['mode'], task['request']) for task in refused}
+                    decision['tasks'] = [task for task in decision['tasks'] if (task['mode'], task['request']) not in planned]
+                if not runnable:
+                    decision['route'] = 'other'
+                state['proof_routing'] = decision
+                self._save()
+                if not runnable:
+                    return
+            actions = runnable
             if decision['route'] == 'suggested':
                 state['automatic_source_mode'] = actions[0]['mode']
                 state['automatic_reference_mode'] = actions[0]['mode'] == 'check'

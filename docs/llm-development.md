@@ -6,6 +6,72 @@ saved work, the web app or the guarantees users rely on. Human contributors
 follow the same rules. For what the product does, read [guide.md](guide.md); for
 setting up a machine, [llm-install.md](llm-install.md).
 
+## Hosted model selection
+
+The OpenRouter catalog in `mathagent/openrouter.py` supplies the model menu,
+request capacities, provider allowlists, quantizations and price caps. Validate
+the model at admission and carry it on the task into the router, workers and
+title call. A queued turn captures its own choice. Resumed work uses its saved
+model. OpenRouter settlement uses the reported cost when available and the
+request’s price caps when it must estimate a charge.
+
+Limits follow the selected model. `model_limits.py` holds the DS4 deployment
+values, which are multiples of DS4's output per call. For a model that
+generates less per call, `Hub.model_args` gives each task the launch settings
+scoped by `model_limits.for_model`: a per-call ceiling is capped at the
+model's output, a cumulative output allowance keeps the same number of calls.
+Workers read their budgets from `host.args`, which is that scoped view.
+`output_limit` and `substantive_output` cap at the capacity of the agent's own
+model, and `allocate_call` caps a required floor the same way. A model with
+DS4's capacity gets the launch settings object itself, so DS4 is unchanged.
+When you add a limit, derive it from these helpers and never from
+`MODEL_OUTPUT_TOKENS` directly. Time allowances and stall guards are still the
+DS4 measurements for every model.
+
+A model that cannot turn reasoning off receives its lowest level for a
+non-reasoning call, and reasons inside that call's cap. Such a call is a
+reasoning call: `OpenRouter._payload` gives it the model's own output cap, as
+for every other reasoning call, so a caller sizes a cap for its answer only
+and never for one model. Measured on the three such models of the picker, this
+reasoning takes 35 to 3,243 tokens whatever the cap, and a cap of 1,024 cut
+half of the answers. A meter compares usage with the cap really sent
+(`call_policy.wire_output_cap`), never with the caller's own.
+
+Keep the harness independent of the model:
+
+- A model's facts live in its catalog entry: context, output per call,
+  reasoning levels, sampling fields, images. Code asks the entry or the helpers
+  above. It never tests a model's name.
+- A routing decision is a plan, and a plan that cannot run is not an error. When
+  a planned worker cannot start (a source it does not read, a missing file),
+  `mode_calls` records it under `proof_routing.unrunnable`, starts the workers
+  that can run, and tells the Assistant to do the rest with its own tools. The
+  turn fails only when the Assistant itself cannot do the work.
+- Without a tokenizer, input is counted from what the provider reported.
+  `DeepInfra.count_input_tokens` takes the reported prompt tokens of the longest
+  message prefix already sent and bounds only the new messages by their bytes.
+  Bytes alone overstate a prompt about 3.3 times (measured on OpenRouter), which
+  made a tool loop stop as "context full" at 30% of the context.
+- A role keeps the room to write its answer. A Proof role's tool turns stop
+  when one more tool reply could leave less context than its answer needs; it
+  then writes from the evidence gathered. This mirrors the existing rule for
+  output tokens (`ProofTurns.available_for_turn`).
+- A reading tool states where a source ends, and its page grows with the
+  context (`office.page_for`, `tools.result_budget`). A page that silently
+  stops gives a confident answer about part of a table.
+- A stopped worker says what it kept. `ProofRunner._kept` reports a candidate
+  only when text was written, and `read_result` returns what a worker of an
+  earlier turn saved (`agent.earlier_result`).
+- The forms start from the selected model's limits: `/api/status` gives each
+  entry of `model_choices` its own `defaults`.
+
+Before a model is added to the picker, and after a change to routing, limits
+or the transport, run `scripts/test-models-live.py`. It sends the same short
+scenarios to every model of the picker on a real server and prints one row
+per model and scenario.
+Amazon Ergo's Bedrock endpoints accept no sampling field, so none is sent and
+a launch `--seed` has no effect on that model.
+
 ## Worker limits
 
 An explicit `sanity.max_runs: null` allows unlimited automatic Python runs.
@@ -23,7 +89,7 @@ the same routing decision. Ordinary requests use the original configuration.
 The CLI, Agent and benchmark use `model_limits.DEFAULT_TEMPERATURE` (1.0).
 Build model requests with the agent's configured temperature and pass it to nested
 workers, routers, retries and synthesis. Proof records the solver and verifier
-settings for resume. Historical benchmark launchers pin their original settings.
+settings for resume.
 
 Fit model calls to the active model’s context, provider output capacity and
 the user's configured allowances. A token, character or item count in an
@@ -33,6 +99,14 @@ remaining material. Use production settings to assess live worker behaviour.
 Supply a smaller allowance explicitly in tests that exercise exhaustion.
 
 ## Worker source coverage
+
+Write-Up's terminal phase records that processing ended. Its native status,
+readiness gates and PDF output determine the delivery message. Return the
+saved draft diagnosis directly for a document requested alone or as the final
+dependent output of a single task. Other branches still receive their own
+summary. A build follow-up uses the saved job's pinned sources. Package
+removal requires a matching missing-package diagnostic and a direct import
+in the generated preamble.
 
 Precise Check seeks direct source passages before spending requests tracing citations.
 Merge compatible bibliographic leads before verification and preserve distinct
@@ -63,10 +137,10 @@ authors disagree. A catalogue record establishes only bibliographic identity.
 Pass the runtime review concurrency into Literature when Proof starts it,
 including direct, resumed, and delegated jobs. Keep a parent-owned or finite
 HTTP allowance ordered. Terminal investigations use the same dependency gates
-and provider limits as GUI investigations. Explain can check independently
-written source segments concurrently when their calls fit the remaining
-allowances and assembles results in source order. Quick Review and Explain
-share a line locator for unnumbered arguments.
+and provider limits as GUI investigations. Explain is an Explore
+worker with its own instructions (`prompts.MODES['explain']`). The earlier Explain job
+(`explain-v1`) is removed: its saved reports stay readable and cannot be resumed
+(`review.RETIRED_PIPELINES`).
 
 The investigation writer can discard an intermediate synthesis when the settled
 input contains its supporting findings in full. Retain the earlier draft for
@@ -100,7 +174,11 @@ simpler or equally simple, explicit about what it guarantees, and consistent
 with its surroundings. When a feature would make the code hard to reason about,
 propose a simpler version first.
 
-Version 1.1.0. The source of truth for the machine-readable version is
+Version 1.1.0. At each release, also update `frontend/src/whatsNew.ts`: what is
+new in that version (major.minor), at most three items, shown under the skills on
+the start page; a version without an entry shows only its number, and an item's
+link may open a part of the interface but never call a skill.
+The source of truth for the machine-readable version is
 `mathagent/__init__.py` (`__version__`). `frontend/package.json` and
 `CITATION.cff` carry the same number.
 
@@ -138,14 +216,18 @@ Version 1.1.0. The source of truth for the machine-readable version is
 
 ### Tests
 
-- The Python suite covers the workflows below. Run it with `python -m unittest discover -s tests`.
-  - The Assistant, independent proof verification and resume, literature and paper review,
-    and protection of mathematical text during proofreading. Write-Up checks exercise
-    compiled downloads and rollback after a broken revision using `latexmk` when available.
-  - A real sandbox isolation check, which skips without Docker and the sandbox image.
-  - Hosted accounting, workspace access, feedback consent and gateway identity. Install the optional
-    `deployment/requirements-testers.txt` dependency to exercise the gateway
-    checks rather than skip them.
+- The Python suite holds only the core checks: what a live run cannot show and what would harm a user
+  if it broke. Run it with `python -m unittest discover -s tests`.
+  - Security and privacy: the workspace token, gateway identity, sandbox isolation (skips without Docker
+    and the sandbox image), feedback consent, uploads private until admitted, and private text kept out
+    of outbound searches. Install the optional `deployment/requirements-testers.txt` dependency to
+    exercise the gateway check rather than skip it.
+  - Money: hosted accounting of reported and unreported usage.
+  - Saved work and integrity: a proof through the interface, a paused proof that resumes the same
+    attempt, one Assistant turn on the OpenRouter transport, a fabricated citation that cannot close a
+    request, and the repetition detector on a real cycle and on changing mathematics.
+  Behaviour of the skills themselves (reviews, write-ups, Office files, routing, model compatibility) is
+  checked live: see `scripts/test-models-live.py` and [Verify](#verify-a-change).
 
   `npm test` in `frontend/` checks interleaved conversation updates.
 - Do not expand the automated suite unless the maintainer explicitly requests
@@ -170,16 +252,71 @@ Version 1.1.0. The source of truth for the machine-readable version is
 - After any change in `frontend/`, run `npm ci`, `npm test` and `npm run build`
   (type-check, bundle and `THIRD-PARTY-NOTICES.txt`), and commit the rebuilt
   `mathagent/gui/static` with the source. CI fails if the two differ.
-- No CDN and no external requests from the interface: fonts and KaTeX are
-  bundled, and the Content-Security-Policy forbids anything else.
-- Keep the visual identity, "cahier à petits carreaux":
-  - grid paper with a red margin rule;
-  - statuses drawn as squares (the ∎ family);
-  - each skill drawn as a coloured notebook cover (Explain has its own, a
-    lightbulb; the other review kinds share the Review cover);
-  - every dialog is the shared `Modal`: a small page with its mark in the
-    margin, the red rule, a serif title and its actions (`.modal-actions`) on
-    the bottom edge. Pass an `icon`; do not style a dialog on its own;
+- No CDN and no external requests from the interface: fonts, KaTeX and pdf.js
+  are bundled, and the Content-Security-Policy forbids anything else.
+- pdf.js (`pdfjs-dist`, pinned, Apache-2.0) draws only the PDF of a LaTeX source
+  (`components/PdfView.tsx`, for the switch with its source); it is loaded on
+  first use as its own chunk, with its worker served from this origin (`.mjs`)
+  and `useWasm: false`, since the policy allows neither eval nor WebAssembly.
+- Keep the visual identity (`theme.css`):
+  - four themes (Blue, Black, White, Paper) and eight inks, set by `store.ts`
+    (`applyTheme`: `data-theme`, `data-ink`; without them the system decides).
+    `public/theme.js` sets the same two from browser storage before the first
+    paint (the policy allows no inline script): keep it in step with `applyTheme`.
+    Use the tokens: surfaces `--paper-2` (side panes), `--paper` (page),
+    `--sheet` (cards), and everything the ink derives (`--ink`, `--on-ink`,
+    `--you` for the reader's messages, `--halo`, `--brand`). Status colours
+    (red, ochre, green) and skill icons never follow the ink;
+  - four sizes only (`--small` 12/16, `--ui` 14/20, `--writing` 17/28 serif,
+    `--title` 20/28 serif) and two radii (`--r-control` 6px, `--r-card` 10px);
+    labels in sentence case; one filled ink button per screen;
+  - working is a round dot with a soft halo (`Square` variant `running`); the
+    other statuses are squares (the ∎ family);
+  - each skill keeps its coloured icon (`Glyph`, `.mode-*`); the assistant's
+    own mark is the logo's small square;
+  - the conversation is a title bar, a centred column (`--measure`, 760px) and
+    the message box; the notebook beside it has the fixed tabs Contents and
+    Findings, then closable tabs for skill pages (`views/*View.tsx` with
+    `embedded`) and files (the viewer, mounted unchanged). Every tab stays
+    mounted once shown and is only made invisible behind the one in front
+    (`WorkPanel.css`), so that coming back is a repaint: no request again, no
+    PDF drawn again, an editor's unsaved text, caret and scroll kept. Inside a
+    tab, read the app's state, the address and the clock through `useApp`,
+    `useRoute`/`useRouteValue`, `useTick` and `useNow` (they hold still while
+    the tab is hidden, `keptTabs.ts`), and gate window-wide shortcuts on
+    `useInFront`. Do not hide a tab with `display: none` or React's `Activity`:
+    both drop its layout, and `Activity` runs its effects again on return.
+    At most 40 closable tabs (`MAX_NOTEBOOK_TABS`, `panels.ts`) are open, and as
+    many come back after a reload: a 41st closes the tab longest out of the
+    front, never the one in front nor a file with unsaved changes.
+    A skill's page, in a tab or on its own page, is laid out by
+    `components/SkillTab.tsx`: a head (state, one main action, the others
+    under ⋯; progress and working time) and the views Result, Steps, Checks,
+    Sources and Details, each given only when it has something; each view
+    maps the sections of its earlier page (`LEGACY`) so that old `tab=` links
+    keep working;
+  - a new conversation's start page (`views/StartPage.tsx`) and the conversation
+    its first message creates are one `ChatView`: `pageMotion.ts` keeps its key
+    across that message so the message box is never remounted (draft, focus and
+    attachments survive) and plays the glide; keep the column's children keyed.
+    A project's page is the start page with a project chosen; its address is
+    `#/free?project=<id>` (`router.ts`: `projectHref`, `goStart`), and on a start
+    page App opens the address's project in the list (`projectFilter`), so the
+    address, not the list, decides which page it is. The background behind
+    the middle pane (the backlit square, its figures, its two places and whether
+    it moves; `ChatView` passes it the number of things at work and a count of
+    finished work for the flare), the squared paper (`.pane-paper` in
+    `views/StartPage.css`, its strengths in `theme.css`, with the square's
+    `--wash` and `--glow`) and the Background, Place and Movement choices live
+    in `components/Figures.tsx`. Its animation loop runs only while something
+    moves, never in a hidden tab, and reads no layout per frame;
+    the thinking logo is `ModelMark` (`components/ModelMark.tsx`). The
+    conversation, its list and the notebook's tabs draw their own thin
+    scrollbar (`components/ScrollThumb.tsx`, first child of the scroller),
+    since overlay scrollbars (Firefox on GNOME) hide the system's;
+  - every dialog is the shared `Modal`: its mark beside a serif title and its
+    actions (`.modal-actions`) on the bottom edge. Pass an `icon`; do not style
+    a dialog on its own;
   - form controls come from `shell.css` (`.field`, `.text-input`, `select`,
     `Toggle`), icons from `Icons.tsx`;
   - Square Concrete (CMU Concrete, OFL) with KaTeX for prose, Atkinson
@@ -188,13 +325,18 @@ Version 1.1.0. The source of truth for the machine-readable version is
 ### Dependencies
 
 - Runtime dependencies are `rich`, `prompt-toolkit` and `markdown-it-py` (also used by Rich). The optional extras are
-  `research` (`pypdf`) and `math` (`numpy`, `sympy`, used only by
-  `--allow-python`). The CLI runs without any of them.
+  `research` (`pypdf`), `math` (`numpy`, `sympy`, used only by
+  `--allow-python`) and `office` (`python-docx`, `openpyxl`, `XlsxWriter`, `defusedxml`,
+  used only for Office files in the interface). The CLI runs without any of them.
 - The web server is standard library only.
 - Adding a runtime dependency needs the maintainers' agreement. Python ≥ 3.10:
   CI tests 3.10 and 3.14 on Ubuntu and 3.12 on macOS.
 - Literature sources must work without keys. Optional keys:
-  `SEMANTIC_SCHOLAR_API_KEY`, and `BRAVE_SEARCH_API_KEY` (general web search).
+  `SEMANTIC_SCHOLAR_API_KEY`, and `BRAVE_SEARCH_API_KEY` (selects Brave
+  for general web search). Keyless discovery uses Exa, with Mwmbl available
+  for undated searches. Keep search queries public and minimal, use the shared
+  network, cache and budget controls, and preserve the distinction between
+  search-result descriptions and passages read on the source page.
   OpenAlex was removed on purpose: do not reintroduce it. Its key-less quota is
   shared per IP address and runs out quickly.
 
@@ -204,7 +346,8 @@ Version 1.1.0. The source of truth for the machine-readable version is
   and continuation instructions. Its SHA-256 is saved in every proof job.
   Resume refuses an unrecognized changed hash (`proof.py`, `_provenance`/`resume`).
   Change the file only deliberately, together with `proof.POLICY_VERSION` and a
-  migration rule. Policy 13 accepts saved policies 7 through 12 only with their exact recognized
+  migration rule. Policy 16 (no literature review from a Proof) accepts saved policies
+  7 through 15 only with their exact recognized
   hashes (`RECOGNIZED_POLICY_HASHES`), records old/new versions and hashes
   in `policy_migrations` and the report, and updates the active policy version
   and hash. Keep all numeric allowances, sources, candidates and completed calls;
@@ -412,6 +555,12 @@ Version 1.1.0. The source of truth for the machine-readable version is
   directory responses expose pagination, including columns within long lines.
   `replace_text` makes one exact targeted replacement through the same approval
   and encoding path as `write_file`; preserve CRLF and existing file modes. New files remain private.
+  A source the user attached or named (`Orchestrator._from_user`) that cannot be
+  read fails its worker with `invalid_worker_input`: never soften that. A file
+  only the model put in a Proof delegation's `files` is read once when the child
+  is created (`_readable_proof_files`, the readers of `ProofRunner.start`); an
+  unreadable one is left out of the child's files, with a warning in the
+  conversation and `files_left_out` on the child and in the tool result.
 - **Web retrieval.** HTML parsing and extraction check the workflow deadline.
   Ordinary webpages consult cached per-origin robots.txt through the standard
   library's prefix-rule parser, within the same HTTPS, request and time bounds.
@@ -600,6 +749,11 @@ Version 1.1.0. The source of truth for the machine-readable version is
   `judge_section`, `abstract_check` and `resolve_refs`; `review` would trigger the
   research runner's citation checks. Review and revision stop with less than a
   minute or 2,048 output tokens left; the best candidate is still exported.
+- **Appending to a manuscript.** For a new Write-Up with an explicit append request,
+  the runner pins the selected complete TeX file as the editable passage's context.
+  Each assembly inserts only the generated passage before the source's closing
+  document command. Checkpoints keep the source ID and the separate passage so
+  revisions and compile repairs work on the addition.
 - **Long write-ups.** After the outline, `_outline_parts` re-cuts the parts at
   the sections' first located inventory item (character cuts of
   `split_material` stay when the sections cannot be located in order); `_task`
@@ -663,7 +817,115 @@ Version 1.1.0. The source of truth for the machine-readable version is
     409 otherwise), atomically and in the file's encoding; `GET /api/files/raw`
     sends only PDFs and PNG/JPEG/WebP images, with a fixed content type, except
     with `download=1`: any file the explorer lists (`store._listable`), as an
-    `application/octet-stream` attachment;
+    `application/octet-stream` attachment; `POST /api/files/delete` (My files'
+    delete mode, on the user's **Delete N files**) removes each file the explorer
+    lists (`store.delete_file`: `store.root_file` checks, a `_listable` type, not in a
+    skipped folder, never a project's notebook, a folder or a symlink);
+  - `document` and `revise` are Assistant workers. Their workspace tools
+    read the user's files. Only the controller publishes files. The planner
+    obtains any required proof, calculation, reference or typo check through
+    its specialist first. Office requests use the Assistant's native Office
+    tools. Email drafts use its structured email reply, and mathematical
+    Write-ups retain their existing jobs.
+  - `workers._write_document` writes a new workspace text file in the open
+    folder or the conversation's project folder. `documents.requested_name`
+    extracts an explicit output basename from the user's request. Otherwise
+    the document title supplies the name. `documents.available_path` checks
+    both the source and optional PDF before choosing a stem. If either is
+    occupied, both use the same numbered stem. A failed syntax or compilation
+    check on a new document is reported on the saved draft.
+  - `workers._revise_document` edits the one existing text file selected by
+    `Orchestrator._revision_target`. Workspace path, file type and 20 MiB
+    size checks apply. The model edits a `revisions.Draft` in memory.
+    Python and JSON are parsed and standalone TeX is compiled. An edit that
+    breaks a previously passing check must pass repair before publication.
+    The controller preserves the source's encoding, BOM and line endings.
+    `revisions.replace_file` compares the expected digest under the shared
+    writer lock and atomically replaces each file. New files are created
+    exclusively. A conflicting source stops a revision. A conflicting PDF
+    stays in place, and the saved source revision reports that warning.
+    The scratch compile receives the job-name files beside the source
+    (`revisions.job_files`: `.bbl`, `.ind`, `.gls`). A build that leaves keys
+    undefined which the existing PDF resolves never replaces that PDF, in a
+    revision or in `texsync.forward`. A file with mixed line endings keeps each
+    line's own ending (`revisions.mixed_endings`), and a legacy-encoded LaTeX
+    file is saved in the encoding its new text declares (`saved_codec`).
+    For a standalone LaTeX file, with poppler installed and a model whose
+    catalog entry reads images, the Draft also offers `look_document(line)`
+    (`revisions.LOOKS` per run). `Checker.look` compiles the working copy,
+    finds the line's page in the SyncTeX data (`revisions.page_of`: Beamer
+    records a frame at its `\end{frame}`) and renders it
+    (`pdf_figures.page_image`). When the line is in a `tikzpicture` or holds
+    an `\includegraphics`, a second compile hides that picture in a box of
+    the same size (`revisions.picture_at`) and the page is cut to what
+    changed (`pdf_figures.changed_box`): the picture alone, enlarged. The
+    images reach the model as a user message after the round's tool results
+    (`Agent._run` asks `workspace.take_images`, `images.shown` binds them),
+    and are unbound before the call that lists the changes. Without one of
+    the three conditions the tool is not offered and Revise is unchanged.
+    For a Beamer file the worker's instructions start with the table of its
+    frames (`revisions.frame_table`): number in the source, pages of the PDF,
+    source lines, title. `revisions.frames` reads the frames from the source
+    (environments, `\frame{...}`, a bare `\maketitle`; commented-out ones
+    are skipped) and `revisions.shipped` reads from the SyncTeX data the line
+    at which each page was shipped, which for Beamer is the end of its frame.
+    The file is compiled once before the work for this. A page no frame of
+    the source makes (a section page, `\againframe`, a frame of an `\input`
+    file) has a row without a frame number. A slide the user names by its
+    number is the frame with that PDF page. The Draft gives the table again
+    after an edit that adds, removes or renames a frame and after a check
+    that changes the pages. When a changed frame's number and page differ,
+    `revisions.slide_note` tells the call that lists the changes which frame
+    was taken. The Assistant gets the same table without pages with its first
+    `read_file` of a Beamer source (`Orchestrator._presentation_frames`) and
+    is told to pass the user's slide number on as written. The routing step
+    gets it with each of its own reads (`ModeOrchestrator._routing_inspect`):
+    it writes the revise objective before the Assistant reads anything, and
+    without the table it counted the frames itself and named the wrong one.
+    `documents.requested_name` and `proof_routing.writer_needs_proof` are
+    wording heuristics: check a change to them against requests that name a
+    file as an input or a model, and against a proof the message supplies or
+    points to.
+  - For an explicit request to supply a missing proof, the writer's admission
+    checks the Proof job bound to the user's original objective. It receives
+    the saved argument only on a completed, positively reviewed proof. A
+    supplied proof can be formatted directly. The planner's restatement
+    cannot establish that an argument was already proved.
+  - Creation and revision checkpoint the chosen path, content bytes and
+    digests in `.mathagent/revisions/<chat>/<revision>/` before publication.
+    Resume can finish an interrupted source/PDF save using those bytes and
+    recognize a file already published at the expected digest. The user
+    receives the saved result through the original worker. Deleting the
+    conversation removes its private versions.
+  - The revision endpoint computes the saved diff for every text format,
+    including historical Markdown cards. Stored block numbering is preserved
+    when reopening old revisions. The viewer folds very long unchanged runs.
+    `POST /api/chats/<id>/revisions/<revision>/revert` permits undo while the
+    chat is idle and has no later user message. A block revert checks the
+    expected current source digest. Full-file undo requires a second
+    confirmation (`force`, after HTTP 409) before discarding later source edits.
+  - `gui/texsync.py` pairs a standalone LaTeX source with its sibling PDF.
+    Source/PDF navigation uses a SyncTeX map when the PDF, saved source and
+    recorded local compilation inputs match their recorded digests. A saved
+    input change can trigger a rebuild of a recognized PDF. The default
+    forward lookup preserves an unrecognized or externally replaced PDF and
+    returns an approximate position. The viewer offers **Recompile PDF** and
+    passes `rebuild: true` only after confirmation. Both replacement paths
+    check the `pdf_sha` returned with `needs_rebuild` against the PDF on disk
+    before compiling. A stale confirmation is refused. Unsaved source drafts
+    stay in the editor. A failed build keeps the existing PDF. Source and
+    input digests are rechecked before replacing a PDF after a build.
+    `compile_source` (`POST /api/files/compile`, the viewer's **Compile** and
+    Ctrl/⌘+Enter or Ctrl/⌘+S) builds any source that starts a document (`target_pdf`,
+    reported as `compilable` by `/api/files/view`) into the PDF of its name,
+    creating it when missing. It shares `_build` with the forward lookup, so
+    the same rules hold; it skips the build when the recorded map is current,
+    asks `rebuild` for a PDF not built here, and returns every error with its
+    file named from the interface root. The viewer saves a draft before
+    compiling. Saves continue during a build, with only the latest requested
+    build waiting. If the draft still matches and the editor is in front,
+    a successful build switches to the PDF through the
+    forward lookup (whose map is then current, so it does not build again). `COMPILE_SLOTS` bounds builds to two at once per server.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
@@ -704,6 +966,22 @@ Version 1.1.0. The source of truth for the machine-readable version is
     request: there the routing model's judgment is the remaining barrier;
   - the Assistant cannot start `sanity_check`, nor `python_lab` outside the
     case above;
+  - `numerical-sanity-check` is the shared Python check of the other skills, not
+    a skill offered to the user. Explore and Proof engines get it from
+    `Hub._engine` (`PythonSandbox.automatic_session`), new Reviews from
+    `ReadingReviewRunner._numerics`, and a Proof job keeps it for the whole job
+    (`NumericsSession.for_proof`). Proof workers get `execute_python` and
+    `read_experiment` with a short description (`proof_tools.ProofDesk.schemas`),
+    not the skill text; the other callers receive the skill's core rules in the
+    tool description (`NumericsSession.schemas`);
+  - `sanity_check` and `summarize` are worker modes the user cannot select.
+    `mode_calls.RETIRED_CALLS` refuses them in `validated_mode_call`, `hidden`
+    in `frontend/src/modeCalls.ts` keeps them out of the `@` menu, typed calls
+    and the About page, and the terminal has no command for them
+    (`cli.NOT_COMMANDS`). `summarize` is still delegated by the Assistant and
+    started by a bare `@writeup`. The `sanity_check` worker code remains only so
+    that saved turns open and resume. Keep both out of user-facing lists and
+    messages;
   - workers cannot start workers.
 - Queries sent online use short public topic words, never manuscript text.
 - **Sandbox isolation** (`numerics/executor.py`), for every run:
@@ -777,6 +1055,20 @@ is refused while that conversation is active, queued or routing. New project
 navigation does not cancel other jobs. Keep upload destinations bound to the
 drop target captured before I/O; changing views must not attach those files to
 the next composer. Submission waits until the current target's uploads finish.
+Uploads from a message box carry `pending=1`. The composer receives an opaque
+upload ID for preview, discard and submission. Keep draft bytes outside the
+workspace and its permanent image cache. The open composer renews the private
+uploads while editing. The server releases abandoned uploads after 24 hours of
+inactivity or when it restarts. Publish exactly the submitted uploads
+at successful turn or queue admission, using the original destination and
+the usual collision-safe names. Forms and the workspace browser support
+immediate imports.
+
+The composer sends its displayed `reasoning_effort` with each new hosted
+DeepSeek turn. Capture it at admission and pass it to the queued turn and its
+workers. Persist it with the turn so Resume can restore it. A client that
+omits the field uses the server default at admission. Steps configured to run
+without thinking still use the provider's disabled setting.
 
 `DELETE /api/projects/<id>` (`Hub.delete_project`) is refused with 409 while a
 conversation of the project is active, queued or routing. It renames
@@ -791,9 +1083,10 @@ holds them, which would otherwise start a nested workspace.
 `GET /api/chats?q=` (`store.list_chats(query=…)`) filters conversations by
 title, user and Assistant messages, reviews and route requests, case- and
 accent-insensitively (`store.search_fold`), and adds `match`, an excerpt ('' for
-a title match). Folded transcripts are cached with the file's stat; a request
-stops folding new transcripts after `SEARCH_BUDGET` characters and reports
-`truncated`.
+a title match). The GUI caches one view per file and use, including the folded
+transcript for search. Reading a new file version invalidates all its old
+views. A request stops folding new transcripts after `SEARCH_BUDGET` characters
+and reports `truncated`. It can still search transcripts already indexed.
 
 Capture the selected project notebook at turn submission, including queued
 turns, and persist it in the Assistant checkpoint and child context. Resume
@@ -949,7 +1242,7 @@ documented together when releasing these features.
    │ proof.ProofRunner    research.ResearchRunner ─┬ litreview.ReviewRunner (literature review)
    │ orchestrator (Assistant) ─ delegates to ──────┤ refcheck.CheckRunner (literature check)
    │ agent.Agent (Explore, chat, referees)        ├ review.QuickReviewRunner / author manuscript review
-   │ numerics.session (sandbox skills)             │   / ExplainRunner
+   │ numerics.session (sandbox skills)             │
    │                                               ├ writeup.WriteupRunner (write-up, summary)
    │                                               └ style.StyleRunner (writing styles)
    └───────────────┬─────────────────────────────────────────┬───────────────────┘
@@ -979,6 +1272,7 @@ documented together when releasing these features.
 | | `texcheck.py` | Write-up source checker: deterministic findings (BLOCKER, MATH, PROSE, LAYOUT, FIDELITY) on the body and the compile log, and the gate each rule belongs to |
 | Sources | `literature.py` | `LiteratureTools`: arXiv, Semantic Scholar, zbMATH, Crossref, OpenCitations, optional Brave; cache; request budgets; retries and the provider breaker (`down`); a wider CA-bundle fallback for TLS |
 | | `reference_search.py`, `web.py` | Bounded reference retrieval; web pages and paginated bibliographies |
+| | `web_search.py`, `web_research.py` | General discovery providers and the Assistant's resumable public-source reader |
 | | `tools.py` | `Workspace`: `list_files`, `search_text`, `read_file`, `write_file` (approval), `run_python` (approval, unsandboxed), `check_reference` |
 | Assistant | `orchestrator.py` | Owns the conversation, delegates to `router.JOB_MODES`, persists each child before running it and its result before returning it |
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
@@ -988,7 +1282,7 @@ documented together when releasing these features.
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
 | | `gui/inference.py`, `gui/store.py`, `gui/watch.py`, `gui/effort.py` | Fair model-request admission; read-only job views, chats, settings, uploads, templates; watching `.mathagent/`; effort budgets |
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
-| Benchmarks | `benchmark.py`, `lemmabench.py`, `scripts/`, `deployment/` | See [Benchmarks](#benchmarks) |
+| Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
 | Desktop app (in progress) | `desktop/build-backend.sh`, `desktop/src-tauri/`, `desktop/pages/` | Tauri launcher for macOS and Linux. The script bundles a pinned python-build-standalone with the package installed. The launcher runs `python3.12 -I -B -u -m mathagent --gui` with the same arguments and scrubbed variables as `scripts/start-deepinfra.py` (keep them in sync), drains its output into a private, token-redacted log, stops orphaned harnesses, pauses work on close or SIGTERM, and keeps the WebView on the harness origin: external links open in the browser, same-origin windows stay in the app. The bundled `desktop/pages/` are the only pages with IPC. `desktop/helper/mint.py` creates the scoped DeepInfra token with the functions of `scripts/setup-deepinfra.py` (key on stdin only; $1–$500, 30–365 days) and records its model and expiry, so the launcher asks for renewal when it expires or `MODEL` changes. Packaging: `.github/workflows/desktop.yml` runs `build-backend.sh`, `build-notices.sh` (cargo-about) and `tauri build` for macOS arm64/x64 (`.dmg`, ad-hoc signed) and Linux x64 (`.deb`, `.AppImage`), and attaches them to published releases; `release-version.py` checks the tag against `__version__` (PEP 440) and keeps `CFBundleShortVersionString` numeric |
 
 ### How a skill runs
@@ -1124,6 +1418,13 @@ router, and a write-up without files of its own beside other work, is saved in
 the decision's `later` list: the Assistant delegates it once the batch has
 returned, so its worker sees those results. A routed Explore task that asks for
 a LaTeX note or a write-up becomes a Write-up task.
+
+The shared routing instructions assign the construction of an argument for a
+specific nontrivial claim to Proof, including when the user asks for an outline.
+The assignment preserves the requested scope and any permission to consider a
+related statement. Explain handles a request to walk through an existing argument.
+The source reader leaves prospective requests such as “explain how I could
+prove this” to the whole-turn router, including within a compound request.
 
 For an Investigate Proof literature request, `workers._investigation_sources`
 supplies the frozen predecessor sources and completed peers from this plan.
@@ -1269,7 +1570,19 @@ is saved before the model sees it. Independent children run concurrently
 (`--assistant-concurrency`, on OpenAI-compatible servers only: at most five
 for DS4 and four for the original profiles). All share one
 `AssistantBudget`. The parent owns general delegation. Proof roles can ask it
-for a specific Check or Literature Review through `request_evidence`.
+for a specific Check through `request_evidence`; they cannot start a Literature
+Review (`proof_turns.REQUEST` offers `kind: check` only, and
+`proof_support._evidence` answers a saved `literature` request as unavailable).
+A Proof's `search_papers` (`proof_tools.SEARCH`) takes up to eight `queries` in one call,
+runs them in turn through the paper library, merges the records (`found_by`), and does not
+run a query with TeX markup or a relation sign (`proof_tools.FORMULA`; `L^2` and `Tr(A)`
+are accepted). Each new solver or verifier call starts with the searches made earlier in the
+proof that its own history does not show, including those inside its reference checks
+(`ProofTurns.search_log`); the model decides what to search next. The merged results of a search and
+this log each take at most the room of one tool reply, which follows the model's context (`tools.result_budget`).
+While the Check runs, the worker's lane carries `using` (the card reads "Using
+Literature check"), and `store.proof_detail` adds the Check's output tokens and
+working time to the Proof's own, which the Proof receives only with the result.
 `BudgetClient` charges the
 admission estimate before a call and replaces it with the provider's
 `prompt_eval_count` when the call reports it (`_settle_input`), as research and
@@ -1291,8 +1604,10 @@ per-call approval, refuses to replace an existing file the message does not name
 excludes the approval wait from the turn's time and saves the result on the
 pending call so a resume never writes twice.
 
-An `explain` worker without files that finds no source (`needs_source`) is rerun
-at once as `explore` on the same child (`workers.run_worker`).
+An `explain` worker is an Explore worker (`workers.run_worker`: `kind` is `explore`, the
+agent gets `MODES['explain']` as its instruction, the card and the saved answer keep the mode
+`explain`). Its answer is the reply as written when the user selected `@explain` or `@explore`
+(`Orchestrator._single_worker_answer`).
 
 A worker's result reaches the Assistant whole. A routed Python Lab result keeps
 the worker's interpretation in `answer` and what its runs printed in
@@ -1481,11 +1796,27 @@ raised them. Source paging uses `source_tasks.explore_sources`. The combination
 prompt and citation handoff are shared with `explore_samples.py`. Direct Explore
 retains its configurable sample count.
 
-The saved Review records its readings and shows the first complete one as a
-preliminary answer while the work continues. The final report is the document
+The saved Review records its readings and shows the first complete one while the
+work continues. Chat and the Review report render the preliminary notice above
+that reading, outside the report Markdown. The final report is the document
 used for the Notebook and download. A partial result keeps the first reading
 labeled as preliminary. Resume reuses completed readings and the pinned source
 snapshot. Dispatch uses the saved pipeline.
+
+For a new Review without a local source, the plan phase resolves a single
+paper URL from the original user request through `LiteratureTools.open_manuscript`.
+Use the scoped library so retrieval shares the job's network policy, request
+counter and deadline. For arXiv, check the source cache locally. Apply the
+ordinary freshness rule to unversioned links when online. Network retrieval
+starts with the HTML article body and falls back to the PDF for the same edition.
+Assemble TeX inputs with the archive reader and keep bibliography and macro
+files alongside the main document. HTML snapshots exclude arXiv's navigation
+and feedback form. Give the assembled or cleaned text its own document ID so
+existing citations keep their original line numbers.
+A publisher page can supply a marked article body or advertise its PDF.
+Store the source URL, document ID, hashes, extracted text and available PDF
+page boundaries with the job before either reader starts. Resume and review
+follow-ups use this snapshot.
 
 Explore readers can submit independent calculations and reference checks in the
 background through `explore_tasks.py`. They can continue working until the
@@ -1652,7 +1983,7 @@ statements and equations it cites (`P.AUDIT_PARTS_NOTE`). `_reads()` is what a j
 reads for typos and presentation: everything for a typo check, the parts of a
 small-context review (whose overview is written from the reading notes), nothing for
 a review with the whole paper in view, including the parts a saved review had planned.
-Such a review's report ends with `TYPOS_NOT_CHECKED`, which names `@typo_check`.
+Such a review's report ends with `TYPOS_NOT_CHECKED`, which names `@typo`.
 
 The attack (`_attack_job`, role `attack`, `state['attacks']` by unit id; whole-paper
 mode only) runs as soon as the scope is known, at the pool's highest priority: one
@@ -1728,13 +2059,7 @@ References block placed before the appendices, so "Proof of Theorem 4.4" in an a
 attaches to Theorem 4.4. Lettered headings must come in order (A, B, …), so a wrapped
 sentence starting "G. The …" is not a section. `LiteratureTools.page_starts` keeps the
 first line of each PDF page (from the form feeds that `splitlines()` drops); pinned PDF
-sources carry it as `pages`. Explain (`ExplainRunner._pick_unit`) takes, in order: a result
-the request names (`manuscript.resolve`); a page, section or appendix it names, or the whole
-text when it is short (at most `WHOLE_TEXT_LINES` nonblank lines) and the request says "this
-page", "these notes" and the like; the usual unit choice; and otherwise one `locate` call,
-which sees the numbered text with `[page N]` markers. A section a TeX manuscript does not
-have is refused without a model call, with the real sections and results
-(`review._contents`). Quick review (`ReviewBase._pick_unit`) never picks one proof for a
+sources carry it as `pages`. Quick review (`ReviewBase._pick_unit`) never picks one proof for a
 request about the whole document (`ALL_UNITS_REQUEST`, `WHOLE_DOCUMENT_REQUEST`, or a `pick`
 answer naming none) when the source has several: it fails `one_result_only`, listing the
 proofs and suggesting a whole-paper Review. A finished quick review records `coverage` (the
@@ -1745,14 +2070,7 @@ reported as a verdict on the document. Review asks which manuscript
 once. Referee reports quote manuscript lines addressed to a reviewer or an AI
 (`review.reviewer_instructions`, conservative patterns, plus remarks of the checks) in a
 note to the editor; the text is data and is never followed. A named result without an attached
-proof gets its proof lines from `locate` when the request asks about the proof. A passage is
-a unit with `passage: True`, no statement and its lines in `proofs`, so the walkthrough, the
-fill and the accuracy check cover every line; `PASSAGE_POLICY` and its fill and check
-variants replace the result-and-proof wording. With DS4 a passage is explained without
-hidden reasoning (`_judge(..., reason=False)`, full output allowance, same retries and
-larger-output recovery): replayed on the same request with blind grading, reasoning at
-High took 178 s against 36 s and wrote a wrong central formula, while a proof walkthrough
-kept a small gain from reasoning and still reasons. Measure before changing either.
+proof gets its proof lines from `locate` when the request asks about the proof.
 
 Writing styles (`style.py`) run the phases `scan` (exact skeletons) →
 `classify` (domains by field and readership) → `observe` (one call per article,
@@ -1850,10 +2168,65 @@ candidate by `(not compile_ok, blockers, majors, minors)`, latest on a tie) →
 `export` (the folder, or kept for download when started
 from a conversation; the body alone is exported too, as `-body.tex` and
 `document-body.tex` in the ZIP).
-`@writeup` and `@summarize` reach it through the Assistant's worker adapter
+`@writeup` and the `summarize` worker mode (a bare `@writeup`, or the Assistant's own delegation) reach it through the Assistant's worker adapter
 with the conversation as material (`store.conversation_record`). With no other
 material, notes pasted under the request are pinned as `request-notes.md`
 (`state['inline_material']`) and printed once in the writing call.
+
+Slides (the outline's kind `slides`) are a write-up with a talk design before
+it and their own verification after it. Whether a message asks for slides
+about the documents attached to it is asked to the model, once a turn and
+only when a PDF or `.tex` document is attached (`Orchestrator._slides_asked`,
+`SLIDES_ASKED`; the answer is saved in the turn's `slides_asked`, and a call
+that fails counts as no). No list of words decides it. For such a request
+with no selected skill, `Orchestrator._slides_steps` starts an Explore worker
+with `SLIDES_BRIEF` and the user's request; no slide is written in that turn
+(`_slides_wait` refuses a write-up, `SLIDES_DESIGNED` tells the Assistant to
+show the design and ask). The controller marks the delegate calls of a talk
+with the argument `talk`: `{'step': 'design', 'request': the user's words so
+far, 'files': the files the reading did not read}` on the reading,
+`{'step': 'write'}` on the write-up of its slides. `talk_step` reads that
+mark, and nothing recognises a talk by the text of a request, so the brief can
+be edited freely (calls saved before the mark are still read by the opening
+and closing lines the brief had then, `_OLD_BRIEF_OPENING` and
+`_OLD_BRIEF_CLOSING`: leave those two alone). The design awaits the user's
+answer for as long as no write-up follows it: `_slides_design` finds it in
+the saved history (the marked reading, with an answer, and no later
+write-up), and `SLIDES_AWAITED` tells the Assistant how to carry the answer
+out. The Assistant only chooses between a write-up and another design, with
+the same argument (`talk`: `write` or `redesign`, offered by `_tools` only
+while a design awaits); `_slides_answer` completes the delegate itself: the
+request is the user's own words (the first request, then `SLIDES_ANSWER` and
+each answer), the files are those of the first request, and `_child` gives
+the write-up that request in place of the turn's message. Without the
+argument, a write-up counts as the slides only when it names the presented
+documents, or names no file while the message answers the design directly.
+The button under the design says which button it is as data: the route's
+`button` (`orchestrator.TURN_BUTTONS`, here `write_slides`) travels with the
+message to the turn's state, and `_slides_steps` then starts the write-up itself,
+from the first request and `SLIDES_ACCEPTED`; the text of that message is
+only the button's label. A write-up marked `write` tells its worker that it
+writes slides (`slides_requested`): a complete `.tex` attached is then the
+paper to present, and the figures of a PDF are cut out before the plan
+(`WriteupRunner._pdf_figures`). When nothing said so, the figures are cut out
+once the plan's kind is `slides`. With a selected `@writeup`, the same
+question (`_slides_asked`) sets the mark and no design is made.
+The paper review never runs on slides and is never offered
+(`WriteupRunner._review_held`): after `tidy` has fitted the frames that run
+off their slide, the `look` phase renders the compiled deck, asks the model
+for layout defects and rewrites those frames (`LOOK_ROUNDS`,
+`LOOK_REWRITES`; it needs poppler and a model that reads images), and
+`_slides_verified` says in the result what this covered. The result's
+`kind` is `slides`: `Orchestrator._slides_delivered` then has the Assistant
+word the short reply (`SLIDES_DELIVERED`), without a question. In the
+interface, the card of a reading that designed a talk carries `talk_design`
+(`hub.start_card`), and the last reply of that turn shows the button **Yes,
+write the slides** (`SlidesAnswer` in `ChatView.tsx`), which sends its label
+as the user's message and `button: write_slides` beside it; it is shown for
+the last turn only, while no turn runs. The look of a deck written without a theme of the user's is drawn
+from the job's id: `writeup.BEAMER_PALETTES`, `BEAMER_TEMPLATES` and a tint
+(`beamer_look`). Every template's foot ends its last line of text with
+"n / total", which the `look` phase reads (`pdf_figures.frame_numbers`).
 
 Literature review screens candidates in batches and keeps half of its screening
 allowance, in equal parts, for the papers each citation round discovers. A
@@ -1978,6 +2351,90 @@ write-ups use). All of it is private user data and is ignored by git.
 
 ## Add a feature
 
+### Office file operations
+
+`office.py` handles bounded, deterministic CSV, OOXML and PDF operations.
+The GUI's `OfficeTurn` exposes those operations for selected chat sources
+and requested deliverables. Keep mathematical worker routing, ordinary
+text-file approval and Office output publication independent. Office writes
+stage a fresh file and its metadata together under private chat storage.
+The output ID uses the turn and action arguments so replaying a checkpoint
+can return the previously published result. The authenticated chat endpoint
+serves outputs to Results and the file viewer. Public chat sharing keeps its
+explicit export rules.
+
+The optional `office` extra installs the structured file libraries. Poppler
+and Tesseract run locally for OCR. The Assistant receives bounded, source
+labelled excerpts and structured previews. Use the existing Markdown renderer
+for answer text and typed preview fields for tables and charts.
+
+`OfficeTurn.active` changes the routing, the file listing and the workspace
+view of a turn, so it needs explicit evidence: an attached Word or Excel file,
+a named earlier result, or wording that names the file type or the application
+as an application. Mathematical requests also say "in word-hyperbolic groups",
+"students who excel", "the pdf form of the density" and "un formulaire de
+trigonométrie". Check a change to these patterns against such requests.
+`follow_up` covers the message right after a deliverable ("the taxi was 32"):
+the operations are on offer, and the turn is otherwise an ordinary one.
+A PDF or CSV stays readable with `read_file` in an Office turn. If that reader
+finds no text in a selected PDF during ordinary chat, the Assistant can use
+`inspect_office` to try OCR by page. The checkpoint remembers which PDFs
+need this fallback. A request to put worker results in an Office file keeps
+the Office operations available when the Assistant receives those results.
+
+Every value in a preview is a JSON scalar (`_short`): a workbook also holds
+dates, times and durations. The recorded dimension of a sheet is a hint, and
+the reader takes the rows from the requested window. A model often sends
+`null` for the optional arguments it does not use, and `execute` drops them.
+A result's `record.json` is read by every chat view and stays small. The rows
+a workbook revision edits are in `workbook.json` beside it. The viewer reads
+further pages of a result through `office.view` (`VIEW_ROWS` rows at a time;
+the model reads `PAGE_ROWS`). `store.delete_chat` removes the chat's Office
+folder with its conversation.
+
+### Charts and figures in answers
+
+`charts.py` defines the chart format (`FORMAT`), checks it (`check`) and holds
+the presentation rules given to the Assistant where the interface draws charts
+(`PRESENTATION`, added by `Orchestrator._policy` when the agent has
+`draws_charts`; the hub sets it, the terminal does not). `frontend/src/chart.ts`
+checks the same format again before drawing: text from a model or a run is
+untrusted. Change the two validators together.
+
+A chart reaches an answer in two ways. A fenced `chart` block holds values
+stated in the conversation. A sandbox run saves computed values as
+`<name>.chart.json`; the executor validates the file, rejects an invalid one
+with the reason so the script can be fixed, and the run's result lists it under
+`charts` with its path. The answer places a run's chart or figure with
+`![caption](path)`. `Markdown.tsx` draws both forms with `components/Chart.tsx`
+(plain SVG, no library, no CDN). `ModelSteps` hides from the run's own block the
+figures and charts represented by Markdown image nodes (`placedArtifacts`).
+The published reader uses the same chart component. It resolves file IDs only
+against its snapshot manifest and reads published files without credentials.
+
+The series colours are the eight `--chart-*` tokens of `Chart.css`, in a fixed
+order, with separate light and dark steps. They were checked for colour-vision
+separation and contrast against `--sheet` in both themes. A chart never has
+more than eight series, and its values stay reachable without colour or hover
+through the legend and the **Data** table. Keep these properties when changing
+the palette or the marks.
+
+A message the user will send goes in a fenced `email` block: header lines
+(`To`, `Cc`, `Bcc`, `Subject`), a blank line, then the message as plain text.
+`orchestrator.POLICY_EMAIL` tells the Assistant when to write one, under the
+same `draws_charts` flag. `frontend/src/email.ts` parses the block (it also
+reads header names translated into the language of the message) and
+`components/EmailDraft.tsx` draws it in private and shared answers. The
+body is plain text. Copy and compose controls become available when the answer
+finishes. The `mailto:` link includes complete, recognized addresses and
+the subject. If the full link exceeds the length limit, the card asks the
+reader to copy the body. If the headers alone exceed the limit, it offers
+a blank message and keeps all fields available to copy.
+
+Numeric table columns are set flush right by `rehypeNumericColumns` in
+`Markdown.tsx`. `markdown_tex.py` refuses a `chart` block as it refuses an
+image: a formatting-only conversion cannot carry a figure.
+
 ### Change how a skill works
 
 - **Wording of the method** (what the model is told): edit its `SKILL.md`, then
@@ -1990,7 +2447,7 @@ write-ups use). All of it is private user data and is ignored by git.
 ### Add a skill or mode
 
 Use the write-up merge (`git show --stat 7ae49b7`, the merge of Antonin's
-branch) as a worked example: it adds `@writeup`, `@summarize` and writing styles. A new
+branch) as a worked example: it adds `@writeup`, the summary mode and writing styles. A new
 mode touches, in this order:
 
 1. `mathagent/skills/<name>/SKILL.md`: working method, required output, trust
@@ -2070,6 +2527,16 @@ requests. The local backend answers `{}` (no email), which disables the account 
 after a restored browser-cache entry or an identity change, and lose their old
 content before browser caching; signing out does not mutate server history.
 
+The browser uses manual redirects for private API requests. A redirected
+request makes one check of an uncached `GET /api/account`, and only a redirect
+there triggers the hosted sign-in prompt. A network failure makes no check and
+shows a connection error. A live stream that Access redirects fails for good;
+the status request made before reconnecting then sees the redirect.
+Keep the workspace mounted and locked, pause requests and live updates, and
+open sign-in in a separate tab without an opener. On return, verify the same
+email before resuming reads. An inconclusive check leaves the prompt in place.
+Never replay a submission. Local 401 responses still use device pairing.
+
 The authenticated gateway owns `GET/POST/DELETE /api/chats/<id>/share`.
 On publication it selects the verified owner's backend and reads its private
 `share-export` ZIP. Keep the export limited to that chat's transcript, notebook
@@ -2127,11 +2594,10 @@ transport; its provider values are class attributes (`display`, `origin_host`, `
 `public_routes`, `tokenize_path`, `key_file_env`/`key_env`/`loopback_env`, `model_ids` mapping Square Harness's
 model name to the wire name, `tolerate_repeated_finish`) and its provider wording sits in `_refusal` (HTTP refusals:
 unavailable, rate_limit or fatal), `_stream_error` (errors inside an accepted stream) and `_read_service_tier`.
-`openrouter.OpenRouter` overrides them: wire model `deepseek/deepseek-v4.1-flash-1017`; no tokenizer (byte
-estimate); `_payload` adds `provider` (`routing()`: order/only from `SH_OPENROUTER_PROVIDERS`, default
-`DEFAULT_PROVIDERS`; allow_fallbacks, require_parameters, data_collection deny, zdr, fp8, `max_price` = `MAX_PRICE`,
-also under the tester ledger), `service_tier: default`, `usage: {include}`,
-and the context-compression plugin disabled. A 402 is a transient rate limit (its message omits the status, since
+`openrouter.OpenRouter` uses the selected catalog entry’s wire model and a byte
+estimate for tokenization. Its payload specifies the endpoint order and allowlist,
+required parameters, ZDR, denied data collection, precision filters, price caps,
+standard tier and reported usage. It disables context compression. A 402 is a transient rate limit (its message omits the status, since
 referee.provider_refused stops a review on `HTTP 402`) only when `error.metadata.limit_source` is
 `openrouter_in_flight_budget` (the wording decides only when no source is given); a 403/404/503 naming routing
 rules, data policy or guardrails is fatal with a routing hint. Inside an accepted stream, an error chunk is a busy
@@ -2269,6 +2735,102 @@ it must never fall back to an unreviewed direct proof. A routing call the provid
 (`deepinfra.provider_busy`, after `ROUTING_PATIENCE`) is the one exception: the turn answers directly (the Assistant
 can still delegate), the decision is saved with `fallback: provider_busy`, and a resume before the first answer call
 (`main_calls` 0) routes again. Otherwise resume reuses the saved decision and child.
+For general public information the hosted planner can choose an inline
+`web_lookup` or assign an internal `web_research` child. Both use the same
+read-only search/page loop, the original turn date and the conversation budget.
+For an attachment-dependent question the planner can inspect local material
+and pass the minimal public diagnostic. A web follow-up can carry the previous
+public search objective and the titles and URLs of pages opened for it.
+The reader can construct a public URL, including a query, under the same
+transport, redirect, site access and size limits as any other URL. Discovery
+gives no citation authority. A later attempt sees a bounded list of leads and
+failed origins from completed attempts in this turn. It must open a source
+itself before citing it. The checkpoint keeps the tool receipts. The model
+sees passages, preview cursors and a shorter view of earlier navigation.
+
+Count progress once per completed tool round. Each saved pending call records
+whether it added evidence. Clear the batch and update the counter together on
+resume. Three consecutive rounds without progress end tool use within the
+existing action and time budgets. A different wording of the same web task
+does not by itself count as fresh evidence, and nor does an incomplete web
+lookup that returned no sources. A partial answer from another worker does.
+Each planned web task whose attempt was incomplete may be retried once while the
+parent still has tools; a failed task is not, since a retry cannot change it.
+`routed_attempts` matches this turn's delegations to the plan from what the
+parent knew when it made each call. A retry and a waiting task's start are both
+reworded, so wording never decides. A call answered with an existing child ran
+nothing and is not an attempt. A call with a task's exact mode and request
+takes that task. Reworded calls are read as doing what the parent was asked. In
+one reply, the reworded calls of a mode start its waiting tasks, in order, when
+no task of that mode is unsettled (begun without a result that reports success:
+`complete`, `candidate_complete`, `reviewed`, `answered` or `listed`) and there
+are at least as many calls as those tasks. One reworded call is the retry it was
+offered when the mode has one unsettled task, whose only attempt the parent saw
+incomplete, and no waiting task. Any other reply settles nothing: each
+incomplete task's retry is spent unidentified, and the mode's waiting tasks are
+listed to the parent as possibly delegated already, to start only if no call
+carried them out (or, in the final answer, to say which were not carried out).
+A reworded call that does something else instead, such as another lookup, is
+read the same way. The planner can mark a single public objective as `whole_request`
+even when rephrased. Only a completed whole-request answer can go straight
+to chat, without an additional model call.
+
+The reader keeps JSON, CSV and TSV as untrusted text with their original
+bytes and decoded text hashed separately. Split lines for display only.
+Each HTML table is judged once, after Mozilla Readability's data-table test on
+the table's own rows and cells: a presentation role means layout; a summary,
+caption, `th`, `thead`, `tfoot`, `col` or `colgroup` means data; then a nested
+table, or a single row or column, means layout; otherwise the size decides.
+Each row of a data table is one line with tab-separated cells, placed by the
+HTML table model: a column span leaves empty cells, kept at the end of the row
+only within the table's width (its largest number of cells in a row), and a row
+span repeats its value on the rows it covers within its row group. Rows outside
+`thead`, `tbody` and `tfoot`, bare or inside another element (which an HTML
+parser moves out of the table or closes before them), form an implied `tbody`,
+which any of those (even hidden), a `caption`, a `col` or a `colgroup` ends;
+`_row_groups` decides each row's group once. As in an HTML parser, a table
+section closes the sections, rows and cells left open before it, and a cell
+outside a row starts one. In a table without header markup,
+a value that spans its whole row group labels the group (the number of a
+multi-line equation) and is shown once; with headers it is repeated. Only values
+that fit on one 180-character line are repeated. Span attributes follow the HTML
+integer rules and limits, and a row is at most 1000 columns wide. The columns
+that data rows place count against the 4 MB text limit, so span attributes cost
+no more than text could. A layout row without page structure (a heading, a list
+item, a nested table) is also one tab-separated line when its cells hold only
+inline content (an equation and its number) or fit on one line; other layout
+rows, such as a comment thread, are read cell by cell as blocks, and each nested
+table is judged on its own. A nested table inside a data cell reads as text of
+that cell. The extraction records the first and last line and the row count of
+each data table read one row per line (`tables` in the page metadata, under the
+structure hash). The extraction stops as soon as it passes the 4 MB text limit. On a
+MediaWiki page the article is the parser output inside `#mw-content-text`, not
+a status badge with the same class.
+A dependent task normally starts through the delayed-worker path. For one
+preauthorized Python Lab task, the controller submits the approved request
+unchanged through the usual delegation checks once every planned prerequisite
+has a complete result: its own, or its retry's after an incomplete one. A retry
+that cannot be identified leaves the start to the parent. A Python Lab
+delegation whose request differs from the planned ones is refused with those
+requests quoted, so the parent can copy one. If a reworded call read as a
+retry was another lookup, the calculation starts with the data that arrived and
+its worker reports any input it lacks.
+The worker can read complete, cited data from this turn in
+`PARAMS["web_data"]`. Assign keys before cache reads, with structured data before HTML. Verify
+the URL, kind and text hash locally and use at most half the sandbox protocol
+allowance. Report unavailable inputs and never substitute a partial response
+or refetch from the sandbox. The worker's instruction shows, for each input,
+the expression that reads it, its type, length, URL and opening and, for HTML, the lines, row
+count and first row of its largest data tables, as the extraction recorded them, then the lines
+of the others as space allows and a bound on the rows of any left out. The experiment record keeps each
+input's URL, page, kind, text hash and size, never the data itself, and an
+empty mapping when no cited source was available. These references are outside
+the evidence digest, which older versions compute without them; the retained
+copy keeps them. `python -m mathagent.numerics rerun` reloads the text from the
+workspace cache after the same checks, and refuses when it is gone or changed.
+When the planner assigns a single Literature review and has no other obligation,
+deliver its finished or partial review verbatim, with its source qualifications.
+
 The raw benchmark path bypasses this conversational routing. Other model
 profiles retain their existing controller path until separately validated.
 
@@ -2438,19 +3000,14 @@ scores still come from the agreed external evaluation.
 
 ### Earlier serving profiles
 
-- **Frozen serving profiles** for past runs:
-  - `deployment/hyperqwen-a10.lock.json` with `scripts/run-hyperqwen-benchmark.py`
-    (HyperQwen, one A10, 40,960 context);
-  - `deployment/llama-a10.lock.json` (llama.cpp Q4_K_M, one A10) and
-    `deployment/llama-v100.lock.json` (Q8_0, two V100S), with their
-    `scripts/build-*`, `download-*`, `serve-llama*.sh` and
-    `run-a10/v100-benchmark.py`;
-  - `scripts/smoke-serving.py` writes the acceptance record that a launch must
-    pass;
-  - `scripts/serve-vllm.sh` is the BF16 vLLM recipe.
+- **Retired GPU experiments.** The HyperQwen A10 and llama.cpp A10 (Q4_K_M)
+  and V100S (Q8_0) benchmark recipes are available in Git history, along with
+  their [deployment files](https://github.com/Square-Harness/Square-Harness/tree/15561e1b815722ccf962c38cd349a8d28df944ae/deployment),
+  [launchers and benchmark scripts](https://github.com/Square-Harness/Square-Harness/tree/15561e1b815722ccf962c38cd349a8d28df944ae/scripts)
+  and [per-profile guides](https://github.com/Square-Harness/Square-Harness/tree/15561e1b815722ccf962c38cd349a8d28df944ae/docs/old_docs_to_delete_after_approval).
+  For current cluster setup, including the BF16 vLLM recipe, see
+  [the install guide](llm-install.md#b2-choose-and-prepare-the-model-server).
 
-  The detailed per-profile guides were retired. Read them with
-  `git show e52e1eb:docs/<benchmark|hyperqwen-a10|a10|ovh>.md`.
 - **First result** (October 2026 lab talk): Qwen 3.8 27B served by HyperQwen
   on one NVIDIA L40 (48 GB), 22 lemmas from arXiv papers one week old. Direct
   answers: 3/22 correct; with the harness: 11/22. The run records and the

@@ -8,9 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mathagent import refcheck
+from mathagent import litreview, refcheck
 from mathagent.agent import Agent
-from mathagent.assistant_budget import BudgetClient
 from mathagent.literature import LiteratureError, LiteratureTools
 from mathagent.proof import ProofRunner
 from mathagent.proof_support import complete_proof_evidence
@@ -63,6 +62,37 @@ class SupportTests(unittest.TestCase):
                 lib._fetch('https://example.org/start', _robots=False)
             self.assertEqual([call.args[0] for call in wire.call_args_list], ['https://example.org/start'])
 
+    def test_a_proof_cannot_start_a_literature_review(self):
+        survey = response(calls=[tool('request_evidence', kind='literature', question=self.question)])
+        answer = response('Equality is reflexive, so x = x for every real x.')
+        with patch.object(litreview.ReviewRunner, '_start_review', side_effect=AssertionError('A review was started')):
+            # A new request is refused in the same turn: the proof neither pauses nor starts a review.
+            transport = FakeClient([survey, answer, self.approve])
+            runner = ProofRunner(Agent(transport, Workspace(self.root, literature=self.library), ctx=16384), evidence_coordinator=True)
+            result = complete_proof_evidence(runner, runner.start(self.goal, max_tokens=12000, max_predict=1024, verify_tokens=1024))
+            self.assertEqual(result['status'], 'candidate_complete', result)
+            offered = next(s for s in transport.requests[0]['tools'] if s['function']['name'] == 'request_evidence')
+            self.assertEqual(offered['function']['parameters']['properties']['kind']['enum'], ['check'])
+            refused = [runner.turns.read(e['result']) for e in runner.state['evidence'] if e['name'] == 'request_evidence']
+            self.assertEqual(len(refused), 1)
+            self.assertIn('literature review is unavailable', refused[0])
+            # A request saved while waiting by an earlier version is answered as unavailable on resume.
+            transport = FakeClient([self.ask, answer, self.approve])
+            runner = ProofRunner(Agent(transport, Workspace(self.root, literature=self.library), ctx=16384), evidence_coordinator=True)
+            waiting = runner.start(self.goal, max_tokens=12000, max_predict=1024, verify_tokens=1024)
+            self.assertEqual(waiting['status'], 'waiting_for_evidence')
+            runner.state['evidence_request']['kind'] = 'literature'
+            runner._save()
+            waiting['evidence_request'] = dict(runner.state['evidence_request'])
+            served = []
+            with patch.object(refcheck.CheckRunner, 'start', side_effect=AssertionError('A check was started')):
+                result = complete_proof_evidence(runner, waiting, on_request=lambda request: served.append(request and request['kind']))
+            self.assertEqual(served, ['literature', None])  # The display is told what is served, then that it ended.
+            self.assertEqual(result['status'], 'candidate_complete', result)
+            receipt = json.loads(runner.turns.read(runner.state['evidence'][0]['result']))
+            self.assertEqual(receipt['result']['status'], 'unavailable')
+            self.assertNotIn('job_id', receipt['result'])
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -77,36 +107,3 @@ class SupportTests(unittest.TestCase):
             issues=[], notes=[], task_status='proved', critical_dependencies=[
                 {'claim': 'x equals itself.', 'provenance': 'standard', 'check': 'Reflexivity holds for each x.'}])])
         self.goal = 'Prove that every real x satisfies x = x.'
-
-    def test_native_check_recovers_after_completion_before_receipt(self):
-        recall = response(json.dumps({'statement': 'Reflexivity.', 'keywords': ['equality'], 'candidates': []}))
-        with patch.dict(refcheck.EFFORTS, {'high': {**refcheck.EFFORTS['high'], 'discover': False}}):
-            transport = FakeClient([response('By reflexivity every real x equals itself.'), self.ask, recall, self.approve])
-            client = BudgetClient(transport, concurrency=1, max_tokens=24000, max_seconds=60)
-            agent = Agent(client, Workspace(self.root, literature=self.library), ctx=32768, predict=2048)
-            runner = ProofRunner(agent, evidence_coordinator=True)
-            pending = runner.start(self.goal, max_predict=2048, verify_tokens=2048, max_rounds=1, max_tokens=24000)
-            self.assertEqual(pending['status'], 'waiting_for_evidence')
-            self.assertEqual(pending['evidence_request']['role'], 'verifier')
-            with patch.object(runner, 'resume', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-                complete_proof_evidence(runner, pending)
-            self.assertEqual(len(transport.requests), 3)
-            new = ProofRunner(agent, evidence_coordinator=True)
-            result = complete_proof_evidence(new, new.resume(pending['id']))
-        self.assertEqual(result['status'], 'candidate_complete', result.get('stop_reason'))
-        self.assertEqual(len(transport.requests), 4)
-        self.assertEqual(len(new.state['candidates']), 1)
-        self.assertEqual(len(new.state['reviews']), 1)
-        self.assertEqual(result['tokens_charged'], client.snapshot()['tokens'])
-        from mathagent.reporting import job_output_budget
-        totals = job_output_budget(new.state, False)
-        self.assertEqual(totals['used'], result['tokens_charged'])
-        self.assertEqual(totals['uncertain'], 0)
-        states = list((self.root / '.mathagent' / 'checks').glob('*/state.json'))
-        self.assertEqual(len(states), 1)
-        child = json.loads(states[0].read_text())
-        self.assertEqual(child['goal'], self.question)
-        self.assertEqual(child['tokens_charged'], 20)
-        self.assertLessEqual(child['settings']['max_tokens'], pending['evidence_request']['remaining_tokens'])
-        self.assertTrue(child['settings']['online'])
-        self.assertIn(child['id'], json.dumps(transport.requests[-1]))

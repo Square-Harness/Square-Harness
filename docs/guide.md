@@ -19,14 +19,14 @@ the terminal. The current release is version 1.1.0.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
-uses DeepSeek V4.1 Flash 1017 through DeepInfra, and `--api-profile openrouter`
-uses the same model through OpenRouter, which routes each call among a fixed list
-of providers that keep no data (Cohere first, then DeepInfra, Crusoe, Parasail,
-CoreWeave, based on a comparison using citation lookups; change the order with
-`SH_OPENROUTER_PROVIDERS`), so a busy provider is replaced
-by the next one. The provider is only a setting: `scripts/start-deepinfra.py
---provider openrouter` (or `deepinfra`, the default), each with its own key
-(`scripts/setup-deepinfra.py`, `scripts/setup-openrouter.py`). The harness and
+uses DeepSeek V4.1 Flash 1017. With `--api-profile openrouter`, choose
+**DeepSeek V4.1 Flash 1017**, **Mistral Large 4**, **Amazon Ergo 1.0** or
+**Kimi K3.1 Pro** from the model menu in the sidebar. A turn keeps the model
+you selected when you sent or queued it, including its routing and worker
+calls. You can choose a different model for the next turn. Each model has its
+own list of eligible endpoints and input/output price caps. The setup commands
+are `scripts/setup-deepinfra.py` and `scripts/setup-openrouter.py`.
+The harness and
 saved jobs run on the computer or server hosting SH; model prompts, selected source
 text and tool context are sent to the provider. Its retention policy applies to that
 processing: with OpenRouter, every request asks for zero data retention and no
@@ -39,7 +39,7 @@ confirm the destination before sending its saved conversation. The provider
 credential stays on the backend.
 Use `--allow-remote-model` to authorize a non-loopback model endpoint. See the hosted-API setup in [llm-install.md](llm-install.md).
 
-The current hosted checkpoint is `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
+The default DeepSeek checkpoint is `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
 Existing V4 Flash 0731 jobs keep their saved model and allowances; resuming
 them requires a credential that also permits that older checkpoint.
 
@@ -55,6 +55,12 @@ verified email and opens the user's allowance details and Sign out action.
 Signing out ends the browser's Access session; saved files, conversations and
 running work remain on the server. A local installation without the hosted
 gateway keeps its existing interface.
+
+If your session expires while you are working, choose **Sign in again**.
+Sign in with the same account in the new tab, then return to the original tab.
+Your conversation and any unfinished feedback stay open there. Choose
+**Check again** if the prompt is still visible. Check the conversation before
+sending a message again. Square Harness never resends it automatically.
 
 On a hosted installation with sharing enabled, open a saved conversation and
 choose **Share**, then **Create link**. Anyone with the link can read the
@@ -74,19 +80,20 @@ new link. Deleting the conversation also revokes its link. Copies a reader
 has already downloaded remain on their device.
 
 Hosted testers may have a separate allowance shared across their conversations.
-Its meter counts output-equivalent tokens, including thinking, with input
-weighted by the configured input/output price ratio. At conservative Standard
-list prices of $0.20/M input and $0.60/M output, a $2 allowance is 3.333M
-output-equivalent tokens; each input token consumes one third of an output token.
-Each call is charged when it ends: on OpenRouter the price OpenRouter reports for
-it, on DeepInfra its reported tokens at these rates (cached input uses the uncached
-price, so the real bill may be lower). Nothing is set aside before a call: any number
+The account menu shows spending in dollars and expresses the same amount
+in output-equivalent tokens using the installation’s reference output price.
+For example, at $0.60 per million output tokens, $2 corresponds to 3.333M
+output-equivalent tokens. OpenRouter charges the price it reports for each call,
+including reasoning. The cost of the same number of tokens can vary with the
+selected model, endpoint and cache hits. On DeepInfra the ledger uses reported
+token counts at the configured input and output rates. Nothing is set aside before a call: any number
 of calls can run at once while the allowance is not spent, and a new call is refused
 only once it is. Calls already running at that moment finish and are charged.
 The overshoot depends on their combined cost. A request the provider refuses before
 streaming (HTTP 429 or 5xx) costs nothing. A stream that fails without reporting its
 usage (a silent, stalled or broken stream) is charged an estimate: its whole input
-and every streamed character plus a margin. This pilot limit is separate from each
+and every streamed character plus a margin. When OpenRouter omits the price, the
+estimate uses the selected model’s configured price caps. This pilot limit is separate from each
 Proof job's existing solve/review budgets.
 The account menu shows used and remaining amounts, with actual input/output counts
 and the same output-equivalent token meter.
@@ -137,7 +144,11 @@ the report lists each change. A successful review ends the run early; an uncerta
 the uncertainty. Reasoning tokens count toward generated-token usage.
 
 DS4 enables thinking for the solver and verifier. Its provider reasoning effort
-defaults to High and is separate from workflow limits. Each Proof call can use up
+defaults to High and is separate from workflow limits. In the interface, the
+“Reasoning” setting above the message box chooses Low, High or Max. Sending
+or queueing a message records the displayed level for the turn. Its workers use that level whenever
+they reason, including after you resume. Changing the picker sets a new
+default for later turns. Each Proof call can use up
 to three hours by default, configurable with `--proof-call-seconds`. Five
 passes allow up to 5,760,000 generated tokens and 45 hours of active work.
 Explicit numeric budgets and the provider's spending allowance can stop the job
@@ -197,12 +208,11 @@ numbering. Each location in the report names the archive file and its line
 is listed as outside the review; macros are not expanded. Ask about a named file
 or result when a bundle contains several documents.
 
-An explicit arXiv source URL such as `https://arxiv.org/src/2207.09284v1` requests
-source rather than the rendered paper. Downloads keep the existing HTTPS,
-robots and request-budget rules. The current [arXiv robots rules](https://arxiv.org/robots.txt)
-disallow automated access to its source endpoints; when blocked, SH explains how to attach a source download
-instead. Ordinary arXiv paper links still use the HTML/PDF reader. Cached source
-text remains available offline.
+For literature lookup, ordinary arXiv links open the HTML or PDF. An explicit
+source URL such as `https://arxiv.org/src/2207.09284v1` requests TeX.
+For Manuscript Review, attach the TeX bundle to review the author's source.
+Review can also use a matching source already in its cache. For other arXiv
+links it retrieves the HTML article body or PDF. Cached sources are available offline.
 
 ## Images
 
@@ -241,11 +251,15 @@ No effort or Proof budgets are increased by adding images.
 
 Use **New project** (the `+` beside **Projects** in the sidebar) to group
 conversations around one research problem. The sidebar lists your projects
-above all conversations, each with its number of conversations; a conversation
-that belongs to a project shows the project's name. Opening a project shows
-only its conversations, under a card with the project's name and its
-**Project notes**; **All conversations** leads back. Open **Project notes** to
-write Markdown in the editor, with a live preview beside it (below it on a
+above the conversations, one line each with its number of conversations. The
+open project holds its conversations under its row, and the list below keeps
+the conversations outside any project; choosing the open project again on its
+page closes it. Opening a project shows its page in the middle: its name, the
+first lines of its notes with **Edit the notes**, the message box (a message
+sent from there starts a conversation in the project), then its conversations
+with their state and its files. **Edit the notes** (or **Project notes** in a
+project's row menu and beside the project chip of a conversation) opens the
+notes. Write Markdown in the editor, with a live preview beside it (below it on a
 narrow screen). The placeholder shows `#` and
 `##` headings. A useful notebook states the goal, definitions,
 notation, assumptions, established results with their sources, conjectures and
@@ -279,11 +293,15 @@ idle conversation to a project using the **Project** selector above its message
 box, including conversations that have no project yet. The conversation menu
 also offers this action. The top-level list includes unassigned chats.
 Opening a project in the sidebar also opens a new conversation in that project;
-an unsent draft is not discarded without confirmation. Dropped or pasted files
-are saved in that project's folder. An upload already started stays with its
-original destination if you navigate elsewhere. **Files** on the project card
+an unsent draft is not discarded without confirmation. The project's page has its
+own address (`#/free?project=…`): reloading keeps it, Back and Forward move between
+it, the conversations opened from it and the plain start page, and **New
+conversation** while a project is open starts in that project. An address naming a
+project that is not in the open folder shows the plain start page and says so. When you send or queue
+the message, its dropped or pasted files are saved in their selected project
+folder. **Files** on the project's page
 lists what the project's folder holds; **Attach** adds a file to your next
-message. The folder picker shows a project's folder by the project's name and
+message, and **Add files** saves files from your device in the folder at once. The folder picker shows a project's folder by the project's name and
 does not open it as a separate folder. **Delete project…** in **Project notes**
 removes the project from the list after a confirmation: its conversations move
 to *No project* with their messages, and its files stay in its folder. A project
@@ -516,6 +534,73 @@ delete `~/Library/Application Support/org.squareharness.desktop` (macOS) or
 
 ## Using it
 
+### Office files
+
+Attach the files in an ordinary Assistant conversation and name the output you
+want. Ask for a workbook with an amount column and a checked total, a copy of
+a Word minutes template with its placeholders filled, or a completed copy of a
+fillable PDF. The file appears in the conversation and under **Results**, with
+a preview and a native download. Open **Files read for this result** in a
+preview to return to the inspected files.
+
+- **Excel.** Read selected sheets and ranges from an .xlsx workbook or CSV.
+  Create an .xlsx workbook with a table and SUM formulas for selected numeric
+  columns. The preview shows the sheet as a spreadsheet does, with its header
+  in row 1 and the checked total in its own row, and for compatible two-column
+  tables a bar chart. **Show all rows** reads the rest of a long table.
+  Formula values read from an existing workbook are its saved values.
+- **Word.** Read paragraphs and tables from .docx. To generate a document,
+  attach a template with placeholders such as {{meeting_date}}. The finished
+  file keeps the template's styles. The preview shows its text and tables in
+  the order of the document. A placeholder left without a value stays visible
+  and is listed on the result.
+- **PDF.** Read native text by page, and use local OCR for scanned pages when
+  Poppler and Tesseract are installed. For a standard AcroForm with text fields
+  or checkboxes, ask the Assistant to fill the supplied form and check the
+  result in the PDF viewer. Forms with scripts, radio buttons or lists, and
+  encrypted PDFs, are not filled.
+
+To change a result, say so in your next message ("the taxi was 32, and add a
+row for the poster"), or name the file later in the conversation. Each change
+is saved as a new version, and the earlier ones stay available. A template or
+form is attached to the message that uses it. A later message can reuse the
+one saved with an earlier result. Deleting a conversation deletes its Office
+files.
+
+Word and Excel files are read in an ordinary message. A selected worker
+(`@explore`, `@review`…) reads text, LaTeX and PDF sources. Office extraction
+runs in SH. Your configured model can receive the selected excerpts used to
+answer the request.
+
+### Tables, charts and figures in an answer
+
+An answer in the web app is Markdown with LaTeX, and it can show its numbers.
+The Assistant states its conclusion first. It uses a table for values you will
+look up, and a chart when the point is a comparison of sizes, a trend, a rate
+or the effect of a parameter. Proofs and arguments stay in prose and formulas.
+
+- **Charts** are drawn by the interface: lines, points or bars, in both themes.
+  Hover a mark to read its value. Use the arrow keys on a line or scatter plot,
+  or Tab between bars. Open **Data** for the exact values, with **Show more rows**
+  for longer series. Shared conversations also display their charts. Some charts have a selector to switch between cases, for
+  example two modes or two parameter values, on the same axes.
+- **Where the numbers come from.** A chart of values you gave is drawn from your
+  message. A chart of computed values is saved by the Python run that computed
+  them, so the numbers shown are the run's own. Ask for a computation to be
+  checked or plotted and the figure appears in the answer, at the step it
+  supports. Figures that need more than lines, points or bars (heat maps,
+  contours, error bars) are Matplotlib images, placed the same way.
+- A file of a run that the answer does not place is shown with the run.
+- **Email drafts.** Ask for an email, a reply or a letter and the message comes
+  as a draft with its recipient, subject and text, apart from what the
+  Assistant says to you about it. Copy each part on its own or all at once, or
+  open the draft in your mail program. If an address is missing or the draft
+  is too long for the link, the card tells you what to enter or copy. You send
+  the message from your mail program.
+
+A chart is not carried into a LaTeX conversion of the answer: ask for a
+write-up, which works from the run's figures.
+
 ### The web app
 
 `square-harness --gui --workspace <folder>` serves the interface at
@@ -525,38 +610,60 @@ one on the same folder refuses to start, and a busy port moves to the next free
 one with a message.
 
 - **Conversations** are the entry point (the sidebar title is "Square Harness").
-  Ask in plain words. The Assistant answers directly, or starts focused jobs
-  (a proof, a literature check, a review, …), reads their results and continues.
-  Each job has a card in the conversation and a page of its own showing
-  everything it did.
+  A new conversation opens on the start page: "What are you working on?", the
+  message box, then the skills. When the first message is sent the box glides
+  to the bottom and the page becomes the conversation; **New conversation**
+  plays it backwards (without movement when the system asks for reduced
+  motion). Ask in plain words. The Assistant answers directly, or starts
+  focused jobs (a proof, a literature check, a review, …), reads their results
+  and continues. Its messages carry the Square Harness logo; while it thinks,
+  before its answer and between its steps, the logo's small square walks round
+  its corners beside the time since the turn began. Each job has a card in the
+  conversation and a page of its own showing everything it did.
 - **Search** sits above the conversation list (Ctrl+K, or ⌘K on a Mac). It
   finds conversations whose title or messages contain your words, ignoring case
   and accents, shows the matching passage, and stays within the open project.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
-- **While the Assistant works**, you can type your next message and **Queue** it:
-  it starts when the current turn ends, and **Cancel** removes it.
-- **Call a skill yourself** by typing `@` in the text box: `@prove`, `@check`,
-  `@literature`, `@quick_review`, `@referee`, `@typo_check`, `@explain`,
-  `@writeup`, `@summarize`, `@explore`, `@python_lab`, `@sanity_check`.
+- **While the Assistant works**, you can type your next message and press Enter:
+  it is queued and starts when the current turn ends, and **Cancel** removes it.
+- **Call a skill yourself** by typing `@` in the text box: `@prove`, `@literature_check`,
+  `@literature`, `@proof_check`, `@review`, `@typo`, `@explain`,
+  `@writeup`, `@document`, `@revise`, `@tikz`, `@investigate`, `@explore`, `@python_lab`. Each handle is
+  the skill's name; the earlier ones (`@check`, `@quick_review`, `@referee`, `@typo_check`) still work.
   Hover over the chip above the text box to read what the skill does. New work uses High effort, including automatic
   selections and jobs delegated by the Assistant. The former `@detailed_review` command still starts a Review.
   This is for users who know the skills: each one is built for a specific goal,
   while the Assistant divides a large task into jobs the skills can handle.
   A skill forced onto a larger task can fail in unexpected ways (for example,
-  `@writeup` on a whole 80-page paper). The start page therefore does not list
-  the skills; it points to **About**, which does.
+  `@writeup` on a whole 80-page paper). The start page shows example
+  requests, one after another, and lights the skill the assistant would call
+  for each; pointing at a skill (or reaching it with the keyboard) shows its
+  own example and, under it, what it does, and the examples wait while the pointer is
+  there. It offers no button to call a skill. **About** describes them in full.
+  Under the skills, the version's number and what is new in it (at most three
+  short items, some with a link that opens **Personalization** or a new project);
+  a project's page does not show it.
+- **Send a message** with Enter (Shift+Enter starts a new line) or the Enter
+  symbol at the end of the field, which turns to the ink when there is
+  something to send. While work runs, **Pause** and **Stop** take its place;
+  a paused conversation shows **Resume**. The start page and a project's page
+  keep a **Send** button beside the chips.
 - **Your workspace** is shown above the text box: the agent has access to the
   files in the active workspace. Click it to select another workspace, a folder
   below `--gui-root` (by default only the workspace itself). Other open tabs
   follow the new workspace and say so. Drop files onto the
-  window to add them to the folder (`.tex .sty .cls .bib .md .txt .pdf`, code
+  window to add them to the folder (`.tex .sty .cls .bib .md .txt .log .pdf`, code
   such as `.py .jl .rs .c .cpp .r .m .js .sh`, data in `.json .yaml .toml .csv`,
   and `.png .jpg` figures for write-ups; up to 20 MB). An existing file is never
   replaced: the new one is renamed. Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
-  are attached to your next message. **Attach files** opens a menu: **From my
+  stay private to the draft while you preview or remove them. They appear
+  in the folder when Send or Queue succeeds. A rejected send keeps the
+  attachments available for retry in the same draft. If another file takes
+  the displayed name before you send, remove and reattach the draft file to
+  get its new name. **Attach files** opens a menu: **From my
   device** uploads files the same way, and **From the workspace** opens a file
   browser on the files already in the folder, to attach some of them. **See my
   files**, at the bottom of the folder window, opens the same browser on all your
@@ -572,11 +679,25 @@ one with a message.
   Mac) to add or remove one, Shift-click to select a range; sort by name, size or
   date; the search box searches every folder. Double-click a file to attach it to
   your next message. Point at a file to show **Download** and **View file**.
+  To delete one file, point at it in **My files** and click its bin, or open it
+  and click the bin in the viewer's header; either way you confirm before it is
+  removed from its folder, and it cannot be recovered. To delete several files, click **Delete files…** in **My files**: a click then selects
+  each file to delete (Shift-click a range; open other folders or search, the
+  selection is kept), and **Delete N files** removes them all from their
+  folders. It cannot be undone; a deleted file open in the viewer closes.
   **View file**, or a double click on a file attached above the text box or in a
-  message, opens the file viewer beside the conversation, in the notebook's
-  place (the notebook comes back when you close the file). Resize it by its left
-  edge like the notebook, up to 75% of the window, and keep writing your message
-  while you read. In a conversation answer, click a paper citation such as
+  message, opens the file viewer as a tab of the notebook beside the
+  conversation (a document icon, the file's name and its ×); opening the same
+  file again brings its tab forward. The file keeps the notebook's width: resize
+  it by its left edge, up to 75% of the window, and keep writing your message
+  while you read. Going to another tab and back keeps the file as it was: a PDF
+  is not loaded or drawn again and keeps its page and zoom, and the editor keeps
+  your unsaved text, caret and scroll, without asking anything. Closing the
+  file's tab returns to the tab that was in front before, and asks first if the
+  file has unsaved changes, as leaving the conversation does. A conversation keeps
+  up to 40 such tabs open (they come back after a reload); opening one more closes
+  the tab you have not looked at for longest, never one with unsaved changes. A
+  deleted file's tab closes with it. In a conversation answer, click a paper citation such as
   **draft.tex:42–48** to open the source at those lines. You can edit a matching
   workspace text file there. If the worker cited a published paper and the
   passage can be located in a TeX manuscript used in this chat, the link
@@ -584,7 +705,7 @@ one with a message.
   editor as **View file**. When the source passage cannot be matched, the
   citation opens the edition the worker read, at that edition’s lines.
   The file viewer shows a PDF in the browser's PDF viewer, fitted to the
-  viewer's width, Markdown rendered with its mathematics, an image as is, and
+  viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, an image as is, and
   other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
   Julia, Rust, JavaScript, C and C++, shell, JSON, TOML and YAML. Archives and
   other files are marked as not supported. The viewer can open and save text
@@ -595,8 +716,39 @@ one with a message.
   keeps its encoding. If the file changed on disk after you opened it (the model
   edited it, for example), it is not overwritten: reload it, or copy your text
   first. Text files (code, TeX, Markdown being edited) show line numbers in the
-  margin. Closing the viewer, opening another file or leaving the conversation
-  with unsaved changes asks first. Text files are best saved as UTF-8; older files in Latin-1 or
+  margin.
+  A LaTeX source that starts a document (`\documentclass`) and the PDF of the
+  same name beside it switch with each other, at the same place, as in a LaTeX
+  editor: **View PDF** (beside **Save**) opens the PDF where the caret is (or,
+  without a caret on screen, where you are reading), and **View source** in the
+  PDF opens the source at the point you last clicked or jumped to (or a third of
+  the way down the view once you scroll). ⌘+click (Ctrl+click) a line of the
+  source opens the PDF there, and ⌘+click (Ctrl+click) the PDF opens the source
+  at that line, in an `\input` file of the same folder when the text comes from
+  one. The place you land on flashes. The buttons appear only for such a pair.
+  A LaTeX source that starts a document can be compiled from the viewer, with or
+  without a PDF beside it: **Compile** (or Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘S
+  on a Mac) saves
+  your changes, then builds the PDF of the same name in the same folder, creating
+  it the first time, and shows it at the place you were editing. If you keep typing,
+  the editor stays open. Saving again with the shortcut during a build saves
+  your edits and queues one build of the latest saved version. If the build fails,
+  the viewer lists the errors: click one to go to its line (in an `\input` file,
+  that file opens), and the line is marked in red in the margin. A PDF already
+  beside the source that was not compiled here is replaced only after you
+  confirm (the dialog offers to download it first). If that PDF changes before
+  you confirm, the new version is kept. Nothing is rebuilt when neither the source nor its inputs changed.
+  **View PDF** uses SyncTeX to match a source line to its page. For a PDF
+  previously built here, changing the saved source or a local input triggers
+  a new compile. An imported or externally replaced PDF opens as it stands,
+  at an estimated position. Choose **Recompile PDF** and confirm to replace
+  it with a new build. If compilation fails, the previous PDF stays available.
+  An unsaved source draft stays in the editor when you switch to the PDF and
+  back. If another edit is saved in the meantime, you can copy your draft or
+  reload the saved version. Use the − and + buttons to zoom and the percentage
+  button to fit the width. Other PDFs open in the browser's viewer.
+  Closing or leaving an editor with unsaved changes asks first.
+  Text files are best saved as UTF-8. Older files in Latin-1 or
   Windows-1252 (accents saved by an older editor) are read too, in the encoding
   their `\usepackage[…]{inputenc}` declares when they declare one. UTF-16 files
   with a byte-order mark (as some Windows editors save them) are accepted and
@@ -625,7 +777,8 @@ one with a message.
   **Parallel work** before it starts. In an empty text box, the up arrow brings back
   the last message you sent, as in a terminal; the up and down arrows then walk
   through the earlier messages of the conversation (in a new conversation, those
-  sent from this browser tab). **Esc** in the text box pauses the running turn. A
+  sent from this browser tab). Pause a running turn with **Pause**; **Esc** only
+  closes a menu or a panel. A
   message you have not sent yet is kept with its conversation while the browser tab
   stays open, so it is still there after a reload or a visit to another
   conversation (attachments are not kept). When work ends while you are looking at
@@ -633,18 +786,40 @@ one with a message.
   come back. "Back to
   conversation" returns to the chat that started the job. The standalone forms (New proof, New literature review, New review, New
   write-up) start a job without a conversation.
-- **The sidebar footer** shows the model and its status, the theme and phone
-  pairing, then four buttons:
+- **The sidebar footer** shows the model and its status and phone pairing,
+  then four buttons:
   - **Parallel work** shows running and queued jobs, with controls to pause,
     stop or cancel them. It shows the fixed capacity of ten job slots and
-    200 simultaneous model requests. The button shows the count while work is
-    running, and an animated square marks active conversations in the sidebar.
+    200 simultaneous model requests. The button shows how many places are in use,
+    and a dot with a soft halo marks conversations whose work is running, with how
+    long it has run.
     A conversation turn starts at once and takes a job place only when it
     starts its first worker: a direct answer never waits behind long jobs, and
     a turn that needs a worker waits in the queue (in order of request) for a
     place; a turn you resume goes ahead of new work. Cancelling that wait
     pauses the turn, which keeps its work.
-  - **Personalization** opens **Learn my writing style** and saves standing chat
+  - **Personalization** chooses the theme (Blue, Black, White or Paper, Black by
+    default, or following the system: Blue when it is dark, Paper when it is light) and one of eight inks
+    for buttons, links, your messages and the logo, and the **Background**: a
+    square tilted in the page's colour, in front of a soft light in the ink
+    (**Square**, the default); the same square with a small theorem on it
+    (**Odd numbers**, 1 + 3 + 5 + … = n²; **Quarters**, ¼ + 1⁄16 + … = ⅓;
+    **Archimedes**, the disc in the square); **Squared paper**, a school
+    notebook's small squares over the whole pane, in the ink, with a red margin
+    rule left of the text (the interface's first look); or **None**. Black uses
+    VS Code's dark greys. For the square, **Place** puts it **Off the edge**
+    (most of it beyond the conversation's right edge, fading towards the text)
+    or **Under the text** (whole and fainter behind the conversation); the start
+    page and a project's page show it large on the right, and it glides from
+    one place to the other. **Movement** says what it does while the assistant
+    or its agents work in the open conversation: **While thinking**, the figure
+    develops with the number of agents at work (the square turns slowly, and
+    copies peel off it, or one more band or one more quarter is drawn on it; in
+    the disc, the polygon gets one more side) and comes back to rest when they
+    stop, and the light flares once when a piece of work finishes; **Never**,
+    the figure stays at rest. Nothing moves when the system asks for
+    reduced motion, and no background is drawn when it asks for more contrast.
+    All of these are remembered in this browser. It also opens **Learn my writing style** and saves standing chat
     instructions and LaTeX commands across folders under the same GUI root. New chat turns and write-ups apply
     these preferences alongside the current request and any project notes.
   - **About** lists the skills with their `@` commands, explains which ones the
@@ -662,7 +837,8 @@ available to their conversation and its fresh review. Ask the
 Assistant to save text from the conversation ("save this as notes.tex") and it
 shows the file and its diff for your approval; it does not replace an existing
 file unless your message names it, and it never writes because a document or web
-page asks. To compose a document, ask for a write-up. When approving
+page asks. To compose a document, ask for a write-up or a document; to change a
+file, ask for the change (see **Revise**). When approving
 a file edit, SH refuses the write if the file changed since the displayed diff.
 Chat mathematics and sidebar previews use supported macros from your requests,
 attachments, Personalization, selected writing style and an unambiguous saved
@@ -678,29 +854,55 @@ the same child job; cancelled queued turns leave a clear notice in the chat.
 
 ### Following agents in a conversation
 
-Open **Notebook** on the right of the conversation. On desktop its four shortcuts
-take you straight to a section. Workers that start together share a group in the
-conversation. Select a specialist to follow its work or open its result. Timing
-bars share a scale so you can see when two tasks overlapped. A dependent task
-appears as waiting until its prerequisite returns. A finished agent’s answer
-can be opened while the other agents continue. If an answer reached its output
-limit, the agent shows the failure and its partial text remains readable. A
-worker that produced a document (a write-up, a summary, a literature review)
-shows **View** and its downloads in its box once it is done: **View** opens the
-document in the file viewer beside the conversation, like any file (its name on
-top, then the document alone), and the downloads are the PDF, the sources, the
-LaTeX file, the review or the BibTeX file it saved. Documents chosen in the
-notebook's **Results** (a PDF, LaTeX or BibTeX file, a review, a figure) open in
-the same viewer, which has more room than the notebook; closing it brings the
-notebook back. Answers, proofs and experiments
-are read in the notebook.
+Each skill the assistant delegates shows as a card in the conversation: its
+icon, its name, one status line with its state square and **Open in notebook**
+(and a write-up's document buttons). **Open in notebook** opens the skill's own
+tab at once. Every skill's tab has the same layout. Its head is one line with
+the state square (while the skill works, the square fills, empties by half,
+fills again, empties, and turns a quarter before it starts over), the state in a short sentence and, on the right, the one
+action that state calls for (**Resume** when paused, **Download** when
+finished, none while it works) and a **⋯** button for the others (**Resume with
+more budget…**, **Delete…**, **Pause** while it works); under it, one quiet line
+with the progress in squares (attempt 1 of 5, review round 2 of 3) and the
+working time. Then the same five views, always in this order, each shown only
+when it has something, with its count beside its name:
 
-- **Agents** shows what each specialist is doing. While a literature worker is
-  searching or reading, **View review progress** opens its job page. Once it
-  saves a review, **Read literature review** opens the text beside the conversation.
-  A saved partial review can be read there too.
-- **Results** collects investigation reports, saved answers, proof attempts, reviews, experiments and
-  Write-Up downloads.
+- **Result**: what you got. For a proof, the selected answer and its verdict
+  (or, before there is one, where the work stands, what **Resume** does and the
+  unfinished answer); for a literature review or a review, the report; for a
+  write-up, the document; for a writing style, the style. The tab opens here.
+- **Steps**: how it got there. For a proof, one line per attempt, the latest
+  first and open, with its answer, its review and its model calls; for the
+  other skills, the workflow and the plan, notes, outline or articles.
+- **Checks**: what is wrong or open: the reviewers' objections, the citation
+  checks, the compile log, the model review.
+- **Sources**: what it read: the files given, the sources and the evidence.
+- **Details**: what it cost and what was asked: the figures (attempts or rounds,
+  output tokens, working time, and the **Average speed**: the output tokens the
+  provider reported over the working time, shown after five seconds of work
+  once a count exists), the model, the effort, the whole request, run details
+  and all the files of the run.
+
+A skill without a page of its own shows its result, its record and its figures
+in the same way, without an average speed: what such a worker reports is the
+allowance it was charged, not what the model wrote. Workers that start together share one card that unfolds into
+their list.
+
+Open **Notebook** with the button in the conversation's title bar. It has two
+fixed tabs, **Contents** and **Findings** (and **Plan** during an
+investigation), then one closable tab per page you open, like browser tabs.
+
+- **Contents** lists the agents (working first, each with its status and how
+  long it has run), the files you gave in this conversation, and the files
+  produced, each with what made it, **Open** and **Download**. Select an agent to
+  open its page, or, for a skill without a page of its own, its activity or
+  result.
+- A **proof**, **literature review**, **review** (with proof checks, typo
+  checks and explanations) or **write-up** opens as its own tab, laid out as
+  above. Older links to these pages open the conversation with the tab in
+  front, on the view that now holds the section they named.
+- A **file** or a document an agent produced opens as a tab too, in the file
+  viewer (see **The web app**).
 - **Findings** shows results and sources available in this conversation or project.
   Work that has produced nothing yet (a proof still without a candidate, an
   answer that came back empty, a sandbox run that failed without printing
@@ -710,13 +912,20 @@ are read in the notebook.
 - **Plan** lists the research question, the steps and their dependencies in
   mathematical notation. Open **Time and usage** for the resource figures.
 
-On a wide screen the notebook opens beside the conversation. A file opened in
-the viewer takes its place until you close the file. Drag its divider
+On a wide screen the notebook opens beside the conversation. Drag its divider
 or focus the divider and use the arrow keys to resize it (End widens it fully).
 It can cover up to 75% of the window; the conversation narrows to make room and
 switches to compact margins and controls. On a smaller screen
-the panel overlays the page. On a phone it fills the screen. Close it with
-Escape or its close button. The URL identifies the tab and selected item, so
+the panel overlays the page. On a phone it fills the screen. The button with two
+outward arrows, left of the notebook's close button, expands it over the
+conversation, its title bar and the message box, up to the conversation list
+(the whole window when the list is hidden); the same button, its arrows now
+pointing inwards, brings it back to its width. Your unsent message, attachments
+and running work stay as they were underneath. The expanded notebook stays
+expanded after a reload; closing it ends that, so it reopens beside the
+conversation. Changing tab is immediate: every tab you have opened stays as you
+left it (its scroll, its loaded text, its open rows) until you close it. Close
+the notebook with Escape or its close button. The URL identifies the tab and selected item, so
 you can reload or share a link within the same authorized workspace.
 
 ### The terminal
@@ -729,9 +938,10 @@ a statement, or `/prove <statement>`. Other commands:
 | `/explore` | Switch to exploration chat |
 | `/check <result>` | Find or verify a reference using scholarly databases and cached sources. |
 | `/literature <topic>` | Write a literature review of a topic |
-| `/quick_review`, `/referee`, `/typo_check`, `/explain` | The review kinds (the manuscript comes from `--research-file`; `/detailed_review` is `/referee`) |
+| `/quick_review`, `/referee`, `/typo_check` | The review kinds (the manuscript comes from `--research-file`; `/detailed_review` is `/referee`) |
+| `/explain [query]` | Chat that explains a result, a passage or a paper from its source |
 | `/writeup <instructions>` | LaTeX write-up of `--research-file` notes in the `--template-file` style |
-| `/python-lab`, `/sanity-check` | Python in the sandbox |
+| `/python-lab` | Python in the sandbox |
 | `/review` | Fresh-context critique of the last answer |
 | `/proofs`, `/proof-report <id>`, `/resume <id>` | List, read and resume proofs (reading needs no model) |
 | `/researches`, `/research-report <id>`, `/research-resume <id>` | The same for reports and other jobs |
@@ -759,15 +969,24 @@ app and the other way round: both use the same saved files.
 | Guided investigation | A research plan and an evidence-linked report | `@investigate` | `/investigate` |
 | Prove | A proof, its review and every attempt | `@prove`, New proof | `/prove` (default) |
 | Explore | Approaches and useful first steps with heuristics labelled | `@explore` | `/explore` |
-| Literature check | 1–2 references, each with its evidence level | `@check` | `/check` |
+| Literature check | 1–2 references, each with its evidence level | `@literature_check` (or `@check`) | `/check` |
 | Literature review | A survey of the requested question, with theorems in their settings, proof ideas and linked references | `@literature`, New literature review | `/literature` |
-| Quick review | Is this proof correct? Verdict and located issues | `@quick_review` | `/quick_review` |
+| Proof check | Is this proof correct? Verdict and located issues | `@proof_check` (or `@quick_review`) | `/quick_review` |
 | Review | Two independent whole-manuscript readings combined into a pre-submission report | `@review`, `@referee`, New review | `/referee` |
-| Typo check | The typos and presentation problems of a manuscript, each correction checked | `@typo_check`, New review | `/typo_check` |
-| Explain | A result and its proof, a page or a section explained step by step | `@explain` | `/explain` |
-| Write-up | Your notes or results as LaTeX in your own style | `@writeup`, `@summarize`, New write-up | `/writeup` |
+| Typo check | The typos and presentation problems of a manuscript, each correction checked | `@typo` (or `@typo_check`), New review | `/typo_check` |
+| Explain | A result and its proof, a passage or a whole paper explained from its source | `@explain` | `/explain` |
+| Write-up | Your notes or results as LaTeX in your own style, or a summary of the conversation | `@writeup`, New write-up | `/writeup` |
+| Document | A new workspace text file, such as a report, plan, script or data table | `@document`, automatic | web app only |
+| Revise | An in-place edit to a workspace text file, with a saved diff and whole or per-change undo after the turn | `@revise`, automatic | web app only |
+| TikZ | One figure as a standalone TikZ file and its PDF, from a description or a picture | `@tikz` | web app only |
 | Python Lab | Your computations and plots, run in a sandbox | `@python_lab` | `/python-lab` |
-| Sanity check | An attempt to falsify a claim numerically | `@sanity_check`, automatic | `/sanity-check` |
+
+Two skills are not in this table because you do not call them by name:
+
+- The **sanity check** is the short Python check that Explore, Proof and Review run themselves; see
+  [Python Lab and the sanity check](#python-lab-and-the-sanity-check).
+- **Summarize** is the summary form of the Write-up. `@writeup` with nothing after it starts it, and so does
+  the Assistant when you ask for a summary document; see [Write-up](#write-up).
 
 The Assistant and all workers use a sampling temperature of 1 by default, including
 on retries. To run an experiment at a different temperature, pass `--temperature`
@@ -789,9 +1008,29 @@ other workers. Python Lab starts when you select **@python_lab**, or, with DS4,
 when your message itself asks for a computation, a simulation or a plot to be
 run ("simulate…", "plot…", "compute… numerically"). A suggestion in a document,
 in an earlier turn or from the model never starts it, and neither does a
-message that declines it ("do not run code", "by hand"). Only you can start an
-explicit sanity check. The Assistant can open a web address you give it and read
-the page or its bibliography.
+message that declines it ("do not run code", "by hand").
+
+If you ask how to prove a specific proposition in your draft, the Assistant
+assigns the mathematical work to Proof. You can ask for an outline and say
+whether a related result would also help. If you ask to append the steps,
+Write-up uses the results from Proof. A walkthrough of an argument already in
+the draft goes to Explain.
+
+In an ordinary chat you can ask the Assistant to find a link, check an
+announcement, or research a practical question online. For a quick lookup it
+answers directly with the source. When it needs several sources, a **Web research**
+card shows the work and its answer appears in the conversation. You can follow up
+about a source or ask a mathematical question about the result. Use Literature
+for a scholarly survey of published results and Check for a particular reference.
+You can also supply a public URL or ask the Assistant to work offline.
+The Assistant can open a public page or query a public API directly. It can
+read JSON, CSV and TSV, including records beyond the opening preview. If you
+ask for a calculation or a plot, Python Lab can use a complete response from
+a cited source when it fits in the sandbox input. The sandbox stays offline.
+For a build failure, attach the source or the compiler's `.log` file. The
+Assistant can use the diagnostic when searching public documentation. Your
+configured model processes the attachment. A search provider receives the
+search terms.
 
 The Assistant receives each worker's written answer in full. For a Python Lab
 run it also receives what the run printed, up to the model's input allowance; a
@@ -828,7 +1067,11 @@ pinned source text, so "prove the lemma you stated above" reaches both with its
 statement. Pinned sources are the files attached to or named in your message (a
 PDF as extracted text, which can damage formulas) and the passages that a
 reference check or a literature review of the same message read; both can
-inspect the cited theorem and check its hypotheses. The solver can also use
+inspect the cited theorem and check its hypotheses. The Assistant can add
+another file of the open folder on its own. If such a file cannot be read, for
+example a scanned PDF without text, it is left out and a notice in the
+conversation names it and gives the reason. A file you attached or named that
+cannot be read still stops the proof with that error. The solver can also use
 labelled ideas from earlier work, including results obtained earlier in the
 same message and earlier proof attempts with their objections. The independent
 reviewer receives none of these, nor an answer that reported an earlier proof
@@ -881,7 +1124,7 @@ A Python result identifies whether the computation actually ran in the enabled
 sandbox. Asking for a short recap of project or conversation findings returns
 an answer in the chat. For a project recap the Assistant consults that project’s
 notebook and findings. You can still ask it to search the workspace.
-Select **@summarize** to create a separate document.
+For a separate document, ask for a summary document or select **@writeup** with nothing after it.
 
 You can include a reading task in the same message. For example, attach your
 lecture notes and ask for a PDE reference, a simulation, and a summary of the
@@ -938,7 +1181,7 @@ answer was written without. Finished findings
 are readable immediately, including while a revision is being written. The
 right-hand notebook lets you read a literature review or an exploration alongside
 the answer. If the writing allowance runs out, the completed findings and the
-latest saved answer remain available. Select **@summarize** for a separate LaTeX write-up.
+latest saved answer remain available. Select **@writeup** with nothing after it for a separate LaTeX summary.
 
 When a Proof solver or verifier asks for literature, it can use papers already
 read in the same investigation. It checks the relevant passages against the new
@@ -1074,7 +1317,7 @@ conversation is using: pause the conversation first.
 `.mathagent/trash/proofs/` in the workspace, named by its id and the deletion
 time; to restore it, move it back into `.mathagent/proofs/` under its id alone. A running or queued proof cannot be deleted.
 
-Paused jobs using recognized Proof policies 7 through 12 are upgraded to policy 13
+Paused jobs using recognized Proof policies 7 through 14 are upgraded to policy 15
 on resume. The report records the old and new policy hashes; completed calls,
 candidate versions and saved allowances are retained. Completed old jobs remain
 readable without an upgrade.
@@ -1136,7 +1379,7 @@ again from the beginning after an interruption. It costs about N + 1 readings.
 Ordinary mathematical chat with read access to your folder (`.tex`, `.bib`, PDF
 text, …). **Explore** gives promising approaches early, with the first useful
 step and the main obstacle for each. It labels heuristic steps and may run a
-quick numerical sanity check. Use **Proof Check** to check a proof or **Fresh
+quick numerical [sanity check](#python-lab-and-the-sanity-check). Use **Proof Check** to check a proof or **Fresh
 review** to audit a previous answer. Saved Critique conversations can still be
 read and continued as ordinary mathematical chats.
 
@@ -1169,7 +1412,7 @@ title ("Theorem 1 of T. E. Harris, 'A lower bound for …'") is always one of th
 candidates checked. Links in the question are opened as given; a refusal (such
 as arXiv's rule against automated source downloads) is reported as it is.
 
-A pasted reference list or an attached `.bib` with `@check` is checked entry by
+A pasted reference list or an attached `.bib` with `@literature_check` is checked entry by
 entry against the registries, without reading the papers: each entry is
 reported as matching a record, matching with differences (year, authors,
 title), naming a nonexistent identifier, or without a matching record. Entries
@@ -1279,12 +1522,12 @@ count against them.
 The review kinds work on a proof you paste, or on a manuscript you attach
 (TeX gives the best results: formulas extracted from a PDF can be garbled).
 
-- **Proof Check** (`@quick_review`): is this proof correct? It checks one result. Asked about a
+- **Proof Check** (`@proof_check`): is this proof correct? It checks one result. Asked about a
   whole document with several proofs ("is this note correct?"), it checks nothing,
   lists the proofs and asks which one, or suggests a whole-paper Review; when it checks
   one result of a longer document, the report says which proofs were not checked.
-  It needs a proof: statements or formulas without one are not judged (use
-  `@sanity_check` to test a formula). Independent verifier passes read it
+  It needs a proof: statements or formulas without one are not judged (ask
+  Explore to test a formula numerically). Independent verifier passes read it
   through different lenses: line by line, adversarially, the results it uses.
   When an attached proof is written in prose, the checker can locate its
   statement and argument by line before running the same verification passes.
@@ -1295,12 +1538,19 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   is never rewritten. When the proof is in an attached file and the model has a
   large context (DS4), every pass also sees the whole file, so definitions and
   standing assumptions made elsewhere are in force.
-- **Review** (`@review` or `@referee`) reads a whole manuscript. Attach the paper in an
-  Assistant conversation and say “review that paper”, or choose Review from the
-  form. You can specify a focus such as “check the proof of Theorem 1.4”.
+- **Review** (`@review` or `@referee`) reads a whole manuscript. In chat or the
+  Review form, attach the paper or paste its arXiv or public full-text link.
+  For example, write “Review this paper” followed by its URL. Review opens the
+  article and saves the text it reads. For an arXiv link, Review reuses a
+  readable TeX source for that edition if it is cached. Otherwise it opens
+  the HTML article body and falls back to the PDF. A versioned link keeps the
+  requested revision. If no readable copy is available, Review explains the
+  problem. Offline, the paper must already be cached or attached.
+  You can specify a focus such as “check the proof of Theorem 1.4”.
   Two readers independently read the same manuscript with your question in view.
-  The first finished reading appears as a preliminary answer. When both are
-  ready, a final reader checks their findings against the manuscript, including
+  A notice immediately above the first finished reading identifies it as
+  preliminary. When both readings are ready, a final reader checks their
+  findings against the manuscript, including
   points that only one reader raised. It also receives the citation checks they
   completed. The final report replaces the preliminary answer. You can reopen
   it in the Notebook, download it, or ask about a particular finding. If the
@@ -1313,7 +1563,7 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   Assistant then adds a comparison based on the literature review's sources.
   For an ordinary review, the agent can look up individual citations as needed.
 
-- **Typo check** (`@typo_check`): the typos and presentation problems of a
+- **Typo check** (`@typo`): the typos and presentation problems of a
   manuscript, and nothing else. The paper is proofread in parts of about 220
   lines (each call with the whole paper in view) for typos, misprinted formulas,
   undefined symbols, wrong cross-references and unclear sentences; every
@@ -1322,34 +1572,40 @@ The review kinds work on a proof you paste, or on a manuscript you attach
   proof is checked and there is no recommendation. About 16 calls and 2.5
   minutes with DS4 for a 3,000-line paper.
 
-- **Explain**: one result and its proof, or a page, a section or a short text,
-  for a mathematician from another field: what it says, the idea, a walk through
-  the proof or the passage (every line of a short one), the standard facts used,
-  and where each hypothesis matters. An accuracy pass compares the explanation
-  with the source. Name a result ("Theorem 4.4", found with its proof even in an
-  appendix), a page of a PDF ("page 9"), a section ("Section 3", "Appendix A"),
-  or say "explain this page" for a short attachment. When the text states a result
-  in prose or proves it elsewhere, the model locates the lines first. When no
-  file or message of the conversation holds the proof ("explain the proof of
-  Brouwer's fixed point theorem"), the explanation comes from Explore instead.
+- **Explain**: an explanation of a text for a mathematician from another field:
+  a result and its proof, a page, a section, a whole paper, a screenshot, or a
+  question about one of them ("why is this space well defined?"). It opens with
+  the context (what the source is, where the part sits in it, what it claims),
+  gives the main ideas, then goes through the text step by step, with
+  the level of detail set by your request and by the length of the text: a short
+  proof is followed closely, a paper is taken section by section with more time
+  on its main result. Explain is an Explore worker with its own instructions. It
+  reads the attached files itself, can use the same tools, and answers in the
+  conversation; there is no saved report, no effort to choose and no second pass
+  that checks the explanation. Explanations saved by the earlier Explain remain
+  readable on the Review page; they cannot be resumed.
 
 You can read earlier reports and resume unfinished reviews with their saved
 pipeline and allowance. The earlier Detailed Review name still opens Review.
 
-To discuss a completed report, select `@referee` again and explain which comments
+To discuss a completed report, select `@review` again and explain which comments
 you dispute. When the target is unambiguous, the follow-up reuses the reviewed
 manuscript and keeps the original report. It addresses the contested comments
 and refers back to the original report. Ask explicitly for a full new
 review to reread the whole paper. New attachments take precedence; when the target
 is ambiguous, the interface asks which manuscript to use. Review also asks when several manuscripts are attached and your message names
-none of them. Explain asked for a section the document does not have lists the
-sections and results it does have.
+none of them.
 
 ### Write-up
 
 Turns rough notes, a draft, a PDF or the results of a conversation into a LaTeX
 document in your own style: an article, cleaned-up notes, lecture notes, an
-exercise sheet, an exam, or one part of a paper (an introduction, a section). It
+exercise sheet, an exam, one part of a paper (an introduction, a section), or the
+slides of a talk (a Beamer presentation: attach the paper as a PDF or a `.tex`
+file and its figures as images; the Assistant has the paper read first, shows
+you the plan of the talk, and writes the slides once you agree: press **Yes,
+write the slides** under its reply, or answer in your own words, with the
+changes you want or to ask for another plan). It
 is exposition, not research: every statement, hypothesis and constant of the
 material is kept as it is, and nothing reviews the mathematics, so write up
 results you have checked. What the request asks for beyond the material (an
@@ -1357,7 +1613,7 @@ introduction, exercises, solutions, exam questions) is written in sections of
 its own, and any new mathematics in them is marked as generated: a document
 that contains some is a draft until it has been checked.
 
-Write-up and Summarize can justify a requested specialization from the supplied
+Write-up and its summary form can justify a requested specialization from the supplied
 hypotheses. Their mathematical fidelity check examines the derivation and
 keeps a draft warning when a step needs another hypothesis or remains unproved.
 
@@ -1376,6 +1632,9 @@ including probability operators, conditional bars and relation symbols.
 After a Write-Up has returned its sources, ask “compile it” to build the saved
 document and its figures again. The reply reports the compiler result. The
 source ZIP includes the original UTF-8 code used in an illustrated write-up.
+If the compiler identifies a missing package imported by the document, you can
+ask to remove that package and compile again. Write-Up edits the generated
+preamble and rebuilds the same document. The uploaded template stays intact.
 When the preceding answer includes a simulation plot, Write-Up takes the
 experiment files with it so the figure can appear in the document.
 A formula that needs a user-defined command stays in the source for compilation with your
@@ -1385,10 +1644,15 @@ Use it for:
 
 - a clean note from your notes or from a proof the Assistant found:
   `@writeup a short note with Lemma 2 and the reviewed proof, for my students`;
-- a summary of a conversation: `@summarize` (or `@writeup` with nothing after it
-  and no attachment) gives each
+- a summary of a conversation: `@writeup` with nothing after it and no
+  attachment gives each
   result's statement, recorded status, proof idea and open questions, with each
-  source's role and recorded verification status;
+  source's role and recorded verification status. This is the **Summarize**
+  skill (`mathagent/skills/summarize/SKILL.md`): the summary form of the
+  Write-up, with its own rules on what to keep and what to leave out. You do
+  not call it by name. Besides the bare `@writeup`, the Assistant starts it
+  when you ask in words for a summary document, and its card is labelled
+  *Summary*. The former `@summarize` command has been removed;
 - a missing part of a paper: attach its sections (without `\begin{document}`),
   your `.sty` and your `.bib`, and say what to write.
 
@@ -1418,6 +1682,11 @@ What it uses:
   or from your folder (`.pdf`, `.png`, `.jpg`). A missing figure is drawn as a
   placeholder.
 
+With one complete LaTeX manuscript selected, an explicit request such as
+“add the proof steps to the end of my document” keeps the manuscript and inserts
+the new passage before its closing command. The PDF and full source contain
+both. The body download contains the addition for use in your own file.
+
 How it works:
 
 1. A first, short call plans the document: what kind it is and its language,
@@ -1446,7 +1715,7 @@ How it works:
    a paper's style rules for articles, notes and parts of papers; an
    introduction's required parts (motivation, literature, positioning, main
    result, method, organisation); an exam's header, points and recalled
-   notation; rules for exercise sheets and lecture notes. Your request comes
+   notation; rules for exercise sheets, lecture notes and slides. Your request comes
    before these rules, and your active style comes between them (see
    [Writing styles](#writing-styles)): when the request asks in so many words
    for what a rule forbids, the plan notes it with your words, and that rule is
@@ -1550,7 +1819,22 @@ How it works:
    more than 5pt into the margin. Numbers in the mathematics that your material
    does not contain are listed in the report as points to look at; they never
    block. These are heuristics, not a proofreading.
-6. Then the document is reviewed, as Proof reviews a proof. A fresh check compares it with your material and request: a result,
+6. Then the document is reviewed, as Proof reviews a proof. From a conversation
+   or the New write-up form, this review runs only if you ask for it: the
+   document is delivered as soon as it compiles and the checker has read it,
+   the Assistant reports its readiness and any points left to
+   settle, and asks whether to verify its mathematical content. **Yes, verify
+   it** under that reply (or **Yes** on the write-up's page) reopens the job
+   for the review, with time and output tokens of its own on top of what the
+   writing was given, and delivers the reviewed version; **No** leaves the
+   document as it is. Until then its page says **Written, not reviewed**, and
+   generated mathematics, which only the review checks, keeps it a draft. A
+   summary, the terminal and `POST /api/writeup` without `ask_review` run the
+   review directly. Slides are not reviewed this way and the question is not
+   asked: each frame is fitted to its slide, and with poppler and a model that
+   reads images the compiled slides are looked at and the frames with a layout
+   defect rewritten; the reply says what this covered, and that the
+   mathematical content was not reviewed. A fresh check compares it with your material and request: a result,
    hypothesis or constant that changed, something left out, mathematics added
    where the text restates your notes, a generated exercise or solution that is
    wrong, a requirement not met. A style check reads it section by section
@@ -1614,15 +1898,18 @@ How it works:
    uses, a citation outside your bibliography, and a command or environment your
    paper does not define each keep it a draft.
 
-From a conversation, the card offers **Download PDF** when compilation succeeds
-and **Sources (.zip)** containing the LaTeX and the exact code, figures and
-template files it needs. Extract that ZIP into a folder to compile it yourself.
-**Main .tex only** gives only the main file, without those dependencies.
-**Body .tex** gives the text alone, without preamble, title, block,
-bibliography commands or the review's comments, to paste into your paper or
-`\input`; definitions it uses that your preamble may lack are listed at its
-top, as comments, and a draft says there how many `% TODO` comments it still
-holds.
+From a conversation, the card has three actions. **View** opens the compiled
+PDF in a notebook tab (download it from the viewer's toolbar); a write-up that
+did not compile has no View. **.tex** opens the main LaTeX file in a notebook
+tab, read-only: it is kept with the job, not in your folder. **Download all
+(.zip)** gives the LaTeX and the exact code, figures and template files it
+needs, and the body alone as `document-body.tex`; extract it into a folder to
+compile it yourself. The notebook's **Contents** also lists, under Files
+produced, the main `.tex` alone and the body alone: the text without preamble,
+title, block, bibliography commands or the review's comments, to paste into
+your paper or `\input`; definitions it uses that your preamble may lack are
+listed at its top, as comments, and a draft says there how many `% TODO`
+comments it still holds.
 The saved copy is deleted with the conversation. From the New write-up
 form or the terminal, the `.tex`, the PDF and the body alone (`-body.tex`) are
 written in your folder, and an existing file is never replaced. A sources ZIP,
@@ -1743,30 +2030,225 @@ full guide. A departure learnt against a rule that has changed since is not
 applied, and the write-up says so. Styles and the active style are kept in the
 `.mathagent/` folder of `--gui-root` and shared by every folder.
 
-### Python Lab and Sanity check
+### Document
 
-Both run Python in one local Docker sandbox: a fresh container for each run, with
+Ask for a report, plan, script or data file in your own words, or select
+`@document`. For example, “save a report of the reviewer's remarks as
+`review-notes.md`” produces a file and a short recap in the conversation.
+Short messages, paragraphs, commands and functions can be copied straight
+from the reply. Email requests open a draft with copy controls for the
+recipient, subject and message. Requests for Word documents, Excel workbooks
+and fillable PDF forms use the Office tools, which fill templates and forms
+and build new workbooks. Neither they nor Revise edit the text of a Word
+document or the cells of a workbook you attach in place: for a corrected
+workbook the Assistant builds a new one from the cells it read. Mathematical articles, lecture
+notes, exercise sheets and slides use **Write-up**.
+
+The Document worker only writes: it reads your files but cannot search, prove
+or compute. A proof, a reference or a computed result that the document is to
+contain is obtained first, by the skill you would get if you asked for it in
+the conversation (see the table under Revise), and the worker writes from that
+result; where one is still missing, it puts a TODO note instead of writing it
+unchecked.
+
+You can request a particular filename and format, including a quoted name
+with spaces. A request that names the file to save ("write a script that
+plots data.csv; save it as plot.py", "a CSV file primes.csv with…") produces
+that file however short it is. A file you name as an input or as a model
+("reads data.csv", "the same options as solver.py") is not taken for the
+output name. Otherwise the worker derives the name from the title and chooses
+a format appropriate to the content, such as Markdown, Python, CSV or JSON.
+A LaTeX document is compiled with up to three repair attempts. A successful
+build saves the source and PDF with the same stem. If compilation fails, the
+source is available with a warning. A Python or JSON draft that fails its
+syntax check also carries a warning. CSV output is checked for consistent record widths and quoting. If a repair still fails that check, the worker reports the error before publishing the table.
+
+Files are saved in the open folder or, for a project conversation, the
+project's folder. If the requested name or its companion PDF is taken, the
+new files use a numbered name such as `review-notes-2.tex` and
+`review-notes-2.pdf`. Select **View** beside the result to open the file, or
+its download button (the arrow with the file's extension) to save a copy.
+
+### TikZ
+
+Select `@tikz` and describe the figure, attach a picture of it, or both: a
+sketch from your notebook, a photo of a blackboard or a figure to redraw. For
+example, “@tikz the pullback square of f and g, with the universal arrow from
+T dashed”. The worker draws it in the style of a figure in a mathematics
+paper (thin black lines, labels in the paper's font, at most two muted
+colours, no title or caption inside the figure) and writes one standalone
+file whose `tikzpicture` you can paste into your paper: `tikz-cd` for
+commutative diagrams, `pgfplots` or `plot` for graphs of functions, plain
+TikZ otherwise. From a picture it keeps every object, label and the layout,
+and straightens what is meant to be straight, aligned or symmetric; with a
+text as well, the text names the objects. With a photo, add a line saying what
+the figure is and naming its labels: from a photo alone the model can misread a
+letter or the meaning of a mark, and one line of text prevents most of this.
+
+The file is compiled with up to three repair attempts and saved, with its
+PDF, where a Document is saved; **View PDF** shows the figure and **View
+source** its code. `@tikz` runs only when you select it. The model does not
+look at the compiled figure: to correct a label on a line or a misplaced mark,
+say what to change in your next message (“move the label h to the right of
+its arrow”); Revise then edits the file in place and compiles it again.
+
+### Revise
+
+Changes a file of your folder when you ask for a change to it: fix a bug,
+rename a variable, complete or shorten a section, make a proof more detailed,
+reorganise notes, translate a passage. Attach the file, name it, or describe it
+clearly enough that only one file fits ("the notes you wrote on stability").
+When several files are versions of one document (`notes.md` and
+`notes-old.md`, `report.tex` and `report-2.tex`), "my notes" means the newest
+version, unless you ask about the earlier state (undo a change, go back to the
+old version); the Assistant asks which file only when different documents could
+be meant. Any text format can be revised: code, LaTeX, data and settings,
+Markdown and plain text.
+
+The worker edits a working copy of the file and changes only what you asked
+for; the rest of the file is kept as it is, with its encoding and each line's
+own ending. A file whose bytes cannot be read in its encoding is refused at
+once, with a request to save it as UTF-8. The worker cannot run code: for a
+bug it traces the behaviour you report by hand, and says so when it does not
+find the cause. For a visual change to a LaTeX file (redraw a figure, fix the
+layout of a slide, rearrange a table), a model that reads images can look at
+the compiled page, and at the picture alone, before and after its change; this
+needs poppler on the machine (`pdftoppm`). In a Beamer presentation, a slide
+you name by its number ("slide 3") is page 3 of the PDF as you see it, also
+when a frame shown in steps takes several pages; when that page is not the
+third frame of the source, the reply says which frame was changed.
+When it finishes, the file is saved in place and the reply explains the
+changes in plain words, from the actual difference between the two versions:
+what the document now says (what a new exercise asks and how it is solved, what
+a proof argues), so that you can check the substance without reading the
+source. Nothing is saved if the worker does not finish, or if the file changes
+on disk while it works.
+
+Select **View changes** beside the revision to compare the saved versions,
+including Markdown and plain text. The viewer shows deleted and added lines,
+highlights the changed words, and displays the line numbers before and after.
+Use the arrows beside "Change 2 of 7", or the strip beside the scroll bar, to
+jump between changes in a long file. Long unchanged stretches are folded, and
+their buttons open up to 250 more lines at a time from either end. The reply
+in the conversation says what changed in words; the panel keeps that account
+folded under **What changed, in words** so that the changes come first.
+
+Once the turn finishes, **Revert this change** restores a single block and
+keeps the other edits. Point at the block, tab to its button or use the
+visible control on a touch screen. **Revert all** restores the original file.
+If the file has since been edited, this asks for confirmation before replacing
+those later edits. These controls are available until your next message.
+The saved comparison stays in **Results** afterwards. You can also ask for a
+new revision using the earlier changes, for example “undo the change to the
+conclusion and keep the new introduction”.
+
+Python and JSON revisions are checked for syntax. A standalone LaTeX
+document is compiled with its local inputs. If the original passed its check
+and the revision still fails after repair, the original file is kept. When
+the original already failed, the revision can be saved with a warning.
+A successful LaTeX revision saves the compiled PDF beside its source. The
+build uses the bibliography, index and glossary files saved beside the source
+(`paper.bbl`…). If it would still leave citations or references undefined that
+your current PDF resolves, your PDF is kept and the reply says so; the same
+holds for **Recompile PDF**. If the PDF changes during the revision, the newer
+PDF is preserved and the reply reports this. Reverting a LaTeX block attempts to rebuild its PDF.
+
+"Fix the typos in notes.md" corrects the file: the Typo check finds the typos
+and checks each correction first, then a revision applies the corrections it
+confirmed and nothing else. "Check" or "list the typos" gives the Typo check's
+list without changing anything. "Check the
+proof of Lemma 3 and fix it if there is a gap" runs the check first, then a
+revision that changes the file only where the check found a problem.
+
+More generally, the revision only writes, like the Document worker: it reads
+your files but cannot search, prove or compute. The routing step plans what it
+is to write as it would plan the same request asked in the conversation: what
+needs another skill runs first, and the revision waits for its result and
+writes it into the file. "Complete the missing proof of Lemma 2 in notes.tex"
+or "add the path to prove Proposition 2 at the end of my notes" starts a Proof,
+and the revision writes the proof in once it returns.
+
+| The change needs | Produced first by |
+|---|---|
+| a proof: a missing one, a new one, or how to prove a result (the path or outline of its proof) | Prove (inserted only if its review found no issue) |
+| numbers, a table or a figure from a computation or a simulation | Python Lab, when your message asks for the run ("run solver.py for n = 10, 20, 40"); otherwise the Assistant asks you to run it |
+| a reference or a citation | Literature Check |
+| an account of earlier work | Literature |
+| the typos of the file | Typo check |
+| where the error is in a proof to correct, when you do not say | Proof Check |
+
+Wording, structure, notation, formatting, translations, corrections you state
+and the details of a proof already in the file are written by the revision
+alone. An explicit `@revise` (or `@document`) is planned the same way by the
+Assistant before the worker starts. If a revision is still asked for content
+it was not given, it leaves that part out and says so in its reply, rather
+than writing an unchecked proof, value or citation.
+
+The conversation keeps the version before and after each change, and the
+version of each file a Document worker created, in its private storage
+(`.mathagent/revisions/`): the folder and the file explorer only ever show the
+latest version, and deleting the conversation deletes the earlier versions (the
+files keep their latest one). The Assistant uses them to see what you changed
+in such a file since its worker wrote it: ask "check what I just changed in
+solver.py" and it compares the file with its own last version.
+
+### Python Lab and the sanity check
+
+Square Harness has one Python sandbox and two skills that use it. **Python Lab**
+is the one you call. The **sanity check** is the one the other skills call: it
+is not in the `@` menu or on the About page, because Explore, Proof and Review
+run it themselves when a calculation could change their reasoning.
+
+Both run in the same local Docker sandbox: a fresh container for each run, with
 no network, no access to your files and strict limits. Each run is saved
 (code, seed, results, figures) and can be re-run. Figures appear in the
 conversation. Install the sandbox once (see the install guide).
 
-- **Python Lab** runs the computations you ask for: simulations, linear algebra,
-  symbolic work, plots. It starts from **@python_lab**, or, with DS4, from a
-  message of yours that asks for a computation, simulation or plot to be run;
-  nothing else starts it. Defaults: 30 s, 4 GB, 2 CPUs per
-  run. It can ask for up to 300 s, 16 GB and 4 CPUs, and you approve each such
-  request: the approval shows the new limits, the run's stated purpose and the
-  start of its code.
-  A syntax error costs no run. Selected and routed Python Lab jobs can keep running useful experiments within the job budget. Set `lab.max_runs` to a positive integer for an explicit run allowance.
-- **Sanity check** tries to falsify a claim with cheap experiments: small cases,
-  boundaries, random sampling, minimising the margin. When the sandbox is
-  installed and the call has room for its tools, it is offered automatically in Explore and the Assistant (5 s, 2 GB, 1 CPU, 3 runs
-  per turn; `--no-numerical-checks` turns this off). The result is exactly one of *exact
-  counterexample*, *numerically verified candidate*, *no counterexample detected*
-  or *inconclusive*. Passing tests never count as a proof.
-  Selecting **@sanity_check** allows further useful experiments within the job budget. Set `sanity.explicit_max_runs` for an explicit run allowance. A selected check without a classification is recorded as *unclassified*.
-- **Review** can use the same automatic sandbox computations as Explore.
-  Saved v4 reviews use their original per-referee limits when resumed.
+| | Python Lab | Sanity check |
+|---|---|---|
+| Who starts it | You (`@python_lab`, `/python-lab`, or a message that asks for a run) | The skill at work: Explore, Proof or Review |
+| What it is for | The computation you asked for | Trying to falsify a claim the model is about to rely on |
+| Each run | 30 s, 4 GB, 2 CPUs | 5 s, 2 GB, 1 CPU |
+| More resources | Up to 300 s, 16 GB, 4 CPUs, with your approval | Never |
+| Skill file | `mathagent/skills/python-lab/SKILL.md` | `mathagent/skills/numerical-sanity-check/SKILL.md` |
+
+**Python Lab** runs the computations you ask for: simulations, linear algebra,
+symbolic work, plots. It starts from **@python_lab**, or, with DS4, from a
+message of yours that asks for a computation, simulation or plot to be run;
+nothing else starts it. When it asks for more than its defaults, you approve
+each request: the approval shows the new limits, the run's stated purpose and
+the start of its code. A syntax error costs no run. Selected and routed Python
+Lab jobs can keep running useful experiments within the job budget. Set
+`lab.max_runs` to a positive integer for an explicit run allowance.
+
+**The sanity check** (`numerical-sanity-check`) is the shared numerical check of
+the other skills. It tries to falsify a claim with cheap experiments: small
+cases, boundaries, random sampling, minimising the margin. The model decides
+whether a check is worthwhile; most statements need none. Passing tests never
+count as a proof, and a failed or inconclusive run is not evidence against a
+claim. `--no-numerical-checks` turns the automatic checks off in all three.
+
+Where it runs:
+
+- **Explore and the Assistant**: offered when the sandbox is installed and the
+  call has room for its tools, with 3 runs per turn by default. The model
+  receives the skill's rules with the tool, and reports exactly one of *exact
+  counterexample*, *numerically verified candidate*, *no counterexample
+  detected* or *inconclusive*.
+- **Proof**: the proof workers can run calculations in the same sandbox, with
+  the same limits for each run, for the whole job. They follow the proof's own
+  rules on evidence: a calculation that an argument relies on is cited by its
+  experiment ID.
+- **Review**: each reading of the manuscript can run the same checks, for
+  example to recompute a constant or test a suspected counterexample. Saved v4
+  reviews use their original per-referee limits when resumed.
+
+A model can never raise these limits or switch to Python Lab by itself: a
+heavier computation needs you to ask for it.
+
+The former `@sanity_check` and `/sanity-check` commands have been removed: to
+have a claim tested, ask for it in words (in Explore, or to the Assistant).
+Saved conversations that used them open as before.
 
 A run stopped at its time or memory limit keeps what it printed and the files it
 saved before it stopped. Its record keeps the error, the limits, why it stopped
@@ -1790,7 +2272,7 @@ The experiment record identifies a selected skill as `explicit`, a requested Pyt
 Each run is saved under `.mathagent/experiments/<id>/`. At 256 MB the oldest healthy artifact directories rotate. The evidence index retains each new run’s full returned values, code, parameters, diagnostics and artifact descriptions. The binary figures and files require the native directory. Older retained records can contain explicitly shortened fields.
 The model can page through a record using `read_experiment` and the returned `next_offset`. A structured `RESULT` that fits the per-run output allowance is returned in full. A larger one shares the available artifact bytes with plots and files. If the value exceeds both allowances, the record says so and the experiment can return it in separate runs.
 Manage runs with `python -m mathagent.numerics list`,
-`show <id>`, `rerun <id>` (same code, seed, parameters and limits) and `clean`
+`show <id>`, `rerun <id>` (same code, seed, parameters, limits and cited web data) and `clean`
 (remove stopped containers and those left by a server that is no longer
 running; a live run of another interface is never touched), adding
 `--workspace <folder>` to `list`, `show` and `rerun`. `--no-python-sandbox`
@@ -1834,10 +2316,10 @@ records and assigns evidence levels from those passages.
 The Assistant is one level up: a controller whose model may hand a precise
 objective to any of the skills above, within one shared budget.
 
-Python Lab and Sanity check also declare in their `SKILL.md` header *who* may
+Python Lab and the sanity check also declare in their `SKILL.md` header *who* may
 start them. Python Lab is explicit (your command starts it, or a message of
-yours that asks for a run, as described under Conversation). Sanity check is
-automatic (it may be offered to the model in chat). The code enforces this
+yours that asks for a run, as described under Conversation). The sanity check is
+automatic (it is offered to the model in Explore, Proof and Review). The code enforces this
 declaration, and so do the sandbox limits: the text of a skill cannot raise them.
 
 ### Effort
@@ -1878,9 +2360,10 @@ work.
 What leaves your computer:
 
 - **Search requests**: short public queries to arXiv, Semantic Scholar, zbMATH,
-  Crossref, OpenCitations and Open Library (book metadata); downloads of open-access papers; web pages you ask
-  the Assistant to open; and, only with a `BRAVE_SEARCH_API_KEY`, general web
-  search. In both the web app and terminal, research workers can consult online
+  Crossref, OpenCitations and Open Library (book metadata), downloads of open-access papers,
+  and public pages the Assistant opens to answer your question. General web search
+  sends public search terms to Exa, with Mwmbl as a fallback for undated searches.
+  A configured `BRAVE_SEARCH_API_KEY` selects Brave. In both the web app and terminal, research workers can consult online
   sources or reuse papers already cached in the workspace. Source-only tasks
   such as a typo check or a write-up use their supplied material.
 - **Prompts and selected file contents** go to the model server you configure.

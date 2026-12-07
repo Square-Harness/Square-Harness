@@ -14,9 +14,27 @@ import re
 from .model_limits import DEFAULT_TEMPERATURE, output_limit
 
 JOB_MODES = ('prove', 'explore', 'check', 'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain',
-             'writeup', 'summarize')
+             'writeup', 'summarize', 'document', 'revise', 'tikz')
+# Skills that run only when the user selects them (@tikz): never offered to the routing step or the main agent.
+EXPLICIT_MODES = ('tikz',)
 # detailed_review is the former name of the review: still accepted (saved chats, explicit calls), never offered.
-OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review')
+OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review' and mode not in EXPLICIT_MODES)
+# The handle a person types to call a skill (@proof_check) where it differs from the engine's mode name. The mode
+# name stays accepted as a silent alias (@quick_review, @referee, @typo_check, @check): scripts and saved
+# conversations use it. The interface's list of skills (frontend/src/modeCalls.ts) shows the same handles.
+CALL_HANDLES = {'quick_review': 'proof_check', 'referee': 'review', 'typo_check': 'typo', 'check': 'literature_check'}
+
+
+def call_handle(mode):
+    """The handle shown and typed for a mode: @proof_check for quick_review."""
+    return CALL_HANDLES.get(mode, mode)
+
+
+def call_tokens(mode):
+    """Every way a message can name the mode, the shown handle first: ('@proof_check', '@quick_review')."""
+    return tuple(dict.fromkeys(('@' + call_handle(mode), '@' + mode)))
+
+
 # Old clients and saved jobs can still name the previous levels. New work uses High.
 EFFORTS = ('low', 'medium', 'high')
 LEGACY_EFFORTS = ('xhigh', 'poincare')
@@ -41,6 +59,12 @@ TASK_SCHEMA = {
         'files': {'type': 'array', 'items': {'type': 'string'}},
         'effort': {'type': 'string', 'enum': ['high']},
         'reason': {'type': 'string'},
+        # Only for document: the file's format, as an extension (md, tex, py, csv...).
+        'format': {'type': 'string', 'description': 'document only: the format of the file, as an extension '
+                                                    '(md, tex, py, csv...). Omit it for other modes.'},
+        # Only for revise: the one existing file of the folder to modify.
+        'target': {'type': 'string', 'description': 'revise only: the one file of the folder to modify, by its path '
+                                                    'as listed in the folder. Omit it for other modes.'},
     },
 }
 
@@ -57,9 +81,115 @@ DELIVERABLE_SCOPE = """Give each requested deliverable one owner. For a mathemat
 with examples, applications or references for further reading, assign one Explore task covering
 the whole request. Its own reference tool supplies the reading suggestions. A separate Check
 requires an independent verification objective; a separate Literature task requires a requested
-survey synthesizing published results. A suggested specialist is a possible owner, never an
-additional objective. Before dispatch, remove tasks whose work is already assigned to another.
-Preserve the user's terminology, including abbreviations, in the assignment."""
+survey synthesizing published results. When the user needs to work out how to prove a specific
+nontrivial claim, assign prove even if the requested output is only an outline. Keep that scope
+and any permission to consider a related statement in the assignment. Use explain for a walkthrough
+of an existing argument in a source, and explore for a general discussion of methods. When the user
+wants the new steps added to a draft, the writing task needs the result of the proof task first.
+A suggested specialist is a possible owner, never an additional objective. Before dispatch, remove
+tasks whose work is already assigned to another. Preserve the user's terminology in the assignment,
+including abbreviations."""
+
+PUBLIC_WEB_SCOPE = """Choose the workflow from the information needed to answer. Finding a known
+person's homepage, a specific recording, a named event's programme or date, or a solution to one
+identified public diagnostic is a focused public lookup even when its subject is mathematics.
+Discovering an unknown set of suitable events, resources or recommendations, comparing options,
+or briefing the user across developments requires one web_research worker. A single list or
+recommendation can require searching several independent sources. Establishing what happened
+or changed AND assessing its reception or comparing accounts likewise needs a web_research
+worker even for one selected item. Preserve the user's field,
+time range and selection criteria throughout discovery. Use primary public sources for what happened.
+Distinguish personal preferences or a starting location from explicit eligibility restrictions.
+Literature is a survey of mathematical results and their hypotheses, Check verifies
+a scholarly reference, and Explore explains mathematics. A word like "recent" does
+not decide the route. An explicit request to use only supplied material rules out
+public retrieval. Give a web task only a short self-contained public objective in the
+user's language: resolve earlier references to people or events and include supplied public
+URLs and dates it needs. Preserve requested number, superlatives, selection criteria and scope.
+A request for the single latest success and reactions to it concerns one selected item: do not
+expand it into a checklist of categories, organizations or benchmarks. Exclude workspace
+filenames, private text, personal details and
+unrelated conversation. For technical troubleshooting that asks to consult the web, identify the
+public error and relevant versions from the user's description or a narrow read of the supplied
+file/log. Request a missing diagnostic when necessary. Never put the text of an attachment in
+a search request."""
+
+
+def previous_web_context(history, current_question=None):
+    """Only the last user turn's public assignment and, on continuation, its opened-page identities."""
+    start = next((i + 1 for i in range(len(history) - 1, -1, -1) if history[i].get('role') == 'user'), 0)
+    calls, objectives = {}, set()
+    for message in history[start:]:
+        if message.get('role') != 'assistant':
+            continue
+        for call in message.get('tool_calls') or ():
+            function = call.get('function') or {}
+            args = function.get('arguments') or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            if not isinstance(args, dict) or not isinstance(args.get('request'), str):
+                continue
+            if function.get('name') == 'web_lookup' or (
+                    function.get('name') == 'delegate' and args.get('mode') == 'web_research' and not args.get('files')):
+                objectives.add(args['request'].strip())
+                if call.get('id'):
+                    calls[call['id']] = function['name']
+    if len(objectives) != 1:
+        return {}
+    context = {'previous_public_topic': next(iter(objectives))}
+    if current_question is None:
+        return context
+    candidates = {}
+    named = set()
+    for message in history[start:]:
+        name = calls.get(message.get('tool_call_id'))
+        if not name or message.get('role') != 'tool' or message.get('tool_name') != name:
+            continue
+        try:
+            row = json.loads(message['content'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if name == 'delegate':
+            row = row.get('result') if isinstance(row, dict) and row.get('mode') == 'web_research' else None
+        for page in (row.get('web_sources') or ()) if isinstance(row, dict) else ():
+            if not isinstance(page, dict):
+                continue
+            url = page.get('source_url')
+            if not isinstance(url, str) or not url.startswith(('https://', 'http://')):
+                continue
+            title = ' '.join(str(page.get('title') or '').split())[:180]
+            # An opened redirect also verified the original address if the human names it.
+            original = page.get('requested_url')
+            if isinstance(original, str) and original.startswith(('https://', 'http://')) and original in current_question:
+                url = original
+            candidates[url] = {'title': title, 'source_url': url}
+            if url in current_question or (title and title.casefold() in current_question.casefold()):
+                named.add(url)
+    # Select identities only. Prefer explicitly named URLs/titles, then matches in the current
+    # question. A long redirect or navigation title should not crowd out a named target.
+    words = set(re.findall(r'\w{4,}', current_question.casefold()))
+    def priority(url):
+        tokens = set(re.findall(r'\w{4,}', (candidates[url]['title'] + ' ' + url).casefold()))
+        return (url in named, len(tokens & words))
+    sources, room = [], 8000
+    for url in sorted(candidates, key=priority, reverse=True):
+        page = candidates[url]
+        size = len(url) + len(page['title']) + 32
+        if url not in named and size > room:
+            continue
+        sources.append(page)
+        room -= size
+    if sources:
+        context['previous_public_sources'] = sources
+    return context
+
+
+def previous_web_objective(history):
+    return previous_web_context(history).get('previous_public_topic')
+
 
 ROUTER_POLICY = """You route a mathematician's message to the workflows of a local research harness.
 """ + DELIVERABLE_SCOPE + """
@@ -74,21 +204,32 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
 - literature: a written mathematical survey answering the user's question, with its central results,
   hypotheses, competing examples and sources. Preserve the topic and scope the user requested.
   Treat any proposed theorem or status as a question to investigate. Every literature review runs at high effort.
-- referee: a referee report on a whole manuscript file the user names or attaches: an overview of the paper,
-  its statements and proofs, gaps, and typos. Keep the user's focus in their own words. Include a requested
-  comparison with the literature in that review task; the controller arranges it.
+- referee: a referee report on a whole manuscript the user names, attaches or links. Keep a supplied URL in the
+  request. Give an overview of the paper, its statements and proofs, gaps, and typos. Keep the user's focus in
+  their own words. Include a requested comparison with the literature in that review task; the controller arranges it.
 - typo_check: only the typos, misprints and presentation problems of a manuscript file the user names or
   attaches, each correction checked; no proof is checked. Choose it when the user asks only for typos,
   proofreading or the presentation, or explicitly request a separate list of typos alongside a review.
 - quick_review: check whether a given proof of a given statement is correct, with a saved verdict and
   located issues, e.g. "is this proof right?", "check the proof of Lemma 3.2 in paper.tex". The request
   must contain the statement and its proof word for word, or name the file and the result.
-- explain: a precise, step-by-step explanation of a given lemma, theorem or proof for a mathematician from
-  another field, e.g. "explain this lemma", "walk me through the proof of Theorem 2 in notes.md".
+- explain: a precise, step-by-step explanation of a text or a part of it (a lemma, a theorem and its proof, a
+  page, a section) for a mathematician from another field, e.g. "explain this lemma", "walk me through the
+  proof of Theorem 2 in notes.md".
 - writeup: turn notes, a draft or a PDF the user names or attaches, or results obtained earlier in the
-  conversation, into a clean LaTeX document in the user's saved style.
+  conversation, into a clean LaTeX document in the user's saved style (an article, notes, an exercise sheet,
+  an exam, or the Beamer slides of a talk).
 - summarize: a LaTeX summary of the important results obtained so far in the conversation.
-A question (why, what, how, is it true that) is answered with explore. A request for a
+- document: any other document the user asks to have written as a file, when it is not a mathematical text (a
+  report of many points, remarks, a plan, long code, data), in the format that suits it; a .tex file is compiled. A
+  short text to copy (an email, a message, a command, a short function) is answered in the reply, not as a document.
+- revise: modify an existing file of the folder that the user names or attaches (fix its typos, errors or bugs,
+  edit, complete, rename, reformat, translate part of it); the change is saved in place and listed, and a .tex
+  file is compiled. typo_check and quick_review only list problems.
+  document and revise only write: a proof, a reference or a computation they are to write in is its own task,
+  before them (a missing proof to complete in a file is a prove task, then a revise). A mathematical text in any
+  form (a note, an article, lecture notes, an exercise sheet, slides or a Beamer talk) is a writeup, never a document.
+An ordinary mathematical discussion is answered with explore. A request for a
 reference or citation to a known result is a check, not a literature review. A given proof to verify is
 a quick_review; a whole manuscript to referee, or all of its proofs to check, is a referee report. Choose prove,
 literature, referee, typo_check, quick_review, explain, writeup or summarize only when the message asks for that kind of work;

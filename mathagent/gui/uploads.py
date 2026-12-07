@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
+
+"""Unsent attachments live in anonymous temporary files, outside every workspace."""
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+from pathlib import Path
+import os
+import tempfile
+import threading
+import time
+import uuid
+
+from .. import images
+from ..tools import is_source_archive
+from . import projects, store
+
+
+LEASE_SECONDS = 24 * 60 * 60
+
+
+@dataclass
+class Upload:
+    root: Path
+    project: str
+    path: str
+    original_name: str
+    stream: object
+    image: dict | None
+    expires: float
+
+    def read(self):
+        self.stream.seek(0)
+        return self.stream.read()
+
+
+class PendingUploads:
+    def __init__(self):
+        self._items = {}
+        self._lock = threading.Lock()
+        self.publication = threading.RLock()  # File views see the whole admission or its rollback.
+        self._timer = None
+        self._closed = False
+
+    def _schedule(self):
+        if self._items and self._timer is None:
+            delay = min(item.expires for item in self._items.values()) - time.monotonic()
+            self._timer = threading.Timer(max(1, delay), self._expire)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _remove(self, ids):
+        for key in ids:
+            item = self._items.pop(key, None)
+            if item:
+                item.stream.close()
+        if not self._items and self._timer:
+            self._timer.cancel()
+            self._timer = None
+
+    def _expire(self):
+        with self._lock:
+            self._timer = None
+            now = time.monotonic()
+            self._remove([key for key, item in self._items.items() if item.expires <= now])
+            self._schedule()
+
+    def stage(self, root, project, name, data):
+        base = store.upload_name(name, data)
+        folder = projects.read_project(root, project)['folder'] if project else ''
+        image = images.describe(base, data) if images.is_image(base) else None
+        with self._lock:
+            if self._closed:
+                raise ValueError('The interface is shutting down.')
+            reserved = {item.path for item in self._items.values() if item.root == root}
+            for candidate in store.upload_names(base):
+                path = (Path(folder) / candidate).as_posix()
+                if path not in reserved and not os.path.lexists(root / path):
+                    break
+            if image:
+                image['name'] = path
+            stream = tempfile.TemporaryFile()
+            try:
+                stream.write(data)
+                key = str(uuid.uuid4())
+                self._items[key] = Upload(root, project, path, base, stream, image, time.monotonic() + LEASE_SECONDS)
+            except BaseException:
+                stream.close()
+                raise
+            self._schedule()
+        result = {'upload_id': key, 'path': path}
+        if image:
+            result['image'] = image
+        return result
+
+    def _get(self, key, root):
+        item = self._items.get(key)
+        if item is None or item.root != root:
+            raise store.NotFound('This draft attachment is no longer available in this workspace. Attach it again.')
+        item.expires = time.monotonic() + LEASE_SECONDS
+        return item
+
+    def preview(self, key, root):
+        with self._lock:
+            item = self._get(key, root)
+            name = Path(item.path).name
+            suffix = Path(name).suffix.lower()
+            mime = item.image['mime'] if item.image else (
+                'application/pdf' if suffix == '.pdf' else
+                'application/octet-stream' if is_source_archive(name) else store.OFFICE_MIME.get(suffix, 'text/plain'))
+            return item.read(), mime, name
+
+    def renew(self, ids, root):
+        with self._lock:
+            for key in ids:
+                self._get(key, root)
+
+    def discard(self, ids):
+        # The opaque ID stays bound to its original file after switching workspaces.
+        with self._lock:
+            self._remove(ids)
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self._remove(list(self._items))
+
+    @contextmanager
+    def publish(self, root, files, ids, validate):
+        """Called under the hub's admission lock; failed admission keeps the private inputs for retry."""
+        if not ids:
+            yield list(files)
+            return
+        with self._lock, self.publication:
+            items = [self._get(key, root) for key in dict.fromkeys(ids)]
+            if any(item.path not in files for item in items):
+                raise ValueError('A draft attachment is missing from the selected files.')
+            for item in items:
+                if item.project:
+                    projects.read_project(root, item.project)
+            def conflict(path):
+                return ValueError(f'{path} was created since you attached the file. Remove the attachment and reattach it to choose an available name.')
+            for item in items:
+                if os.path.lexists(root / item.path):
+                    raise conflict(item.path)
+            validate(files, items)
+            published = {}
+            try:
+                for item in items:
+                    path = Path(item.path)
+                    try:
+                        _, identity = store.publish_upload(root / path.parent, path.name, item.read(), exact=True)
+                    except FileExistsError:
+                        raise conflict(item.path) from None
+                    published[root / path] = identity
+                with images.snapshot_transaction() if any(images.is_image(name) for name in files) else nullcontext():
+                    yield list(files)
+            except BaseException:
+                for path, identity in published.items():
+                    store.unlink_upload(path, identity)
+                raise
+            self._remove(ids)

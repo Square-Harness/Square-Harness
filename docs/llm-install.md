@@ -19,7 +19,7 @@ step 1.
   team's tested setup (Qwen 3.8 27B with 4-bit weights and speculative
   decoding), with fallbacks.
 - **Plan C, API trial only:** the harness and web app run on this computer, and
-  OpenRouter or DeepInfra serves DeepSeek V4.1 Flash 1017. Use only when the user explicitly
+  OpenRouter offers a hosted model picker. DeepInfra serves DeepSeek V4.1 Flash 1017. Use only when the user explicitly
   agrees to send model prompts and selected source text to the provider. No
   GPU, SSH tunnel or Cloudflare account is needed for this local interface test.
   Follow the hosted-API section below after installing the harness.
@@ -141,7 +141,9 @@ The authenticated gateway endpoint `GET /api/account` returns the verified
 email, the configured application's same-origin Access logout URL and, when
 enabled, the sharing capability. It never
 returns a JWT, provider key or workspace token. The frontend uses this optional
-endpoint for its account menu; ordinary local backends answer an empty object
+endpoint for its account menu and to detect when Access requires a new sign-in.
+Keep it behind the same Access policy as the workspace and preserve the login
+redirect for expired sessions. Ordinary local backends answer an empty object
 and keep the local interface. A public presentation website and a protected app subdomain can
 share a domain while only the app is routed through this gateway.
 
@@ -342,6 +344,20 @@ If this fails with `ModuleNotFoundError: mathagent`, run the harness as
 `PYTHONPATH=$REPO .venv/bin/python -m mathagent` from the repository instead.
 Every command below accepts that form in place of `.venv/bin/square-harness`.
 
+### Office files
+
+Install the optional file readers and writers in the same environment:
+
+```sh
+.venv/bin/python -m pip install -e '.[research,office]'
+```
+
+For scanned PDFs, make Poppler's `pdftoppm` and `tesseract` visible on the
+backend's PATH. Install English and French Tesseract language data for the
+default recognition languages. Check with `pdftoppm -v` and
+`tesseract --list-langs`. Native-text PDFs, Office worksheets and Word
+templates can be used without the OCR programs.
+
 ## Plan C: Hosted DS4 with a local interface
 
 Choose the provider that will receive the model requests. Each provider uses its own key.
@@ -349,7 +365,7 @@ Both profiles run the Assistant and its workers at temperature 1 by default.
 
 ### OpenRouter
 
-The hosted DeepSeek profiles check incoming streams for sustained repetitive prose locally. This uses the existing client process and requires no additional service or credential.
+The hosted profiles check incoming streams for sustained repetitive prose locally. This uses the existing client process and requires no additional service or credential.
 
 Save the OpenRouter key at the hidden prompt, then start the interface:
 
@@ -363,6 +379,10 @@ The launcher opens a paired browser window with online scholarly search.
 For hosted services, use `--backend openai --api-profile openrouter --allow-remote-model`
 and set `OPENROUTER_API_KEY_FILE` to the backend account's private key file outside its workspace.
 Keep each tester's existing quota path, budget and rates when changing providers.
+The OpenRouter GUI offers a curated model menu. Each request uses the selected
+model’s endpoint allowlist, standard service tier, ZDR requirement and price caps.
+A key with model restrictions must permit the models you intend to use.
+`SH_OPENROUTER_PROVIDERS` customizes the DeepSeek provider order.
 Existing launch commands can omit `--gui-concurrency` and
 `--gui-model-concurrency`. The GUI uses ten job slots and 200 model-request
 slots even when an older service passes these flags.
@@ -642,8 +662,8 @@ Ollama, so it bounds each request conservatively from its size in bytes. Chat
 requests carry tool definitions, which makes the estimate about four times the
 real prompt; at `--ctx 8192` the harness refuses them. It also enforces
 `128 ≤ --predict < --ctx − 1024` (the default `--predict` is 4096). Automatic
-numerical sanity checks need `--ctx` ≥ 32768, so the small and tiny settings
-don't offer them.
+numerical checks are offered only when a call has room for their tools, so the
+small and tiny settings may not get them.
 
 Record the choice (this example is the tiny row), then pull the model unless
 `ollama list` already shows it. Pulling an installed tag updates it to the
@@ -775,10 +795,11 @@ ssh <login> 'hostname; sinfo -s 2>/dev/null; sinfo -o "%P %G %l %D" 2>/dev/null;
 | No container runtime, or anything fails | Ollama in user space | see A2 |
 
 **HyperQwen**, the team's tested setup, serves Qwen3.8-27B through vLLM, with 4-bit
-weights and speculative decoding. Its image and settings are pinned in
-[`deployment/hyperqwen-a10.lock.json`](../deployment/hyperqwen-a10.lock.json)
-(the 24 GB profile). It needs Apptainer (or Singularity) on a Slurm cluster, or
-Docker with the NVIDIA Container Toolkit on a plain GPU server.
+weights and speculative decoding. The templates below pin the image and list the
+settings by GPU memory. HyperQwen needs Apptainer (or Singularity) on a Slurm
+cluster, or Docker with the NVIDIA Container Toolkit on a plain GPU server.
+The [historical A10 benchmark lock](https://github.com/Square-Harness/Square-Harness/blob/15561e1b815722ccf962c38cd349a8d28df944ae/deployment/hyperqwen-a10.lock.json)
+records the model revision and benchmark settings from that run.
 
 One-time setup, on the cluster (CPU only, about 1 h, about 32 GB of disk). Save as
 `hq-setup.sbatch`, fill in the partition, then run `sbatch hq-setup.sbatch`:
@@ -973,7 +994,7 @@ on macOS).
 
 Install the parts the user chose in step 1:
 
-- **Python sandbox** (`@python_lab`, `@sanity_check`): requires Docker (Docker
+- **Python sandbox** (`@python_lab`, and the automatic numerical checks of Explore, Proof and Review): requires Docker (Docker
   Engine on Linux, Docker Desktop on macOS). From the repository, run
   `.venv/bin/python -m mathagent.numerics build` (builds the required version 3 image and leaves an installed version 2 available for older checkouts), then
   `.venv/bin/python -m mathagent.numerics doctor`; the doctor must report the
@@ -983,9 +1004,15 @@ Install the parts the user chose in step 1:
 - **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.
-- **Search keys** (optional, set in the environment of the web app):
-  `SEMANTIC_SCHOLAR_API_KEY` (fewer rate limits) and `BRAVE_SEARCH_API_KEY`
-  (general web search for the Assistant). Literature tools work without keys.
+  On Ubuntu, templates using Latin Modern need the `lmodern` package.
+  The `bbold` and `dsfont` LaTeX packages are in `texlive-fonts-extra`.
+  Use `kpsewhich lmodern.sty`, `kpsewhich bbold.sty` and `kpsewhich dsfont.sty`
+  under the service account to check those templates' dependencies.
+- General web search works with the public Exa search service without an account or a key.
+  Anonymous providers have shared rate limits. Set `BRAVE_SEARCH_API_KEY` in the
+  service environment to use Brave for general discovery. A supplied public URL
+  can be opened directly. Scholarly discovery also works without keys, and
+  `SEMANTIC_SCHOLAR_API_KEY` can raise its Semantic Scholar allowance.
 - Never add `--allow-python` (unsandboxed Python running as the user) unless the
   user explicitly asks for it.
 

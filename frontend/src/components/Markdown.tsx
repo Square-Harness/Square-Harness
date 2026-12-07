@@ -5,8 +5,9 @@
 // no raw HTML, no external images, KaTeX with trust disabled, and only http(s)/mailto links.
 // The one image source allowed is an image saved by a sandbox run in this folder, which the
 // authenticated /api/artifacts endpoint serves after validating its id and name.
-import { memo, useContext, useEffect, useMemo, type ReactNode } from 'react'
-import { KATEX, MathMacros } from './MathMacros'
+import { Children, cloneElement, Fragment, isValidElement, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
+import { renderToString } from 'katex'
+import { KATEX, MathMacros, macrosKey } from './MathMacros'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -14,9 +15,11 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 // Copying a selection that contains typeset mathematics puts its LaTeX source, between $ or $$, in plain text.
 import 'katex/contrib/copy-tex'
-import { normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, snippet, splitBlocks, type PaperLinks } from '../mathtext'
+import { LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
 import type { PluggableList } from 'unified'
-import { experimentImage } from '../artifacts'
+import { experimentChart, experimentImage } from '../artifacts'
+import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
+import { EmailDraft, emailFence } from './EmailDraft'
 import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
 import { citationChat, citationTarget, openViewer, useRoute, viewerHref } from '../router'
 import { CopyButton, useLoad } from './common'
@@ -26,10 +29,92 @@ export { MathMacrosProvider } from './MathMacros'
 
 // -- rendering ---------------------------------------------------------------------
 
-const safeUrl = (url: string) => (/^(https?:|mailto:)/i.test(url) ? url : experimentImage(url))
+const safeUrl = (url: string) => (/^(https?:|mailto:)/i.test(url) ? url : experimentImage(url) || experimentChart(url))
 const inlineText = ({ children }: { children?: ReactNode }) => <>{children}</>
 type HastNode = { type: string; value?: string; children?: HastNode[] }
 const hastText = (node?: HastNode): string => node ? (node.value ?? (node.children || []).map(hastText).join('')) : ''
+
+type HastElement = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: HastElement[] }
+const NUMERIC = /^[\s~≈<>≤≥±+−-]*[€$£¥]?\s?\d[\d\s.,'’]*(?:[eE×][\s\d^{}−+-]*)?\s?(?:%|‰|[€$£¥]|[a-zA-Zµ°]{1,4})?\**$/
+
+/** Columns whose every body cell is a number are set flush right, header included, unless the table says otherwise. */
+function rehypeNumericColumns() {
+  const cells = (row: HastElement) => (row.children || []).filter(cell => cell.tagName === 'td' || cell.tagName === 'th')
+  const visit = (node: HastElement) => {
+    if (node.tagName === 'table') {
+      const rows = (node.children || []).flatMap(part => part.tagName === 'tr' ? [part] : (part.children || []).filter(row => row.tagName === 'tr'))
+      const body = rows.filter(row => cells(row).some(cell => cell.tagName === 'td'))
+      const width = Math.max(0, ...rows.map(row => cells(row).length))
+      for (let column = 0; column < width; column++) {
+        const values = body.map(row => hastText(cells(row)[column]).trim().replace(/^\*\*|\*\*$/g, '')).filter(Boolean)
+        if (!values.length || !values.every(value => NUMERIC.test(value))) continue
+        for (const row of rows) {
+          const cell = cells(row)[column]
+          if (cell && !cell.properties?.align && !cell.properties?.style) cell.properties = { ...cell.properties, className: ['numeric'] }
+        }
+      }
+      return
+    }
+    for (const child of node.children || []) visit(child)
+  }
+  return (tree: unknown) => visit(tree as HastElement)
+}
+
+// A command KaTeX does not know (\cE, \Tr: a macro of the writer's own) is shown as its name, upright, instead of the
+// formula's raw source. Which names KaTeX knows is learnt once per name.
+const known = new Map<string, boolean>()
+function unknownCommand(name: string, macros: Record<string, unknown>) {
+  if (('\\' + name) in macros) return false
+  let defined = known.get(name)
+  if (defined === undefined) {
+    try { renderToString('\\' + name, { ...KATEX, throwOnError: true }); defined = true }
+    catch (error) { defined = !/Undefined control sequence/.test(String((error as Error).message)) }
+    known.set(name, defined)
+  }
+  return !defined
+}
+
+function rehypeUnknownMacros(settings: { macros: Record<string, string | object> }) {
+  const visit = (node: HastElement) => {
+    const classes = node.properties?.className
+    if (Array.isArray(classes) && (classes.includes('math-inline') || classes.includes('math-display'))) {
+      for (const match of hastText(node as HastNode).matchAll(/(?<!\\)\\([A-Za-z]+)/g)) {
+        if (unknownCommand(match[1], settings.macros)) settings.macros['\\' + match[1]] = `\\textrm{${match[1]}}`
+      }
+      return
+    }
+    for (const child of node.children || []) visit(child)
+  }
+  return (tree: unknown) => visit(tree as HastElement)
+}
+
+/** A display formula wider than its column scrolls sideways (without a scrollbar); its right edge fades while
+ * more of it is hidden. */
+function useWideFormulas(box: RefObject<HTMLElement | null>, text: string | null) {
+  useEffect(() => {
+    const root = box.current
+    if (!root || text === null || !text.includes('$$') || typeof ResizeObserver === 'undefined') return
+    // Every formula is measured first, then marked: marking one before measuring the next made the browser lay the
+    // whole conversation out again for each formula.
+    const mark = () => {
+      const formulas = [...root.querySelectorAll<HTMLElement>('.katex-display')]
+      const sizes = formulas.map((formula) => {
+        const wide = formula.scrollWidth > formula.clientWidth + 1
+        return { wide, end: wide && formula.scrollLeft + formula.clientWidth >= formula.scrollWidth - 2 }
+      })
+      formulas.forEach((formula, index) => {
+        formula.classList.toggle('katex-wide', sizes[index].wide)
+        formula.classList.toggle('katex-end', sizes[index].end)
+      })
+    }
+    const scrolled = (event: Event) => { if ((event.target as HTMLElement).classList?.contains('katex-display')) mark() }
+    const observer = new ResizeObserver(mark)
+    observer.observe(root)
+    root.addEventListener('scroll', scrolled, true)
+    mark()
+    return () => { observer.disconnect(); root.removeEventListener('scroll', scrolled, true) }
+  }, [box, text])
+}
 
 // Share concurrent lookups. A working manuscript can change between openings of the chat.
 const citations = new Map<string, Promise<DocumentCitation>>()
@@ -80,25 +165,44 @@ type Props = {
   papers?: PaperLinks
   /** Text the person typed: mathematics KaTeX cannot read keeps the text colour instead of error red. */
   quiet?: boolean
+  /** Text still being written: a chart block whose JSON is not complete yet waits instead of reporting an error. */
+  live?: boolean
+  /** A long text appears from its end (a conversation, read from its end) instead of from its start. */
+  fromEnd?: boolean
+  /** Typeset and keep one section of the text (or the whole of a short one, 0) without drawing anything: Warmup. */
+  only?: number
 }
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet }: Props) {
+const FIRST_CHARS = 1200
+
+export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
     a: ({ href, title, children: label }) => (
       <a href={href} title={title} target="_blank" rel="noopener noreferrer nofollow">{label}</a>
     ),
-    img: ({ src, alt }) => (typeof src === 'string' && experimentImage(src)
+    // A figure or a chart a sandbox run saved, placed in the text where it supports the argument.
+    img: ({ src, alt }) => (typeof src === 'string' && experimentChart(src) ? (inline ? <span className="img-alt">(chart{alt ? `: ${alt}` : ''})</span>
+        : <RunChart url={src} caption={alt || undefined} />)
+      : typeof src === 'string' && experimentImage(src)
       ? <img className="experiment-inline" src={src} alt={alt || 'Sandbox figure'} loading="lazy" />
-      : <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span>),
-    // A code block keeps its exact text one click away.
-    ...(inline ? {} : { pre: ({ node, children: code }) => (
-      <div className="md-code">
+      // An image with no source is a slip of the writer, not something the reader should be told about.
+      : src ? <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span> : null),
+    // A ```chart block is drawn and an ```email block is a letter; any other code block keeps its exact text one click away.
+    ...(inline ? {} : { p: ({ node, children }) => hasChartImage(node, url => !!experimentChart(url)) ? <div>{children}</div> : <p>{children}</p>,
+      pre: ({ node, children: code }) => {
+      const source = chartFence(node)
+      if (source !== undefined) return <ChartBlock source={source} live={live} />
+      if (!quiet) {
+        const draft = emailFence(node)
+        if (draft !== undefined) return <EmailDraft source={draft} live={live} />
+      }
+      return <div className="md-code">
         <pre>{code}</pre>
         <CopyButton className="code-copy" label="Copy" title="Copy this code" text={() => hastText(node as HastNode | undefined)} />
       </div>
-    ) }),
+    } }),
     // Compact previews keep heading text and inline math without heading size.
     ...(inline ? { p: inlineText, h1: inlineText, h2: inlineText, h3: inlineText,
       h4: inlineText, h5: inlineText, h6: inlineText } : {}),
@@ -119,7 +223,7 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         </button>
       )
     },
-  }), [onCite, flagged, inline])
+  }), [onCite, flagged, inline, live, quiet])
   const source = useMemo(() => normalizeMath(children || '', mathProse), [children, mathProse])
   const plugins = useMemo<PluggableList>(() => {
     const list: PluggableList = [remarkGfm, remarkMath]
@@ -129,19 +233,111 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
     return list
   }, [onCite, papers, inline, quiet])
   const Wrapper = inline ? 'span' : 'div'
+  const box = useRef<HTMLElement>(null)
+  useWideFormulas(box, inline ? null : source)
+  // The typeset text: parsed, with its mathematics set by KaTeX, once per text and settings. A text drawn before (a
+  // conversation opened again) takes its earlier result instead of setting it again (a long literature review is a
+  // third of a second of KaTeX). Texts whose links call back into the page (citations) are set each time.
+  // A long text is typeset in sections (mathtext's splitSections), each kept on its own: put end to end they are the
+  // text typeset whole, and each is small enough to be prepared ahead without freezing the page (Warmup, `only`).
+  // A text set each time (citations, flags, a text still arriving) is set whole and never in sections: its result is
+  // not kept, so each section put on the page would set the whole text again, once a frame.
+  const whole = !!(onCite || flagged || papers?.size || live)
+  const sections = useMemo(() => (inline || whole || source.length <= LONG_TEXT ? null : splitSections(source)), [inline, whole, source])
+  // How many sections are on the page: at first those holding the first FIRST_CHARS characters the reader sees (the
+  // end of the text in a conversation, its start elsewhere), then more at each frame.
+  const first = useMemo(() => {
+    if (!sections) return 0
+    let chars = 0, n = 0
+    while (n < sections.length && chars < FIRST_CHARS) chars += sections[fromEnd ? sections.length - 1 - n++ : n++].text.length
+    return n
+  }, [sections, fromEnd])
+  const [shown, setShown] = useState(0)
+  const count = Math.max(shown, first)
+  const tree = useMemo(() => {
+    const make = (text: string) => ReactMarkdown({
+      remarkPlugins: plugins, components, urlTransform: safeUrl, children: text,
+      rehypePlugins: [rehypeNumericColumns, [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
+    })
+    if (whole) return only === undefined ? make(source) : null
+    const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', macrosKey(macros), text].join('\u0000')
+    if (!sections) return only === undefined || only === 0 ? typesetOnce(key(source), source.length, () => make(source)) : null
+    const one = (section: Section) => typesetOnce(key(section.text, section.cont), section.text.length,
+      () => (section.cont ? continuedList(make(section.text)) : make(section.text)))
+    if (only !== undefined) { if (sections[only]) one(sections[only]); return null }
+    // Only the sections put on the page so far (see `count` below) are typeset and drawn.
+    const hidden = sections.length - Math.min(count, sections.length)
+    return sections.map((section, index) => (fromEnd ? index >= hidden : index < sections.length - hidden)
+      ? <Fragment key={index}>{one(section)}</Fragment> : null)
+  }, [plugins, components, source, sections, only, count, fromEnd, katex, whole, inline, quiet, macros])
+  // A text in sections is put on the page over several frames, so that no single frame carries all of it: its
+  // typesetting when it was not prepared, then thousands of elements to create and lay out (78 formulas froze Firefox
+  // for 0.2 to 0.5 s, measured 2026-12-05). What the reader sees first comes first (`first`), the rest follows at a
+  // pace set by the machine: more sections per frame while frames stay short, fewer when one runs long.
+  const total = sections && only === undefined ? sections.length : 0
+  const pace = useRef({ step: 1, at: 0 })
+  const held = useRef<{ scroller: HTMLElement; bottom: number } | null>(null)
+  useLayoutEffect(() => {
+    const before = held.current, root = box.current
+    held.current = null
+    if (!before || !root) return
+    const moved = root.getBoundingClientRect().bottom - before.bottom
+    // Only when the new sections came in above the top of the view (and the browser has not already made up for it).
+    if (moved > 0 && root.getBoundingClientRect().top < before.scroller.getBoundingClientRect().top) before.scroller.scrollTop += moved
+  }, [count])
+  useEffect(() => {
+    if (count >= total) return
+    const frame = requestAnimationFrame((now) => {
+      const took = pace.current.at ? now - pace.current.at : 0
+      if (took && took < 28) pace.current.step = Math.min(4, pace.current.step + 1)
+      else if (took > 45) pace.current.step = 1
+      pace.current.at = now
+      // Sections arriving above what is on screen must not move it: where the text ends on screen is noted now and
+      // put back once they are in (the effect below).
+      const root = box.current, scroller = fromEnd ? root?.closest<HTMLElement>('.chat-scroll') : null
+      held.current = root && scroller ? { scroller, bottom: root.getBoundingClientRect().bottom } : null
+      setShown(Math.min(total, count + pace.current.step))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [count, total])
+  if (only !== undefined) return null
   return (
-    <Wrapper className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
-      <ReactMarkdown
-        remarkPlugins={plugins}
-        rehypePlugins={[[rehypeKatex, katex]]}
-        components={components}
-        urlTransform={safeUrl}
-      >
-        {source}
-      </ReactMarkdown>
+    <Wrapper ref={box as RefObject<HTMLDivElement & HTMLSpanElement>} className={(inline ? 'prose-inline' : 'prose') + (className ? ' ' + className : '')}>
+      {tree}
     </Wrapper>
   )
 })
+
+/** A piece of a long list typeset apart from its beginning: its list is marked so that the pieces read as one list
+ * (content.css, .md-cont). */
+function continuedList(tree: ReactNode): ReactNode {
+  if (!isValidElement(tree)) return tree
+  const children = Children.toArray((tree.props as { children?: ReactNode }).children)
+  const at = children.findIndex((child) => isValidElement(child))
+  const list = children[at]
+  if (!isValidElement(list) || (list.type !== 'ol' && list.type !== 'ul')) return tree
+  children[at] = cloneElement(list as ReactElement<{ className?: string }>, { className: 'md-cont' })
+  return <>{children}</>
+}
+
+// Typeset texts kept for the next drawing, the most recently used last, up to a total of TYPESET_CHARS characters.
+const TYPESET_CHARS = 3_000_000
+const typeset = new Map<string, { tree: ReactNode; size: number }>()
+let typesetSize = 0
+function typesetOnce(key: string, size: number, make: () => ReactNode) {
+  const kept = typeset.get(key)
+  if (kept) { typeset.delete(key); typeset.set(key, kept); return kept.tree }
+  const tree = make()
+  if (size > TYPESET_CHARS / 4) return tree
+  typeset.set(key, { tree, size })
+  typesetSize += size
+  for (const [old, entry] of typeset) {
+    if (typesetSize <= TYPESET_CHARS) break
+    typeset.delete(old)
+    typesetSize -= entry.size
+  }
+  return tree
+}
 
 /** One line of text with its mathematics typeset, shortened safely. */
 export function Inline({ children, limit, className, mathProse }: { children: string; limit?: number; className?: string; mathProse?: boolean }) {
@@ -153,7 +349,7 @@ export function StreamingMarkdown({ text, className }: { text: string; className
   const blocks = splitBlocks(text)
   return (
     <div className={'streaming' + (className ? ' ' + className : '')}>
-      {blocks.map((block, index) => <Markdown key={index}>{block}</Markdown>)}
+      {blocks.map((block, index) => <Markdown key={index} live>{block}</Markdown>)}
     </div>
   )
 }

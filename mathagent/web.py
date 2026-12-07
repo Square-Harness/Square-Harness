@@ -16,17 +16,28 @@ import textwrap
 import unicodedata
 from urllib.parse import urljoin, urlsplit
 
-from .literature import LiteratureError, MAX_BYTES, MAX_TEXT, _digest, _schema, decode_page, match_page, source_page, upgrade_url
+from .literature import LiteratureError, MAX_BYTES, MAX_TEXT, _digest, _schema, decode_page, match_page, source_page
 from .worker_errors import WorkerInputError
 
 
-VERSION = 'web-v4'
+VERSION = 'web-v7'
+DATA_KINDS = ('json', 'csv', 'tsv', 'text')
+INPUT_KINDS = (*DATA_KINDS, 'html')
 PAGE_ID = re.compile(r'page-[0-9a-f]{24}')
 META_BYTES = 12_000_000
 WEB_NAMES = frozenset({'open_url', 'read_page', 'search_page', 'read_references', 'search_web'})
 _VOID = frozenset({'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'})
 _BLOCK = frozenset({'p', 'div', 'section', 'article', 'main', 'br', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre'})
 _HIDDEN = frozenset({'script', 'style', 'noscript', 'nav', 'svg', 'template'})
+_CELLS = frozenset({'td', 'th'})
+# Page structure that a layout table's cell can hold. A row with any of it is read cell by cell as blocks.
+_STRUCTURE = frozenset({'section', 'article', 'main', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'table'})
+_GROUPS = frozenset({'thead', 'tbody', 'tfoot'})
+_LINE = 180  # Width of a wrapped text line.
+# The HTML table model's bounds for a cell's span; browsers clamp to the same values. A row is at most as wide
+# as one cell can be: wider spans hold no text and only cost time.
+_SPAN_LIMITS = {'colspan': 1000, 'rowspan': 65534}
+_SPAN = re.compile(r'[ \t\n\f\r]*\+?([0-9]+)')
 _HIDDEN_CLASSES = frozenset({'mw-editsection', 'mw-cite-backlink', 'navbox', 'vertical-navbox',
                             'toc', 'catlinks', 'sidebar', 'sistersitebox'})
 _REFERENCE_SECTIONS = frozenset({'references', 'reference', 'bibliography', 'further reading',
@@ -55,6 +66,8 @@ def _safe_error(exc):
     code, retryable = 'web_unavailable', False
     if isinstance(exc, LiteratureError) and exc.code == 'source_unavailable':
         code, retryable = 'retrieval_failed', True
+    elif isinstance(exc, LiteratureError) and exc.code == 'invalid_arguments':
+        code, retryable = 'invalid_arguments', True
     elif isinstance(exc, LiteratureError) and exc.code in ('unsupported_source_archive', 'source_access_denied', 'document_too_large'):
         code = exc.code
     elif isinstance(exc, LiteratureError) and exc.code in ('workflow_budget', 'request_budget'):
@@ -95,6 +108,162 @@ def _section_label(value):
     value = ''.join(c for c in value if not unicodedata.combining(c)).casefold()
     value = re.sub(r'^\s*\d+(?:\.\d+)*\s*', '', value.replace('_', ' ').replace('-', ' '))
     return _label(value).strip(' .:')
+
+
+def _table_shape(table):
+    """How to read a table: (holds data, its width in cells, has header markup).
+
+    A data table is read one row per line with tab-separated cells; a layout table lays out a page. After Mozilla
+    Readability's data-table test, counting only the table's own rows and cells, not those of a nested table: a
+    presentation role, a summary, a caption or header structure decides; then a nested table or a single row or
+    column means layout; otherwise the size decides. A layout row whose cells hold page structure is read cell
+    by cell as blocks, and each nested table is judged on its own. The width is the largest number of cells in a row.
+    """
+    if table.attrs.get('role', '').strip().lower() in ('presentation', 'none'):
+        return False, 0, False
+    own, nested, stack = [], False, list(table.children)
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, _Node) or node.hidden():
+            continue
+        table.check()
+        if node.tag == 'table':
+            nested = True
+            continue
+        own.append(node)
+        stack.extend(node.children)
+    rows = [n for n in own if n.tag == 'tr']
+    cells = [[c for c in r.children if isinstance(c, _Node) and c.tag in _CELLS and not c.hidden()] for r in rows]
+    width = max(map(len, cells), default=0)
+    if table.attrs.get('summary', '').strip() or any(
+            n.tag in ('col', 'colgroup', 'thead', 'tfoot', 'th') or (n.tag == 'caption' and n.text()) for n in own):
+        return True, width, True
+    if nested:
+        return False, width, False
+    columns = max((sum(_span(c, 'colspan') for c in row) for row in cells), default=0)
+    if len(rows) <= 1 or columns <= 1:
+        return False, width, False
+    return len(rows) >= 10 or columns > 4 or len(rows) * columns > 10, width, False
+
+
+def _row_groups(table):
+    """Each own row of a table, by id: (its row group's number, its index in the group, the group's size).
+
+    Rows inside a thead, tbody or tfoot form that group. Other rows, bare or inside another element (which an
+    HTML parser moves out of the table or closes before them), form an implied tbody. It ends at a caption, col,
+    colgroup or row group element, even a hidden one: the boundaries at which extraction ends row spans.
+    """
+    groups, implied = [], None
+    stack = [(child, None) for child in reversed(table.children)]  # (node, the rows of its explicit group)
+    while stack:
+        node, group = stack.pop()
+        if not isinstance(node, _Node) or node.tag == 'table':
+            continue
+        table.check()
+        if group is None and node.tag in ('caption', 'col', 'colgroup', *_GROUPS):
+            implied = None
+            if node.tag in _GROUPS and not node.hidden():
+                groups.append([])
+                stack.extend((child, groups[-1]) for child in reversed(node.children))
+            continue
+        if node.hidden():
+            continue
+        if node.tag == 'tr':
+            if group is None and implied is None:
+                implied = []
+                groups.append(implied)
+            (implied if group is None else group).append(node)
+            continue
+        stack.extend((child, group) for child in reversed(node.children))
+    return {id(row): (number, index, len(rows)) for number, rows in enumerate(groups) for index, row in enumerate(rows)}
+
+
+def _inline_row(row):
+    """A row of a layout table that still reads as one line of cells.
+
+    Page structure in a cell (a heading, a list item, a nested table) splits the row into blocks. So do paragraphs
+    and line breaks around more text than fits on a line, as in a comment thread; around less, as in a small table
+    of short cells, they only separate words. A row of inline content, such as an equation, stays one line.
+    """
+    stack, blocks, chars = list(row.children), False, 0
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, _Node):
+            chars += len(_label(node))
+        elif not node.hidden():
+            row.check()
+            if node.tag in _STRUCTURE:
+                return False
+            blocks = blocks or node.tag in _BLOCK
+            if node.tag in {'math', 'img'} and (node.tag == 'img' or node.attrs.get('alttext') or node.attrs.get('aria-label')):
+                chars += len(node.text())  # Read as its text alternative, as extraction renders it.
+            else:
+                stack.extend(node.children)
+        if blocks and chars > _LINE:
+            return False
+    return True
+
+
+def _span(cell, name):
+    """A cell's span under the HTML rules for non-negative integers. A row span of 0 runs to the end of its row group."""
+    match = _SPAN.match(cell.attrs.get(name, '')) if cell is not None else None
+    digits = (match.group(1).lstrip('0') or '0') if match else '1'
+    value = int(digits) if len(digits) <= 6 else _SPAN_LIMITS[name]
+    if not value:
+        value = _SPAN_LIMITS[name] if name == 'rowspan' and match else 1
+    return min(value, _SPAN_LIMITS[name])
+
+
+def _table_row(texts, cells, table, charge):
+    """Place a row's cells by the HTML table model: a column span leaves empty cells, a row span continues below.
+
+    `table['carried']` maps a column to (text, rows left) for cells spanning down from earlier rows of the same row
+    group. Their text is repeated in each row if it fits on one line (longer text is prose and stays in its own
+    row). In a table without header markup, a cell spanning its whole row group labels it, as a number labels a
+    multi-line equation, and is shown once; with headers it is a value of each row. The empty columns at the end
+    of the row are dropped, except those a cell of the row spans within the table's width; an empty cell of the
+    row is kept. `charge` counts the columns placed, so that span attributes cost no more than the text they could
+    produce.
+    """
+    carried, out, kept = table['carried'], [], 0
+    _, index, size = table['row']
+
+    def advance(column):
+        text, left = carried[column]
+        if left > 1:
+            carried[column] = (text, left - 1)
+        else:
+            del carried[column]
+        return text
+
+    def take_carried():
+        nonlocal kept
+        while len(out) in carried:
+            out.append(advance(len(out)))
+            kept = len(out) if out[-1] else kept
+
+    limit = _SPAN_LIMITS['colspan']
+    for text, cell in zip(texts, cells):
+        take_carried()
+        start, rows = len(out), _span(cell, 'rowspan')
+        columns = max(1, min(_span(cell, 'colspan'), limit - start))
+        charge(columns)
+        for column in range(start + 1, start + columns):
+            if column in carried:  # Overlapping spans are a table error; the earlier span still ends on time.
+                advance(column)
+        out.extend([text] + [''] * (columns - 1))
+        kept = max(start + 1, min(start + columns, table['width']))
+        if rows > 1:
+            repeat = len(text) <= _LINE and not (index == 0 and rows >= size and not table['headed'])
+            for column in range(start, start + columns):
+                carried[column] = (text if column == start and repeat else '', rows - 1)
+    charge(len(carried))
+    for column in sorted(c for c in carried if c >= len(out)):
+        if column >= len(out) and column in carried:
+            charge(column - len(out))
+            out.extend([''] * (column - len(out)))  # Empty slots before a later spanning cell.
+            take_carried()
+    return out[:kept]
 
 
 class _Node:
@@ -154,8 +323,17 @@ class _HTMLPage(HTMLParser):
         if self.math_skip:
             self.math_skip += tag not in _VOID
             return
+        if tag in ('caption', 'col', 'colgroup', *_GROUPS):
+            # As in an HTML parser, a table section closes what is still open in its table: sections, rows and
+            # cells whose end tags are optional. A col stays in an open colgroup; template contents stay inert.
+            boundary = ('table', 'template', 'colgroup') if tag == 'col' else ('table', 'template')
+            for index in range(len(self.stack) - 1, 0, -1):
+                if self.stack[index].tag in boundary:
+                    del self.stack[index + 1:]
+                    break
         implied = {'p': {'p'}, 'li': {'li'}, 'dt': {'dt', 'dd'}, 'dd': {'dt', 'dd'},
-                   'tr': {'tr'}, 'td': {'td', 'th'}, 'th': {'td', 'th'}, 'option': {'option'}}
+                   'tr': {'tr', 'caption', 'colgroup'}, 'td': {'td', 'th', 'caption', 'colgroup'},
+                   'th': {'td', 'th', 'caption', 'colgroup'}, 'option': {'option'}}
         stops = {'li': {'ul', 'ol'}, 'dt': {'dl'}, 'dd': {'dl'},
                  'tr': {'table'}, 'td': {'tr', 'table'}, 'th': {'tr', 'table'}}
         for index in range(len(self.stack) - 1, 0, -1):
@@ -167,6 +345,13 @@ class _HTMLPage(HTMLParser):
                 break
         if self.nodes >= 100000 or len(self.stack) >= 128:
             raise WebError('HTML structure exceeds the bounded reader limits.', code='unsupported_document')
+        if tag in ('td', 'th') and next((n.tag for n in reversed(self.stack) if n.tag in ('tr', 'table', *_GROUPS)),
+                                        None) not in (None, 'tr'):
+            # A cell outside a row starts one, as in an HTML parser.
+            row = _Node('tr', (), self.stack[-1])
+            self.stack[-1].children.append(row)
+            self.stack.append(row)
+            self.nodes += 1
         node = _Node(tag, attrs, self.stack[-1])
         self.stack[-1].children.append(node)
         self.nodes += 1
@@ -193,6 +378,8 @@ class _HTMLPage(HTMLParser):
             if self.stack[index].tag == tag:
                 del self.stack[index:]
                 return
+            if self.stack[index].tag == 'table' and tag in ('caption', 'colgroup', *_GROUPS):
+                return  # As in an HTML parser, a section end tag never closes an enclosing table's section.
 
     def handle_data(self, data):
         self.check()
@@ -206,8 +393,15 @@ class _HTMLPage(HTMLParser):
 
     def content_root(self):
         nodes = list(self.root.walk())
-        for predicate in (lambda n: 'mw-parser-output' in n.classes,
-                          lambda n: n.tag == 'article', lambda n: n.tag == 'main',
+        # Event programmes and news indexes often contain one <article> per item.
+        # In that case the whole main region (or body) is the readable source.
+        articles = [n for n in nodes if n.tag == 'article']
+        # A MediaWiki page can render status badges (such as page protection) with the same class
+        # before the article; the article's own output sits in #mw-content-text.
+        for predicate in (lambda n: 'mw-parser-output' in n.classes
+                          and any(a.attrs.get('id') == 'mw-content-text' for a in n.ancestors()),
+                          lambda n: 'mw-parser-output' in n.classes,
+                          lambda n: n.tag == 'main', lambda n: len(articles) == 1 and n is articles[0],
                           lambda n: n.attrs.get('id') == 'mw-content-text', lambda n: n.tag == 'body'):
             node = next((n for n in nodes if predicate(n)), None)
             if node is not None:
@@ -217,7 +411,25 @@ class _HTMLPage(HTMLParser):
     def extract(self, source_url):
         root = self.content_root()
         lines, buffer, anchor_segments, active_anchors = [], [], [], []
-        buffered_chars = 0
+        tables = []  # Open tables, innermost last, each with its shape, the row spans carried down and its row group.
+        spans = []  # [first line, last line, rows] of each data table read one row per line, in page order.
+        buffered_chars = emitted = placed = 0
+
+        def emit(new):
+            nonlocal emitted
+            # Stop as soon as the text passes the limit checked below, before a large page is built in memory.
+            emitted += sum(len(line) + 1 for line in new)
+            if emitted > MAX_TEXT:
+                raise WebError('Extracted page exceeds the 4 MB text limit.', code='unsupported_document')
+            lines.extend(new)
+
+        def charge(columns):
+            nonlocal placed
+            # The columns that data rows place, empty ones included: span attributes may cost no more than the text.
+            self.check()
+            placed += columns
+            if placed > MAX_TEXT:
+                raise WebError('The page\'s tables exceed the 4 MB text limit.', code='unsupported_document')
 
         def append(value):
             nonlocal buffered_chars
@@ -227,14 +439,38 @@ class _HTMLPage(HTMLParser):
                 anchor_segments.extend((anchor, buffered_chars, buffered_chars + len(value)) for anchor in active_anchors)
             buffered_chars += len(value)
 
-        def flush():
+        def flush(cells=None, table=None):
             nonlocal buffered_chars
             self.check()
+            if cells is not None:
+                # Keep a row on one line, including empty columns and links spanning an entire cell. Text before the
+                # first cell belongs to it. Spans are placed in a data table (`table`), where a row of spans alone
+                # still takes its place.
+                if cells:
+                    bounds = [i for i, _ in cells]
+                    texts = [_label(''.join(buffer[i:j])) for i, j in zip([0, *bounds[1:]], [*bounds[1:], len(buffer)])]
+                    nodes = [cell for _, cell in cells]
+                else:
+                    stray = _label(''.join(buffer))
+                    texts, nodes = ([stray], [None]) if stray else ([], [])
+                text = '\t'.join(texts if table is None else _table_row(texts, nodes, table, charge))
+                if text.strip():
+                    emit([text])
+                    if table is not None:
+                        first, _, rows = table['lines'] or (len(lines), 0, 0)
+                        table['lines'] = (first, len(lines), rows + 1)
+                    for anchor, _, _ in anchor_segments:
+                        anchor.anchor_start = anchor.anchor_start or len(lines)
+                        anchor.anchor_end = len(lines)
+                buffer.clear()
+                anchor_segments.clear()
+                buffered_chars = 0
+                return
             raw = ''.join(buffer)
             text = _label(raw)
             buffer.clear()
             if text:
-                wrapped = textwrap.wrap(text, width=180, break_long_words=False, break_on_hyphens=False) or [text]
+                wrapped = textwrap.wrap(text, width=_LINE, break_long_words=False, break_on_hyphens=False) or [text]
                 # Map visible anchor characters through whitespace normalization
                 # and wrapping. A pending buffer is not yet a rendered line.
                 words, normalized_starts, offset = list(re.finditer(r'\S+', raw)), [], 0
@@ -264,15 +500,37 @@ class _HTMLPage(HTMLParser):
                     last_line = base + bisect_right(line_ends, max(first_char, last_char))
                     anchor.anchor_start = min(anchor.anchor_start or first_line, first_line)
                     anchor.anchor_end = max(anchor.anchor_end, last_line)
-                lines.extend(wrapped)
+                emit(wrapped)
             anchor_segments.clear()
             buffered_chars = 0
 
-        def render(node):
+        def render(node, row=None):
+            # `row` is the data row being read: (its table, its cells so far). Blocks, and the cells of a layout
+            # table, start a new line; inside a data row they only separate words, as does a nested table's text.
             if node.hidden():
                 return
-            if node.tag in _BLOCK:
-                flush()
+            if node.tag == 'table':
+                data, width, headed = _table_shape(node)
+                tables.append({'node': node, 'data': data, 'width': width, 'headed': headed, 'carried': {},
+                               'rows': _row_groups(node) if data else {}, 'row': (None, 0, 1), 'lines': None})
+            table = tables[-1] if tables else None
+            new_row = node.tag == 'tr' and row is None and table is not None and (table['data'] or _inline_row(node))
+            own_cell = node.tag in _CELLS and row is not None and table['node'] is row[0]
+            block = not own_cell and (node.tag in _BLOCK or node.tag in _CELLS)
+            if block:
+                if row is None:
+                    flush()
+                else:
+                    append(' ')
+            if new_row:
+                row = (table['node'], [])
+                group = table['rows'].get(id(node), (None, 0, 1))
+                if group[0] != table['row'][0]:
+                    table['carried'].clear()  # A row span ends with its row group.
+                table['row'] = group
+            if own_cell:
+                append(' ')  # Keeps text outside the cells (malformed rows) a separate word.
+                row[1].append((len(buffer), node))
             node.start = len(lines) + 1
             if node.tag == 'a':
                 active_anchors.append(node)
@@ -281,13 +539,24 @@ class _HTMLPage(HTMLParser):
             else:
                 for child in node.children:
                     if isinstance(child, _Node):
-                        render(child)
+                        render(child, row)
                     else:
                         append(child)
             if node.tag == 'a':
                 active_anchors.pop()
-            if node.tag in _BLOCK:
-                flush()
+            if new_row:
+                flush(row[1], table if table['data'] else None)
+            elif own_cell:
+                append(' ')
+            elif block:
+                if row is None:
+                    flush()
+                else:
+                    append(' ')
+            if node.tag == 'table':
+                done = tables.pop()
+                if done['lines']:
+                    spans.append(list(done['lines']))
             node.end = max(node.start, len(lines) + bool(buffer))
 
         render(root)
@@ -399,14 +668,35 @@ class _HTMLPage(HTMLParser):
         references.sort(key=lambda reference: reference['start_line'])
         for index, reference in enumerate(references, 1):
             reference['id'] = f'ref-{index:05d}'
+        # Keep menu and media destinations available even when the readable
+        # article excludes them. They have no line citation in the article.
+        seen = {link['url'] for link in links}
+        for node in self.root.walk():
+            media = node.tag in ('iframe', 'video', 'audio') or (
+                node.tag == 'source' and node.parent.tag in ('video', 'audio'))
+            if not media and (node.tag != 'a' or node.start):
+                continue
+            href = node.attrs.get('src' if media else 'href', '').strip()
+            if not href or href.startswith('#') or any(
+                a.tag in {'script', 'style', 'template', 'noscript', 'svg', 'head'} or 'hidden' in a.attrs
+                or a.attrs.get('aria-hidden') == 'true' for a in (node, *node.ancestors())
+            ):
+                continue
+            link = self._link(node, source_url, len(links) + 1, href=href)
+            if not link['url'] or link['url'] in seen:
+                continue
+            seen.add(link['url'])
+            link.update(text=node.attrs.get('aria-label') or node.attrs.get('title') or link['text'] or node.tag,
+                        start_line=0, end_line=0, location_precision='embedded_media' if media else 'navigation')
+            links.append(link)
         if not detected:
             warning = 'No bibliography structure was detected. This does not establish that the page has no references.'
         return text, headings, links, references, {'kind': coverage,
-            'complete': detected and not nested and coverage != 'unstructured_section', 'warning': warning}
+            'complete': detected and not nested and coverage != 'unstructured_section', 'warning': warning}, sorted(spans)
 
     @staticmethod
-    def _link(node, source_url, ordinal):
-        href = node.attrs['href']
+    def _link(node, source_url, ordinal, *, href=None):
+        href = node.attrs['href'] if href is None else href
         try:
             resolved = urljoin(source_url, href)
             scheme = urlsplit(resolved).scheme.casefold()
@@ -423,19 +713,22 @@ class _HTMLPage(HTMLParser):
 
 
 class WebTools:
-    def __init__(self, literature):
+    def __init__(self, literature, *, max_result_chars=None):
         self.literature = literature
+        self.max_result_chars = max_result_chars
 
     def schemas(self):
         string, integer = {'type': 'string'}, {'type': 'integer'}
         return [
-            _schema('open_url', 'Read a specified public HTTPS HTML/PDF/text URL or explicit arXiv /src/ source URL; no search key needed. '
+            _schema('open_url', 'Read a public HTTPS URL, including HTML, PDF, plain text, JSON, CSV, TSV and explicit arXiv /src/ sources. '
                     'arXiv source bundles are read without executing TeX, only when site access rules permit. If source download is denied, request an uploaded .tar.gz/.tgz bundle. '
-                    'Returns a cached source index, not the complete page. Use next_link_offset or next_heading_offset to continue the index. For an oversized entry, follow its index_cursor until next_column is null.', {'url': string, 'link_offset': integer, 'heading_offset': integer, 'index_kind': {'type': 'string', 'enum': ['links', 'headings', 'source_files']}, 'index_offset': integer, 'index_column': integer}, ['url']),
+                    'Returns an index and a short opening passage when space permits. Links include navigation and embedded media. Use next_link_offset or next_heading_offset to continue the index. For an oversized entry, follow its index_cursor until next_column is null.', {'url': string, 'link_offset': integer, 'heading_offset': integer, 'index_kind': {'type': 'string', 'enum': ['links', 'headings', 'source_files']}, 'index_offset': integer, 'index_column': integer}, ['url']),
             _schema('read_page', 'Read exact cached page lines and nearby hyperlinks. Use next_line and next_column to '
                     'read further ranges when truncated.', {'page_id': string, 'start_line': integer, 'end_line': integer, 'start_column': integer}, ['page_id']),
-            _schema('search_page', 'Literal search within a cached page; passages are partial source excerpts.',
-                    {'page_id': string, 'query': string, 'offset': integer, 'limit': integer}, ['page_id', 'query']),
+            _schema('search_page', 'Search cached passages for a literal phrase. With in_links=true, find links '
+                    'across the entire page index by words in their label or URL, including navigation and embedded_media.',
+                    {'page_id': string, 'query': string, 'in_links': {'type': 'boolean'},
+                     'offset': integer, 'limit': integer}, ['page_id', 'query']),
             _schema('read_references', 'Read all detected bibliography entries by pagination, including sources '
                     'without links. Use next_start and next_column; concatenate reference_json fragments when present. Inspect coverage_complete before claiming completeness.',
                     {'page_id': string, 'start': integer, 'limit': integer, 'start_column': integer}, ['page_id']),
@@ -473,24 +766,29 @@ class WebTools:
         return value
 
     def _cap(self):
-        return self.literature.result_room()
+        room = self.literature.result_room()
+        return room if self.max_result_chars is None else min(room, self.max_result_chars)
 
     @staticmethod
     def _structure(metadata):
-        return {key: metadata[key] for key in ('headings', 'links', 'references', 'reference_coverage',
+        return {key: metadata[key] for key in ('headings', 'links', 'references', 'reference_coverage', 'tables',
                 'source_format', 'source_files', 'source_files_total', 'source_warnings') if key in metadata}
 
     def open_url(self, url, link_offset=0, heading_offset=0, index_kind=None, index_offset=0, index_column=1):
         if any(type(n) is not int or n < 0 for n in (link_offset, heading_offset, index_offset)):
             raise WebError('Use nonnegative index offsets.', code='invalid_arguments')
-        url = upgrade_url(url)  # an http:// arXiv, DOI or zbMATH link is read over HTTPS
+        requested_url = url
+        # Academic directories often retain an old http link. Try its HTTPS
+        # counterpart under the same public-host rules as any supplied URL.
+        if isinstance(url, str) and url.lower().startswith('http://'):
+            url = 'https://' + url[7:]
         self.literature._url(url)  # A specified URL never needs a search-provider credential.
         document = self.literature.open_paper(url)
         page_id = 'page-' + _digest(document['canonical_identifier'] + ':' + document['sha256']
                                   + ':' + document['text_sha256'] + ':' + VERSION)[:24]
         cached = self.literature._read(('web-pages', page_id + '.json'), META_BYTES)
         if cached is not None:
-            metadata, _ = self._page(page_id)
+            metadata, lines = self._page(page_id)
         else:
             raw_path = self.literature._path('documents', document['original_file'])
             if not raw_path.is_file() or raw_path.stat().st_size > MAX_BYTES:
@@ -504,13 +802,15 @@ class WebTools:
                 for offset in range(0, len(decoded), 8192):
                     self.literature._remaining_timeout()
                     parser.feed(decoded[offset:offset + 8192])
-                text, headings, links, references, coverage = parser.extract(document['source_url'])
+                text, headings, links, references, coverage, tables = parser.extract(document['source_url'])
                 self.literature._remaining_timeout()
                 source_kind = 'html'
             else:
-                _, lines = self.literature._document(document['document_id'])
-                text = '\n'.join(lines)
-                headings, links, references = [], [], []
+                # Keep quoted line endings and Unicode separators intact for structured data.
+                _, text = self.literature._document_text(document['document_id'])
+                if document.get('source_kind') not in DATA_KINDS:
+                    text = '\n'.join(text.splitlines())
+                headings, links, references, tables = [], [], [], []
                 source_kind = document.get('source_kind') or ('pdf' if document['original_file'].endswith('.pdf') else 'text')
                 coverage = {'kind': 'not_detected', 'complete': False,
                             'warning': 'Structured bibliography extraction is available for HTML pages; read the cached text for this source.'}
@@ -519,7 +819,8 @@ class WebTools:
                 'final_url': document['source_url'], 'retrieved_at': document['retrieved_at'],
                 'source_sha256': document['sha256'], 'text_sha256': _digest(text), 'extractor': VERSION,
                 'source_kind': source_kind, 'title': document.get('title', ''), 'total_lines': len(text.splitlines()),
-                'headings': headings, 'links': links, 'references': references, 'reference_coverage': coverage}
+                'headings': headings, 'links': links, 'references': references, 'reference_coverage': coverage,
+                'tables': tables}
             for key in ('source_format', 'source_files', 'source_files_total', 'source_warnings'):
                 if key in document:
                     metadata[key] = document[key]
@@ -529,6 +830,7 @@ class WebTools:
                 raise WebError('Extracted page structure exceeds the cache bound.', code='unsupported_document')
             self.literature._write(('web-pages', page_id + '.txt'), text)
             self.literature._write(('web-pages', page_id + '.json'), serialized)
+            lines = text.splitlines()
         if index_kind is not None:
             if index_kind not in ('links', 'headings', 'source_files') or index_offset >= len(metadata.get(index_kind, [])):
                 raise WebError('Choose an existing index entry.', code='invalid_arguments')
@@ -541,7 +843,8 @@ class WebTools:
                     'next_offset': index_offset + 1 if index_offset + 1 < len(metadata[index_kind]) else None}
         result = {key: metadata[key] for key in ('page_id', 'document_id', 'source_url', 'final_url',
             'retrieved_at', 'source_sha256', 'text_sha256', 'source_kind', 'title', 'total_lines')}
-        result.update(requested_url=url, cached=bool(cached), headings=[],
+        result.update(requested_url=requested_url, cached=bool(document.get('cached')), stale_cache=bool(document.get('stale_cache')),
+                      retrieved_at=document['retrieved_at'], headings=[],
                       headings_total=len(metadata['headings']), links=[],
                       links_total=len(metadata['links']), reference_count=len(metadata['references']),
                       reference_coverage=copy.deepcopy(metadata['reference_coverage']),
@@ -551,6 +854,9 @@ class WebTools:
                 result[key] = copy.deepcopy(metadata[key])
         if metadata['source_kind'] == 'tex_source':
             result['next_action'] = 'Read or search the cached source lines, including FILE MANIFEST and file boundaries. TeX includes and macros were not expanded; no source commands were executed.'
+        elif metadata['source_kind'] in DATA_KINDS:
+            result['next_action'] = ('Check the response for data or an API error. Use read_page with next_line and '
+                                     'next_column to continue the preview, including within a single long line.')
         # The full structural lists remain cached; index previews explicitly
         # advertise their limits rather than changing stored bibliography data.
         result.update(link_offset=link_offset, heading_offset=heading_offset,
@@ -563,6 +869,20 @@ class WebTools:
         else:
             files = []
         room = self._cap() - len(json.dumps(result, ensure_ascii=False)) - 256
+        if not link_offset and not heading_offset and lines and room > 1200:
+            preview = source_page(lines, page_id, {}, 1, min(6, len(lines)), 1, min(1600, room // 2))
+            result['preview'] = preview
+            room -= len(json.dumps(preview, ensure_ascii=False)) + 16
+            media = [link for link in metadata['links'] if link.get('location_precision') == 'embedded_media']
+            if media:
+                result['media_total'] = len(media)
+                result['media_links'] = []
+                for link in media[:3]:
+                    size = len(json.dumps(link, ensure_ascii=False)) + 2
+                    if size > room // 2:
+                        break
+                    result['media_links'].append(link)
+                    room -= size
         full_room = room
         for key, collection, offset in [('headings', metadata['headings'], heading_offset),
                                         ('links', metadata['links'], link_offset), ('source_files', files, 0)]:
@@ -587,7 +907,24 @@ class WebTools:
             result['source_files_truncated'] = len(result['source_files']) < len(files)
         return result
 
+    def data_text(self, source, tables=False):
+        """Read the complete extraction tied to a public source receipt, without network access.
+
+        With `tables`, also return where its data tables are: [first line, last line, rows] of each.
+        """
+        metadata, text = self._page_text(source['page_id'])
+        if (metadata.get('source_kind') not in INPUT_KINDS
+                or metadata['source_kind'] != source['source_kind']
+                or metadata['text_sha256'] != source.get('text_sha256')
+                or metadata['source_url'].partition('#')[0] != source.get('source_url')):
+            raise WebError('Data differs from the opened source.', code='source_integrity_error')
+        return (text, metadata.get('tables') or []) if tables else text
+
     def _page(self, page_id):
+        metadata, text = self._page_text(page_id)
+        return metadata, text.splitlines()
+
+    def _page_text(self, page_id):
         if not isinstance(page_id, str) or not PAGE_ID.fullmatch(page_id):
             raise WebError('Unknown page identifier; use open_url first.', code='unknown_page')
         raw = self.literature._read(('web-pages', page_id + '.json'), META_BYTES)
@@ -602,7 +939,9 @@ class WebTools:
             valid = False
         if not valid:
             raise WebError('Cached page evidence changed; hash verification failed.', code='source_integrity_error')
-        return metadata, text.splitlines()
+        if self.literature.assigned_sources is not None:
+            self.literature.document_metadata(metadata['document_id'])
+        return metadata, text
 
     @staticmethod
     def _source(metadata):
@@ -626,9 +965,35 @@ class WebTools:
                 room -= cost
         return page
 
-    def search_page(self, page_id, query, offset=0, limit=None):
+    def search_page(self, page_id, query, offset=0, limit=None, in_links=False):
         query = self._query(query, 1)
         metadata, lines = self._page(page_id)
+        if type(in_links) is not bool:
+            raise WebError('in_links must be a boolean.', code='invalid_arguments')
+        if in_links:
+            if type(offset) is not int or offset < 0 or limit is not None and (type(limit) is not int or limit < 1):
+                raise WebError('Use a nonnegative offset and a positive limit.', code='invalid_arguments')
+            words = query.casefold().split()
+            found = []
+            for link in metadata['links']:
+                fields = ' '.join(str(link.get(k) or '') for k in ('text', 'url', 'location_precision')).casefold()
+                if link.get('url') and all(word in fields for word in words):
+                    found.append(link)
+            result = {**self._source(metadata), 'query': query, 'total_matches': len(found),
+                      'links': [], 'next_offset': None}
+            room = self._cap() - len(json.dumps(result, ensure_ascii=False)) - 64
+            for link in found[offset:offset + (limit or 10)]:
+                size = len(json.dumps(link, ensure_ascii=False)) + 2
+                if size > room:
+                    if not result['links']:
+                        raise WebError('Link exceeds the preview budget. Use open_url with its links index cursor.',
+                                       code='web_budget_exhausted')
+                    break
+                result['links'].append(link)
+                room -= size
+            end = offset + len(result['links'])
+            result['next_offset'] = end if end < len(found) else None
+            return result
         def annotate(hit):
             hit['links'] = []
             room = max(0, self._cap() - len(json.dumps(hit, ensure_ascii=False)) - 512)
@@ -682,11 +1047,9 @@ class WebTools:
                       pagination_complete=finished, complete=finished and bool(coverage['complete']), truncated=end < stop)
         return result
 
-    def search_web(self, query, limit=5, offset=0):
-        # The existing provider cache is available offline, and lack of a key
-        # never affects open_url for a supplied source URL.
+    def search_web(self, query, limit=5, offset=0, freshness=None):
         query = self._query(query, limit)
-        result = copy.deepcopy(self.literature.search_web(query, limit, offset=offset))
+        result = copy.deepcopy(self.literature.search_web(query, limit, offset=offset, freshness=freshness))
         # Fit descriptive fields before dropping complete identities. A normal
         # long search result must not become a false budget-exhausted error.
         cap = self._cap()

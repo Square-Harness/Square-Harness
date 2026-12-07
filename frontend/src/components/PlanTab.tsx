@@ -19,7 +19,9 @@ function taskMark(status: string): Variant {
     case 'complete': case 'completed': case 'done': case 'finished': return 'complete'
     case 'failed': case 'error': return 'halted'
     case 'paused': case 'interrupted': return 'paused'
-    case 'skipped': case 'blocked': case 'stopped': case 'cancelled': return 'halted'
+    // Stopped or cancelled on request, or skipped: neutral. Red is for what failed or could not run.
+    case 'stopped': case 'cancelled': case 'skipped': return 'spent'
+    case 'blocked': return 'halted'
     default: return 'waiting'
   }
 }

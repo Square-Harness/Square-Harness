@@ -6,7 +6,7 @@ import json
 import re
 from urllib.parse import parse_qs, unquote_plus, urlsplit
 
-from .literature import LiteratureError, LiteratureTools, question_urls
+from .literature import PROVIDERS, LiteratureError, LiteratureTools, question_urls
 from .numerics.artifacts import ExperimentStore
 from .numerics.session import normalize_code
 from .proof_policy import evidence_policy
@@ -15,6 +15,46 @@ from .source_tasks import instruction_prose, scoped_literature
 
 PAPER_TOOLS = ('search_papers', 'open_paper', 'search_paper', 'read_paper')
 SANDBOX_TOOLS = ('execute_python', 'read_experiment')
+MAX_QUERIES = 8  # queries in one search_papers call
+# TeX markup and relation signs: a catalogue search reads titles and abstracts, where a formula typed by the model
+# never matches. L^2, Tr(A) or a one-letter name are accepted.
+FORMULA = re.compile(r'[\\${}=<>≤≥≠]')
+SEARCH = {'type': 'function', 'function': {
+    'name': 'search_papers',
+    'description': (
+        'Search scholarly records for several queries at once: up to 8 short queries in plain words that together '
+        'cover the topic (synonyms, the usual name of the object or inequality, related theorems and authors). '
+        'A search reads titles, abstracts and catalogue data, not full text. arXiv returns only records that '
+        'contain every word of a query, so keep its queries to a few words. Write words, not formulas: a query with '
+        'TeX markup ($, backslash, braces) or a relation sign (=, <, >, ≤, ≥) is not run; L^2 or Tr(A) are fine. '
+        'zbMATH (au: author, ti: title words) and Crossref also find books. Duplicates are merged: each record lists '
+        'the queries that found it. Abstracts are not proof evidence; open and read a source before relying on it.'),
+    'parameters': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'queries': {'type': 'array', 'minItems': 1, 'maxItems': MAX_QUERIES, 'items': {'type': 'string'}},
+        'provider': {'type': 'string', 'enum': list(PROVIDERS)},
+        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 20, 'description': 'Records per query (default 5).'},
+        'sort': {'type': 'string', 'enum': ['relevance', 'newest'], 'description': 'newest: arXiv only.'}},
+        'required': ['queries']}}}
+
+
+def _record_key(record):
+    """One work found by several queries: its DOI, else its arXiv or catalogue identifier, else its title."""
+    for value in (record.get('doi'), record.get('identifier'), record.get('url')):
+        if isinstance(value, str) and value.strip():
+            return value.strip().lower()
+    return ' '.join(re.findall(r'\w+', str(record.get('title') or '').lower())) or None
+
+
+def _record(record):
+    kept = {key: record[key] for key in ('title', 'year', 'doi', 'identifier', 'url', 'type', 'source')
+            if record.get(key)}
+    if isinstance(record.get('authors'), list):
+        kept['authors'] = record['authors'][:4] + (['et al.'] if len(record['authors']) > 4 else [])
+    abstract = record.get('abstract')
+    if isinstance(abstract, str) and abstract.strip():
+        abstract = ' '.join(abstract.split())
+        kept['abstract'] = abstract[:300] + ('…' if len(abstract) > 300 else '')
+    return kept
 
 
 def outbound_terms(url):
@@ -81,7 +121,8 @@ class ProofDesk:
         papers = PAPER_TOOLS
         if self.assigned_documents is not None:
             papers = ('search_paper', 'read_paper') if self.assigned_documents else ()
-        schemas = [s for s in self.literature.schemas() if s['function']['name'] in papers]
+        schemas = [SEARCH if s['function']['name'] == 'search_papers' else s
+                   for s in self.literature.schemas() if s['function']['name'] in papers]
         if self.numerics is not None:
             for item in self.numerics.schemas():
                 name = item['function']['name']
@@ -104,9 +145,11 @@ class ProofDesk:
                 library = self.literature
                 if self.assigned_documents is not None and name not in ('search_paper', 'read_paper'):
                     raise ValueError('This request limits evidence to the assigned sources.')
-                if name in ('search_papers', 'open_paper') and library.online:
-                    query = arguments.get('query') if name == 'search_papers' else arguments.get('identifier_or_url')
-                    if isinstance(query, str) and not (name == 'open_paper' and query in self.requested_urls):
+                if name == 'search_papers':
+                    return self._search(arguments)
+                if name == 'open_paper' and library.online:
+                    query = arguments.get('identifier_or_url')
+                    if isinstance(query, str) and query not in self.requested_urls:
                         self._check_text([unquote_plus(query)])
                 return library.execute(name, arguments)
             if name in SANDBOX_TOOLS and self.numerics is not None:
@@ -116,6 +159,57 @@ class ProofDesk:
             raise ValueError(f'Unavailable Proof tool: {name}')
         except (ValueError, TypeError, OSError) as exc:
             return json.dumps({'error': str(exc)})
+
+    def _search(self, arguments):
+        """Run each query in turn through the paper library and merge the records they found."""
+        queries = arguments.get('queries')
+        if queries is None and isinstance(arguments.get('query'), str):
+            queries = [arguments['query']]  # a call written before searches were batched
+        if (not isinstance(queries, list) or not 1 <= len(queries) <= MAX_QUERIES
+                or not all(isinstance(q, str) and q.strip() for q in queries)):
+            raise ValueError(f'Give queries: a list of 1 to {MAX_QUERIES} nonempty search strings.')
+        unknown = set(arguments) - {'queries', 'query', 'provider', 'limit', 'sort'}
+        if unknown:
+            raise ValueError('Unknown search_papers argument: ' + ', '.join(sorted(unknown)))
+        provider, limit = arguments.get('provider', 'arxiv'), arguments.get('limit', 5)
+        if type(limit) is not int or not 1 <= limit <= 20:
+            raise ValueError('limit is the number of records per query, from 1 to 20.')
+        options = {'provider': provider, 'limit': limit, **({'sort': arguments['sort']} if 'sort' in arguments else {})}
+        searches, found = [], {}
+        for query in dict.fromkeys(' '.join(q.split()) for q in queries):
+            search = {'query': query}
+            searches.append(search)
+            signs = sorted(set(FORMULA.findall(query)))
+            if signs:
+                search['error'] = ('Not run: write words, not a formula (remove ' + ' '.join(signs) + '). '
+                                   'For example: heat kernel upper bound Riemannian manifold.')
+                continue
+            try:
+                if self.literature.online:
+                    self._check_text([unquote_plus(query)])
+                value = json.loads(self.literature.execute('search_papers', {'query': query, **options}))
+            except (LiteratureError, ValueError) as exc:
+                value = {'error': str(exc)}
+            if value.get('error'):
+                search['error'] = value['error']
+                continue
+            records = value.get('results') or []
+            search['records'] = len(records)
+            for record in records:
+                key = _record_key(record)
+                if key is None:
+                    continue
+                entry = found.setdefault(key, {**_record(record), 'found_by': []})
+                entry['found_by'].append(len(searches) - 1)
+        # Works found by more queries first, then in the order they were found.
+        results = sorted(found.values(), key=lambda r: -len(r['found_by']))
+        reply = {'provider': provider, 'searches': searches, 'results': results,
+                 'note': 'found_by lists the positions in searches of the queries that found a record.'}
+        room = self.literature.result_chars  # one tool reply: a share of the model's context (tools.result_budget)
+        while results and len(json.dumps(reply, ensure_ascii=False)) > room:
+            results.pop()
+            reply['omitted_records'] = reply.get('omitted_records', 0) + 1
+        return json.dumps(reply, ensure_ascii=False)
 
     def _experiment(self, experiment_id, arguments=None):
         if not experiment_id:

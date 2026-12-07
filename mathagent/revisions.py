@@ -1,0 +1,1507 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
+
+"""A file the user asked to have modified (the Revise worker), and the versions a conversation keeps of the files its
+workers wrote.
+
+The worker edits a working copy of the file (Draft); the controller checks the result (a LaTeX document is compiled
+with the files beside it, Python and JSON are parsed), saves it in place and keeps the version before and the version
+after in the conversation's private storage, .mathagent/revisions/<chat>/<revision>/. From those the interface shows
+the changes line by line and can revert them right after the turn, and the main agent sees what the user changed in a
+file since a worker last wrote it (Versions). The folder only ever holds the latest version of a file; deleting the
+conversation deletes the earlier ones.
+"""
+import ast
+import codecs
+import difflib
+import errno
+import gzip
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import tempfile
+import uuid
+import zlib
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import texcheck
+from .ledger import _ID, _atomic_write, _directory, _read, _regular
+from .tools import (FALLBACK, SKIP, TEXT, _WRITE_LOCK, _declared_encoding, decode_text, is_source_archive, schema,
+                    source_suffix, unicode_source)
+
+MAX_BYTES = 20 * 1024 * 1024  # the largest file revised, as an upload
+PDF_BYTES = 20_000_000
+CHECK_ROUNDS = 2  # rounds in which the worker fixes what its changes broke
+CHECKS = 8  # check_document calls in one run
+LOOKS = 3  # look_document calls in one run
+LOOK_IMAGES = 2  # the images of one look: the page, and the picture alone when the line is in one
+COMPILE_SECONDS = 60
+# What a LaTeX document may read beside it: inputs, packages, bibliographies, figures.
+ASSET_SUFFIXES = frozenset({'.tex', '.sty', '.cls', '.bib', '.bst', '.bbx', '.cbx', '.def', '.clo', '.cfg',
+                            '.png', '.jpg', '.jpeg', '.pdf', '.eps'})
+ASSET_FILES, ASSET_BYTES, ASSET_DEPTH = 300, 50 * 1024 * 1024, 3
+# What LaTeX reads under the document's own name: a bibliography, index or glossary typeset by an earlier run.
+JOB_SUFFIXES = ('.bbl', '.ind', '.gls')
+DIFF_ROWS = 20000
+EXPANDABLE_CHARS = 1_500_000  # unchanged lines sent with a diff, so that the viewer can unfold them
+CONTEXT = 3
+CHANGED_SINCE = 'changed since these changes were made'
+
+
+def shows_diff(path):
+    """Every revisable text format, including plain text and Markdown, has a line-by-line view."""
+    return source_suffix(Path(path)) in TEXT and not is_source_archive(Path(path))
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+# -- the encoding and line breaks of the file -------------------------------------------------------------------
+
+def codec_of(original, name):
+    """How a new version of a file is encoded so that it keeps the original's encoding: (codec, byte prefix)."""
+    text, encoding = decode_text(original, name)
+    if encoding == 'utf-16':
+        prefix = original[:2]
+        return ('utf-16-le' if prefix == codecs.BOM_UTF16_LE else 'utf-16-be'), prefix
+    if encoding == FALLBACK:
+        # Ordinary Windows-1252 files stay so; mixed legacy and UTF-8 input has no single original codec.
+        return ('cp1252' if original.decode('cp1252', errors='replace') == text else 'utf-8'), b''
+    if encoding is None:
+        return 'utf-8', codecs.BOM_UTF8 if original.startswith(codecs.BOM_UTF8) else b''
+    return encoding, b''
+
+
+def crlf(text):
+    """Whether the file ends its lines with CRLF throughout."""
+    return '\r\n' in text and '\n' not in text.replace('\r\n', '')
+
+
+def version_texts(original, written, name, *, legacy=False):
+    """Uniform CRLF files are edited as LF. In a mixed file the individual line endings are part of the edit."""
+    before, after = decode_text(original, name)[0], decode_text(written, name)[0]
+    if legacy or crlf(before):
+        return before.replace('\r\n', '\n'), after.replace('\r\n', '\n')
+    return before, after
+
+
+def saved_codec(text, original, name):
+    """How the new version `text` of a file is encoded, as (codec, byte prefix): as the original (codec_of), unless
+    the original was read in a legacy 8-bit encoding and the new source declares another encoding, or none any more.
+    Then it is saved in the one it declares, UTF-8 when none: the bytes always match the declaration LaTeX reads."""
+    codec, prefix = codec_of(original, name)
+    if decode_text(original, name)[1] not in (None, 'utf-16'):
+        declared = _declared_encoding(text.encode('utf-8', errors='replace'))
+        if declared != _declared_encoding(original):
+            return declared or 'utf-8', b''
+    return codec, prefix
+
+
+def mixed_endings(text, original):
+    """`text` (with \\n line breaks), a new version of the decoded file `original`, with the line breaks of a file
+    that mixes CRLF and LF: an unchanged line and a line rewritten in place keep their own, an added line takes that
+    of the line before it. Any other file is returned as it is (encode_as gives a uniform CRLF file its breaks)."""
+    if '\r\n' not in original or crlf(original):
+        return text
+    carriage = [line.endswith('\r') for line in original.split('\n')[:-1]]
+    carriage.append(carriage[-1])  # the last line has no break of its own
+    a, b, ops = _ops(original.replace('\r\n', '\n'), text)
+    out, last = [], carriage[0]
+    for tag, i1, i2, j1, j2 in ops:
+        for k in range(j2 - j1):
+            if tag == 'equal' or (tag == 'replace' and i2 - i1 == j2 - j1):
+                last = carriage[i1 + k]
+            out.append(b[j1 + k] + ('\r\n' if last else '\n'))
+    return ''.join(out[:-1]) + b[-1]
+
+
+def encode_as(text, original, name):
+    """`text` (with \\n line breaks) as the bytes of the file's new version: the original's encoding (saved_codec),
+    byte-order mark and line breaks."""
+    codec, prefix = saved_codec(text, original, name)
+    if crlf(decode_text(original, name)[0]):
+        text = text.replace('\n', '\r\n')
+    try:
+        return prefix + text.encode(codec)
+    except UnicodeEncodeError as exc:
+        raise ValueError(f'{name} is saved as {codec}, which cannot hold {text[exc.start:exc.end]!r}') from None
+
+
+# -- the working copy and its tools -------------------------------------------------------------------------------
+
+_NUMBERED = re.compile(r'^\d+: ', re.M)
+
+
+class Draft:
+    """The working copy a Revise worker edits. Nothing reaches the folder until the controller saves it."""
+
+    names = frozenset({'read_document', 'search_document', 'edit_document', 'write_document', 'check_document',
+                       'look_document'})
+
+    def __init__(self, name, text, codec='utf-8', check=None, check_note='', look=None, looks=LOOKS, slides=None):
+        self.name, self.text = name, text
+        self.codec = codec  # the codec the file is saved in, or a function of the working copy's text giving it
+        self.check = check  # the working copy's text -> (ok, message), or None for a format without a check
+        self.check_note = check_note
+        # (the working copy's text, a line) -> (what the images are, [(name, PNG bytes)]), or None when the worker
+        # cannot be shown a page: another format than LaTeX, no poppler, a model that does not read images.
+        self.look, self.max_looks = (look if looks > 0 else None), looks
+        self.result_chars = 6000
+        self.checks, self.looks, self.shown = 0, 0, None
+        # The working copy's text -> the frames of a presentation (slides), or None for any other file. The worker
+        # has their table from its instructions, and gets it again when its frames or their pages change.
+        self.slides = slides
+        self._frames = self._outline(slides(text)) if slides else None
+
+    def schemas(self):
+        string, integer = {'type': 'string'}, {'type': 'integer'}
+        result = [
+            schema('read_document', f'Read numbered lines of your working copy of {self.name}, with your changes so far. '
+                   'Without end_line, as much as fits; a longer excerpt says where to continue.',
+                   {'start_line': integer, 'end_line': integer, 'start_column': integer}),
+            schema('search_document', 'The lines of your working copy that contain a literal text (case-insensitive), '
+                   'with their numbers.', {'text': string}, ['text']),
+            schema('edit_document', 'Replace an exact passage of your working copy. old_text must appear in it exactly '
+                   'once (copy it from read_document, without the line numbers) unless replace_all is true. To insert, '
+                   'include a neighbouring line in both old_text and new_text; to delete, give an empty new_text.',
+                   {'old_text': string, 'new_text': string, 'replace_all': {'type': 'boolean'}}, ['old_text', 'new_text']),
+            schema('write_document', 'Replace the whole working copy with new content. Only for a change that rewrites '
+                   'most of the file (a reorganisation, a translation); otherwise use edit_document, which leaves the '
+                   'rest of the file as it is.', {'content': string}, ['content']),
+        ]
+        if self.check:
+            result.append(schema('check_document', self.check_note, {}))
+        if self.look:
+            result.append(schema('look_document', LOOK_NOTE + f' At most {self.max_looks} in a run.',
+                                 {'line': integer}, ['line']))
+        return result
+
+    def execute(self, name, arguments):
+        try:
+            if isinstance(arguments, str):
+                arguments = json.loads(arguments or '{}')
+            if not isinstance(arguments, dict):
+                raise ValueError('Tool arguments must be an object')
+            if name == 'check_document' and not self.check:
+                raise ValueError('This format has no check')
+            if name == 'look_document' and not self.look:
+                raise ValueError('This file cannot be shown here')
+            value = str(getattr(self, name)(**arguments))
+            return value if len(value) <= self.result_chars else value[:self.result_chars] + '\n[TRUNCATED]'
+        except (ValueError, TypeError) as exc:
+            return f'Tool error: {exc}'
+
+    @staticmethod
+    def _outline(rows):
+        return [(row['frame'], row['title'], row['pages']) for row in rows or ()]
+
+    def _slides_now(self):
+        """After a change or a compile: the table of the frames again when frames were added, removed or renamed,
+        or when a compile gives them other pages; '' otherwise (the lines of the first table then date from before
+        the changes)."""
+        if not self.slides:
+            return ''
+        rows = self.slides(self.text)
+        outline = self._outline(rows)
+        paged = bool(outline) and outline[0][2] is not None
+        named = lambda rows: [row[:2] for row in rows if row[0]]  # the frames of the source, whatever their pages
+        same = outline == self._frames if paged else named(outline) == named(self._frames)
+        if same:
+            return ''
+        self._frames = outline
+        return ('\n\nThe frames of the presentation changed' + ('' if paged else ' (their pages are known after the next '
+                'check_document)') + ':\n' + frame_table(self.name, rows).rsplit('\n', 1)[0])
+
+    def _numbered(self, start, end):
+        lines = self.text.split('\n')
+        return '\n'.join(f'{n}: {lines[n - 1]}' for n in range(max(1, start), min(end, len(lines)) + 1))
+
+    def read_document(self, start_line=1, end_line=None, start_column=1):
+        lines = self.text.split('\n')
+        if type(start_line) is not int or start_line < 1 or (end_line is not None and (type(end_line) is not int
+                                                                                      or end_line < start_line)):
+            raise ValueError('Line bounds must be positive integers with start <= end')
+        if type(start_column) is not int or start_column < 1:
+            raise ValueError('start_column must be a positive integer')
+        end = min(end_line or len(lines), len(lines))
+        head = f'{self.name} (working copy): {len(lines)} lines; lines {start_line}-{end}\n'
+        room, shown = self.result_chars - len(head) - 120, []
+        for n in range(start_line, end + 1):
+            column = start_column if n == start_line else 1
+            prefix = f'{n}: '
+            line = prefix + lines[n - 1][column - 1:]
+            if shown and len(line) + 1 > room:
+                return head + '\n'.join(shown) + f'\n[Continue read_document at start_line={n}]'
+            if len(line) > room:
+                next_column = column + room - len(prefix)
+                return head + line[:room] + f'\n[Continue read_document at start_line={n}, start_column={next_column}]'
+            shown.append(line)
+            room -= len(line) + 1
+        return head + '\n'.join(shown)
+
+    def search_document(self, text):
+        if not isinstance(text, str) or not text:
+            raise ValueError('Give the literal text to find')
+        needle = text.casefold()
+        hits = []
+        width = min(600, max(len(text), 120))
+        for n, line in enumerate(self.text.split('\n'), 1):
+            position = line.casefold().find(needle)
+            if position < 0:
+                continue
+            left = max(0, position - width // 3) if len(line) > width else 0
+            excerpt = line[left:left + width]
+            where = f', column {left + 1}' if left or len(line) > width else ''
+            hits.append(f'{n}{where}: {excerpt}')
+            if len(hits) == 60:
+                hits.append('[Showing the first 60 matching lines]')
+                break
+        return '\n'.join(hits) or 'No line of the working copy contains this text.'
+
+    def _encodable(self, text):
+        codec = self.codec(text) if callable(self.codec) else self.codec
+        try:
+            if len(text) > MAX_BYTES or len(text.encode(codec)) > MAX_BYTES:
+                raise ValueError(f'The revised file exceeds {MAX_BYTES // (1024 * 1024)} MiB.')
+        except UnicodeEncodeError as exc:
+            raise ValueError(f'{self.name} is saved as {codec}, which cannot hold {text[exc.start:exc.end]!r}: write '
+                             'it another way (a LaTeX command, an escape) and try again. The working copy is unchanged.') from None
+
+    def edit_document(self, old_text, new_text, replace_all=False):
+        if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
+            raise ValueError('Give a nonempty old_text and a new_text')
+        old_text, new_text = old_text.replace('\r\n', '\n'), new_text.replace('\r\n', '\n')
+        count = self.text.count(old_text)
+        if not count and _NUMBERED.match(old_text):
+            # The line numbers of read_document were copied with the passage.
+            old_text = _NUMBERED.sub('', old_text)
+            new_text = _NUMBERED.sub('', new_text) if _NUMBERED.match(new_text) else new_text
+            count = self.text.count(old_text) if old_text else 0
+        if not count:
+            raise ValueError('old_text does not appear in the working copy. Read the passage again with read_document '
+                             'and copy it exactly, with its spaces and line breaks.')
+        if count > 1 and not replace_all:
+            raise ValueError(f'old_text appears {count} times. Include more of the surrounding text so that it appears '
+                             'once, or set replace_all to change every occurrence.')
+        if len(self.text) + (len(new_text) - len(old_text)) * (count if replace_all else 1) > MAX_BYTES:
+            raise ValueError(f'The revised file exceeds {MAX_BYTES // (1024 * 1024)} MiB.')
+        text = self.text.replace(old_text, new_text) if replace_all else self.text.replace(old_text, new_text, 1)
+        self._encodable(text)
+        start = self.text[:self.text.index(old_text)].count('\n') + 1
+        self.text = text
+        end = start + new_text.count('\n')
+        changed = f'Replaced {count} occurrences' if replace_all and count > 1 else 'Replaced the passage'
+        return changed + (f'; lines {max(1, start - 2)}-{end + 2} now read:\n' + self._numbered(start - 2, end + 2)
+                          if not (replace_all and count > 1) else '.') + self._slides_now()
+
+    def write_document(self, content):
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError('Give the whole new content of the file')
+        content = content.replace('\r\n', '\n')
+        self._encodable(content)
+        self.text = content
+        return f'The working copy now has {content.count(chr(10)) + 1} lines.' + self._slides_now()
+
+    def check_document(self):
+        if self.checks >= CHECKS:
+            raise ValueError('The checks of this run are used up; finish with what you have.')
+        self.checks += 1
+        ok, message = self.check(self.text)
+        return message if ok is None else 'The check passes.' + self._slides_now() if ok else 'The check fails:\n' + message
+
+    def look_document(self, line):
+        if type(line) is not int or not 1 <= line <= self.text.count('\n') + 1:
+            raise ValueError('Give a line number of your working copy')
+        if self.looks >= self.max_looks:
+            raise ValueError('The looks of this run are used up; finish with what you have.')
+        self.looks += 1
+        said, pictures = self.look(self.text, line)
+        # The agent hands the images to the model after this round's tool results.
+        self.shown = (said + ' Look closely where a label meets a line, a curve or another label, and where a part '
+                      'meets the edge of the page or of its neighbour: that is where a layout fails.', pictures)
+        return said + f' The next message shows {"it" if len(pictures) == 1 else "them"}.' + self._slides_now()
+
+    def take_shown(self):
+        """What look_document rendered since the last call, once: (what the images are, [(name, PNG bytes)]) or None."""
+        shown, self.shown = self.shown, None
+        return shown
+
+
+# -- checks -------------------------------------------------------------------------------------------------------
+
+def assets(folder, exclude=()):
+    """The files a LaTeX document in `folder` may read (inputs, packages, bibliographies, figures), as (relative
+    path, bytes) pairs for writeup.compile_latex: up to ASSET_FILES files and ASSET_BYTES in all, ASSET_DEPTH folders
+    deep, hidden files, symbolic links and `exclude` left out."""
+    base, found, total = Path(folder), [], 0
+    excluded = {Path(p) for p in exclude}
+    for current, dirs, files in os.walk(base, followlinks=False):
+        here = Path(current)
+        depth = len(here.relative_to(base).parts)
+        dirs[:] = sorted(d for d in dirs if depth < ASSET_DEPTH and not d.startswith('.') and d not in SKIP
+                         and not (here / d).is_symlink())
+        for name in sorted(files):
+            path = here / name
+            if (name.startswith('.') or path in excluded or path.suffix.lower() not in ASSET_SUFFIXES
+                    or path.is_symlink() or not path.is_file()):
+                continue
+            size = path.stat().st_size
+            if len(found) >= ASSET_FILES:
+                return found
+            if total + size > ASSET_BYTES:
+                continue
+            found.append((path.relative_to(base).as_posix(), path.read_bytes()))
+            total += size
+    return found
+
+
+def job_files(path):
+    """The files beside a LaTeX source that LaTeX reads under the document's own name (JOB_SUFFIXES), as assets
+    named after the scratch compile's document.tex: a folder that holds paper.bbl and no .bib keeps its citations."""
+    found = []
+    for suffix in JOB_SUFFIXES:
+        beside = Path(path).with_suffix(suffix)
+        if beside.is_file() and not beside.is_symlink() and beside.stat().st_size <= MAX_BYTES:
+            found.append(('document' + suffix, beside.read_bytes()))
+    return found
+
+
+def unresolved(result):
+    """The citations and references a compile left undefined, by key: a PDF that shows them as question marks."""
+    found = result.get('references') or {}
+    keys = sorted({*found.get('citations', ()), *found.get('labels', ())})
+    if not keys and re.search(r'There were undefined references|undefined citations', result.get('log') or '', re.I):
+        keys = ['not named in the log']  # the kept end of a long log has the summary without the keys
+    return keys
+
+
+LOOK_NOTE = ('See your working copy as its reader will: the page of the compiled PDF that holds a line, shown to you as an '
+             'image in the next message. When the line is inside a tikzpicture or holds an \\includegraphics, a second '
+             'image shows that picture alone, enlarged. Use it for a visual change only (a figure, the layout of a page '
+             'or a slide, a table): once before you change it, to see what is wrong, and once after, to see the '
+             'result. Never for a change of words or formulas.')
+_PICTURE = re.compile(r'\\(begin|end)\{tikzpicture\}')
+_GRAPHICS = re.compile(r'\\includegraphics\*?\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}')
+# Around a picture: it is typeset in a box that is not printed, and an empty box of its size takes its place.
+_HIDDEN = ('\\leavevmode\\setbox0=\\hbox\\bgroup ', '\\egroup\\hbox to\\wd0{\\vrule width0pt height\\ht0 depth\\dp0\\hss}')
+
+
+def _synctex_rows(synctex):
+    try:
+        return gzip.decompress(synctex or b'').decode('utf-8', errors='replace').splitlines()
+    except (OSError, EOFError, zlib.error):
+        return []
+
+
+def page_of(synctex, line):
+    """The page (from 1) of a compiled document that holds a line of its main source, from its SyncTeX data: the last
+    page with output from that line, or from the first line after it that produced any. Beamer records a whole frame
+    at its \\end{frame}; of a frame shown in steps, the last page is the one with every step. None when no line from
+    there on produced output."""
+    rows = _synctex_rows(synctex)
+    main = next((row.split(':', 2)[1] for row in rows if row.startswith('Input:') and row.endswith('/document.tex')), None)
+    if main is None:
+        return None
+    record = re.compile(r'[\[(vhxkg$]' + main + r',(\d+)[,:]')
+    best, page, found = None, 0, None
+    for row in rows:
+        if row[:1] == '{' and row[1:].isdigit():
+            page = int(row[1:])
+        elif page:
+            match = record.match(row)
+            if match and line <= int(match.group(1)) and (best is None or int(match.group(1)) <= best):
+                best, found = int(match.group(1)), page
+    return found
+
+
+def picture_at(text, line):
+    """The picture a line (from 1) of a LaTeX source is in, as (first line, last line, the source with that picture
+    hidden): the outermost tikzpicture around the line, or the \\includegraphics commands on the line itself. Hidden,
+    the picture keeps its place and its size and prints nothing, and no line moves. None when the line is in no
+    picture."""
+    rows = text.split('\n')
+    bare = [re.sub(r'(?<!\\)%.*', '', row) for row in rows]
+    depth, start = 0, None
+    for number, row in enumerate(bare, 1):
+        for match in _PICTURE.finditer(row):
+            if match.group(1) == 'begin':
+                if depth == 0:
+                    start = (number, match.start())
+                depth += 1
+            elif depth:
+                depth -= 1
+                if depth == 0 and start[0] <= line <= number:
+                    rows[number - 1] = rows[number - 1][:match.end()] + _HIDDEN[1] + rows[number - 1][match.end():]
+                    rows[start[0] - 1] = rows[start[0] - 1][:start[1]] + _HIDDEN[0] + rows[start[0] - 1][start[1]:]
+                    return start[0], number, '\n'.join(rows)
+        if number >= line and depth == 0:
+            break
+    if _GRAPHICS.search(bare[line - 1]):
+        row = _GRAPHICS.sub(lambda match: _HIDDEN[0] + match.group(0) + _HIDDEN[1], bare[line - 1])
+        rows[line - 1] = row + rows[line - 1][len(bare[line - 1]):]
+        return line, line, '\n'.join(rows)
+    return None
+
+
+# -- the frames of a presentation -----------------------------------------------------------------------------------
+
+_FRAME = re.compile(r'\\begin\{frame\}|\\frame(?![A-Za-z@])|\\maketitle(?![A-Za-z@])')
+_FRAME_TITLE = re.compile(r'\\frametitle(?![A-Za-z@])')
+FRAME_ROWS = 150  # the frames listed for a model
+
+
+def _group(text, at):
+    """The index after the brace group that opens at text[at], or None when it is not closed."""
+    depth = 0
+    for index in range(at, len(text)):
+        if text[index] in '{}' and (index == 0 or text[index - 1] != '\\'):
+            depth += 1 if text[index] == '{' else -1
+            if depth == 0:
+                return index + 1
+    return None
+
+
+def _after_options(text, at):
+    """The index after the overlay specifications <...> and options [...] that follow a frame's opening."""
+    while True:
+        while text[at:at + 1] in (' ', '\t') or (text[at:at + 1] == '\n' and text[at + 1:at + 2] != '\n'):
+            at += 1
+        close = {'<': '>', '[': ']'}.get(text[at:at + 1])
+        end = text.find(close, at) if close else -1
+        if end < 0:
+            return at
+        at = end + 1
+
+
+def _frame_title(text, at, stop):
+    """The title of the frame whose content is text[at:stop]: the argument after its options, or its \\frametitle."""
+    head = _after_options(text, at)
+    named = _FRAME_TITLE.search(text, at, stop)
+    if text[head:head + 1] != '{' and named:
+        head = _after_options(text, named.end())
+    end = _group(text, head) if text[head:head + 1] == '{' and head < stop else None
+    title = ' '.join(text[head + 1:end - 1].split()) if end and end <= stop else ''
+    if not title:
+        body = text[at:stop]
+        return ('(title page)' if any(mark in body for mark in ('\\titlepage', '\\maketitle', '\\inserttitle')) else
+                '(table of contents)' if '\\tableofcontents' in body else '(no title)')
+    return title if len(title) <= 70 else title[:67] + '...'
+
+
+def frames(text):
+    """The frames of a Beamer source, in its order, as [(first line, last line, title)] with lines from 1: the frame
+    environments, the short form \\frame{...} and a \\maketitle outside a frame; what is commented out is not a
+    frame. None when the file is not a Beamer document. Frames another file holds (\\input) are not seen here."""
+    bare = '\n'.join(re.sub(r'(?<!\\)%.*', '', row) for row in text.split('\n'))
+    start = bare.find('\\begin{document}')
+    if start < 0 or not texcheck.is_beamer(bare[:start]):
+        return None
+    line = lambda index: bare.count('\n', 0, index) + 1
+    found, at = [], start
+    while True:
+        match = _FRAME.search(bare, at)
+        if not match:
+            return found
+        at = match.end()
+        if match.group(0) == '\\maketitle':
+            found.append((line(match.start()), line(match.start()), '(title page)'))
+            continue
+        if match.group(0) == '\\begin{frame}':
+            inner = bare.find('\\end{frame}', at)
+            stop = inner + len('\\end{frame}') if inner >= 0 else None
+        else:
+            at = _after_options(bare, at)
+            stop = _group(bare, at) if bare[at:at + 1] == '{' else None
+            at, inner = at + 1, (stop or 0) - 1
+        if stop is None:
+            continue
+        found.append((line(match.start()), line(stop - 1), _frame_title(bare, at, inner)))
+        at = stop
+
+
+def shipped(synctex):
+    """[(page, file, line)]: for each page of a compiled document, the source line LaTeX was reading when it
+    shipped the page, from the SyncTeX data; `file` is None for the main source, the name of an \\input file
+    otherwise. Beamer ships the pages of a frame at the frame's end."""
+    files, pages, page = {}, [], None
+    for row in _synctex_rows(synctex):
+        if row.startswith('Input:'):
+            tag, _, path = row[6:].partition(':')
+            files[tag] = None if path.endswith('/document.tex') else path.rsplit('/', 1)[-1]
+        elif row[:1] == '{' and row[1:].isdigit():
+            page = int(row[1:])
+        elif page is not None and row[:1] == '[':
+            box = re.match(r'\[(\d+),(\d+)[,:]', row)
+            if box:
+                pages.append((page, files.get(box.group(1), '?'), int(box.group(2))))
+            page = None
+    return pages
+
+
+def slides(text, synctex=None):
+    """A Beamer source as its reader sees it: one row a frame, {'frame': its number in the source (from 1), 'pages':
+    its pages in the compiled PDF, 'first', 'last': its lines, 'title'}. `pages` is None without SyncTeX data (the
+    file was not compiled), and a frame shown in steps (\\pause, overlays, allowframebreaks) has several. A page
+    no frame of the source makes has a row without a frame number: a page LaTeX makes at a line outside a frame
+    (a section page, \\againframe), or the pages of the frames of an \\input file ('file'). None when the file is
+    not a Beamer document."""
+    found = frames(text)
+    if found is None:
+        return None
+    rows = [{'frame': number, 'pages': [] if synctex else None, 'first': first, 'last': last, 'title': title}
+            for number, (first, last, title) in enumerate(found, 1)]
+    extra = []
+    for page, file, line in shipped(synctex) if synctex else ():
+        row = None if file else next((row for row in rows if row['first'] <= line <= row['last']), None)
+        if row is None:
+            same = extra and extra[-1]['pages'][-1] == page - 1 and (extra[-1].get('file'), extra[-1]['first']) == (file, None if file else line)
+            row = extra[-1] if same else {'frame': None, 'pages': [], 'first': None if file else line, 'last': None if file else line,
+                                          'title': f'(frames of {file})' if file else '(a page made at this line, outside a frame)',
+                                          **({'file': file} if file else {})}
+            if not same:
+                extra.append(row)
+        row['pages'].append(page)
+    for row in extra:  # before the first frame that comes after it
+        if row['first'] is not None:
+            at = next((i for i, other in enumerate(rows) if other['first'] is not None and other['first'] > row['first']), len(rows))
+        else:
+            at = next((i for i, other in enumerate(rows) if other['pages'] and other['pages'][0] > row['pages'][0]), len(rows))
+        rows.insert(at, row)
+    return rows
+
+
+def _span(numbers, none='none'):
+    """Page or line numbers as text: '3', '6-8', '6, 9'."""
+    if not numbers:
+        return '?' if numbers is None else none
+    runs = []
+    for number in numbers:
+        if runs and number == runs[-1][1] + 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return ', '.join(str(a) if a == b else f'{a}-{b}' for a, b in runs)
+
+
+def frame_table(name, rows, worker=True):
+    """The frames of a Beamer file (slides) as the table a model is given, with what the numbers mean. For the Revise
+    worker (`worker`), who resolves the slide a request names; without pages for the Assistant, who is to pass the
+    user's own words on. '' when there is nothing to list."""
+    if not rows:
+        return ''
+    paged = worker and any(row['pages'] is not None for row in rows)
+    lines = [(f"{row['frame'] or '-'} | " + (f"{_span(row['pages'])} | " if paged else '')
+              + ('-' if row['first'] is None else _span(list(range(row['first'], row['last'] + 1))))
+              + f" | {row['title']}") for row in rows[:FRAME_ROWS]]
+    if len(rows) > FRAME_ROWS:
+        lines.append(f'[{len(rows) - FRAME_ROWS} more frames are not listed]')
+    head = (f'SLIDES OF {name} (a Beamer presentation), one frame a line: frame number in the source | '
+            + ('pages of the compiled PDF | ' if paged else '') + 'source lines | title\n' + '\n'.join(lines) + '\n')
+    if not worker:
+        return head + ('The pages of the PDF are not known here, and a frame shown in steps takes several: the revise '
+                       'worker has them. When the user names a slide, a page or a frame by its number, keep their own '
+                       'words in the request of a revise ("slide 3") and do not put a frame you counted in their place.')
+    if not paged:
+        return head + ('The file could not be compiled as it is, so the pages of its PDF are unknown: take a slide the '
+                       'user names by its number as the frame of that number.')
+    return head + ('The user reads the PDF: a slide or a page they name by its number is the frame with that PDF page in '
+                   'this table, also where the objective counted the frames otherwise (the ORIGINAL USER REQUEST decides); '
+                   'a slide they name by its title or its content is that frame. The lines are those of the file before '
+                   'your changes.')
+
+
+def changed_slides(before, after, rows):
+    """Of the rows of `after` (slides), the frames that `before` does not hold as they are: changed or new."""
+    texts = lambda text: {'\n'.join(text.split('\n')[first - 1:last]) for first, last, _ in frames(text) or ()}
+    old, lines = texts(before), after.split('\n')
+    return [row for row in rows or () if row['frame'] and '\n'.join(lines[row['first'] - 1:row['last']]) not in old]
+
+
+def slide_note(rows):
+    """For the call that lists a revision's changes: which frames were changed, when a frame's number in the source
+    and its page in the PDF differ (or the pages are unknown), so that the account says which slide was taken. ''
+    when the two numberings agree for every changed frame."""
+    odd = [row for row in rows if row['pages'] != [row['frame']]]
+    if not odd:
+        return ''
+    named = '; '.join(f"frame {row['frame']} of the source, titled \"{row['title']}\", "
+                      + ('whose page in the PDF is unknown' if row['pages'] is None else 'which no page of the PDF shows'
+                         if not row['pages'] else f"which is page{'s' if len(row['pages']) > 1 else ''} {_span(row['pages'])} of the PDF")
+                      for row in odd[:6])
+    return ('\n\nTHE SLIDE CHANGED: ' + named + '. The number of a frame in the source and its page in the PDF differ '
+            'here. If the request names a slide by a number, say first which one was taken, with its frame number, '
+            'its title and its pages.')
+
+
+def _compile_errors(result):
+    lines = []
+    for error in result['errors'][:6]:
+        where = error.get('file')
+        place = ('' if not error.get('line') else f"line {error['line']}: " if where == 'document.tex'
+                 else f"{where}, line {error['line']}: " if where else '')
+        lines.append(place + error['message'])
+    return '\n'.join(lines) or 'LaTeX produced no PDF'
+
+
+class Checker:
+    """The check of a file's format, run on a version of its text: a LaTeX document is compiled with the files
+    beside it, Python and JSON are parsed; other formats have none. Its last successful compile keeps the PDF and
+    the citations and references that PDF leaves undefined."""
+
+    def __init__(self, path, fmt, encoding=None, cancel=None):
+        self.path, self.fmt, self.encoding, self.cancel = Path(path), fmt, encoding, cancel
+        self.pdf, self.synctex_result, self.unresolved = None, None, []
+        self._assets, self._built = None, None
+
+    def applies(self, text):
+        return self.fmt in ('py', 'json') or (self.fmt == 'tex' and '\\documentclass' in text)
+
+    @property
+    def note(self):
+        if self.fmt == 'tex':
+            return ('Compile your working copy with LaTeX, with the files beside it (inputs, packages, bibliography, '
+                    'figures), and see its errors.')
+        return f'Check that your working copy is valid {"Python" if self.fmt == "py" else "JSON"} (it is parsed, never run).'
+
+    def __call__(self, text):
+        """(ok, message): ok is None when the check could not run (no LaTeX here, a fragment of a document, or a
+        file nested too deeply to parse)."""
+        nested = f'{self.path.name} is too deeply nested for its syntax check here: it was not checked.'
+        if self.fmt == 'py':
+            try:
+                ast.parse(text)
+            except SyntaxError as exc:
+                return False, f'line {exc.lineno}: {exc.msg}'
+            except ValueError as exc:
+                return False, str(exc)
+            except (RecursionError, MemoryError):
+                return None, nested
+            return True, ''
+        if self.fmt == 'json':
+            try:
+                json.loads(text)
+            except ValueError as exc:
+                return False, f'line {getattr(exc, "lineno", "?")}: {getattr(exc, "msg", exc)}'
+            except (RecursionError, MemoryError):
+                return None, nested
+            return True, ''
+        if self.fmt != 'tex':
+            return None, 'This format has no check.'
+        if '\\documentclass' not in text:
+            return None, 'This file is part of a larger document (it has no \\documentclass): it is not compiled alone.'
+        from .writeup import compile_latex
+        if self._assets is None:
+            self._assets = (assets(self.path.parent, exclude=(self.path, self.path.with_suffix('.pdf')))
+                            + job_files(self.path))
+        result = compile_latex(unicode_source(text, self.encoding), assets=self._assets, timeout=COMPILE_SECONDS,
+                               cancel=self.cancel, synctex=True)
+        self.synctex_result = result if result.get('synctex') else None
+        self._built = (text, result)
+        if not result['available']:
+            return None, 'LaTeX (latexmk) is not installed here: the file cannot be compiled.'
+        if result['ok']:
+            self.pdf = result['pdf'] if result['pdf'] and len(result['pdf']) <= PDF_BYTES else None
+            self.unresolved = unresolved(result)
+            return True, ''
+        self.pdf = None
+        return False, _compile_errors(result)
+
+    def slides(self, text):
+        """The frames of this version of a Beamer source (slides), with their pages when its last compile here is of
+        this very text; None for any other file."""
+        if self.fmt != 'tex':
+            return None
+        built = self._built[1] if self._built and self._built[0] == text and self._built[1].get('ok') else {}
+        return slides(text, built.get('synctex'))
+
+    def can_look(self, text):
+        """Whether a page of this LaTeX document can be rendered here (the model must still be one that reads images)."""
+        from . import pdf_figures
+        return self.fmt == 'tex' and self.applies(text) and pdf_figures.available()
+
+    def look(self, text, line):
+        """What a reader sees of a line of this version of the document, for the model to look at: (what the images
+        are, [(name, PNG bytes)]). The first image is the page of the compiled PDF that holds the line. When the line
+        is in a picture (picture_at), the second is that picture alone, enlarged: the document is compiled once more
+        with the picture hidden, and the page is cut to what that changed on it. Raises ValueError, with the reason,
+        when the page cannot be shown."""
+        from . import images, pdf_figures
+        from .writeup import compile_latex
+        rows = text.split('\n')
+        body = next((n for n, row in enumerate(rows, 1) if '\\begin{document}' in re.sub(r'(?<!\\)%.*', '', row)), None)
+        if body is None or line <= body:
+            raise ValueError('This line is in the preamble: give a line of the text, the figure or the table to see.')
+        if self._built is None or self._built[0] != text:
+            self(text)
+        if self._built is None or self._built[0] != text:
+            raise ValueError('Your working copy is no longer a whole document (it has no \\documentclass): it is not compiled.')
+        result = self._built[1]
+        if not result['available']:
+            raise ValueError('LaTeX (latexmk) is not installed here: the file cannot be compiled.')
+        if not result['ok']:
+            raise ValueError('Your working copy does not compile, so there is no page to show:\n' + _compile_errors(result))
+        page = page_of(result.get('synctex') or b'', line)
+        image = pdf_figures.page_image(result['pdf'], page) if page else None
+        if image is None or len(image) > images.MAX_IMAGE_BYTES:
+            raise ValueError(f'No page could be shown for line {line}: it prints nothing, or its page could not be rendered.')
+        stem = re.sub(r'[^A-Za-z0-9]+', '-', self.path.stem).strip('-')[:40] or 'document'
+        pictures = [(f'{stem}-page-{page}.png', image)]
+        pages = result.get('page_count')
+        said = f'Page {page}{f" of {pages}" if pages else ""} of your working copy as compiled, which holds line {line}.'
+        picture = picture_at(text, line)
+        if picture:
+            first, last, hidden = picture
+            other = compile_latex(unicode_source(hidden, self.encoding), assets=self._assets, timeout=COMPILE_SECONDS,
+                                  cancel=self.cancel)
+            box = (pdf_figures.changed_box(result['pdf'], other['pdf'], page)
+                   if other['ok'] and other.get('page_count') == pages else None)
+            close = pdf_figures.page_image(result['pdf'], page, box=(box[0] - 6, box[1] - 6, box[2] + 6, box[3] + 6)) if box else None
+            if close and len(close) <= images.MAX_IMAGE_BYTES:
+                pictures.append((f'{stem}-lines-{first}-{last}.png', close))
+                said += (f' A second image shows the picture of line{f"s {first}-{last}" if last > first else f" {first}"}'
+                         ' alone, enlarged.')
+        return said, pictures
+
+
+# -- what the worker is asked, and the list of changes ------------------------------------------------------------
+
+def instructions(name, lines, check_note='', look=False, slides=''):
+    """What the Revise worker is asked to do, appended to its goal: first the table of the frames of a presentation
+    (`slides`, from frame_table), then the rules."""
+    check = (' Before you finish, call check_document (' + check_note[0].lower() + check_note[1:].rstrip('.') +
+             ') and fix the errors your changes caused.') if check_note else ''
+    if look:
+        check += (' When the change is visual (a figure, the layout of a page or a slide, a table), call look_document on '
+                  'a line of it before you change it, and again after your change: judge the result from the image, and '
+                  'do not work a drawing out in your head when you can look at it.')
+    return (('\n\n' + slides if slides else '') +
+            '\n\nFILE TO MODIFY: ' + name + f' ({lines} lines). The user asked for a modification of this existing file. '
+            'You work on a copy of it: read_document and search_document read your copy, edit_document and '
+            'write_document change it; the harness saves it in place when you finish and shows the user every change. '
+            'Make every change the objective asks for, and nothing else: keep the rest of the file exactly as it is '
+            '(wording, formatting, indentation, notation, language, line breaks), and change no other file. Read each '
+            'passage before you change it; use read_file only for the other files you need.' + check +
+            ' You only write: you cannot search, prove or compute. What you add comes from the objective (it carries the '
+            'results of the workers that ran before you), the conversation and the files. Never write a proof, the '
+            'outline of a proof, a computed value or a citation that they do not give; an elementary step, the '
+            'details of a proof already in the file, a definition, a rewording, a reorganisation or a translation '
+            'is yours to write. If part of the objective needs content they do not give, leave that part out. '
+            'You cannot run the file either: never say what running it gives. When the user reports a defect (a bug, '
+            'a wrong result, an error), trace the reported behaviour through the code by hand, on the user\'s own '
+            'example when there is one, before concluding. If you still cannot find its cause, say what you examined '
+            'and that you did not find it. Never answer that the file already works.'
+            ' When you have finished, briefly say what you changed. Only if you left a requested content change '
+            'out, add a final line "UNFINISHED: " followed by that change and its reason. The controller reports '
+            'validation and compilation separately.')
+
+
+def fix_prompt(message):
+    return ('Your changes broke the file: its check passed before them and fails now:\n' + message +
+            '\nFix these errors in your working copy with edit_document, changing nothing else, then check it again. '
+            'Reply in one sentence when it is fixed.')
+
+
+def summary_prompt(name, request, diff, slide=''):
+    """The model call that explains a revision to the user: what the document now says, not its source lines (the
+    changes view shows those). `slide` (slide_note) names the frames changed in a presentation whose frame numbers
+    and pages differ."""
+    return ('The file ' + name + " was changed at the user's request:\n" + request.strip() + slide +
+            '\n\nDescribe the substantive edits visible in the diff, in the user’s language. Name the passages and '
+            'what changed in each. Be brief: no title or heading (the interface already names the file and counts '
+            'the lines), and nothing about how you worked or what you did not check. The controller reports any '
+            'unfinished work, checks and compilation separately.\n\nSAVED DIFF (- before, + after):\n' + diff)
+
+
+def literal_summary(before, after):
+    """An exact account of a single, short, one-line replacement without asking a model to describe it."""
+    a, b, ops = _ops(before, after)
+    edits = [op for op in ops if op[0] != 'equal']
+    if len(edits) != 1:
+        return ''
+    tag, i1, i2, j1, j2 = edits[0]
+    if tag != 'replace' or i2 - i1 != 1 or j2 - j1 != 1:
+        return ''
+    old, new = a[i1].strip(), b[j1].strip()
+    if max(len(old), len(new)) > 120 or not old or not new or old == new or '`' in old + new:
+        return ''
+    return f'`{old}` → `{new}`'
+
+
+def unified(before, after, name, limit=40000, labels=('before', 'after')):
+    """The changes as a unified diff for a model, cut at `limit` characters with a note of what is left out."""
+    a, b, ops = _ops(before, after)
+    if not any(tag != 'equal' for tag, *_ in ops):
+        return ''
+    def changes():
+        yield f'--- {name} ({labels[0]})'
+        yield f'+++ {name} ({labels[1]})'
+        for index, (tag, i1, i2, j1, j2) in enumerate(ops):
+            if tag == 'equal':
+                continue
+            previous = ops[index - 1] if index else None
+            following = ops[index + 1] if index + 1 < len(ops) else None
+            head = min(2, previous[2] - previous[1]) if previous and previous[0] == 'equal' else 0
+            tail = min(2, following[2] - following[1]) if following and following[0] == 'equal' else 0
+            yield f'@@ -{i1-head+1},{i2-i1+head+tail} +{j1-head+1},{j2-j1+head+tail} @@'
+            for line in a[i1-head:i1]:
+                yield ' ' + line
+            for i in range(i1, i2):
+                yield '-' + a[i]
+            for j in range(j1, j2):
+                yield '+' + b[j]
+            for line in a[i2:i2+tail]:
+                yield ' ' + line
+    shown, size = [], 0
+    for line in changes():
+        if size + len(line) + 1 > limit:
+            shown.append(line[:max(0, limit - size)])
+            shown.append('[... the remaining changes exceed this excerpt]')
+            break
+        shown.append(line)
+        size += len(line) + 1
+    return '\n'.join(shown)
+
+
+def counts(before, after):
+    """(lines added, lines removed)."""
+    added = removed = 0
+    for tag, i1, i2, j1, j2 in _ops(before, after)[2]:
+        if tag != 'equal':
+            removed += i2 - i1
+            added += j2 - j1
+    return added, removed
+
+
+def fallback_summary(before, after):
+    """The changed line ranges, when no model could list the changes."""
+    lines = lambda start, end: f'Line {start + 1}' if end - start == 1 else f'Lines {start + 1}–{end}'
+    items = []
+    for tag, i1, i2, j1, j2 in _ops(before, after)[2]:
+        if tag == 'insert':
+            items.append(f'- {lines(j1, j2)} added.')
+        elif tag == 'delete':
+            items.append(f'- {lines(i1, i2)} of the version before removed.')
+        elif tag == 'replace':
+            items.append(f'- {lines(j1, j2)} changed ({lines(i1, i2).lower()} before).')
+    return '\n'.join(items[:40]) + (f'\n- And {len(items) - 40} more changes.' if len(items) > 40 else '')
+
+
+# -- the diff shown by the interface ------------------------------------------------------------------------------
+
+_TOKEN = re.compile(r'\w+|\s+|[^\w\s]', re.U)
+
+
+def _spans(old, new):
+    """The changed parts of a modified line, as character ranges of the old and the new line (words, not
+    characters, as a code review shows them); None when the lines have little in common."""
+    if len(old) > 2000 or len(new) > 2000:
+        return None, None
+    a, b = _TOKEN.findall(old), _TOKEN.findall(new)
+    matcher = difflib.SequenceMatcher(None, a, b, autojunk=len(a) + len(b) > 400)
+    if matcher.ratio() < 0.4:
+        return None, None
+    at_a = [0]
+    for token in a:
+        at_a.append(at_a[-1] + len(token))
+    at_b = [0]
+    for token in b:
+        at_b.append(at_b[-1] + len(token))
+    old_spans, new_spans = [], []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == 'equal':
+            continue
+        if i2 > i1:
+            old_spans.append([at_a[i1], at_a[i2]])
+        if j2 > j1:
+            new_spans.append([at_b[j1], at_b[j2]])
+    return old_spans, new_spans
+
+
+def _ops(before, after, *, legacy=False):
+    """The two versions' lines and their opcodes: the changed blocks the interface shows and reverts one by one are
+    the opcodes other than 'equal', numbered in order from 0."""
+    a, b = before.split('\n'), after.split('\n')
+    if legacy:
+        # A saved block number identifies an opcode produced by this exact historical matcher.
+        return a, b, difflib.SequenceMatcher(None, a, b, autojunk=len(a) + len(b) > 40000).get_opcodes()
+    ops = []
+    positions = None
+
+    def equal(i, j, n):
+        if n:
+            if ops and ops[-1][0] == 'equal':
+                _, first_i, _, first_j, _ = ops.pop()
+                ops.append(('equal', first_i, i+n, first_j, j+n))
+            else:
+                ops.append(('equal', i, i+n, j, j+n))
+
+    def compare(i, end_a, j, end_b):
+        nonlocal positions
+        start_i, start_j = i, j
+        while i < end_a and j < end_b and a[i] == b[j]:
+            i, j = i + 1, j + 1
+        equal(start_i, start_j, i - start_i)
+        tail = 0
+        while i < end_a and j < end_b and a[end_a - 1] == b[end_b - 1]:
+            end_a, end_b, tail = end_a - 1, end_b - 1, tail + 1
+        na, nb = end_a - i, end_b - j
+        if na * nb <= 4_000_000:
+            matcher = difflib.SequenceMatcher(None, a[i:end_a], b[j:end_b])
+            for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+                ops.append((tag, i+i1, i+i2, j+j1, j+j2))
+        else:
+            # Split at a line unique in the new text, in the middle half of the old text.
+            # This keeps distant edits separate while bounding the work on repetitive documents.
+            if positions is None:
+                positions = {}
+                for k, line in enumerate(b):
+                    positions[line] = -1 if line in positions else k
+            anchor = next((k for k in range(i + na//4, end_a - na//4)
+                           if j <= positions.get(a[k], -1) < end_b), None)
+            if anchor is not None:
+                other = positions[a[anchor]]
+                compare(i, anchor, j, other)
+                equal(anchor, other, 1)
+                compare(anchor + 1, end_a, other + 1, end_b)
+            elif na == nb:
+                start = i
+                for k in range(i + 1, end_a + 1):
+                    same = a[start] == b[j + start - i]
+                    if k == end_a or (a[k] == b[j + k - i]) != same:
+                        ops.append(('equal' if same else 'replace', start, k, j+start-i, j+k-i))
+                        start = k
+            else:
+                ops.append(('replace', i, end_a, j, end_b))
+        equal(end_a, end_b, tail)
+
+    compare(0, len(a), 0, len(b))
+    return a, b, ops
+
+
+def blocks(before, after):
+    """Number of separately reversible changes in a new revision."""
+    return sum(tag != 'equal' for tag, *_ in _ops(before, after)[2])
+
+
+def compose(before, after, reverted=(), *, comparison=None):
+    """The text after the revision with the blocks numbered in `reverted` put back as they were before it."""
+    a, b, ops = _ops(before, after) if comparison is None else comparison
+    out, block = [], 0
+    for tag, i1, i2, j1, j2 in ops:
+        if tag == 'equal':
+            out += a[i1:i2]
+            continue
+        out += a[i1:i2] if block in reverted else b[j1:j2]
+        block += 1
+    return '\n'.join(out)
+
+
+def rows(before, after, context=CONTEXT, *, legacy=False):
+    """The diff as rows for the interface: unchanged lines ('context'), removed ('del') and added ('add') lines with
+    their numbers in the old and the new version (and the changed words of a modified line), each changed line with
+    the number of its block. Only `context` unchanged lines are shown around each change, the runs between them
+    folded into one 'skip' row, which carries them while they fit so that they can be unfolded. Returns
+    (rows, truncated)."""
+    a, b, ops = _ops(before, after, legacy=legacy)
+    out, budget, block = [], EXPANDABLE_CHARS, -1
+
+    def context_rows(i1, j1, n):
+        for k in range(min(n, DIFF_ROWS + 1 - len(out))):
+            out.append({'type': 'context', 'old': i1 + k + 1, 'new': j1 + k + 1, 'text': a[i1 + k]})
+
+    for index, (tag, i1, i2, j1, j2) in enumerate(ops):
+        if tag == 'equal':
+            head = 0 if index == 0 else context
+            tail = 0 if index == len(ops) - 1 else context
+            if i2 - i1 <= head + tail + 1:
+                context_rows(i1, j1, i2 - i1)
+                if len(out) > DIFF_ROWS:
+                    return out[:DIFF_ROWS], True
+                continue
+            context_rows(i1, j1, head)
+            count = i2 - tail - i1 - head
+            skip = {'type': 'skip', 'old': i1 + head + 1, 'new': j1 + head + 1, 'count': count}
+            if count <= min(budget, DIFF_ROWS):
+                folded = a[i1 + head:i2 - tail]
+                size = sum(len(line) + 1 for line in folded)
+                if size <= budget:
+                    skip['lines'] = folded
+                    budget -= size
+            out.append(skip)
+            context_rows(i2 - tail, j2 - tail, tail)
+        else:
+            block += 1
+            remaining = DIFF_ROWS + 1 - len(out)
+            removed = a[i1:min(i2, i1 + remaining)]
+            added = b[j1:min(j2, j1 + remaining - len(removed))]
+            pairs = {}
+            if tag == 'replace':
+                for k in range(min(len(removed), len(added))):
+                    pairs[k] = _spans(removed[k], added[k])
+            for k, line in enumerate(removed):
+                row = {'type': 'del', 'old': i1 + k + 1, 'new': None, 'text': line, 'block': block}
+                if pairs.get(k, (None,))[0] is not None:
+                    row['spans'] = pairs[k][0]
+                out.append(row)
+            for k, line in enumerate(added):
+                row = {'type': 'add', 'old': None, 'new': j1 + k + 1, 'text': line, 'block': block}
+                if k in pairs and pairs[k][1] is not None:
+                    row['spans'] = pairs[k][1]
+                out.append(row)
+        if len(out) > DIFF_ROWS:
+            return out[:DIFF_ROWS], True
+    return out, False
+
+
+# -- storage ------------------------------------------------------------------------------------------------------
+
+def _folder(root, chat_id, rev_id=None, *, create=False):
+    keys = (chat_id,) if rev_id is None else (chat_id, rev_id)
+    if not all(isinstance(key, str) and _ID.fullmatch(key) for key in keys):
+        raise ValueError('Invalid conversation or revision ID')
+    base = Path(root)
+    for part in ('.mathagent', 'revisions', *keys):
+        base = base / part
+        if base.is_symlink() or base.exists() or create:
+            _directory(base, create=create)
+    return base
+
+
+def new_id():
+    return str(uuid.uuid4())
+
+
+def save_version(root, chat_id, record, *, after, before=None, before_pdf=None, after_pdf=None):
+    """Keep one version of a file the conversation wrote: `record` (its metadata, with its id) and the file's bytes
+    after the change, and before it for a revision (and the PDF beside a LaTeX file before it)."""
+    folder = _folder(root, chat_id, record['id'], create=True)
+    for name, data in (('after', after), ('before', before), ('before.pdf', before_pdf), ('after.pdf', after_pdf)):
+        if data is not None:
+            _atomic_write(folder / name, data)
+    _atomic_write(folder / 'meta.json', json.dumps(record, ensure_ascii=False, indent=1).encode('utf-8'))
+    return record
+
+
+def load(root, chat_id, rev_id):
+    folder = _folder(root, chat_id, rev_id)
+    record = json.loads(_read(folder / 'meta.json'))
+    if not isinstance(record, dict) or record.get('id') != rev_id or not isinstance(record.get('path'), str):
+        raise ValueError('Invalid revision record')
+    return record
+
+
+def update(root, chat_id, rev_id, **fields):
+    record = load(root, chat_id, rev_id)
+    record.update(fields)
+    _atomic_write(_folder(root, chat_id, rev_id) / 'meta.json',
+                  json.dumps(record, ensure_ascii=False, indent=1).encode('utf-8'))
+    return record
+
+
+def blob(root, chat_id, rev_id, name):
+    """A kept version's bytes ('before', 'after', 'before.pdf', or 'partial': the file after some blocks were put
+    back), or None."""
+    path = _folder(root, chat_id, rev_id) / name
+    _regular(path, optional=True)
+    if not path.exists():
+        return None
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as stream:
+        return stream.read(MAX_BYTES + 1)
+
+
+def records(root, chat_id):
+    """Every version this conversation kept, oldest first."""
+    try:
+        base = _folder(root, chat_id)
+    except ValueError:
+        return []
+    if not base.is_dir():
+        return []
+    found = []
+    for entry in base.iterdir():
+        if _ID.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink():
+            try:
+                record = load(root, chat_id, entry.name)
+                if record.get('kind') in ('create', 'revise'):
+                    found.append(record)
+            except (OSError, ValueError):
+                continue
+    return sorted(found, key=lambda record: record.get('created', ''))
+
+
+def discard(root, chat_id, rev_id):
+    """Forget a version whose file was never written (its save was refused)."""
+    folder = _folder(root, chat_id, rev_id)
+    if folder.exists():
+        _directory(folder)
+        shutil.rmtree(folder)
+
+
+def earlier_changes(root, chat_id, path, limit=8000):
+    """This conversation's earlier changes to a file, newest last, for the worker that changes it again: with them
+    it can undo or redo one exactly. '' when there is none."""
+    parts = []
+    for record in [r for r in records(root, chat_id) if r['path'] == path and r.get('kind') == 'revise'][-3:]:
+        name = Path(path).name
+        before = decode_text(blob(root, chat_id, record['id'], 'before') or b'', name)[0].replace('\r\n', '\n')
+        after = decode_text(blob(root, chat_id, record['id'], 'after') or b'', name)[0].replace('\r\n', '\n')
+        head = (f"Change of {record.get('created', '')[:16].replace('T', ' ')} UTC, asked as: {record.get('request', '')}"
+                + (' (the user reverted it afterwards)' if record.get('reverted') else ''))
+        parts.append(head + '\n' + unified(before, after, name, limit=max(500, limit // 3)))
+    if not parts:
+        return ''
+    return ('\n\nEARLIER CHANGES TO THIS FILE IN THIS CONVERSATION (oldest first; - the version before a change, + after '
+            'it). Use them when the objective is to undo, redo or adjust one of them; the file may have changed since:\n'
+            + '\n\n'.join(parts))
+
+
+def delete_chat(root, chat_id):
+    """Forget the earlier versions of a deleted conversation's files; the files keep their latest version."""
+    base = _folder(root, chat_id)
+    if base.exists():
+        _directory(base)
+        shutil.rmtree(base)
+
+
+def _create(path, data):
+    """Create a file that must not exist yet, where hard links are unavailable: still exclusive, and removed again
+    if its bytes cannot all be written."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def replace_file(path, data, expected):
+    """Compare and replace, create, or delete (data=None) under the workspace writers' shared lock."""
+    path = Path(path)
+    temporary = None
+    try:
+        if data is not None:
+            fd, temporary = tempfile.mkstemp(prefix='.revise-', dir=path.parent)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        with _WRITE_LOCK:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                info = None
+            if info is not None and not stat.S_ISREG(info.st_mode):
+                raise ValueError(f'{path.name} is not a regular file')
+            current = None
+            if info is not None and expected is not None:
+                digest = hashlib.sha256()
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                        digest.update(chunk)
+                current = digest.hexdigest()
+                try:
+                    final = path.lstat()
+                except FileNotFoundError:
+                    final = None
+                if (final is None or (info.st_ino, info.st_dev, info.st_size, info.st_mtime_ns) !=
+                        (final.st_ino, final.st_dev, final.st_size, final.st_mtime_ns)):
+                    raise FileExistsError(f'{path.name} {CHANGED_SINCE}')
+            if (info is None) != (expected is None) or current != expected:
+                raise FileExistsError(f'{path.name} {CHANGED_SINCE}')
+            if data is None:
+                path.unlink()
+            else:
+                os.chmod(temporary, stat.S_IMODE(info.st_mode) if info else 0o644)
+                if info is None:
+                    try:
+                        os.link(temporary, path)  # Atomic no-clobber creation, even against an external writer.
+                    except OSError as exc:
+                        if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+                            raise
+                        _create(path, data)  # a file system without hard links
+                else:
+                    os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            Path(temporary).unlink(missing_ok=True)
+
+
+def _workspace_file(root, relative, pdf=False):
+    from .tools import Workspace
+    return Workspace(root).path(relative, pdf=pdf)
+
+
+def view(root, chat_id, rev_id):
+    """A revision as the interface shows it: its file, request and list of changes, the diff (for a file whose
+    changes are shown line by line), and where the file stands now."""
+    record = load(root, chat_id, rev_id)
+    if record.get('kind') != 'revise':
+        raise ValueError('This version is not a revision')
+    path = _workspace_file(root, record['path'])
+    try:
+        current = sha256(path.read_bytes())
+    except FileNotFoundError:
+        current = None
+    state = ('missing' if current is None else 'before' if current == record['before_sha'] else
+             'after' if current in (record['after_sha'], record.get('partial_sha')) else 'changed')
+    result = {key: record.get(key) for key in ('id', 'path', 'format', 'created', 'request', 'summary', 'added',
+                                                 'removed', 'reverted', 'pdf')}
+    result.update(diff=shows_diff(record['path']), current=state, reverted_blocks=record.get('reverted_blocks') or [])
+    name = Path(record['path']).name
+    before, after = version_texts(blob(root, chat_id, rev_id, 'before') or b'',
+                                  blob(root, chat_id, rev_id, 'after') or b'', name,
+                                  legacy=not record.get('diff_version'))
+    # Long unchanged runs are always folded, with their lines while they fit so that the viewer can unfold them.
+    result['rows'], result['truncated'] = rows(before, after, legacy=not record.get('diff_version'))
+    return result
+
+
+def revert(root, chat_id, rev_id, *, force=False):
+    """Put back the version before a revision (and the PDF beside a LaTeX file). Refused when the file changed
+    since the revision unless `force`: those later changes would be lost too."""
+    record = load(root, chat_id, rev_id)
+    if record.get('kind') != 'revise':
+        raise ValueError('This version is not a revision')
+    if record.get('reverted'):
+        raise ValueError('These changes were already reverted')
+    path = _workspace_file(root, record['path'])
+    if not path.is_file():
+        raise ValueError(f'{path.name} no longer exists in the folder: nothing was reverted')
+    current = sha256(path.read_bytes())
+    if current not in (record['after_sha'], record['before_sha'], record.get('partial_sha')) and not force:
+        raise FileExistsError(f'{path.name} {CHANGED_SINCE}: reverting would also discard those later changes')
+    before = blob(root, chat_id, rev_id, 'before')
+    if before is None or sha256(before) != record['before_sha']:
+        raise ValueError('The version before these changes is missing')
+    if current != record['before_sha']:
+        replace_file(path, before, current)
+    if record.get('pdf'):
+        pdf = _workspace_file(root, record['pdf'], pdf=True)
+        now = sha256(pdf.read_bytes()) if pdf.is_file() else None
+        if now is not None and (now in (record.get('after_pdf_sha'), record.get('partial_pdf_sha')) or force):
+            previous = blob(root, chat_id, rev_id, 'before.pdf')
+            if previous is not None:
+                replace_file(pdf, previous, now)
+            elif now in (record.get('after_pdf_sha'), record.get('partial_pdf_sha')):
+                replace_file(pdf, None, now)
+    return update(root, chat_id, rev_id, reverted=_now())
+
+
+def revert_block(root, chat_id, rev_id, block):
+    """Put back one changed block of a revision (numbered as `rows` numbers them), leaving the others: only while the
+    file is as the revision, or its earlier block reverts, left it. Putting back the last block reverts the whole
+    revision (with the PDF before it). Returns (record, text): the file's text now, for a LaTeX file to recompile."""
+    record = load(root, chat_id, rev_id)
+    if record.get('kind') != 'revise':
+        raise ValueError('This version is not a revision')
+    if record.get('reverted'):
+        raise ValueError('These changes were already reverted')
+    path = _workspace_file(root, record['path'])
+    if not path.is_file():
+        raise ValueError(f'{path.name} no longer exists in the folder: nothing was reverted')
+    name = path.name
+    original, written = blob(root, chat_id, rev_id, 'before'), blob(root, chat_id, rev_id, 'after')
+    if original is None or written is None:
+        raise ValueError('The versions of these changes are missing')
+    before, after = version_texts(original, written, name, legacy=not record.get('diff_version'))
+    done = set(record.get('reverted_blocks') or [])
+    a, b, ops = _ops(before, after, legacy=not record.get('diff_version'))
+    blocks = sum(tag != 'equal' for tag, *_ in ops)
+    if type(block) is not int or not 0 <= block < blocks or block in done:
+        raise ValueError('This change cannot be reverted')
+    current = sha256(path.read_bytes())
+    if current != (record.get('partial_sha') if done else record['after_sha']):
+        raise FileExistsError(f'{name} {CHANGED_SINCE}: revert the whole revision instead, or edit the file')
+    done.add(block)
+    if len(done) == blocks:
+        record = revert(root, chat_id, rev_id, force=False)
+        return update(root, chat_id, rev_id, reverted_blocks=sorted(done)), before
+    text = compose(before, after, done, comparison=(a, b, ops))
+    data = encode_as(text, original, name)
+    replace_file(path, data, current)
+    _atomic_write(_folder(root, chat_id, rev_id) / 'partial', data)
+    return update(root, chat_id, rev_id, reverted_blocks=sorted(done), partial_sha=sha256(data)), text
+
+
+class Versions:
+    """What the main agent sees of the files its conversation wrote: for each, whether it changed since the version
+    a worker last wrote (the user's edits, a revert), and the diff on request (the file_changes tool)."""
+
+    def __init__(self, root, chat_id, workspace=None):
+        self.root, self.chat_id, self.workspace = root, chat_id, workspace
+
+    def latest(self):
+        """The last version of each file, newest first."""
+        found = {}
+        for record in records(self.root, self.chat_id):
+            if self.workspace is not None:
+                try:
+                    self.workspace._readable(self.workspace.path(record['path']))
+                except ValueError:
+                    continue
+            found[record['path']] = record
+        return sorted(found.values(), key=lambda record: record.get('created', ''), reverse=True)
+
+    def _baseline(self, record):
+        """The version the file had when the conversation left it: after the change, or before it once reverted."""
+        reverted = record.get('kind') == 'revise' and record.get('reverted')
+        if not reverted and record.get('partial_sha'):
+            return 'partial', record['partial_sha']  # some of its changes were put back
+        return ('before' if reverted else 'after'), record['before_sha' if reverted else 'after_sha']
+
+    def _current(self, record):
+        try:
+            with _workspace_file(self.root, record['path']).open('rb') as stream:
+                return stream.read(MAX_BYTES + 1)
+        except (OSError, ValueError):
+            return None
+
+    def context(self, limit=20):
+        """A short account of the conversation's files for the main agent's instructions; '' when there is none."""
+        lines = []
+        for record in self.latest()[:limit]:
+            which, digest = self._baseline(record)
+            current = self._current(record)
+            made = ('created by a worker' if record.get('kind') == 'create' else 'modified by a worker')
+            if record.get('kind') == 'revise' and record.get('reverted'):
+                made += ', and the user reverted that change'
+            elif record.get('kind') == 'revise' and record.get('reverted_blocks'):
+                made += ', and the user reverted part of that change'
+            state = ('it no longer exists' if current is None else 'unchanged since' if sha256(current) == digest
+                     else 'the user changed it since: file_changes shows how')
+            lines.append(f"- {record['path']}: {made} ({record.get('created', '')[:16].replace('T', ' ')} UTC); {state}.")
+        if not lines:
+            return ''
+        return ('\nFILES THIS CONVERSATION WROTE (paths in the open folder; the latest version of each):\n'
+                + '\n'.join(lines) + '\nWhen the user asks about changes they made to one of these files, call '
+                'file_changes before answering.\n')
+
+    def changes(self, path, room=6000):
+        """The changes to a file since the version the conversation left it in, as a unified diff."""
+        record = next((r for r in self.latest() if r['path'] == path.strip().lstrip('./')), None)
+        if record is None:
+            return (f'No version of {path} was kept in this conversation: its workers did not write it. Read the file '
+                    'with read_file.')
+        which, digest = self._baseline(record)
+        current = self._current(record)
+        if current is None:
+            return f'{path} no longer exists in the folder.'
+        if len(current) > MAX_BYTES:
+            return f'{path} is now larger than {MAX_BYTES // (1024 * 1024)} MiB. Its changes could not be compared.'
+        if sha256(current) == digest:
+            return f'{path} is unchanged since the version this conversation left it in.'
+        name = Path(path).name
+        old = decode_text(blob(self.root, self.chat_id, record['id'], which) or b'', name)[0].replace('\r\n', '\n')
+        new = decode_text(current, name)[0].replace('\r\n', '\n')
+        added, removed = counts(old, new)
+        left = {'before': 'after the revert', 'partial': 'after the user reverted part of it'}.get(which, 'written by a worker')
+        head = (f'{path} changed since the version this conversation left it in ({left}): '
+                f'{added} lines added, {removed} removed. Lines starting with - are that version, + the file now.\n')
+        return head + unified(old, new, name, limit=max(1000, room - len(head)),
+                              labels=('this conversation\'s version', 'now'))
+
+
+_NAMED_FILE = re.compile(r'(?<![\w./-])([\w-][\w./-]*(?:' +
+                         '|'.join(re.escape(suffix) for suffix in sorted(TEXT | {'.pdf', '.docx', '.xlsx'}, key=len, reverse=True)) +
+                         r'))(?![\w/-]|\.\w)', re.I)
+_SUPPORT = re.compile(
+    r"\b(using|use|consult|based on|according to|following|with help from|from|drawing on|refer to|"
+    r"en utilisant|utilise[rz]?|d.apres|selon|a partir de|a l.aide de|en suivant|en consultant)"
+    r"(?:\s+(?:the|my|attached|provided|reference|example|style|guide|content|material|in|of|"
+    r"le|la|les|du|des|fichier|document))*\s*[`'’\"«“]*\s*$")
+
+
+def _file_roles(query, known, preferred=()):
+    """Explicit mentions, distinguished from files used as sources or examples."""
+    from .source_tasks import _fold, _named_file_mentions
+    names = list(dict.fromkeys(known))
+    basenames = {Path(name).name for name in names}
+    for match in _NAMED_FILE.finditer(query):
+        if match[1] not in basenames:
+            names.append(match[1])  # Keep unknown names too: a missing target cannot default to an attachment.
+    roles = {}
+    previous_end, last_support = 0, False
+    for start, end, name in _named_file_mentions(query, names):
+        # A bare name in a project chat normally denotes the selected attachment. The
+        # exact full path still wins when the user explicitly names another folder.
+        attached = [p for p in preferred if Path(p).name == query[start:end]]
+        if len(attached) == 1:
+            name = attached[0]
+        prefix = _fold(query[previous_end:start])
+        context = _SUPPORT.search(prefix)
+        support = bool(context)
+        if context and context[1] == 'from':
+            # "Remove a section from draft.md" edits the draft itself.
+            support = not re.search(r'\b(remove|delete|drop|cut|strip|omit)\b[^.;\n]*$', prefix[:context.start()])
+        if last_support and re.fullmatch(r"[\s,`'\"’”»]*(?:(?:and|or|et|ou)\s+)?[`'\"«“]*", prefix):
+            support = True
+        if re.match(r"^[`'\"’”»]*\s+(?:as (?:a |an |the )?|comme (?:un |une )?)"
+                    r"(?:reference|source|example|template|style guide|modele|exemple)\b", _fold(query[end:])):
+            support = True
+        roles.setdefault(name, []).append(support)
+        previous_end, last_support = end, support
+    return roles
+
+
+def supporting_file(query, name, known=()):
+    """True only when every explicit mention of this path identifies it as supporting material."""
+    mentions = _file_roles(query, [name, *known]).get(name)
+    return bool(mentions) and all(mentions)
+
+
+def named_target(query, files, workspace, limit=5000, *, explicit=False):
+    """The one file a message selecting @revise asks to change, when that is unambiguous: the only file of the folder
+    whose path or name it writes or, unless `explicit`, its only attached text file (a default: the attachment may be
+    material for a change to a file the message describes). None otherwise: the main agent identifies the file from
+    the conversation, or asks which one."""
+    from itertools import islice
+    attached = []
+    for name in files:
+        try:
+            path = workspace.path(name)
+        except ValueError:
+            continue
+        if path not in workspace.excluded_files and is_revisable(path):
+            attached.append(path.relative_to(workspace.root).as_posix())
+    known = list(attached)
+    if _NAMED_FILE.search(query):
+        known.extend(path.relative_to(workspace.root).as_posix() for path in islice(workspace.files(), limit))
+        # A selected attachment can be supporting material for an explicitly named different target.
+        explicit = [match[1] for match in _NAMED_FILE.finditer(query)]
+        explicit.extend(re.findall(r'[`"“«]([^`"”»\n]+)[`"”»]', query))
+        for name in explicit:
+            try:
+                path = workspace.path(name)
+            except (ValueError, OSError):  # a quoted passage is not a path
+                continue
+            if (source_suffix(path) in workspace.allowed_types and path not in workspace.excluded_files
+                    and is_revisable(path)):
+                known.append(path.relative_to(workspace.root).as_posix())
+        roles = _file_roles(query, known, attached)
+        targets = [name for name, uses in roles.items() if not all(uses)]
+        if targets:
+            return targets[0] if len(targets) == 1 and targets[0] in known else None
+        attached = [name for name in attached if name not in roles]
+    return attached[0] if len(attached) == 1 and not explicit else None
+
+
+def is_revisable(path):
+    """A file the Revise worker can modify: a text file of the folder (not a source archive), of bounded size."""
+    try:
+        return (path.is_file() and source_suffix(path) in TEXT and not is_source_archive(path)
+                and path.stat().st_size <= MAX_BYTES)
+    except OSError:  # a name the file system cannot hold names no file
+        return False

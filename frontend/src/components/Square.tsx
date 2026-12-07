@@ -20,6 +20,7 @@ export function Square({ variant, size = 14, label }: { variant: Variant; size?:
       ) : (
         <rect {...BOX} className="sq-box" />
       )}
+      {variant === 'running' && <rect x="5" y="5" width="6" height="6" className="sq-fill sq-pulse" />}
       {variant === 'reviewed' && <path d="M13.25 2.75V13.25H2.75Z" className="sq-fill" />}
       {variant === 'partial' && <rect x="2.75" y="8.5" width="10.5" height="4.75" className="sq-fill" />}
       {variant === 'refuted' && <path d="M5 5l6 6M11 5l-6 6" className="sq-mark" />}
@@ -27,8 +28,28 @@ export function Square({ variant, size = 14, label }: { variant: Variant; size?:
       {variant === 'paused' && <path d="M6.5 5.5v5M9.5 5.5v5" className="sq-mark" />}
       {variant === 'spent' && <path d="M5.2 8h5.6" className="sq-mark" />}
       {variant === 'error' && <path d="M8 5v3.6M8 10.6v.4" className="sq-mark" />}
-      {variant === 'running' && <rect x="5" y="5" width="6" height="6" className="sq-fill sq-pulse" />}
     </svg>
+  )
+}
+
+/** A small count against a known limit, drawn in squares: one square for each attempt or round that has started,
+ * filled when it is done, the working square for the one in progress. Nothing is drawn for those still to come: a
+ * second square appears when a second attempt starts. Above twelve it draws nothing and the caller keeps its bar.
+ * A `label` names the count for a screen reader; without one the squares only repeat the text beside them. */
+export const COUNT_SQUARES_MAX = 12
+export const countsInSquares = (limit: number | null | undefined): limit is number =>
+  !!limit && Number.isInteger(limit) && limit >= 1 && limit <= COUNT_SQUARES_MAX
+
+export function CountSquares({ used, limit, running = false, label, size = 11 }: { used: number; limit: number | null | undefined; running?: boolean; label?: string; size?: number }) {
+  if (!countsInSquares(limit)) return null
+  const started = Math.max(0, Math.min(limit, Math.floor(used)))
+  const live = running && started >= 1
+  if (!started) return null
+  return (
+    <span className="count-squares" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} title={label}>
+      {Array.from({ length: started }, (_, i) =>
+        <Square key={i} size={size} variant={live && i === started - 1 ? 'running' : 'complete'} />)}
+    </span>
   )
 }
 

@@ -3,18 +3,18 @@
 
 import { useCallback, useMemo, useState, type ReactElement } from 'react'
 import { api, LIST_PIPELINE, REVIEW_PIPELINE, type Evidence, type ResearchDetail, type ReviewCoverage } from '../api'
-import { Collapse, ErrorNote, Loading, Meter, SourceLines, Tabs, UsageMeters, WorkProgressNote, useLoad } from '../components/common'
-import { PauseIcon, PlayIcon } from '../components/Icons'
-import { ResumeMore, StopTurn } from '../components/JobActions'
-import { Markdown } from '../components/Markdown'
+import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
+import { Collapse, ErrorNote, Loading, SourceLines, WorkProgressNote, useLoad } from '../components/common'
+import { ResumeMore } from '../components/JobActions'
+import { SkillTab, viewOf, type SkillViews, type ViewId } from '../components/SkillTab'
+import { Inline, Markdown } from '../components/Markdown'
 import { researchLook, researchResumable, Square, type Variant } from '../components/Square'
 import { ago, count, firstLine } from '../format'
-import { isPanelHidden } from '../panels'
-import { go, href, useRoute } from '../router'
-import { activeTasks, capacityFull, taskForJob } from '../concurrency'
+import { go, useRouteValue } from '../router'
+import { activeTasks, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
-import { Files } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobAside, StreamBody, roleInfo, useJobClass, useLiveStream } from './shared'
+import { Files, Request } from './ProofView'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, RunningFor, StreamBody, roleInfo, useJobControl, useLiveStream, type Embedded } from './shared'
 import { FIXED_VARIANTS, READINGS_PIPELINE, PIPELINE_STEPS, VARIANT_CAVEATS, VARIANT_NAMES, VARIANT_STEP_NAMES, VARIANT_STEPS, VERDICTS, resumeAdditionalSeconds } from '../review'
 
 const STEPS = ['plan', 'investigate', 'draft', 'review', 'revise', 'done']
@@ -34,57 +34,77 @@ const SOURCE_NAMES: Record<string, string> = {
 }
 type Sources = { id: string; path: string; sha256: string; content: string }[]
 
-export function ResearchView({ id, tab }: { id: string; tab: string | null }) {
+// The sections of the earlier page, as the views that now hold them (old links keep working).
+const LEGACY: Record<string, ViewId> = { report: 'result', notes: 'steps', checks: 'checks', review: 'checks', evidence: 'sources', sources: 'sources', files: 'details' }
+
+export function ResearchView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
-  const app = useApp()
-  const route = useRoute()
+  // The conversation the page is shown in, as a notebook tab: it need not name itself.
+  const shownIn = useRouteValue((route) => embedded ? route.id : null)
   const { data, error } = useLoad(() => api.research(id), [id, tick])
   const sources = useLoad(() => api.researchSources(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
   const [cite, setCite] = useState<string | null>(null)
-  const active = tab || 'report'
-  const jobClass = useJobClass()
-  const task = taskForJob(app.snapshot, 'research', id)?.task || data?.owner_task || (data?.running && route.from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === route.from)?.task : undefined)
-  const ours = !!data?.running && !!task && ['starting', 'running', 'pausing'].includes(task.state)
+  const seconds = useLiveSeconds(data)
+  const control = useJobControl('research', id, data)
+  const { task, ours, owner, busy, queued, act } = control
+  const onView = useCallback((next: ViewId) => {
+    const value = next === 'result' ? null : next
+    if (embedded) embedded.onTab(value); else go(data?.kind || 'literature', id, value)
+  }, [embedded, data?.kind, id])
+  const openCite = useCallback((ref: string) => { setCite(ref); onView('checks') }, [onView])
+  // Kept while the data is the same: a new set would render the whole report again (its Markdown is memoized), which
+  // for a long review is a third of a second on every render of this page.
+  const flagged = useMemo(() => data ? flaggedCitations(data) : new Set<string>(), [data])
 
-  const openCite = useCallback((ref: string) => {
-    setCite(ref)
-    if (isPanelHidden('aside') || window.matchMedia('(max-width: 1179px)').matches) go(data?.kind || 'literature', id, 'checks')
-  }, [data?.kind, id])
-
-  if (!data) {
-    return <div className="sheet paper"><div className="sheet-inner">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</div></div>
-  }
-  const flagged = flaggedCitations(data)
+  if (!data) return <JobLoading error={error} />
   const issues = [...new Set([...data.citation_issues, ...data.review_context_issues, ...data.warnings])]
+  const look = researchLook(data.status, data.running, data.kind)
+  const additionalSeconds = resumeAdditionalSeconds(data.budget.seconds)
+  const additionalMinutes = additionalSeconds / 60
+  const extensionLabel = Number.isInteger(additionalMinutes) ? additionalMinutes : additionalMinutes.toFixed(1)
+  const resumable = (data.progress?.resumable ?? researchResumable(data.status)) || (data.status === 'budget_exhausted' && additionalSeconds > 0)
+  const extendable = !ours && !data.running && (resumable || data.status === 'budget_exhausted') && data.kind !== 'style'
+  const kindName = data.variant ? VARIANT_NAMES[data.variant] : data.kind === 'referee' ? 'Review' : data.pipeline === REVIEW_PIPELINE ? 'Literature review' : data.pipeline ? 'Reading list' : 'Literature report'
+  const sentence = jobSentence(control, 'Working', resumable && look.variant === 'paused', look.label)
+  const partialReview = !['complete', 'reviewed'].includes(data.status)
+  const download = data.outputs?.review ? <a className="btn" href={api.reviewMarkdownUrl(data.id)} download>{partialReview ? 'Download partial review (.md)' : 'Download review (.md)'}</a>
+    : data.outputs?.bib ? <a className="btn" href={api.researchBibDownloadUrl(data.id)} download>BibTeX (.bib)</a> : null
+  const action = ours ? null
+    : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true, additionalSeconds))}
+        alone={!!shownIn} what="work" name={kindName.toLowerCase()} extra={additionalSeconds ? ` (+${extensionLabel} min)` : ''} />
+    : download
+  const evidence = data.review_evidence_count ?? data.evidence.length
+  const views: SkillViews = {
+    result: { content: <Report data={data} flagged={flagged} issues={issues} onCite={openCite} onChecks={() => onView('checks')} headDownload={!ours && !resumable && !!download} /> },
+    steps: data.variant ? null : { content: <><Workflow data={data} /><Notes data={data} /></> },
+    checks: issues.length || data.review || cite ? { count: issues.length || undefined, content: <>
+      <div className="ledger-tab"><Checks data={data} sources={sources.data?.sources || null} issues={issues} cite={cite} onCite={setCite} /></div>
+      {data.review && <Collapse summary="Model review"><Markdown>{data.review}</Markdown></Collapse>}
+    </> } : null,
+    sources: data.sources.length || evidence ? { count: (data.sources.length + evidence) || undefined, content: <>
+      {data.sources.length > 0 && (sources.error ? <><ErrorNote>{sources.error}</ErrorNote><button type="button" className="btn" onClick={sources.reload}>Retry loading sources</button></>
+        : <SourcesTab data={data} sources={sources.data?.sources || null} />)}
+      {evidence > 0 && <section><h3 className="section-title">Evidence</h3>
+        {data.pipeline === REVIEW_PIPELINE ? <ReviewEvidenceList key={data.id} data={data} /> : <EvidenceList evidence={data.evidence} />}</section>}
+    </> } : null,
+    details: { content: <ResearchDetails data={data} kindName={kindName} queued={queued} extendable={extendable} onArtifact={setArtifact} /> },
+  }
   return (
-    <div className={jobClass}>
-      <div className="job-main sheet paper">
-        <div className="sheet-inner">
-          <ResearchHeader data={data} ours={ours} pausing={task?.state === 'pausing'} />
-          <Tabs active={active} onChange={(next) => go(data.kind, id, next === 'report' ? null : next)} tabs={[
-            { id: 'report', label: 'Report' },
-            { id: 'checks', label: 'Checks', badge: issues.length || undefined, narrowOnly: true },
-            { id: 'review', label: 'Model review', hidden: !data.review },
-            { id: 'notes', label: 'Plan and notes', hidden: !!data.variant },
-            { id: 'evidence', label: 'Evidence', badge: (data.review_evidence_count ?? data.evidence.length) || undefined },
-            { id: 'sources', label: 'Sources', badge: data.sources.length || undefined },
-            { id: 'files', label: 'Files', badge: data.artifacts.length || undefined },
-          ]} />
-          {active === 'report' && <Report data={data} flagged={flagged} issues={issues} onCite={openCite} />}
-          {active === 'checks' && <div className="ledger-tab"><Checks data={data} sources={sources.data?.sources || null} issues={issues} cite={cite} onCite={setCite} /></div>}
-          {active === 'review' && <Markdown>{data.review}</Markdown>}
-          {active === 'notes' && <Notes data={data} />}
-          {active === 'evidence' && (data.pipeline === REVIEW_PIPELINE ? <ReviewEvidenceList key={data.id} data={data} /> : <EvidenceList evidence={data.evidence} />)}
-          {active === 'sources' && <>{sources.error ? <><ErrorNote>{sources.error}</ErrorNote><button type="button" className="btn" onClick={sources.reload}>Retry loading sources</button></> : <SourcesTab data={data} sources={sources.data?.sources || null} />}</>}
-          {active === 'files' && <Files names={data.artifacts} onOpen={setArtifact} />}
-        </div>
-      </div>
-      <JobAside label="Checks">
-        <Checks data={data} sources={sources.data?.sources || null} issues={issues} cite={cite} onCite={setCite} />
-      </JobAside>
-      {artifact && <ArtifactViewer job="research" id={id} name={artifact} pipeline={data.pipeline} onClose={() => setArtifact(null)} />}
-    </div>
+    <JobFrame embedded={embedded}
+      after={artifact && <ArtifactViewer job="research" id={id} name={artifact} pipeline={data.pipeline} onClose={() => setArtifact(null)} />}>
+      <SkillTab variant={ours ? 'running' : look.variant} sentence={sentence} action={action} more={<PauseStop control={control} />}
+        // A review counts no rounds (its count is of model calls); a pipeline's are model calls, as Details names them.
+        progress={!data.variant && data.budget.rounds.limit ? { label: data.pipeline ? 'Model call' : 'Round', used: data.budget.rounds.used, limit: data.budget.rounds.limit, running: data.running } : undefined}
+        seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
+        notes={<>
+          {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} pipeline={data.pipeline} taskId={task?.id} />}
+          {data.running && <RunningFor owner={owner} shownIn={shownIn} />}
+          {data.running && !ours && !owner && <p className="muted small">Running in another process, such as a terminal.</p>}
+          {!ours && busy && resumable && !queued && <BusyNote queue />}
+          <JobErrors action={control.actionError} refresh={error} />
+        </>} />
+    </JobFrame>
   )
 }
 
@@ -97,82 +117,72 @@ export function flaggedCitations(data: ResearchDetail): Set<string> {
   return refs
 }
 
-function ResearchHeader({ data, ours, pausing }: { data: ResearchDetail; ours: boolean; pausing: boolean }) {
-  const look = researchLook(data.status, data.running, data.kind)
-  const app = useApp()
-  const [error, setError] = useState('')
-  const busy = capacityFull(app.snapshot, app.status)
-  const route = useRoute()
-  const ownTask = taskForJob(app.snapshot, 'research', data.id)?.task || data.owner_task || (data.running && route.from ? activeTasks(app.snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === route.from)?.task : undefined)
-  const queued = app.snapshot.queue.some((item) => item.target === data.id)
-  const additionalSeconds = resumeAdditionalSeconds(data.budget.seconds)
-  const additionalMinutes = additionalSeconds / 60
-  const extensionLabel = Number.isInteger(additionalMinutes) ? additionalMinutes : additionalMinutes.toFixed(1)
-  const resumable = (data.progress?.resumable ?? researchResumable(data.status)) || (data.status === 'budget_exhausted' && additionalSeconds > 0)
-  const act = (action: Promise<unknown>) => { setError(''); action.catch((reason: Error) => setError(reason.message)) }
+/** The workflow's phases, each with its square: done, in progress (or paused), to come. */
+function Workflow({ data }: { data: ResearchDetail }) {
   const steps = data.variant ? (data.pipeline && PIPELINE_STEPS[data.pipeline]) || VARIANT_STEPS[data.variant] : data.pipeline === REVIEW_PIPELINE ? REVIEW_STEPS : data.pipeline ? LIST_STEPS : STEPS
   const names = data.variant ? VARIANT_STEP_NAMES : STEP_NAMES
   const current = steps.indexOf(data.phase === 'plan' && data.pipeline && !data.variant ? 'scope' : data.phase)
-  return (
-    <header className="job-head">
-      <div className="job-status">
-        <Square variant={look.variant} size={18} label={look.label} />
-        <span className="job-status-label">{look.label}</span>
-        <span className="job-stop">{data.variant ? VARIANT_NAMES[data.variant] : data.kind === 'referee' ? 'Review' : data.pipeline === REVIEW_PIPELINE ? 'Literature review' : data.pipeline ? 'Reading list' : 'Literature report'}</span>
-      </div>
-      <div className="job-goal"><Markdown>{data.goal}</Markdown></div>
-      <ol className="phases phases-wide" aria-label="Workflow">
-        {steps.map((step, index) => {
-          const variant: Variant = index < current || data.phase === 'done' ? 'complete' : index === current ? (data.running ? 'running' : 'paused') : 'ready'
-          return <li key={step} className={'phase phase-' + variant}><Square variant={variant} size={10} />{data.pipeline === READINGS_PIPELINE && step === 'plan' ? 'Prepare' : data.variant === 'explain' && step === 'check' ? 'Accuracy' : names[step]}</li>
-        })}
-      </ol>
-      <WorkProgressNote progress={data.progress} status={data.status} running={data.running} pipeline={data.pipeline} taskId={ownTask?.id} />
-      <details className="job-settings-note">
-        <summary>Run details</summary>
-        <div className="job-facts">
-          {data.sources.map((source) => <span key={source.id} className="fact-file">{source.path === 'pasted-text.md' ? 'pasted text' : source.path}</span>)}
-          {data.unit && <span>{data.unit}</span>}
-          {data.level && !(data.variant && FIXED_VARIANTS.includes(data.variant)) && <span>{data.level === 'poincare' ? 'Poincaré' : data.level === 'xhigh' ? 'Extra high' : data.level.charAt(0).toUpperCase() + data.level.slice(1)} effort</span>}
-          <span>{String(data.settings.model)}</span>
-          <span>Started {ago(data.created_at)}</span>
-        </div>
-      </details>
-      {data.stop_reason && !data.running && <p className="muted small">{data.stop_reason}</p>}
-      <div className="job-actions">
-        {ours ? (
-          <button type="button" className="btn" disabled={pausing} onClick={() => act(api.pause(ownTask!.id))}>{pausing ? <PlayIcon size={16} /> : <PauseIcon size={16} />} {pausing ? 'Pausing…' : 'Pause'}</button>
-        ) : resumable ? (
-          <button type="button" className="btn btn-primary" disabled={queued} onClick={() => act(api.resumeResearch(data.id, true, additionalSeconds))}>
-            <PlayIcon size={16} /> {queued ? 'Waiting in the queue' : additionalSeconds ? `${busy ? 'Queue resume' : 'Resume'} (+${extensionLabel} min)` : busy ? 'Queue resume' : 'Resume saved work'}
-          </button>
-        ) : null}
-        {ours && <StopTurn task={ownTask} onError={setError} />}
-        {!ours && !data.running && (resumable || data.status === 'budget_exhausted') && data.kind !== 'style' &&
-          <ResumeMore kind="research" id={data.id} disabled={queued} tokenStep={100_000} usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds }} />}
-        {data.running && (ownTask?.kind === 'chat' || route.from) && <span className="muted">Running for the Assistant in <a href={href('free', ownTask?.kind === 'chat' ? ownTask.target : route.from)}>{app.chats?.find((chat) => chat.id === (ownTask?.target || route.from))?.title || 'the conversation'}</a>.</span>}
-        {data.running && !ours && !route.from && ownTask?.kind !== 'chat' && <span className="muted">Running in another process, such as a terminal.</span>}
-      </div>
-      {!ours && busy && resumable && !queued && <BusyNote queue />}
-      <ErrorNote>{error}</ErrorNote>
-    </header>
-  )
+  return <ol className="phases phases-wide" aria-label="Workflow">
+    {steps.map((step, index) => {
+      const variant: Variant = index < current || data.phase === 'done' ? 'complete' : index === current ? (data.running ? 'running' : 'paused') : 'ready'
+      return <li key={step} className={'phase phase-' + variant}><Square variant={variant} size={10} />{data.pipeline === READINGS_PIPELINE && step === 'plan' ? 'Prepare' : data.variant === 'explain' && step === 'check' ? 'Accuracy' : names[step]}</li>
+    })}
+  </ol>
 }
 
-export function Report({ data, flagged, issues, onCite }: { data: ResearchDetail; flagged: Set<string>; issues: string[]; onCite: (ref: string) => void }) {
+/** Details: what it cost, how it ran, what was asked, and every file of the run. */
+function ResearchDetails({ data, kindName, queued, extendable, onArtifact }: { data: ResearchDetail; kindName: string; queued: boolean; extendable: boolean; onArtifact: (name: string) => void }) {
+  const [files, setFiles] = useState(false)
+  return <>
+    <div className="sk-figures"><SkillStats job={data.id} mode={data.kind} bare /></div>
+    <dl className="sk-kv">
+      <dt>Kind</dt><dd>{kindName}</dd>
+      {data.level && !(data.variant && FIXED_VARIANTS.includes(data.variant)) && <><dt>Effort</dt><dd>{data.level === 'poincare' ? 'Poincaré' : data.level === 'xhigh' ? 'Extra high' : data.level.charAt(0).toUpperCase() + data.level.slice(1)}</dd></>}
+      {data.unit && <><dt>Unit</dt><dd>{data.unit}</dd></>}
+      {data.sources.length > 0 && <><dt>Files given</dt><dd>{data.sources.map((source) => source.path === 'pasted-text.md' ? 'pasted text' : source.path).join(', ')}</dd></>}
+      <dt>Started</dt><dd>{ago(data.created_at)}</dd>
+      {data.stop_reason && !data.running && <><dt>Stopped</dt><dd>{data.stop_reason}</dd></>}
+      {data.coverage && <><dt>Coverage</dt><dd>{coverageText(data.coverage)}</dd></>}
+      {data.pipeline !== REVIEW_PIPELINE && !!data.budget.chars.limit && (!data.variant || data.variant === 'journal' || data.variant === 'review') &&
+        <><dt>Evidence read</dt><dd>{count(data.budget.chars.used)} of {count(data.budget.chars.limit)} characters</dd></>}
+    </dl>
+    <Request goal={data.goal} label="The request" more="Show all of it" />
+    <div className="sk-acts">
+      {extendable && <ResumeMore kind="research" id={data.id} disabled={queued} usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds }} />}
+      {data.artifacts.length > 0 && <button type="button" className="btn" aria-expanded={files} onClick={() => setFiles(!files)}>All files of this run ({data.artifacts.length})</button>}
+    </div>
+    {files && <Files names={data.artifacts} onOpen={onArtifact} />}
+  </>
+}
+
+export function Report({ data, flagged, issues, onCite, onChecks, headDownload = false }: {
+  data: ResearchDetail; flagged: Set<string>; issues: string[]; onCite: (ref: string) => void
+  /** Open the Checks view, where every gap is listed. */
+  onChecks?: () => void
+  /** The head already offers the review's download: Result offers only the others. */
+  headDownload?: boolean
+}) {
   // The saved partial report identifies interrupted work even when the agent streamed some prose.
   const readings = data.pipeline === READINGS_PIPELINE
   const report = readings ? (data.running ? data.draft : data.report || data.draft) : data.draft || data.report
+  const partial = !['complete', 'reviewed'].includes(data.status)
+  const gaps = issues.length === 1 ? 'One gap' : issues.length + ' gaps'
+  // The result first: one line on what is missing (the list itself is in Checks), the downloads, the text; the caveat
+  // on how it was made after it.
+  const state = issues.length > 0 ? <p className="result-state">
+    {data.variant ? `${issues.length === 1 ? 'One note' : issues.length + ' notes'} from the controller` : `${gaps} in this ${partial && !data.running ? 'partial ' : ''}result`}
+    {onChecks ? <>: <button type="button" className="link-btn" onClick={onChecks}>see Checks</button>.</> : ', listed in Checks.'}</p> : null
+  const caveat = report && !readings ? <p className="caveat">{data.pipeline === 'review-v1' ? 'This earlier review assessed the presentation and gave an overview of the manuscript. Its workflow did not check the proofs.' : data.variant ? VARIANT_CAVEATS[data.variant] : data.pipeline === REVIEW_PIPELINE
+    ? 'Every reference comes from a returned bibliographic record. Statements of results come from abstracts and, where marked, from full texts; this is a model-written survey to check against the papers.'
+    : data.pipeline
+    ? 'Every entry is a record returned by Crossref, arXiv, zbMATH or Semantic Scholar, with its identifier as returned. The model chose, grouped and annotated them from titles and abstracts.'
+    : 'Model draft. Citations link to the passages the harness recorded; red ones cite lines that were never read.'}</p> : null
+  const reviewDownload = data.outputs?.review && !headDownload
+  const bibDownload = data.outputs?.bib && (data.outputs.review || !headDownload)
   return (
     <div className={data.pipeline === REVIEW_PIPELINE ? 'report literature-review' : 'report'}>
-      {!readings && data.running && data.live && <LiveResearch id={data.id} role={data.live.role} file={data.live.file} pipeline={data.pipeline} owner={data.owner_task} />}
-      {issues.length > 0 && (
-        <div className="checks-note">
-          <p className="objection-label">{data.variant ? 'Notes from the controller' : data.pipeline ? 'The self-check found gaps' : 'The controller could not confirm every citation'}</p>
-          <ul>{issues.slice(0, 6).map((issue) => <li key={issue}>{issue}</li>)}</ul>
-          {issues.length > 6 && <p className="small">{issues.length - 6} more in Checks.</p>}
-        </div>
-      )}
+      {!readings && data.running && data.live && <LiveResearch id={data.id} role={data.live.role} file={data.live.file} request={data.calls.find((call) => call.stream === data.live!.file)?.request} pipeline={data.pipeline} owner={data.owner_task} />}
+      {state}
       {data.variant === 'quick' && data.verdict && VERDICTS[data.verdict] && (
         <p className={'verdict verdict-' + VERDICTS[data.verdict].variant}>
           <Square variant={VERDICTS[data.verdict].variant} size={20} /> {VERDICTS[data.verdict].label}
@@ -180,25 +190,20 @@ export function Report({ data, flagged, issues, onCite }: { data: ResearchDetail
       )}
       {report ? (
         <>
-          {!readings && <p className="caveat">{data.pipeline === 'review-v1' ? 'This earlier review assessed the presentation and gave an overview of the manuscript. Its workflow did not check the proofs.' : data.variant ? VARIANT_CAVEATS[data.variant] : data.pipeline === REVIEW_PIPELINE
-            ? 'Every reference comes from a returned bibliographic record. Statements of results come from abstracts and, where marked, from full texts; this is a model-written survey to check against the papers.'
-            : data.pipeline
-            ? 'Every entry is a record returned by Crossref, arXiv, zbMATH or Semantic Scholar, with its identifier as returned. The model chose, grouped and annotated them from titles and abstracts.'
-            : 'Model draft. Citations link to the passages the harness recorded; red ones cite lines that were never read.'}</p>}
-          {(data.outputs?.review || data.outputs?.bib) && (
+          {(reviewDownload || bibDownload) && (
             <div className="outputs">
-              {data.outputs.review && <a className="btn btn-small btn-primary" href={api.reviewMarkdownUrl(data.id)} download>{['complete', 'reviewed'].includes(data.status) ? 'Download review (.md)' : 'Download partial review (.md)'}</a>}
-              {data.outputs.bib && <a className={'btn btn-small' + (data.outputs.review ? '' : ' btn-primary')} href={data.outputs.review ? api.reviewBibtexUrl(data.id) : api.researchBibDownloadUrl(data.id)} download>BibTeX (.bib)</a>}
+              {reviewDownload && <a className="btn btn-small btn-primary" href={api.reviewMarkdownUrl(data.id)} download>{partial ? 'Download partial review (.md)' : 'Download review (.md)'}</a>}
+              {bibDownload && <a className={'btn btn-small' + (reviewDownload ? '' : ' btn-primary')} href={data.outputs!.review ? api.reviewBibtexUrl(data.id) : api.researchBibDownloadUrl(data.id)} download>BibTeX (.bib)</a>}
             </div>
           )}
-          {data.coverage && <p className="caveat">{coverageText(data.coverage)}</p>}
-          <Markdown className="report-text" onCite={onCite} flagged={flagged}>{report}</Markdown>
           {data.preliminary && <p role="status" className="notice">{data.preliminary}</p>}
+          <Markdown className="report-text" onCite={onCite} flagged={flagged}>{report}</Markdown>
+          {caveat}
         </>
       ) : (
         <p className="empty-note">No draft yet. {readings ? (data.running ? 'The readers are examining the manuscript.' : '') : data.running
           ? (data.pipeline === REVIEW_PIPELINE ? 'The review is written once the key papers are read and the sections planned.' : data.pipeline ? 'The list is written once the candidates are screened and organised.' : 'The draft follows the investigation.')
-          : 'The plan and working notes are under Plan and notes.'}</p>
+          : data.variant ? '' : 'The plan and working notes are under Steps.'}</p>
       )}
     </div>
   )
@@ -215,7 +220,7 @@ function coverageText(coverage: ReviewCoverage) {
   return failed.length ? `${kept} Sources that failed: ${failed.join(', ')}.` : kept
 }
 
-function LiveResearch({ id, role, file, pipeline, owner }: { id: string; role: string; file: string; pipeline?: string | null; owner?: ResearchDetail['owner_task'] }) {
+function LiveResearch({ id, role, file, request, pipeline, owner }: { id: string; role: string; file: string; request?: string; pipeline?: string | null; owner?: ResearchDetail['owner_task'] }) {
   const stream = useLiveStream('research', id, file)
   const app = useApp()
   const task = taskForJob(app.snapshot, 'research', id)?.task || owner
@@ -224,6 +229,7 @@ function LiveResearch({ id, role, file, pipeline, owner }: { id: string; role: s
     <div className="live" id="live">
       <p className="live-head"><Square variant="running" size={14} /> {role === 'scope' && pipeline === LIST_PIPELINE ? 'Defining the scope of the reading list' : roleInfo(role, pipeline)?.active || role}</p>
       {ours && <ActivityLog items={activeTasks(app.snapshot).find((entry) => entry.task.id === task?.id)?.activity || []} />}
+      <Prompt job="research" id={id} name={request} />
       <StreamBody stream={stream} role={role} pipeline={pipeline} live />
     </div>
   )
@@ -232,14 +238,13 @@ function LiveResearch({ id, role, file, pipeline, owner }: { id: string; role: s
 function Checks({ data, sources, issues, cite, onCite }: {
   data: ResearchDetail; sources: Sources | null; issues: string[]; cite: string | null; onCite: (ref: string | null) => void
 }) {
-  const b = data.budget
   return (
     <div className="ledger">
       {cite && <Passage refText={cite} data={data} sources={sources} onClose={() => onCite(null)} />}
       {(data.pipeline !== READINGS_PIPELINE || issues.length > 0) && <section className="aside-section">
         <h3 className="aside-title">Citation checks</h3>
         {issues.length ? (
-          <ul className="issue-list">{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul>
+          <ul className="issue-list">{issues.map((issue) => <li key={issue}><Inline>{issue}</Inline></li>)}</ul>
         ) : (
           <p className="muted small">{data.pipeline === REVIEW_PIPELINE ? 'Every reference comes from a returned bibliographic record. Statements of results come from abstracts and, where marked, from full texts; this is a model-written survey to check against the papers.'
             : data.pipeline === LIST_PIPELINE ? 'Entries are checked against returned bibliographic records. This does not verify their mathematical claims or full text.' : data.draft ? 'No invalid source locators were detected. This checks locations, not mathematical correctness.' : 'Checks run when the draft is written.'}</p>
@@ -254,13 +259,7 @@ function Checks({ data, sources, issues, cite, onCite }: {
           ))}
         </section>
       )}
-      <section className="aside-section">
-        <h3 className="aside-title">Usage</h3>
-        <UsageMeters budget={b} />
-        {!data.variant && <Meter label={data.pipeline ? "Model calls" : "Rounds"} used={b.rounds.used} limit={b.rounds.limit} />}
-        {(!data.variant || data.variant === 'journal' || data.variant === 'review') && <Meter label="Web requests" used={b.requests.used} limit={b.requests.limit} />}
-        {data.pipeline !== REVIEW_PIPELINE && (!data.variant || data.variant === 'journal' || data.variant === 'review') && <Meter label="Evidence characters" used={b.chars.used} limit={b.chars.limit} />}
-      </section>
+      {/* What it used is under Details, once. */}
     </div>
   )
 }
@@ -374,7 +373,7 @@ function ReviewEvidenceList({ data }: { data: ResearchDetail }) {
           item.s2 && !item.doi && !item.arxiv && !item.zbl && ['Semantic Scholar', 'https://www.semanticscholar.org/paper/' + encodeURIComponent(item.s2)],
         ].filter((link): link is string[] => Array.isArray(link))
         return (
-          <Collapse key={item.n} summary={<><strong>{item.k ? `[${item.k}] ` : ''}{item.title}</strong> <span className="muted small">{kind}</span></>}>
+          <Collapse key={item.n} className="evidence-item" summary={<><strong>{item.k ? `[${item.k}] ` : ''}{item.title}</strong> <span className="evidence-kind">{kind}</span></>}>
             {item.passages.map((passage) => <div className="passage-quote" key={passage.lines + passage.locator}>
               <span className="muted small">{passage.locator && passage.locator.replace(/\.$/, '') + ' · '}{passage.lines.replace(/^L(\d+)-L(\d+)$/, 'Lines $1–$2')}</span>
               <pre className="source">{passage.text}</pre>

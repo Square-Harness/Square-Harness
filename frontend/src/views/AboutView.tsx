@@ -2,14 +2,26 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { Glyph } from '../components/Glyph'
-import { coverOf, MODE_CALLS } from '../modeCalls'
+import { callName, coverOf, LISTED_CALLS } from '../modeCalls'
+import type { ReactNode } from 'react'
+import { MenuIcon } from '../components/Icons'
+import { ScrollThumb } from '../components/ScrollThumb'
 import { href } from '../router'
 
-export function AboutView() {
+/** Laid out as a conversation: the same title bar (title on the column's edge, Feedback without a frame) and the
+ * same centred column. */
+export function AboutView({ actions, onMenu }: { actions?: ReactNode; onMenu?: () => void }) {
   return (
-    <div className="sheet paper">
-      <div className="sheet-inner">
-        <h1 className="page-title">About Square Harness</h1>
+    <div className="chat about-page">
+      <header className="chat-titlebar">
+        {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
+        <h1 className="chat-title">About Square Harness</h1>
+        <span className="chat-titlebar-space" />
+        <div className="chat-actions">{actions}</div>
+      </header>
+      <div className="chat-scroll sheet paper">
+      <ScrollThumb />
+      <div className="sheet-inner chat-inner about-inner">
         <p className="lede">
           Ask the Assistant a mathematical question in your own words. It can answer directly or start a focused job,
           such as a proof or a literature check, and bring the result back to the conversation.
@@ -18,22 +30,22 @@ export function AboutView() {
           <h2 className="section-title" id="about-skills">Skills</h2>
           <p className="lede">
             Each skill is built to do one specific task well. The Assistant calls them itself: it divides a large task
-            into jobs that the skills can handle, then puts their results together. When the sandbox is available, it
-            can also run a short automatic sanity check.
+            into jobs that the skills can handle, then puts their results together. When the Python sandbox is
+            available, Explore, Prove and Review can test a claim with short numerical checks on their own.
           </p>
           <p className="warning-note" role="note">
             You can call a skill yourself in a conversation by typing <code>@</code> followed by its name, for
-            example <code>@writeup</code>. Python Lab and Sanity Check start a dedicated run. The Assistant is designed
+            example <code>@writeup</code>. Python Lab starts a dedicated run. The Assistant is designed
             to handle complex tasks. A skill forced onto a task beyond its specific goal can fail in unexpected ways.
           </p>
           <ul className="about-skills" role="list">
-            {MODE_CALLS.map(({ mode, label, summary }) => {
+            {LISTED_CALLS.map(({ mode, label, summary }) => {
               const cover = coverOf(mode)
               return (
                 <li key={mode}>
                   <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>
                   <div>
-                    <strong>{label}</strong> <code>@{mode}</code>
+                    <strong>{label}</strong> <code>@{callName(mode)}</code>
                     <p>{summary}</p>
                   </div>
                 </li>
@@ -44,6 +56,7 @@ export function AboutView() {
         <p className="about-style">
           <a href={href('style')}>Learn my writing style</a> uses your own articles to guide future write-ups.
         </p>
+      </div>
       </div>
     </div>
   )

@@ -9,6 +9,481 @@
   work when it is closed. The guide's new "The desktop app" section covers installation,
   the first macOS open and uninstalling.
 
+- Saving a LaTeX file again during compilation now saves the edits and queues the latest build.
+  A PDF that changes while you confirm its replacement is kept.
+- A LaTeX source can be compiled from the file viewer: **Compile** (Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘+S on a
+  Mac) saves your changes, builds the PDF of the same name beside it (even when there is none yet) and shows it at
+  the place you were editing. A failed build lists its errors; each opens its line, marked in red in the margin.
+- When a hosted session expires, Square Harness offers to sign you in again.
+  Return to the original tab to continue with your draft or unfinished feedback.
+  Messages and feedback are never sent again automatically.
+- The square of a skill at work turns a quarter each time it empties: it fills, empties by half, fills again,
+  empties, then turns, always filling from the bottom of the screen.
+- Web research can open a public URL directly and read JSON, CSV and TSV. Several failed links
+  tried together count as one attempt, and a useful result in the same round keeps the search going.
+  When you ask for a calculation or a plot, Python Lab can use the cited data from the cache.
+- Web pages: a data table reads one row per line with its columns aligned, repeating a row-spanned
+  value on every row it covers (in a table without headers, a multi-line equation's number appears
+  once), and a table used for page layout reads as text. Semi-protected
+  Wikipedia articles are read in full instead of as their protection badge. A Python Lab record
+  names the web data it used without storing a copy; `rerun` reloads it from the workspace cache.
+- The start page's examples keep following one another while the pointer rests over the list of skills; only a
+  skill actually pointed at holds its own example, and they go on from that skill when the pointer leaves it.
+- A Word file opens as its pages: where LibreOffice is installed, the viewer shows the document as it looks (page,
+  fonts, layout) instead of only its paragraphs and tables, for attached files and for the files the assistant
+  writes. **Text** brings the earlier view back; an Excel workbook still opens as its table, with **Pages** one click
+  away. Without LibreOffice nothing changes.
+- Slides: a request for the slides of a talk about an attached document is recognised whatever its words and its
+  language ("a talk", "a presentation", "un exposé", "unas diapositivas"). The model is asked, once, when a PDF or a
+  .tex file is attached. The list of words that used to decide it is gone: it missed all of these, and took
+  "transparents" in a French sentence for slides.
+- Slides: the figures of a paper that numbers them by section (Figure 2.1, Figure 2.2), in an appendix (Figure A1) or
+  with a dash after the number are all cut out of its PDF. Only the first figure of each section was, under the
+  section's number. A figure's file carries its printed number (`paper-figure-2-1.png`).
+- Slides: the button **Yes, write the slides** starts the write-up itself, from your first request. Its English words
+  are no longer what the Assistant acts on, and the reply after the slides stays in your language.
+- Slides: a design that awaits your answer is still found after an update that changes the instructions of the
+  design (it was recognised by their text).
+- A long text with citations (a literature review, a reference check) is typeset once when it opens. It was typeset
+  whole again at each frame while its sections arrived.
+- Proof: the merged results of a search and the list of earlier searches given to each new call take the room of one
+  tool reply, which follows the model's context. The list was fixed at 20,000 characters whatever the model.
+- In a worker's activity, a Proof that asks for a literature check is announced in the server's own sentence, which
+  the interface shows as it is.
+- Skill pages: "counted under Usage" and "Saved model requests in Files" named places that no longer exist; they now
+  point to Details.
+
+## 1.1.0 — 2026-12-05
+
+- Backgrounds: Odd numbers and Quarters turn slowly as a whole while the assistant or its agents work, as the
+  plain square does, and swing back to their own tilt by the shorter way when the work stops.
+- A proof full of formulas opens without the half-second freeze: any text over 3,000 characters now arrives in
+  small sections, what is on screen first and the rest over the next frames at a pace set by the machine, while what
+  you are reading stays in place. In Firefox, on a proof with 78 formulas: the longest freeze on reopening went from
+  about 0.19 s to about 0.08 s.
+- A browser where no theme was ever chosen opens in Black (it used to follow the system: Blue when dark, Paper when
+  light). Follow the system is still in Personalization, and a browser that chose it keeps it. Opening the app no
+  longer saves the theme it shows, only choosing one does.
+- Backgrounds: the figures behind the conversation are replaced by one picture, a square tilted by 18 degrees in the
+  page's colour, in front of a soft light in the ink (1.3 times stronger on Paper and White than on Blue and Black).
+  Personalization offers **Square** (the default), **Odd numbers**, **Quarters** and **Archimedes** (a small theorem
+  on the square), **Squared paper** and **None**. **Place**: Off the edge (most of the square beyond the
+  conversation's right edge, fading towards the text; smaller in a narrow pane or on a phone) or Under the text
+  (whole and faint); the start page and a project's page show it large on the right, and it glides between the two in
+  0.75 s. **Movement**: While thinking (the figure develops with the number of agents at work in the open conversation,
+  one for the assistant alone, and returns to rest when they stop or the turn pauses; the light flares once when an
+  agent or the turn finishes) or Never. Pythagoras,
+  (a + b)², the four quarter circles and "A different one for each conversation" are gone: a saved Quarters stays,
+  the disc in the square becomes Archimedes, the others become the square. The animation runs only while something
+  moves and never in a hidden tab; with reduced motion nothing moves, with more contrast nothing is drawn.
+- A very long message no longer freezes the page when its conversation opens. It is typeset section by section
+  (and a long list in pieces) with the same result as before, the sections are prepared ahead in idle moments, and
+  they are put on the page a few per frame from the end, while the view stays at the bottom. In Firefox, on a
+  98,000-character literature review: the longest freeze went from about 0.39 s to about 0.16 s on a first opening.
+- Movements start at the click: going between the start page and a conversation, every part used to wait 80 to
+  340 ms before moving; now nothing waits more than 60 ms and the glide takes 450 ms instead of 550 (in Firefox the
+  whole change settles in about 0.5 s instead of 1.1 s).
+- Conversations are made ready before you open them: the five most recent are read and typeset in idle moments once
+  the page has loaded, a row is as soon as the pointer rests on it, and the fonts not yet needed are fetched ahead.
+  This work never runs within 0.8 s of a click, a key or a scroll, and skips texts over 16,000 characters.
+- Personalization is two columns: how the interface looks on the left, the instructions and LaTeX macros on the
+  right. There is no Save button: the look applies when chosen, and the text is saved when you leave a field or
+  close the dialog (if saving fails the dialog stays open and says why).
+- A notebook tab opens wherever you click it, its skill mark included (only its name did).
+- Your messages sit in a tighter box: 8 px above and below the text and 16 px beside it (14 and 24 before).
+- Changing conversation is immediate: the row you clicked and the conversation you leave answer in the click's
+  frame (about 8 ms, against 25 ms before), and nothing is held back any more (the old 120 ms step back is gone). A
+  conversation opened before or read ahead (the pointer resting on its row) is drawn at once from memory and
+  brought up to date right after; a long one draws its last turns first and the rest after that first paint;
+  typeset mathematics is kept from one opening to the next. The messages rise into place in 200 ms (420 ms before).
+  Measured in headless Chromium at 1440x900: a short conversation is drawn in about 30 ms instead of 180, the 32,000
+  px literature review in about 30 ms instead of 550, a mathematics-heavy one with the notebook open in 130 ms
+  (250 ms the first time) instead of 370. With reduced motion nothing moves. A notebook kept open comes with the
+  conversation: it used to be reopened only after the conversation had loaded, so the conversation was drawn across
+  the whole window first, then squeezed beside it.
+- The queued message's note wraps as a sentence beside the notebook ("Queued" no longer breaks inside the word).
+  Parallel work says which skills are working in each conversation, as its notebook does.
+- A skill's page has no "more" button: Pause, Stop and the extra downloads close its Details view. While work
+  runs, the message box draws no Enter symbol (it used to lie over the Stop button) and has no Queue button; Enter
+  still sends a message, which waits its turn.
+- The @ skill list stays inside the window: on the start page it opens below the field when there is no room above,
+  and the highlighted skill is always in view.
+- Sources: a paper's kind ("Abstract", "Paper passages") no longer breaks inside the word.
+- Sidebar: the open conversation's title and the line under it end with an ellipsis before the "…" button.
+- Between 761 and 1199 px wide the notebook is a column beside the conversation, no longer a drawer over its
+  message box and Pause/Stop. The conversation list folds to its spine while the notebook is open (the spine opens
+  it over the page) and the notebook narrows so that the conversation keeps 480 px where it can.
+- Model text: an underscore that reads as a subscript (`T_{A,A}`, `(X12)_{1,2}`) is shown as written and no longer
+  turns the text between two of them italic. The gaps, needs and gates a skill reports are typeset as messages are.
+- A skill's `@` handle is its name: `@proof_check` (Proof Check), `@review`, `@typo`, `@literature_check`; the
+  others were already their names. The earlier handles (`@quick_review`, `@referee`, `@typo_check`, `@check`) still
+  call the same skills. The `@` list, About, the start page and the guide show the new ones.
+- A generated conversation title no longer starts with "Conversation title:"; titles saved that way are shown
+  without it.
+- The start page's skills read as a legend, not as disabled buttons: all twelve in the secondary colour with their
+  marks at full strength, the lit one in the ink and in bold, four columns of three where no name wraps. Pointing at
+  one also shows its `@` handle.
+- A skill's tab says each state once. A running proof's Result says only what there is to read (one line, with the
+  way to its steps); the solver's question of a proof waiting for evidence is shown once, in Result, two lines of it
+  until asked for the whole; "Running for the Assistant in …" is not said inside that conversation; reviews and
+  attempts are named by attempt ("Review of the answer of attempt 1", "repair of the answer of attempt 3"), not by
+  internal ids; same-named files in Contents show the request that made each and when.
+- In a conversation's notebook, a paused skill's button reads **Resume this proof** (this review, this write-up): it
+  continues that work alone, while Resume under the message box continues the Assistant's turn with it. A paused
+  conversation says when it paused and what can be done in one line.
+- A literature review's Result opens on one line ("6 gaps in this partial result: see Checks"), its downloads, then
+  the review; the gaps are listed in Checks, the coverage counts are in Details, the note on how it was made follows
+  the review. A write-up's Result shows its PDF, with its `.tex` one click away. File actions have one name each
+  everywhere (View the PDF, Download PDF, .tex, Download all (.zip)) and appear once in a skill's tab; what a skill
+  used is shown only in Details, once ("of 44 h 59 min allowed").
+- Parallel work names a conversation's turn by the conversation's title and a skill with the conversation it works
+  for, and counts conversations and skills apart, as the notebook does.
+- A stop or a pause the person asked for is drawn in the secondary colour with a pause mark: "Not added to the
+  conversation: you stopped this turn" and stopped workers are no longer red. Red is for failures.
+- Secondary sentences (status lines, the conversation list's excerpts, file kinds, "New in version", notes under a
+  title) are 13 px instead of 12; labels, counters, times and keyboard hints stay 12. The notebook's prose is 16 px
+  in its column and 17 px expanded, where it keeps a readable line length.
+- Personalization opens on the standing instructions, the LaTeX macros and the writing style; the appearance comes
+  after. With "Follow the system" on, no theme is shown as chosen: the one the system gives is marked "From the
+  system, now", and choosing a theme turns it off. Every dialog has its icon on the title line (no margin column),
+  and on White and Paper the page behind a dialog is dimmed less.
+- The conversation's title starts where its column starts. In a narrower conversation the state chip, Feedback and
+  Notebook show their marks only, before the title loses its words.
+- About has a conversation's title bar and centred column. The conversation list fades where it meets the model
+  card. "Open", "see the steps" and the links under "New in version" have click targets 24 px high.
+- The notebook has one bar: its tabs are on the title row. Contents and Findings stay in place while the open
+  pages and files scroll; an edge that hides tabs fades and shows an arrow. A file's tab has one close cross.
+- The step in progress shows its **Prompt** beside its thinking: what the model was sent, message by message.
+  A written answer of a proof shows it too.
+
+- The start page's examples no longer say "The assistant would call …": the lit
+  skill shows it. A skill pointed at still shows its example and what it does.
+- The start page's headline stands alone, the message box close beneath it (the
+  two lines under "What are you working on?" are gone); a project's page keeps
+  its notes under its name.
+- Backgrounds: a sixth figure, the four quarter circles, in the chooser and among
+  those a conversation draws by chance (so a conversation may now show another
+  figure than before).
+- Backgrounds: **Squared paper** brings back the first look as an option: small
+  squares of 20px in the ink over the whole middle pane (5% of the ink on the
+  light themes, 5.5% on the dark ones, so the faintest text keeps 4.5:1 over a
+  line) and a red margin rule left of the text column, starting under the title
+  bar. It is drawn only when chosen, never by chance.
+- Details: Proof, Literature, Review, Write-Up and Writing Style show **Average
+  speed** (≈ N tokens/s) beside their figures, from the provider-reported output
+  tokens over the working time (no longer folded into the line under them). Skills
+  without a record of their own show none, since their count includes tokens
+  charged without a report.
+- The start page shows the version (1.1) and what is new in it under the skills:
+  projects, one notebook layout for every skill, Black and the backgrounds
+  (`frontend/src/whatsNew.ts`, updated at each release). A project's page has its
+  own address (`#/free?project=<id>`), kept by a reload and by Back and Forward.
+  A conversation keeps at most 40 notebook tabs (the one longest out of sight
+  closes first, never one with unsaved text), and a reload brings all of them back.
+- Fixes from the interface review of 2026-12-04: a first message whose start page
+  was left before the answer no longer pulls the reader back or takes over a new
+  start page, and a failure brings the message, its attachments and the error
+  back; text typed while sending stays; a deleted file's or proof's tab closes;
+  opening a project keeps a conversation's draft; reviews show no round count; a
+  write-up waiting for material and a proof waiting for evidence say so in their
+  head; Escape closes the ⋯ menu before the notebook; the proof's report is
+  reachable again; error toasts, marks on the ink, the toggle knob, the model
+  picker's letters and the thin scrollbar are readable on Blue and Black; the
+  theme is there from the first paint and follows other tabs; the background
+  cross-fades every time; the focus stays in the notebook under 1200 px; the thin
+  scrollbar pages on a click and its drag reaches the end; a long start page gets
+  its own thin bar; smaller fixes to the start page, the notebook and the cards.
+
+- The notebook: every skill's tab has one layout. A head of one line (the state,
+  one action for it, **⋯** for the others) and one quiet line (progress in
+  squares, working time), then the same views in the same order, each shown
+  only when it has something: **Result**, **Steps**, **Checks**, **Sources**,
+  **Details**. The figures, the model, the request and the files moved to
+  Details. A proof's Steps show one line per attempt. Older links to a page's
+  sections open the view that now holds them.
+
+- Backgrounds: every figure is drawn tilted, its square with it, so that no
+  line behind the text runs along it; the chooser keeps five (Pythagoras, the
+  disc in the square, (a + b)², the odd numbers, the quarters; a saved choice
+  of a removed one becomes "A different one for each conversation"); on Blue
+  and Black the lines are stronger.
+- Inks: Plum and Sepia replace Violet and Rust (a saved Violet becomes Plum, a
+  saved Rust Sepia). Attempts and review rounds show one square for each that
+  has started, none for those to come. A worker's own count of output tokens
+  is named for what it is, the allowance used, and no speed is drawn from it.
+  Text in a notebook tab no longer runs wider than the tab, and the table of
+  model calls keeps its words whole.
+
+- The Black theme takes VS Code's dark greys: a lighter side pane (#181818),
+  the page #1f1f1f and cards #262626, with the notebook a step lighter; every
+  text colour keeps 4.5:1 on its surface.
+
+- On the start page, pointing at a skill (or reaching it with the keyboard)
+  shows an example request for it and what it does, and the examples stop
+  following one another while the pointer is on the skills. Every skill has
+  its own example. The skills still cannot be clicked: the assistant chooses.
+
+- The conversation, the conversation list and the notebook show a thin
+  scrollbar in the theme's colours whenever they hold more than fits, and
+  none when everything fits, also in Firefox on Linux, whose own bars stay
+  hidden until you scroll. The bar can be dragged.
+
+- In a conversation the message box has no Send button: the Enter symbol at
+  the end of the field sends (it turns to the ink when there is something to
+  send); Enter sends and Shift+Enter starts a new line, as before. Pause, Stop
+  and Resume keep their place; the start page keeps its Send button.
+
+- Changing tab in the notebook is immediate: every tab, a file's too, stays as
+  it was behind the one in front, so coming back to it loads nothing again, a
+  PDF keeps its pages, zoom and place, and the editor keeps unsaved text, caret
+  and scroll (changing tab no longer asks about unsaved changes; closing the
+  file's tab or the conversation still does). Files open at the notebook's
+  width, so the conversation no longer moves when you change tab.
+
+- The start page and projects. A new conversation opens on "What are you
+  working on?" with the message box and, beneath it, example requests that
+  follow one another, each lighting the skills the assistant would call for it
+  (nothing there is a button: the assistant chooses the skills). The first
+  message glides the box to its place and the page becomes the conversation;
+  opening a conversation from the list, changing conversation and opening a
+  project move the same way. Projects come first in the
+  sidebar, the open one holding its conversations; opening one shows its page
+  with the first lines of its notes, its conversations and its files (**Add
+  files**). The assistant's messages carry the Square Harness logo, whose small
+  square walks round its corners while the assistant thinks. Skill cards keep
+  their icon, name, status and **Open in notebook**, which opens the skill's tab
+  on its figures (attempts in squares, tokens, time, model, speed), then its
+  work. **Personalization** adds a **Background**: one of eight small theorems
+  that fit in a square, drawn faintly behind the conversation.
+
+- A new look for the interface. Choose the theme (Blue, Black, White or Paper) and one
+  of eight inks in Personalization; the squared paper and the red margin are
+  gone. A conversation has a title bar with how long its work has run, your
+  messages are bubbles, and each delegated skill is one card. The notebook's **Contents** replaces
+  Agents and Results; a proof, review, literature review, write-up or file
+  opens as a closable notebook tab beside the conversation (older page links
+  open the conversation with that tab); a button in its header expands it over
+  the conversation, and again brings it back to its width. A write-up's card
+  has three actions: **View** (the PDF), **.tex** and **Download all (.zip)**.
+  **Esc** no longer pauses: use
+  **Pause**. Unknown LaTeX commands show their name instead of raw source, and
+  inline mathematics may span a line break.
+- Write-Up makes the slides of a talk: asked for slides, it writes a Beamer
+  presentation (16:9, one frame per idea, a title frame, results called by
+  name rather than numbered, no outline frame, frames shown whole, links
+  between frames left to the speaker, the main theorem in a block early on,
+  and a conclusion with one message and the paper's reference) instead of an
+  article. Frame titles name the subject of a setup frame and state the
+  finding of a result frame; slide text is plain, and arrows or em dashes
+  used between words are removed before the first compile. The talk is one
+  story built around the paper's main result, with its main concepts under
+  the paper's own names and nothing the paper does not contain; references
+  are short and numbered in the order the talk cites them. A paper attached as a complete
+  `.tex` file is then the material to present, not a template, and a paper's
+  style file gives its macros and theorem environments only. For slides about
+  an attached paper, the Assistant first has the paper read and shows the
+  design of the talk (its message, its story, its frames); the slides are
+  written once you agree (a button under the reply answers yes), with the
+  changes you ask for, or after another design if you ask for one. A deck
+  takes its look from 24 pairs of colours and 6 templates. Slides are verified in their own way (each frame
+  fitted to its slide, the compiled slides looked at for layout) and do not
+  offer the review of the mathematical content.
+
+- Revise can look at what it changes in a LaTeX file. With a model that reads
+  images, the worker sees the compiled page that holds a line, and the picture
+  alone when the line is in a TikZ picture or an included graphic, before and
+  after a visual change (up to three looks in a run). This needs poppler; a
+  change of words or formulas works as before.
+
+- In a Beamer presentation, "slide 3" now means page 3 of the PDF. Revise is
+  given the list of the file's frames with their pages, source lines and
+  titles, so a frame shown in steps (`\pause`) no longer shifts the count,
+  and the reply says which frame was changed when its number in the source
+  and its page differ.
+
+- A proof searches a topic in one step: up to eight short queries at once,
+  with duplicates merged. A query written as a formula (TeX markup, = or ≤)
+  is not sent, since catalogues search words; `L^2` and `Tr(A)` are fine.
+  A repair attempt and the reviewer now see the searches already made, so
+  they stop repeating them.
+
+- A running agent's card shows what it is doing beside its name, in larger
+  type, and names the paper or calculation tool a proof is using. A proof,
+  review, literature review or write-up opened from its conversation no longer
+  shows the "New proof", "New review"… button beside it.
+
+- The model menu describes each model: who makes it and where, and a short
+  comment (the cheapest and fastest, the most capable and most expensive, the
+  newest, one to use with caution).
+
+- A proof can no longer start a literature review on its own. It can still ask
+  for a literature check of one precise result. While that check runs, the
+  proof's card says "Using Literature check" with what the check is doing, and
+  the proof page counts the check's output tokens and working time as they
+  grow instead of standing still until the check ends.
+
+- The GUI releases older cached copies of chats and jobs when it reads a new
+  revision, reducing memory use during long sessions.
+
+- Requests behave the same on every hosted model. A workbook, Word file or
+  other source that the planned worker cannot read is handled by the Assistant
+  instead of ending the turn. A short table arrives whole, and a longer one
+  says how many rows remain, so a mean or a total is computed on all of it.
+  Proof stops searching and writes once its evidence fills most of the context,
+  and a proof that stops says whether any text was written; a later message
+  can read what it saved. Long tool loops no longer stop as "context full" at
+  about a third of the model's context. Proof Check, titles and other short
+  calls work on models that always reason. The Proof and Literature forms
+  start from the selected model's limits.
+
+- Choose DeepSeek V4.1 Flash 1017, Mistral Large 4, Amazon Ergo 1.0 or
+  Kimi K3.1 Pro in the OpenRouter sidebar. Each turn keeps its model through
+  queuing, routing and worker calls. Each model has a ZDR endpoint allowlist
+  and input/output price caps. Output ceilings and allowances follow the
+  selected model's output per call; DeepSeek's are unchanged. Conversations
+  on Mistral, Ergo and Kimi get their automatic title, and Ergo works when
+  the server is started with a seed.
+
+- Use **TikZ** (`@tikz`) to draw one figure as a standalone TikZ file, from a
+  description or an attached picture (a sketch, a photo of a board, a figure
+  to redraw), in the style of a figure in a mathematics paper. The file is
+  compiled, with up to three repair attempts, and saved with its PDF in the
+  conversation's folder; **View PDF** shows the figure. It runs only when you
+  select it. With a photo, one line saying what the figure is and naming its
+  labels avoids most misreadings. The model does not look at the compiled
+  figure: say what to change in your next message and Revise edits it in place.
+
+- Use **Document** (`@document`) to create a report, plan, script or data
+  file. The conversation and Results link to the saved file. An explicit
+  output filename is used when available. A collision gives the new document
+  a numbered name, including its matching PDF when LaTeX compiles. Short
+  answers stay in chat. Email drafts, Office files and mathematical Write-ups
+  retain their dedicated workflows. A referenced input such as `data.csv`
+  in “give me a short script that reads data.csv” can stay an input.
+- A LaTeX revision or **Recompile PDF** keeps your PDF when the new build would
+  lose citations or references it resolves, and uses the `.bbl` beside the
+  source. A request that names the file to save produces that file. A proof
+  you supply or point to is inserted without starting a Proof. In the changes
+  panel, the changes come first, with arrows to step through them.
+- Use **Revise** (`@revise`) to edit an identified workspace text file in place.
+  The reply explains the changes. **View changes** shows the exact saved diff
+  for prose, code, LaTeX and data. Revert one changed block or the whole revision
+  after the turn finishes and before sending another message. Repeated edits
+  keep their own history, and the Assistant can compare them with your later
+  edits. The worker preserves encoding and line endings, checks Python and JSON
+  syntax, and compiles standalone LaTeX. If its edit breaks a previously passing
+  check and repair fails, the original stays on disk.
+- Requests to add a proof, computation, citation or verified typo correction
+  to a document can run the relevant specialist before the writer. Explicit
+  `@document` and `@revise` use the same preparation. A request to run a
+  named script, such as “run solver.py”, can start Python Lab.
+- **View PDF** and **View source** navigate between paired LaTeX and PDF
+  files. A matching SyncTeX map gives exact links. An imported or externally
+  replaced PDF opens at an estimated position. **Recompile PDF** asks before
+  replacing it. An unsaved source draft is kept when switching views.
+- Delete one file from its row in **My files** or from the header of the file
+  viewer, after a confirmation.
+- In **My files**, **Delete files…** selects files across folders or search
+  results. **Delete N files** removes the selection and closes an open viewer
+  of a deleted file. A project's notebook remains with the project.
+
+- An email, a reply or a letter you ask for comes as a draft with its
+  recipient, subject and text. Copy each part or the whole draft, or open it in
+  your mail program.
+
+- The tilde in prose such as `~10` now sits at the center of the text line.
+
+- Answers in the web app show their numbers. The Assistant states its
+  conclusion first, uses a table for values to look up and a chart for
+  comparisons, trends and rates. Charts in private and shared conversations
+  show values on hover, an exact data table and a selector for multiple cases.
+  A Python run saves the chart of what it computed, and its charts and figures
+  appear inside the answer at the step they support. Tables have a lighter
+  layout with right-aligned numeric columns.
+
+- The Assistant accepts Word templates and Excel workbooks. Use a selected
+  template to produce a Word document or a standard fillable PDF, or create
+  an Excel workbook with checked totals. Office files have a preview and
+  native download in the conversation and Results. With Poppler and
+  Tesseract installed, selected scanned PDF pages can be read using local OCR.
+  A change asked in the next message is saved as a new version of the file.
+
+- A proof no longer fails because the Assistant added an unreadable file of
+  the open folder that the request never mentioned, such as a scanned PDF left
+  by an earlier conversation. The file is left out of the proof's sources and
+  a notice names it and the reason. A file you attached or named that cannot
+  be read still stops the proof with its error.
+
+- Retired the A10 and V100S Qwen experiment launchers, benchmark scripts and
+  their smoke check. Removed superseded documentation and the November 2 bug
+  hunt report. The development guide links to the old benchmark recipes in Git.
+
+- Write-Up reports a failed build as a draft. Asking to remove the reported
+  missing package and compile again applies the change to the saved Write-Up.
+  PDF downloads with unresolved references carry the draft diagnosis.
+  An explicit request to append to one TeX manuscript compiles the new passage
+  with the original text and its labels.
+- Proof restores the solver, review, repair and handoff instructions used in
+  policy 13. Paused policy 14 jobs can resume with their saved work and allowances.
+- Asking how to prove a specific proposition in a draft now routes the
+  mathematical work to Proof, including requests for an outline to append.
+  Explain handles walkthroughs of arguments already in the draft.
+- A Write-up started from a conversation or the New write-up form delivers its
+  document as soon as it compiles, then asks whether to verify its mathematical
+  content. The Assistant reports the document's readiness, what is left to
+  settle, and whether its content was reviewed. **Yes, verify it**
+  and **No** sit under that reply and on the write-up's page. Yes runs the
+  review, its revisions and a new export, with time and output tokens of its
+  own; No leaves the document as delivered. Summaries, the terminal and
+  `POST /api/writeup` without `ask_review` review as before.
+- The Assistant no longer shows a tool call written as text as its final
+  answer: the markup is dropped and, when nothing is left, the answer is
+  retried once. After a write-up it does not reprint the document.
+
+- The Assistant can look up public information without a search key. It can
+  answer a quick lookup in chat or research several sources and return a
+  dated, linked answer. The page reader includes navigation and embedded media
+  in its link index. Literature and Check still handle scholarly surveys and
+  targeted reference checks. When Literature completes the sole requested
+  task, the chat displays its source-checked review directly.
+- Explain is now an Explore worker with its own instructions. It reads the attached
+  files itself, decides where the statement and its proof (or the passage) begin and
+  end, and answers in the conversation: the context and the claim, the main ideas, then a
+  step-by-step reading whose level of detail follows the request and the length of
+  the text (a paper is taken section by section). The mapped target, the line
+  validation, the accuracy check, the correction call and the Low/Medium/High choice
+  of the earlier Explain are gone, and the Review page no longer offers an
+  Explanation job. The earlier Explain job is removed: its saved explanations
+  remain readable and cannot be resumed. When `@explain` or `@explore`
+  is selected, the worker's answer is shown as written, without a rewrite by the
+  Assistant. In the terminal, `/explain` is a chat mode like `/explore`.
+
+- The sanity check and Summarize are no longer skills to call. `@sanity_check`,
+  `/sanity-check` and `@summarize` are removed from the `@` menu, typed calls,
+  the About page and `/help`. The sanity check remains the short Python check
+  that Explore, Proof and Review run themselves. Summarize remains the summary
+  form of the Write-up, started by `@writeup` with nothing after it or by the
+  Assistant. The guide describes both that way, and saved conversations open as
+  before.
+
+- Manuscript Review now opens a paper link supplied in chat or the Review form.
+  For arXiv links, Review uses a matching cached TeX source when available.
+  Otherwise it opens the HTML article body, then the PDF if needed.
+  Uploaded TeX files and source bundles can also be reviewed directly.
+  Both readers and the final reviewer use the same saved manuscript.
+- The preliminary-answer notice now appears between the Review worker and the
+  first reader's report. The final report replaces the preliminary reading.
+
+- The message box has a **Reasoning** setting for hosted DeepSeek. Send and
+  Queue record the displayed level (Low, High or Max) for the turn, including
+  its later workers and resumed work. The selection also becomes the default
+  for new work. Projects have their own toolbar icon and the attachment
+  control stays visible on narrow screens.
+
+- Files dropped, pasted or picked from a device in the message box stay
+  private to the draft until Send or Queue succeeds. Preview and removal work before sending.
+  The workspace receives only the files attached to the accepted message.
+
 - The Assistant routes source-dependent mathematical explanations to Explore.
   Explore can finish an answer while an optional citation is still being
   checked. Checks requested by the user or needed for the answer still return
@@ -1378,7 +1853,6 @@
   leaves out an unreadable article with a warning naming it; when no article,
   or a template file, can be read, the error lists every such file.
 
-## 1.1.0 — 2026-11-09
 
 - License the current project distribution under the PolyForm Noncommercial
   License 1.0.0 (`LICENSE.md`, also served by the interface at `/LICENSE.txt`),

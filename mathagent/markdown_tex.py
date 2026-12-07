@@ -306,6 +306,8 @@ def convert_markdown(text):
             return '\\begin{' + env + '}\n' + ''.join(items) + '\\end{' + env + '}\n\n'
         if kind == 'code_inline':
             return r'\texttt{' + _code(node.content) + '}'
+        if kind == 'fence' and node.info.strip() == 'chart':
+            raise ValueError('The Markdown contains an interactive chart. Request an illustrated write-up for its figure.')
         if kind in ('code_block', 'fence'):
             # Explicitly escaped text also handles a literal "\end{verbatim}" in the code.
             lines = [r'\strut{}' + _code(line.expandtabs(4)) for line in node.content.removesuffix('\n').split('\n')]

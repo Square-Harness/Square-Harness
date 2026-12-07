@@ -126,6 +126,12 @@ def _native_usage(state):
             'returned_chars': stats.get('returned_chars', 0)}
 
 
+def evidence_job(proof_id, request):
+    """The native job that serves a Proof's evidence request: its ID and its folder below .mathagent."""
+    native_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'square-harness:proof:{proof_id}:{request["id"]}'))
+    return native_id, (refcheck.CheckRunner if request['kind'] == 'check' else litreview.ReviewRunner).FOLDER
+
+
 def _evidence(runner, request, view, *, investigation_view=None):
     proof_id = runner.state['id']
     question, kind = request['question'], request['kind']
@@ -134,19 +140,22 @@ def _evidence(runner, request, view, *, investigation_view=None):
     receipt = {'id': request['id'], 'tokens': 0, 'seconds': 0}
     if library is None:
         return {**receipt, 'result': {'status': 'unavailable', 'reason': 'No paper library is available.'}}
-    native_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'square-harness:proof:{proof_id}:{request["id"]}'))
     factory, export = ((refcheck.CheckRunner, refcheck.export_evidence) if kind == 'check' else
                        (litreview.ReviewRunner, litreview.export_evidence))
-    folder = factory.FOLDER
+    native_id, folder = evidence_job(proof_id, request)
     saved = os.path.lexists(library.root / '.mathagent' / folder / native_id)
     if saved:
         state = _read_state(_job_directory(library.root, native_id, folder), native_id)
     if saved and (state['goal'] != question.strip() or state['kind'] != kind):
         raise ValueError('The saved evidence job belongs to a different request.')
-    if library.assigned_sources is not None:
-        # An older pending request may have been written before the caller restricted its sources.
-        # Never even open a source view from that earlier authorization.
-        result = {'status': 'unavailable', 'reason': 'This proof is limited to its assigned sources.'}
+    if kind == 'literature' or library.assigned_sources is not None:
+        # A Proof can no longer ask for a literature review: a request for one saved by an earlier version
+        # is answered here without starting or continuing that review. An older pending request may also have
+        # been written before the caller restricted its sources. Never even open a source view from that
+        # earlier authorization.
+        result = {'status': 'unavailable', 'reason': 'This proof is limited to its assigned sources.'
+                  if library.assigned_sources is not None else
+                  'A literature review is unavailable to a proof. Ask for a reference check of one precise result.'}
         if investigation_view is not None and kind == 'literature':
             from .passage_assessment import recorded_usage
             receipt.update(recorded_usage(runner, request))
@@ -249,7 +258,8 @@ def _evidence(runner, request, view, *, investigation_view=None):
         child.cancel = child_library.cancelled
     else:
         child = factory(agent, runner.emit, proof_source=_named_proof_source(runner, request))
-    runner.emit('notice', f'Proof {proof_id}: {request["role"]} requested {kind} evidence ({native_id}).')
+    # Shown as it is in the worker's activity: a sentence to read, not a record for the interface to parse.
+    runner.emit('notice', f'The {request["role"]} asked for a literature {"check" if kind == "check" else "review"}.')
     if saved:
         # A resumed Proof may find its research job already paused at its deadline. Preserve
         # the native failure and avoid dispatching a research call to rediscover the same limit.
@@ -297,8 +307,11 @@ def _evidence(runner, request, view, *, investigation_view=None):
             'result': result}
 
 
-def complete_proof_evidence(runner, result, *, view=None, investigation_view=None):
-    """Drive the native support job outside the Proof lock, then resume the exact saved role."""
+def complete_proof_evidence(runner, result, *, view=None, investigation_view=None, on_request=None):
+    """Drive the native support job outside the Proof lock, then resume the exact saved role.
+
+    ``on_request`` is told which request is being served, and None once it is answered or set aside: the
+    caller's display can then name the skill working for the Proof."""
     while result.get('status') == 'waiting_for_evidence':
         request = result['evidence_request']
         # This is a separate coordinator lock. Other proof views and model slots remain free
@@ -307,11 +320,15 @@ def complete_proof_evidence(runner, result, *, view=None, investigation_view=Non
             current = ProofStore.load(runner.agent.workspace.root, result['id'])
             receipt = None
             if current.state.get('evidence_request') == request:
+                if on_request:
+                    on_request(request)
                 try:
                     receipt = _evidence(runner, request, view, investigation_view=investigation_view)
                 finally:
                     # Research may bind its empty visual context on the shared model transport.
                     images.bind(runner.agent, runner.agent.image_refs)
+                    if on_request:
+                        on_request(None)
         if receipt is not None and 'paused' in receipt:
             return {**result, 'status': 'paused', 'stop_reason': receipt['paused']}
         result = runner.resume(result['id'], evidence=receipt)

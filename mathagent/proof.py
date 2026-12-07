@@ -30,12 +30,13 @@ from .model_limits import is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics.artifacts import EXPERIMENT_ID
 from .proof_tools import ProofDesk
 from .proof_turns import ProofTurns, SUBMIT, review_evidence
+from .tools import result_budget
 from .proof_policy import (
     CONTINUE_POLICY, LEGACY_VERIFIER_SCHEMA, REPAIR_HISTORY_POLICY, REPAIR_POLICY,
     VERIFIER_SCHEMA, VERIFIER_SCHEMA_V2, VERIFIER_SCHEMA_V3, initial_request, review_request,
 )
 
-POLICY_VERSION = 13
+POLICY_VERSION = 16
 PREVIOUS_POLICY_SHA256 = '750e8ec2e4de9092d8faeb0d9f1d377276259a9657d87dbf2981759377f039a6'
 RECOGNIZED_POLICY_HASHES = {
     7: '9db7973f207e9e84accb6bbcd54fa029e5d2f54c9c40c266928d28b5bcee11cb',
@@ -44,6 +45,9 @@ RECOGNIZED_POLICY_HASHES = {
     10: PREVIOUS_POLICY_SHA256,
     11: '9a3a7016a41ce8cec6103caa27c111b007c7054f67bc75e39bedf1d3b6564fc6',
     12: 'e0460c4a5e4b895622d495902d440bc3e81ec80c5cc9adac7ecd98c3a36b380f',
+    13: 'dd0f0e139c22b5cdfe54866df8620d58185331b8c8368da430b9bef9dda7e949',
+    14: '757dd8ae48dc8acce8d572b94348ce5f7bc4de8928a9d38888023dbe4deb232a',
+    15: 'dd0f0e139c22b5cdfe54866df8620d58185331b8c8368da430b9bef9dda7e949',
 }
 TERMINAL = {'candidate_complete', 'budget_exhausted', 'budget_violation', 'attempts_exhausted',
             'uncertain', 'review_unavailable', 'needs_context', 'needs_recovery'}
@@ -318,7 +322,7 @@ class ProofRunner:
     def state(self):
         return self.store.state
 
-    def _provenance(self):
+    def _provenance(self, model=None):
         value = {
             'model': self.agent.model, 'ctx': self.agent.ctx, 'think': True,
             'seed': self.agent.seed, 'temperature': self.agent.temperature, 'top_p': self.agent.top_p,
@@ -342,8 +346,8 @@ class ProofRunner:
             modules = {'deepinfra': ('deepinfra.py',), 'openrouter': ('deepinfra.py', 'openrouter.py')}.get(profile, ('api_profiles.py',))
             value['profile_transport_sha256'] = hashlib.sha256(b''.join(Path(__file__).with_name(m).read_bytes()
                                                                          for m in modules)).hexdigest()
-            if getattr(self.agent.client, 'routing', None) is not None:
-                value['provider_routing'] = copy.deepcopy(self.agent.client.routing)
+            if routing_for := getattr(self.agent.client, 'routing_for', None):
+                value['provider_routing'] = routing_for(model or self.agent.model)
         if profile in HOSTED_DS4:
             value['reasoning_effort'] = self.agent.client.reasoning_effort
             value['model_limits_sha256'] = hashlib.sha256(Path(__file__).with_name('model_limits.py').read_bytes()).hexdigest()
@@ -528,17 +532,17 @@ class ProofRunner:
         elif evidence is None and self.state['status'] in TERMINAL and not (budget_stop(self.state) and unsettled_interrupts(self.state)):
             return self._run()  # Viewing a finished run never needs its model server.
         saved = self.state['settings']
-        current_provenance = self._provenance()
-        if saved.get('api_profile', 'default') != current_provenance.get('api_profile', 'default'):
+        if saved.get('api_profile', 'default') != getattr(self.agent.client, 'profile', 'default'):
             raise ProviderChanged(f'This proof was started with --api-profile {saved.get("api_profile", "default")}; '
                                   'select it again to resume. Saved artifacts remain readable.')
+        current_provenance = self._provenance(saved['model'])
         for key in ('host', 'backend'):
             if saved.get(key) != current_provenance[key]:
                 raise ProviderChanged(f'Cannot resume with changed {key}; use the original model endpoint. Saved artifacts remain readable.')
         if 'provider_routing' in saved and saved['provider_routing'] != current_provenance.get('provider_routing'):
             order = ', '.join(saved['provider_routing'].get('order', ()))
             raise ProviderChanged('Resume this proof with the original OpenRouter routing settings '
-                                  f'(SH_OPENROUTER_PROVIDERS={order}).')
+                                  f'({order}).')
         for key in ('model', 'ctx', 'seed', 'temperature', 'top_p'):
             setattr(self.agent, key, saved[key])
         images.restore(self.agent, self.state)
@@ -829,6 +833,11 @@ class ProofRunner:
     def _find_call(self, key):
         return next((c for c in self.state['calls'] if c['key'] == key), None)
 
+    def _kept(self):
+        """What a stopped job still holds, said as it is: an empty candidate is not a candidate."""
+        written = any(self.store.read_artifact(candidate['artifact']).strip() for candidate in self.state.get('candidates', ()))
+        return ' Candidate retained.' if written else ' No candidate was written; the evidence gathered is saved.'
+
     def _payload(self, role, messages, cap, format_schema=None, *, tools=True):
         schemas = self.turns.schemas(role) if tools and self.turns.names else []
         if self.turns.names and self.store and self.state.get('pending'):
@@ -845,6 +854,11 @@ class ProofRunner:
                     if primary:
                         messages = [*messages, {'role': 'user', 'content': 'Recorded primary evidence (inspect '
                                      'independently):\n' + json.dumps(review_evidence(primary), ensure_ascii=False)}]
+                # A new attempt, or the other role, does not see the earlier searches: list them so they are not redone.
+                searched = (self.turns.search_log(role)
+                            if any(s['function']['name'] == 'search_papers' for s in schemas) else '')
+                if searched:
+                    messages = [*messages, {'role': 'user', 'content': searched}]
                 messages = [*messages, *self.turns.history(role)]
             if pending.get(role + '_turns'):
                 progress = self.turns.resource_note(role, tools=bool(schemas))
@@ -1033,7 +1047,7 @@ class ProofRunner:
                     minimum=settings.get('initial_min_solve_tokens', settings['min_solve_tokens']),
                     explicit_cap=settings.get('specialist_output_cap'))
             except CallContextError as exc:
-                raise ProofContext(str(exc) + ' Saved candidate retained.') from exc
+                raise ProofContext(str(exc) + self._kept()) from exc
             if allocation['output_tokens'] <= previous_call['reserved_tokens']:
                 raise ProofContext('Saved written work cannot fit a useful continuation, and a fresh solve would repeat '
                                    'the same exhausted output allowance. The original problem, candidate and notes remain saved; '
@@ -1366,10 +1380,22 @@ class ProofRunner:
                 payload = self._payload(role, base, cap, format_schema)
                 if not pending.get(role + '_indexed'):
                     try:
-                        return allocate(payload)
+                        fitted = allocate(payload)
                     except CallContextError:
                         if not (self.turns.names and self.turns.visible(role)):
                             return allocate(self._payload(role, base, cap, format_schema, tools=False))
+                    else:
+                        # A role keeps the context it needs to write. Its tool turns are bounded by the output
+                        # they leave for its answer (available_for_turn); this is the same rule for the context:
+                        # once one more tool reply could leave less than its answer needs, it writes from what
+                        # it has gathered, instead of gathering until nothing fits.
+                        room = fitted[1]['available_output_tokens']
+                        if (payload.get('tools') and pending.get(role + '_turns')
+                                and room < self._call_cap(cap) + result_budget(self.agent.ctx)):
+                            self.emit('notice', f'{role.capitalize()} evidence fills most of the context; '
+                                      'it now writes from the evidence gathered.')
+                            return allocate(self._payload(role, base, cap, format_schema, tools=False))
+                        return fitted
                     self.emit('notice', f'{role.capitalize()} evidence history exceeds the context; '
                               'preserving the exact task and candidate and fitting the latest observation.')
                     pending[role + '_indexed'] = True
@@ -1395,7 +1421,7 @@ class ProofRunner:
                 payload, context = fit(messages)
             except CallContextError as exc:
                 if role != 'solver' or not (pending.get('repair_history_chars') or leads):
-                    raise ProofContext(str(exc) + ' Candidate retained.') from exc
+                    raise ProofContext(str(exc) + self._kept()) from exc
                 payload = None
             # Optional history must never displace exact mathematical input or
             # reduce the output room available without it. Retry preflight only.
@@ -1406,7 +1432,7 @@ class ProofRunner:
                     payload, context = fit(self._solve_messages(pending))
                 except CallContextError as exc:
                     if not pending.get('repair_history_chars'):
-                        raise ProofContext(str(exc) + ' Candidate retained.') from exc
+                        raise ProofContext(str(exc) + self._kept()) from exc
                     payload = None
             if role == 'solver' and pending.get('repair_history_chars') and (
                     payload is None or payload['options']['num_predict'] < self._call_cap(cap)):
@@ -1415,7 +1441,7 @@ class ProofRunner:
                 try:
                     payload, context = fit(self._solve_messages(pending))
                 except CallContextError as exc:
-                    raise ProofContext(str(exc) + ' Candidate retained.') from exc
+                    raise ProofContext(str(exc) + self._kept()) from exc
             surplus_limited = bool(payload.get('tools') and pending.get(role + '_turns') and
                                    context['requested_output_tokens'] < self._call_cap(cap))
             cap = payload['options']['num_predict']

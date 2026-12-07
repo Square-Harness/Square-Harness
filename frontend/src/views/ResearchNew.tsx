@@ -25,7 +25,7 @@ const LITERATURE: Copy = {
   field: 'Scope and request', files: 'Pinned sources', noun: 'literature review',
 }
 
-// The Review notebook holds four kinds of review; the engine kind stays 'referee'.
+// The Review notebook holds three kinds of review; the engine kind stays 'referee'.
 const REVIEW: Record<ReviewVariant, Copy> = {
   quick: {
     title: 'Check a proof',
@@ -37,9 +37,9 @@ const REVIEW: Record<ReviewVariant, Copy> = {
   review: {
     title: 'Review a manuscript',
     lede: 'Two readers independently examine the manuscript. You can read the first report while the final reviewer checks their findings against the paper. Specify a focus or a target journal if you have one.',
-    placeholder: 'Optional focus, e.g. concentrate on the proof of Theorem 1.4 and the lemmas it uses.',
-    pinHint: 'Pin the manuscript (a TeX source gives the best results; PDF, Markdown and text work too).',
-    field: 'Focus of the review (optional)', files: 'Manuscript', noun: 'review',
+    placeholder: 'Paste the paper’s URL here. You can add a focus, such as the proof of Theorem 1.4.',
+    pinHint: 'TeX, PDF, Markdown and text files are supported.',
+    field: 'Paper link or review instructions', files: 'Or pin a manuscript', noun: 'review',
   },
   typos: {
     title: 'Check the typos of a manuscript',
@@ -55,10 +55,8 @@ const REVIEW: Record<ReviewVariant, Copy> = {
   },
   explain: {
     title: 'Explain a result',
-    lede: 'Paste a lemma or theorem with its proof, or pin a file and say which result. You get what it says, the idea, a line-by-line walkthrough for short proofs, the standard facts used and where each hypothesis matters: precise, for a mathematician from another field.',
-    placeholder: 'Lemma. …\nProof. …',
-    pinHint: 'Optional: instead of pasting, pin a file and name the result below.',
-    field: 'Result and proof', files: 'Or pin a file', noun: 'explanation',
+    lede: 'Explain now answers in a conversation: select @explain there.',
+    placeholder: '', pinHint: '', field: 'Request', files: 'Source', noun: 'explanation',
   },
 }
 
@@ -74,7 +72,7 @@ function savedVariant(): ReviewVariant {
 }
 
 export function ResearchNew({ kind }: { kind: Kind }) {
-  const { status, snapshot } = useApp()
+  const { status, snapshot, selectedModel } = useApp()
   const d = status?.defaults
   const [variant, setVariant] = useState<ReviewVariant>(savedVariant)
   const review = kind === 'referee'
@@ -110,8 +108,8 @@ export function ResearchNew({ kind }: { kind: Kind }) {
   useEffect(() => {
     if (!d) return
     applyLimits(variant)
-    // Only when the launch defaults arrive.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Only when the launch defaults arrive: `variant` and `applyLimits` are left out on purpose (choosing a variant
+    // applies its limits itself, and applyLimits is new at every render).
   }, [d])
   const chooseVariant = (next: ReviewVariant) => {
     setVariant(next)
@@ -123,9 +121,11 @@ export function ResearchNew({ kind }: { kind: Kind }) {
 
   const running = capacityFull(snapshot, status)
   const noun = copy.noun
-  const fileNamed = /\.(tex|md|txt|pdf)\b/.test(goal)
+  const fileNamed = /\.(tex|md|txt|pdf)\b/.test(goal.replace(/https?:\/\/\S+/gi, ''))
+  const paperLinked = paperReview && /\bhttps?:\/\/[^\s<>]+/i.test(goal)
+  const hasManuscript = files.length > 0 || fileNamed || paperLinked
   const ready = !!d && (!review ? !!goal.trim()
-    : manuscript ? files.length > 0 || fileNamed
+    : manuscript ? hasManuscript
       : files.length ? !!(goal.trim() || target.trim()) : !!goal.trim())
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -135,9 +135,10 @@ export function ResearchNew({ kind }: { kind: Kind }) {
     setQueuedNote('')
     const request = goal.trim() || (variant === 'typos' && review ? 'Check the typos and the presentation of this manuscript.'
       : manuscript ? 'Please review the proofs in this paper for errors, gaps and typos.'
-      : `${variant === 'quick' ? 'Check the proof of' : 'Explain'} ${target.trim()}.`)
+      : `Check the proof of ${target.trim()}.`)
     try {
       const result = await api.startResearch({
+        model: selectedModel?.id,
         kind, goal: request, source_files: files, rounds, tokens, seconds: minutes * 60,
         input_tokens: inputTokens, requests, chars, queue: true,
         ...(review ? { variant, target: files.length ? target.trim() : '' } : {}),
@@ -239,8 +240,10 @@ export function ResearchNew({ kind }: { kind: Kind }) {
             <button type="submit" className="btn btn-primary btn-large" disabled={busy || !!uploading || !ready}>
               {uploading ? 'Uploading…' : busy ? 'Starting…' : running ? `Add ${noun} to the queue` : `Start ${noun}`}
             </button>
-            {manuscript && !files.length && <p className="field-hint">Pin the manuscript, or name its file in the request.</p>}
-            {pasted && files.length > 0 && !goal.trim() && !target.trim() && <p className="field-hint">Name the result to {variant === 'quick' ? 'check' : 'explain'}.</p>}
+            {manuscript && !hasManuscript && <p className="field-hint">{paperReview
+              ? 'Paste a paper link, pin a manuscript, or name its workspace file.'
+              : 'Pin the manuscript, or name its file in the request.'}</p>}
+            {pasted && files.length > 0 && !goal.trim() && !target.trim() && <p className="field-hint">Name the result to check.</p>}
           </div>
         </div>
       </form>

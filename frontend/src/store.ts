@@ -2,21 +2,25 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // Application state fed by one Server-Sent Events connection.
-import { useSyncExternalStore } from 'react'
+import { useKeptStore } from './keptTabs'
+import { forgetChat as forgetKeptChat } from './chatAhead'
 import {
-  api, ApiError, onUnauthorized,
-  type ChatListItem, type ProofListItem, type ResearchListItem,
+  api, ApiError, onUnauthorized, resumeRequests,
+  type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
 } from './api'
-import { reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
+import { activeTasks, reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
 import { announceEnd } from './attention'
+import { iconWorking, paintIcon } from './tabIcon'
 import { chatDeleteBlocked, deletedChatDestination, withoutDeletedChat } from './chatDeletion'
 
 export type Connection = 'connecting' | 'open' | 'reconnecting'
 
 export type AppState = {
-  auth: 'checking' | 'ok' | 'needed'
+  auth: 'checking' | 'ok' | 'needed' | 'expired'
   status: Status | null
+  selectedModel?: ModelChoice
+  pendingThinking?: ThinkingLevel
   connection: Connection
   snapshot: TaskSnapshot
   proofs: ProofListItem[] | null
@@ -48,6 +52,7 @@ type ServerEvent =
   | { type: 'files'; seq: number; path: string }
   | { type: 'projects'; seq: number }
   | { type: 'personalization'; seq: number }
+  | { type: 'thinking'; seq: number; level: string }
 
 const FOLDER_NOTICE = 'square-folder-notice'
 const OWN_SWITCH = 'square-own-folder-switch'
@@ -59,6 +64,8 @@ let state: AppState = {
   folderNotice: takeFolderNotice(),
 }
 const listeners = new Set<() => void>()
+// The tab's logo walks while any work runs, an answer in a conversation included.
+listeners.add(() => iconWorking(activeTasks(state.snapshot).length > 0))
 
 function set(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)) {
   state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) }
@@ -71,7 +78,7 @@ function subscribe(listener: () => void) {
 }
 
 export function useApp(): AppState {
-  return useSyncExternalStore(subscribe, () => state)
+  return useKeptStore(subscribe, () => state)
 }
 
 export function getState() {
@@ -83,9 +90,25 @@ export function setProjectFilter(projectFilter: string) {
   set({ projectFilter })
 }
 
+/** The current time, refreshed every second: for how long running work has run. */
+let clockNow = Date.now()
+const clockListeners = new Set<() => void>()
+let clockTimer: number | undefined
+function subscribeClock(listener: () => void) {
+  clockListeners.add(listener)
+  if (clockTimer === undefined) clockTimer = window.setInterval(() => { clockNow = Date.now(); clockListeners.forEach((l) => l()) }, 1000)
+  return () => {
+    clockListeners.delete(listener)
+    if (!clockListeners.size) { window.clearInterval(clockTimer); clockTimer = undefined }
+  }
+}
+export function useNow(): number {
+  return useKeptStore(subscribeClock, () => clockNow)
+}
+
 /** Changes whenever the server reports a change to this job or chat, or the connection returns. */
 export function useTick(id: string | null | undefined): number {
-  return useSyncExternalStore(subscribe, () => (id ? state.ticks[id] || 0 : 0) + state.resync * 1_000_000)
+  return useKeptStore(subscribe, () => (id ? state.ticks[id] || 0 : 0) + state.resync * 1_000_000)
 }
 
 function bump(id: string | null | undefined) {
@@ -119,6 +142,9 @@ function resetChatDeletionCache() {
   deletedChats.clear()
   ++listGeneration
 }
+/** A running job's working time goes on from the moment its list arrived. */
+const dated = <T extends { received?: number }>(jobs: T[]) => { const now = Date.now(); return jobs.map((job) => ({ ...job, received: now })) }
+
 export function refreshLists(delay = 0, scope: 'all' | 'chats' = 'all') {
   if (pendingLists !== 'all') pendingLists = scope
   if (listTimer !== undefined || loadingLists) return
@@ -135,8 +161,8 @@ export function refreshLists(delay = 0, scope: 'all' | 'chats' = 'all') {
       const [proofs, research, chats, projects] = results
       const errors = results.flatMap(result => result.status === 'rejected' ? [String(result.reason?.message || 'Could not load saved work.')] : [])
       set({
-        ...(proofs.status === 'fulfilled' && proofs.value ? { proofs: proofs.value.jobs } : {}),
-        ...(research.status === 'fulfilled' && research.value ? { research: research.value.jobs } : {}),
+        ...(proofs.status === 'fulfilled' && proofs.value ? { proofs: dated(proofs.value.jobs) } : {}),
+        ...(research.status === 'fulfilled' && research.value ? { research: dated(research.value.jobs) } : {}),
         ...(chats.status === 'fulfilled' ? { chats: chats.value.chats.filter(chat => !deletedChats.has(chat.id)) } : {}),
         ...(projects.status === 'fulfilled' && projects.value ? { projects: projects.value.projects } : {}),
         listError: errors.join(' '),
@@ -150,6 +176,8 @@ export function refreshLists(delay = 0, scope: 'all' | 'chats' = 'all') {
 
 function forgetChat(id: string, seq?: number) {
   deletedChats.add(id)
+  forgetKeptChat(id)
+  const project = state.chats?.find((chat) => chat.id === id)?.project_id
   // The open composer keeps its unsent message before the view leaves the deleted conversation.
   window.dispatchEvent(new CustomEvent('square-chat-deleted', { detail: id }))
   set((s) => {
@@ -161,7 +189,7 @@ function forgetChat(id: string, seq?: number) {
       snapshot: { ...withoutDeletedChat(s.snapshot, id), seq: Math.max(s.snapshot.seq, seq || 0) },
     }
   })
-  const destination = deletedChatDestination(window.location.hash, id)
+  const destination = deletedChatDestination(window.location.hash, id, project)
   if (destination) window.location.hash = destination
   refreshLists()
 }
@@ -202,7 +230,45 @@ function leaveWorkspace(path?: string) {
   window.location.reload()
 }
 
+const MODEL_KEY = 'square-preferred-model'
+let preferredModel: string | null = null
+try { preferredModel = localStorage.getItem(MODEL_KEY) } catch { /* private browsing */ }
+
+function modelState(status: Status) {
+  const choices = status.model_choices
+  const selectedModel = choices?.find(choice => choice.id === preferredModel)
+    ?? choices?.find(choice => choice.id === status.model) ?? choices?.[0]
+  // The forms start from the limits of the selected model, which the server computes for each choice.
+  return { selectedModel, status: selectedModel ? { ...status, image_support: selectedModel.image_support,
+    defaults: { ...status.defaults, ...selectedModel.defaults } } : status }
+}
+
+export function selectModel(id: string) {
+  if (!state.status?.model_choices?.some(choice => choice.id === id)) return
+  preferredModel = id
+  try { localStorage.setItem(MODEL_KEY, id) } catch { /* still applies in this tab */ }
+  set(modelState(state.status))
+}
+
+export function currentThinking(app: AppState) {
+  const level = app.pendingThinking ?? app.status?.thinking
+  const allowed = app.selectedModel?.reasoning_efforts
+  if (!level || !allowed?.length || allowed.includes(level)) return level
+  return level === 'max' && allowed.includes('high') ? 'high' : allowed[0]
+}
+
 let statusGeneration = 0
+export async function saveThinking(level: ThinkingLevel) {
+  set({ pendingThinking: level })
+  try {
+    const result = await api.setThinking(level)
+    set((s) => ({ status: s.status && { ...s.status, thinking: result.thinking } }))
+    await refreshStatus()
+  } finally {
+    set({ pendingThinking: undefined })
+  }
+}
+
 export async function refreshStatus() {
   const generation = ++statusGeneration
   try {
@@ -212,7 +278,7 @@ export async function refreshStatus() {
       leaveWorkspace(status.workspace)
       return
     }
-    set({ status })
+    set(modelState(status))
   } catch {
     /* connection state already tells the user */
   }
@@ -336,6 +402,9 @@ function handle(event: ServerEvent) {
     case 'files':
       bump('files')
       break
+    case 'thinking':
+      refreshStatus()
+      break
     case 'projects':
       refreshLists(50)
       bump('projects')
@@ -349,33 +418,40 @@ let source: EventSource | null = null
 let retry: number | undefined
 
 function connect() {
+  if (state.auth !== 'ok') return
   source?.close()
   window.clearTimeout(retry)
-  source = new EventSource('/api/events')
-  source.onopen = () => {
+  const stream = new EventSource('/api/events')
+  source = stream
+  stream.onopen = () => {
+    if (source !== stream) return
     // A view whose request failed while the harness was away loads again.
     const returning = state.connection === 'reconnecting'
     set({ connection: 'open' })
     if (returning) refreshAll()
   }
-  source.onmessage = (message) => {
+  stream.onmessage = (message) => {
+    if (source !== stream) return
     try {
       handle(JSON.parse(message.data))
     } catch (error) {
       console.warn('Ignored malformed event', error)
     }
   }
-  source.onerror = () => {
+  stream.onerror = () => {
+    if (source !== stream) return
     set({ connection: 'reconnecting' })
-    if (source && source.readyState === EventSource.CLOSED) {
-      // The browser gave up (server stopped, or the token was refused).
+    if (stream.readyState === EventSource.CLOSED) {
+      // The browser gave up (server stopped, token refused, or a sign-in redirect it cannot follow):
+      // the status request tells which, and an expired hosted session shows its prompt from there.
       retry = window.setTimeout(async () => {
         try {
           await api.status()
+          if (source !== stream) return
           connect()
           refreshAll()
         } catch (error) {
-          if (error instanceof ApiError && error.status === 401) return
+          if (source !== stream || (error instanceof ApiError && error.status === 401)) return
           retry = window.setTimeout(() => connect(), 3000)
         }
       }, 2000)
@@ -390,24 +466,37 @@ export function refreshAll() {
   set((s) => ({ resync: s.resync + 1 }))
 }
 
+// Called only after a fresh account check confirmed the original identity.
+export function resumeSession() {
+  if (state.auth !== 'expired') return
+  resumeRequests()
+  set({ auth: 'ok', connection: 'connecting' })
+  connect()
+  refreshAll()
+}
+
 let unauthorizedListener: (() => void) | null = null
 export async function start() {
   unauthorizedListener?.()
-  unauthorizedListener = onUnauthorized(() => {
+  unauthorizedListener = onUnauthorized((auth) => {
+    window.clearTimeout(retry)
     source?.close()
-    set({ auth: 'needed' })
+    source = null
+    set({ auth })
   })
   try {
     const status = await api.status()
+    if (state.auth === 'expired') return
     if (state.status && state.status.workspace !== status.workspace) {
       leaveWorkspace(status.workspace)
       return
     }
-    set({ status, auth: 'ok' })
+    set({ ...modelState(status), auth: 'ok' })
     connect()
     refreshLists()
     refreshSnapshot()
   } catch (error) {
+    if (state.auth === 'expired') return
     if (error instanceof ApiError && error.status === 401) set({ auth: 'needed' })
     else {
       set({ auth: 'ok', connection: 'reconnecting' })
@@ -423,22 +512,84 @@ export async function login(token: string) {
 
 // -- theme ---------------------------------------------------------------------------
 
-export type Theme = 'system' | 'light' | 'dark'
+/** Blue (dark navy), Black (dark greys), White (cool white) and Paper (neutral white); "system" follows the system's
+ * light or dark setting: Blue when it is dark, Paper when it is light. Remembered per browser, as the ink is; a browser
+ * where no theme was ever chosen opens in Black (public/theme.js does the same before the first paint). */
+export type Theme = 'system' | 'blue' | 'black' | 'white' | 'paper'
+export const INKS = [
+  { id: 'blue-black', name: 'Blue-black', light: '#22306e', dark: '#a3b1ee' },
+  { id: 'indigo', name: 'Indigo', light: '#2f3eb5', dark: '#97a4ff' },
+  { id: 'petrol', name: 'Petrol', light: '#0e6170', dark: '#6cc7d8' },
+  { id: 'forest', name: 'Forest', light: '#1f6b45', dark: '#6fcf9d' },
+  { id: 'plum', name: 'Plum', light: '#5c4a82', dark: '#b6a9d9' },
+  { id: 'burgundy', name: 'Burgundy', light: '#8a2433', dark: '#f191a0' },
+  { id: 'sepia', name: 'Sepia', light: '#6a4a34', dark: '#d0b39a' },
+  { id: 'graphite', name: 'Graphite', light: '#26272c', dark: '#e6e8f2' },
+] as const
+export type Ink = typeof INKS[number]['id']
+const DARK = '(prefers-color-scheme: dark)'
 
 export function readTheme(): Theme {
   try {
     const value = localStorage.getItem('square-theme')
-    return value === 'light' || value === 'dark' ? value : 'system'
+    // Earlier versions saved 'light' (today's White) and 'dark' (Blue).
+    return value === 'light' ? 'white' : value === 'dark' ? 'blue'
+      : value === 'system' || value === 'blue' || value === 'black' || value === 'white' || value === 'paper' ? value : 'black'
   } catch {
-    return 'system'
+    return 'black'
   }
 }
 
-export function applyTheme(theme: Theme) {
-  if (theme === 'system') delete document.documentElement.dataset.theme
-  else document.documentElement.dataset.theme = theme
+export function readInk(): Ink {
   try {
+    const value = localStorage.getItem('square-ink')
+    // Violet and Rust were replaced (2026-12-04): too vivid, and too close to another product's orange.
+    const kept = value === 'violet' ? 'plum' : value === 'rust' ? 'sepia' : value
+    return INKS.find((ink) => ink.id === kept)?.id || 'blue-black'
+  } catch {
+    return 'blue-black'
+  }
+}
+
+/** The theme shown: a choice, or the system's setting. */
+export const resolvedTheme = (theme: Theme): Exclude<Theme, 'system'> =>
+  theme !== 'system' ? theme : window.matchMedia?.(DARK).matches ? 'blue' : 'paper'
+
+let followSystem: (() => void) | null = null
+/** The browser's own bar (theme-color) takes the side pane's colour of the theme shown, not the system's. */
+function paintBar() {
+  const style = getComputedStyle(document.documentElement)
+  const color = style.getPropertyValue('--paper-2').trim()
+  // As the page opens, the style sheets may not have arrived yet.
+  if (!color && document.readyState !== 'complete') window.addEventListener('load', paintBar, { once: true })
+  if (color) document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute('content', color))
+  paintIcon(style.getPropertyValue('--brand').trim(), style.getPropertyValue('--on-brand').trim())
+}
+
+/** Another tab of this browser changed the theme or the ink: this one follows, as it does for the background, without
+ * writing them back (the two changes may arrive one at a time). */
+function followOtherTabs(event: StorageEvent) {
+  if (event.key === 'square-theme' || event.key === 'square-ink') applyTheme(readTheme(), readInk(), false)
+}
+
+export function applyTheme(theme: Theme, ink: Ink = readInk(), save = true) {
+  window.removeEventListener('storage', followOtherTabs)
+  window.addEventListener('storage', followOtherTabs)
+  const root = document.documentElement
+  root.dataset.theme = resolvedTheme(theme)
+  if (ink === 'blue-black') delete root.dataset.ink
+  else root.dataset.ink = ink
+  paintBar()
+  const query = window.matchMedia?.(DARK)
+  if (followSystem) query?.removeEventListener('change', followSystem)
+  followSystem = null
+  if (theme === 'system' && query) {
+    followSystem = () => { root.dataset.theme = resolvedTheme('system'); paintBar() }
+    query.addEventListener('change', followSystem)
+  }
+  if (save) try {
     localStorage.setItem('square-theme', theme)
+    localStorage.setItem('square-ink', ink)
   } catch {
     /* private mode: the choice lasts for this page */
   }

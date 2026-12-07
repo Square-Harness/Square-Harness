@@ -1,0 +1,162 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* The start page: one centred column (--measure) that scrolls as a whole. A large serif headline (a project's page
+   adds its notes),
+   the message box with its chips on one line beneath it, then an example request and the skills it would call. */
+.chat-start { overflow-y: auto; overscroll-behavior: contain; }
+.chat-start > .chat-titlebar { position: relative; border-bottom-color: transparent; background: transparent; }
+.chat-start > .chat-scroll { flex: none; overflow: visible; }
+.chat-start > .chat-scroll > .scroll-rail { display: none; }
+.start-hero { width: 100%; max-width: calc(var(--measure) + 48px); margin: 0 auto; padding: 72px 24px 0; }
+.start-title { margin: 0; font: 400 38px/46px var(--font-text); letter-spacing: -0.01em; }
+.start-lede { max-width: 560px; margin: 10px 0 0; font: var(--writing); color: var(--text-2); }
+
+/* The message box on the start page: the field first, then one line of chips with Reasoning and Send on the right. */
+.chat-start > .composer { padding: 28px 24px 0; border-top: 0; background: transparent; }
+.chat-start .composer textarea { min-height: 92px; }
+/* Under the headline alone (no lede: a project's page keeps its notes), the box sits close beneath it. */
+.chat-start:has(.start-hero:not(.project-hero)) > .composer { padding-top: 20px; }
+.composer-send-start { height: 32px; min-height: 32px; margin-left: auto; padding: 0 14px; }
+
+.start-skills { width: 100%; max-width: calc(var(--measure) + 48px); margin: 40px auto 0; padding: 0 24px 48px; }
+.start-label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; font: var(--label); color: var(--text-3); }
+.start-label h2 { margin: 0; font: inherit; }
+.start-label > span { text-align: right; }
+.showcase-example { min-height: 82px; animation: showcase-in 0.5s ease backwards; }
+.showcase-ask { margin: 0; font: var(--writing); color: var(--text); }
+.showcase-calls { margin: 2px 0 0; font: var(--small); color: var(--text-3); }
+.showcase-calls strong { font-weight: 600; color: var(--text-2); }
+.showcase-calls code { font: 12px/16px var(--font-mono); color: var(--text-2); }
+@keyframes showcase-in { from { opacity: 0; transform: translateY(5px); } }
+/* The skills are a legend, not controls (no pointer). All are dimmed, name and mark; the lit one alone is at full
+   strength, its name in the text colour (Louis, 2026-12-05: preferred to one highlighted among eleven bright ones).
+   Four columns of three, and no name wraps. */
+.showcase-skills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 16px; margin: 8px 0 0; padding: 0; list-style: none; }
+.showcase-skill { display: flex; align-items: center; gap: 10px; min-width: 0; border-radius: var(--r-control); font: 14px/18px var(--font-ui); color: var(--text-3); cursor: default; transition: color 0.45s ease; }
+.showcase-skills:hover .showcase-skill, .showcase-skills:focus-within .showcase-skill { transition-duration: 0.15s; }
+.showcase-skill > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.showcase-skills:hover .showcase-skill .agent-cover, .showcase-skills:focus-within .showcase-skill .agent-cover { transition-duration: 0.15s; }
+.showcase-skill .agent-cover { flex: none; width: 28px; height: 28px; border-radius: 6px; font-size: 17px; opacity: 0.32; filter: saturate(0.55); transition: opacity 0.45s ease, filter 0.45s ease; }
+.showcase-skill .agent-cover.mode-check { font-size: 11px; }
+.showcase-skill-on { color: var(--text); }
+.showcase-skill-on .agent-cover { opacity: 1; filter: none; }
+
+/* What is new in this version: as quiet as the skills above it. */
+.start-news { margin-top: 64px; }
+/* Its heading is a step above the quiet labels of the page: it is there to be noticed. */
+.start-news > .start-label { margin-bottom: 12px; }
+.start-news > .start-label h2 { font: 400 18px/26px var(--font-text); color: var(--text); }
+.start-news-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 24px; margin: 0; padding: 0; list-style: none; }
+.start-news-list li { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; font: var(--small); color: var(--text-3); }
+.start-news-list strong { font: 600 14px/20px var(--font-ui); color: var(--text-2); }
+.start-news-list .link-btn { display: inline-flex; align-items: center; min-height: 24px; margin-top: 0; font: var(--small); }
+
+@container chat (max-width: 720px) {
+  .showcase-skills { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .start-news-list { grid-template-columns: minmax(0, 1fr); }
+}
+@container chat (max-width: 440px) {
+  .showcase-skills { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
+  .showcase-example { min-height: 110px; }
+  .start-hero { padding-top: 32px; }
+  .start-title { font-size: 30px; line-height: 38px; }
+}
+
+/* From the start page to a conversation (ChatView, pageMotion.ts): the message box glides to the bottom while the
+   headline and the tiles give way, drawn one last time where they were; the title fades in when it arrives. */
+.chat { position: relative; }
+.chat-titlebar { transition: border-color 0.4s ease 0.15s; }
+.start-ghost { position: fixed; z-index: 30; pointer-events: none; container: chat / inline-size; }
+.start-ghost * { animation: none !important; }
+/* A start page, a project's page or the parts of one arriving: a short fade and rise. The glides of pageMotion.ts
+   take over when the page replaces a conversation. */
+.start-hero, .start-below { animation: start-in 0.32s ease backwards; }
+@keyframes start-in { from { opacity: 0; transform: translateY(6px); } }
+.chat-title-arrive > * { animation: start-title-in 0.3s ease 0.04s backwards; }
+@keyframes start-title-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .start-ghost { display: none; }
+  .chat-titlebar { transition: none; }
+}
+
+/* A project's page: the start page in the project. Its name with the project mark, the first lines of its notes,
+   then, below the message box, its conversations and its files side by side. */
+.project-title { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.project-title > svg { flex: none; color: var(--ink); }
+.project-title > span { min-width: 0; overflow-wrap: anywhere; }
+.project-lede { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.project-notes-link { margin-top: 10px; font: var(--small); }
+.project-lists {
+  display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 32px; width: 100%;
+  max-width: calc(var(--measure) + 48px); margin: 40px auto 0; padding: 0 24px 48px;
+}
+.project-list .start-label { margin-bottom: 6px; }
+.project-list .start-label .link-btn { font: var(--small); }
+.project-rows { margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--line); }
+.project-rows > li { border-top: 1px solid var(--line); }
+.project-chat, .project-file { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 10px 0; color: var(--text); text-decoration: none; }
+.project-chat:hover strong { text-decoration: underline; text-underline-offset: 2px; }
+.project-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.project-row-text > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.project-row-text > span, .project-row-status { display: flex; align-items: center; gap: 8px; min-width: 0; font: var(--small); color: var(--text-2); }
+.project-row-status > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-row-time { flex: none; font: var(--label); color: var(--text-3); white-space: nowrap; }
+.project-row-action { flex: none; font: var(--small); }
+.project-list-empty { margin: 8px 0 0; font: var(--small); color: var(--text-3); }
+.project-show-all { margin-top: 10px; font: var(--small); }
+@container chat (max-width: 720px) {
+  .project-lists { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+}
+.project-row-text .prose-inline { font-family: inherit; font-size: inherit; line-height: inherit; }
+/* The page has its own way into the notes; the chips keep one line where they fit and wrap where they do not. */
+.chat-start .project-selector > .btn { display: none; }
+@container chat (max-width: 600px) { .chat-start .composer-top { flex-wrap: wrap; row-gap: 8px; } }
+
+/* The background behind the middle pane (components/Figures.tsx), never taking clicks, at one strength everywhere.
+   Off the edge: a square tilted by 18 degrees in the page's own colour with only its edge in the ink, faint
+   (--whisper); one 800px box, moved and scaled as a whole (its lines keep their width at every size), glides between
+   its places. Under the text: a static theorem in its square, as tall as the pane and centred (--still), fainter in a
+   conversation. None for more contrast. */
+.chat { isolation: isolate; }
+.pane-figure-anchor { position: sticky; top: 0; z-index: -1; flex: none; height: 0; pointer-events: none; }
+.pane-figure { position: absolute; top: 0; left: 0; right: 0; overflow: hidden; }
+.pane-sig {
+  position: absolute; left: 0; top: 0; width: 800px; height: 800px; color: var(--ink); transform-origin: 0 0; opacity: var(--whisper);
+  transition: transform 0.75s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.45s ease; will-change: transform;
+}
+.pane-sig.pane-sig-swap { opacity: 0 !important; transition: opacity 0.2s ease; }
+.pane-sig-jump { transition: none !important; }
+.backlit { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.backlit * { vector-effect: non-scaling-stroke; }
+.backlit-base { fill: var(--paper); stroke: none; transition: fill 0.5s ease; }
+.backlit-tint { fill: currentColor; stroke: none; }
+.backlit-copy { fill: none; stroke: currentColor; stroke-width: 1.3px; stroke-linejoin: round; }
+.pane-figure-still { color: var(--ink); opacity: var(--still); transition: opacity 0.5s ease; }
+.pane-figure-still.pane-figure-quiet { opacity: calc(var(--still) * 0.6); }
+.pane-figure-still .square-figure { position: absolute; top: 0; left: 50%; height: 100%; width: auto; aspect-ratio: 1; transform: translateX(-50%); }
+.pane-figure-still .square-figure > g { stroke-width: 1px; }
+.square-figure * { vector-effect: non-scaling-stroke; }
+@media (prefers-reduced-motion: reduce) { .pane-sig, .pane-figure { transition: none; } }
+/* Squared paper (the Background "Squared paper"): the interface's first look, a school notebook. Squares of 20px with
+   1px lines in the ink and a 2px red margin rule, as theme.css and content.css drew them before the redesign. Over the
+   whole pane, not tilted and not scrolling with the text; a vertical line falls on the column's text edge. The rule
+   stands in the middle of the column's side padding, left of the text, the cards and the message box; in a
+   conversation it starts under the title bar, so that it never crosses the title. */
+.pane-paper {
+  --paper-grid: color-mix(in srgb, var(--ink) var(--paper-grid-mix), transparent);
+  --rule-x: 12px;
+  position: absolute; top: 0; left: 0; right: 0;
+  background-image: linear-gradient(var(--paper-grid) 1px, transparent 1px), linear-gradient(90deg, var(--paper-grid) 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-position: calc(50% + 10px) 0;
+}
+.pane-paper-rule {
+  position: absolute; top: var(--paper-top, 56px); bottom: 0; width: 2px; left: calc(max(0px, (100% - var(--measure) - 48px) / 2) + var(--rule-x) - 1px);
+  background: var(--red); opacity: var(--paper-rule-strength);
+}
+.chat-start .pane-paper-rule { top: 0; }
+@container chat (max-width: 620px) { .chat:not(.chat-start) .pane-paper { --rule-x: 6px; } }
+@media (prefers-contrast: more) { .pane-figure-anchor { display: none; } }
+/* The panes over it let it show through. */
+.chat-scroll.sheet.paper { background: transparent; }

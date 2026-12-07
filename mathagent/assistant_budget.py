@@ -11,7 +11,7 @@ from contextlib import contextmanager, nullcontext
 from .agent import AgentError, ModelNotDispatched
 from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetError, ToolCallError
 from .deepinfra import DeepInfraGenerationError, generation_deadline, rejected_before_inference
-from .call_policy import interrupted_charge
+from .call_policy import interrupted_charge, wire_output_cap
 from .proof import count_input
 
 
@@ -289,6 +289,8 @@ class BudgetClient:
         cap = payload.get('options', {}).get('num_predict')
         if type(cap) is not int or cap <= 0:
             raise AssistantAdmissionRefused('Model generation needs a positive output cap.')
+        # The caller's cap is reserved; usage is then checked against the cap the transport really sends.
+        wire_cap = wire_output_cap(self.client, payload, cap)
         if self.remaining_seconds <= 0:
             raise AssistantAdmissionRefused('Assistant time budget exhausted.')
         count, method = count_input(self.client, payload)
@@ -335,7 +337,7 @@ class BudgetClient:
                     charged = True
                     used = event.get('eval_count')
                     if used is not None:
-                        if type(used) is not int or used < 0 or used > cap:
+                        if type(used) is not int or used < 0 or used > wire_cap:
                             raise AssistantBudget('Model usage exceeded the reserved Assistant allowance.')
                     with self.pool.lock:
                         self.pool.state['reserved_tokens'] -= cap
@@ -360,7 +362,7 @@ class BudgetClient:
             if (reserved and not charged and isinstance(exc, (DeepInfraGenerationError, ToolCallError, TokenBudgetError,
                                                               MeasuredStreamCancellation, RepetitionLoop)) and exc.stats):
                 used = exc.stats.get('eval_count')
-                if type(used) is not int or used < 0 or (used > cap and not isinstance(exc, TokenBudgetError)):
+                if type(used) is not int or used < 0 or (used > wire_cap and not isinstance(exc, TokenBudgetError)):
                     raise AssistantBudget('Invalid token usage on a failed model call.') from exc
                 with self.pool.lock:
                     self.pool.state['reserved_tokens'] -= cap

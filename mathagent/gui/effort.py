@@ -119,7 +119,7 @@ def limits(mode, level, args, *, saved=False):
             seconds = ceiling('research_seconds', review['seconds']) if getattr(args, 'research_seconds_explicit', False) else review['seconds']
         return dict(rounds=effort['tries'], tokens=output, input_tokens=input_tokens, seconds=seconds,
                     requests=requests, chars=chars)
-    if mode in ('quick_review', 'explain'):
+    if mode == 'quick_review':  # Explain is an Explore worker: an answer in the conversation, no job budget
         return dict(rounds=effort['tries'], tokens=output,
                     input_tokens=input_tokens, seconds=seconds,
                     requests=requests, chars=chars)

@@ -3,6 +3,7 @@
 
 // Typed client for the harness's local /api. Shapes mirror mathagent/gui/store.py.
 import type { EffortLevel } from './effort'
+import { chatTitle } from './format.ts'
 
 export type Budget = { used: number; limit: number | null; reserved?: number; uncertain?: number }
 
@@ -89,7 +90,36 @@ export type FeedbackImage = { name: string; mime: string; data: string }
 export type FeedbackConfig = { enabled: boolean; delivery_configured: boolean; delivery_mode?: 'slack_files' | 'webhook' | 'saved'; max_images: number; max_image_bytes: number }
 export type FeedbackPreview = { files: { name: string; size: number }[]; size: number; omissions?: { name: string; reason: string }[]; scope?: string; redacted?: boolean }
 export type FeedbackResult = { id: string; status: 'delivered' | 'saved'; delivery_error?: string; archive_url: string }
+export type FileUpload = { path: string; upload_id?: string; size?: number; image?: ImageRef; note?: string }
 export type ImageRef = { sha256: string; mime: string; name: string; width: number; height: number; bytes: number }
+
+export type ThinkingLevel = 'low' | 'high' | 'max'
+export type ModelChoice = {
+  id: string
+  name: string
+  image_support: boolean
+  /** Word and Excel files can be shown as pages (the server has LibreOffice). */
+  office_pages?: boolean
+  /** Who makes the model and where, and a short comment on how it does here. */
+  origin?: string
+  note?: string
+  caution?: boolean
+  reasoning_efforts?: (ThinkingLevel | 'none')[]
+  defaults?: Partial<Defaults>  // the limits the forms start from for this model
+}
+
+/** The button of the interface that sends a message, sent as data beside the text shown as the user's message: the
+ * server acts on it, never on the words. */
+export type TurnButton = 'write_slides'
+
+type ChatSubmission = {
+  model?: string
+  content: string
+  button?: TurnButton
+  files: string[]
+  upload_ids: string[]
+  reasoning_effort?: ThinkingLevel | 'none'
+}
 
 export type Status = {
   version: string
@@ -97,15 +127,20 @@ export type Status = {
   seq: number
   workspace: string
   model: string
+  model_choices?: ModelChoice[]
   /** The model is the built-in default: the user configured none. */
   model_default?: boolean
   host: string
   backend: 'ollama' | 'openai' | 'llamacpp'
   image_support?: boolean
+  /** Word and Excel files can be shown as pages (the server has LibreOffice). */
+  office_pages?: boolean
   allow_python: boolean
   lan: boolean
   defaults: Defaults
   concurrency?: Concurrency
+  /** DS4 default reasoning effort for new work; null on backends without effort levels. */
+  thinking?: ThinkingLevel | 'none' | null
   tester_allowance?: TesterAllowance | null
   ollama: { reachable: boolean; models: string[]; error?: string }
   pair_urls?: string[]
@@ -234,6 +269,8 @@ export type Agent = {
   allowance: number | null; usage: { input_tokens?: number; output_tokens?: number; seconds?: number; requests?: number }
   error: { code: string; scope?: string; retryable?: boolean; message?: string } | null
   outcome: string; timeline: Activity[]
+  /** The skill working for this agent right now: a Proof's reference check. */
+  using?: { mode: string; role?: string | null } | null
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }
@@ -332,6 +369,9 @@ export type ProofListItem = {
   sources: string[]
   rounds: Budget
   tokens: Budget
+  /** The job's working time when the list was read, across pauses and resumes; `received` (set by the store) dates it. */
+  seconds?: Budget
+  received?: number
   reviews: Partial<Record<ReviewStatus, number>>
 }
 
@@ -346,7 +386,7 @@ export type ProofDetail = {
   status: string
   stop_reason: string | null
   recovery_notice: string | null
-  evidence_request?: { question: string; role: string } | null
+  evidence_request?: { question: string; role: string; kind?: string } | null
   created_at: string
   updated_at: string
   revision: number
@@ -395,11 +435,15 @@ export type ResearchListItem = {
   running: boolean
   sources: string[]
   tokens: Budget
+  seconds?: Budget
+  received?: number
   variant?: ReviewVariant | null
   verdict?: string | null
   /** Literature jobs can have a readable draft that predates downloadable files. */
   has_review?: boolean
   has_preliminary?: boolean
+  /** A delivered write-up asks whether its review should run: 'offered' until the author answers. */
+  review_offer?: 'pending' | 'offered' | 'accepted' | 'declined' | null
   outputs?: TranscriptItem['outputs']
 }
 
@@ -509,6 +553,7 @@ export type ResearchDetail = {
   outputs?: { tex?: string; pdf?: string | boolean; download?: string; source?: string; body?: string; review?: string; bib?: string }
   // Write-ups: the controller's gate, the outline's needs and the review rounds.
   readiness?: 'ready' | 'draft' | null
+  review_offer?: 'pending' | 'offered' | 'accepted' | 'declined' | null
   gates?: { gate: string; message: string }[]
   needs?: { type: string; what: string; concerns: string[]; blocking: boolean }[]
   reviews?: { round: number; issues: { severity: string }[]; dropped: number; complete: boolean }[]
@@ -548,10 +593,27 @@ export type ChatListItem = {
   match?: string
 }
 
+/** A row of a revision's diff: an unchanged line, a removed or an added one (with its changed words as character
+ * ranges, and the number of its changed block), or a run of unchanged lines folded into one row (with the lines while
+ * they fit, to unfold them; only in a document too long to show whole). */
+export type DiffRow = { type: 'context' | 'del' | 'add'; old: number | null; new: number | null; text: string; spans?: [number, number][]; block?: number }
+  | { type: 'skip'; old: number; new: number; count: number; lines?: string[] }
+/** A file a Revise worker changed: `current` says where the file stands now (still as the revision left it, changed
+ * since, back to the version before, or gone). */
+export type Revision = {
+  id: string; path: string; format: string; created: string; request: string; summary: string | null
+  added: number; removed: number; reverted: string | null; pdf: string | null; diff: boolean
+  current: 'after' | 'changed' | 'before' | 'missing'; rows?: DiffRow[]; truncated?: boolean
+  /** The changed blocks put back one by one (numbers of DiffRow.block). */
+  reverted_blocks?: number[]
+}
+/** The revert refusal's words when the file changed after the revision. */
+export const REVISION_CHANGED = 'changed since these changes were made'
+
 export type ToolCall = { id?: string; function: { name: string; arguments: Record<string, unknown> | string } }
 
-export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize'
-  | 'python_lab' | 'sanity_check'
+export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize' | 'document' | 'revise' | 'tikz'
+  | 'python_lab' | 'sanity_check' | 'web_research'
 
 export type TranscriptItem = AgentOrigin & {
   investigation_id?: string
@@ -579,12 +641,18 @@ export type TranscriptItem = AgentOrigin & {
   status?: 'proposed' | 'starting' | 'queued' | 'started' | 'done' | 'failed' | 'cancelled' | 'stopped' | 'dismissed'
   job_id?: string
   answer_id?: string
-  outputs?: { download?: string; pdf?: boolean; tex?: string; source?: string; body?: string; review?: string; bib?: string }
+  /** A Document's or a Revision's `document` (and `pdf`, for LaTeX) are paths relative to the open folder; a write-up's
+   * `pdf` is a flag. A Revision also names its kept versions (`revision`), whether its changes are shown line by line
+   * (`diff`), how many lines it added and removed, and when the user reverted it. */
+  outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string
+    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string }
   task?: string
   error?: string | null
   missing?: string[]
   effort?: string
   orchestrated?: boolean
+  /** An Explore card whose reading designed a talk: the slides are written on the user's answer to that design. */
+  talk_design?: boolean
   outcome?: string
   // A sandbox run's files (role 'experiment'), served by /api/artifacts/<id>/<name>.
   experiment?: string
@@ -601,8 +669,36 @@ export type RecordEntry = {
   documents?: { document_id: string; title?: string; passages?: { range: string; label?: string }[] }[]
 }
 export type ResearchIndex = { revision?: string; scope: string; entries: RecordEntry[]; scopes: { key: string; count: number }[] }
+export type OfficeFormat = 'docx' | 'xlsx' | 'pdf'
+export type OfficeCell = string | number | boolean | null
+export type OfficeTable = { headers?: string[]; rows: OfficeCell[][]; range?: string; start_row?: number; block?: number }
+export type OfficePreview = {
+  kind?: OfficeFormat
+  next_offset?: number | null
+  row_count?: number
+  warnings?: string[]
+  sheets?: (OfficeTable & { name: string })[]
+  sheet_names?: string[]
+  totals?: { label: string; value: string | number; cell?: string; formula?: string }[]
+  formulas?: { cell: string; formula: string; cached_value: OfficeCell }[]
+  paragraphs?: string[]
+  paragraph_styles?: string[]
+  paragraph_blocks?: number[]
+  placeholders?: { name: string; count: number; fillable?: boolean }[]
+  tables?: OfficeTable[]
+  fields?: { name: string; value: OfficeCell; type?: string }[]
+  pages?: { number: number; text: string; method: 'native' | 'ocr' | 'missing' }[]
+  page_count?: number
+}
+export type OfficeSource = { path: string; page?: number; sheet?: string; range?: string }
+export type OfficeOutput = {
+  id: string; name: string; format: OfficeFormat; url: string; version?: number
+  message_index?: number; created_at?: string; status?: 'ready' | 'draft'
+  preview?: OfficePreview; preview_url?: string; warnings?: string[]; sources?: OfficeSource[]
+}
 export type Chat = {
   agents?: Agent[]
+  office_outputs?: OfficeOutput[]
   waiting_for_results?: { mode: string; objective: string }[]
   agent_concurrency?: number | null
   images?: ImageRef[]
@@ -653,7 +749,7 @@ export type Artifact = {
   stream?: { text: string; thinking: string; tool_calls: ToolCall[]; done: boolean; stats: Record<string, unknown> }
 }
 
-export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'pdf' | 'image'; updated_at?: string }
+export type WorkspaceFile = { path: string; size: number; kind: 'text' | 'image' | OfficeFormat; updated_at?: string }
 /** One folder of the workspace for the file explorer: its subfolders and the files the model can be given. */
 /** A file as the viewer shows it; text and digest only for text kinds (the digest guards a save). */
 export type CitedDocument = {
@@ -663,8 +759,20 @@ export type DocumentCitation = Pick<CitedDocument, 'id' | 'title'> & {
   source?: { path: string; start: number; end: number; sha256: string }
 }
 export const REFRESH_CITATIONS = 'square-refresh-citations'
-export type ViewedFile = { path: string; name: string; kind: 'pdf' | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
-  size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string }
+export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
+  size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
+  /** The file it switches with: the PDF of the same name beside a LaTeX source that starts a document, or that source. */
+  pair?: string
+  /** A LaTeX source that starts a document: it compiles to the PDF of the same name beside it, created if missing. */
+  compilable?: boolean }
+export type CompileError = { file: string | null; line: number | null; message: string }
+/** `ok`: the PDF is now a build of the saved source; `needs_rebuild`: a PDF not compiled here awaits confirmation. */
+export type FileCompile = { pdf: string; ok: boolean; compiled: boolean; errors: CompileError[]; note: string; needs_rebuild: boolean; pdf_sha?: string }
+/** Where a line of a LaTeX source is in its PDF (SyncTeX: page, point and box in PDF points from the page's top left),
+ * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
+export type ForwardSync = { pdf: string; compiled: boolean; needs_rebuild?: boolean; pdf_sha?: string; note: string; page?: number; x?: number; y?: number
+  h?: number; v?: number; W?: number; H?: number; fraction?: number }
+export type InverseSync = { tex: string; line: number; approximate: boolean }
 export type WorkspaceFolder = { name: string; path: string; project: boolean; items: number }
 export type FolderFiles = { path: string; crumbs: { name: string; path: string }[]; folders: WorkspaceFolder[]; files: WorkspaceFile[]; truncated: boolean }
 export type ProjectFile = { path: string; name: string; size: number; updated_at: string }
@@ -679,21 +787,80 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+type AuthFailure = 'needed' | 'expired'
+const authListeners = new Set<(reason: AuthFailure) => void>()
+export function onUnauthorized(listener: (reason: AuthFailure) => void) {
+  authListeners.add(listener)
+  return () => authListeners.delete(listener)
+}
+
+let hosted: boolean | undefined
+let expired = false
+let generation = 0
+let checking: Promise<boolean> | undefined
+const ACCOUNT = '/api/account'
+
+// A browser hides the Location of a manual redirect. Only the account endpoint has
+// an unambiguous contract: JSON on success, a sign-in redirect at the Access boundary.
+function signInRequired() {
+  return checking ??= fetch(ACCOUNT, {
+    credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(5000),
+  }).then(response => response.type === 'opaqueredirect', () => false).finally(() => { checking = undefined })
+}
+
+export function resumeRequests() {
+  ++generation
+  expired = false
+}
+
+const unreachable = () => new ApiError(0, hosted === false
+  ? 'The harness is not reachable. Check that square-harness --gui is still running.'
+  : 'Could not reach Square Harness. Check your connection and try again.')
+
+export class SessionExpired extends ApiError {
+  constructor() { super(0, 'Could not confirm the request. Check whether it went through before trying again.') }
+}
+
+/** Never follow a sign-in redirect with a request body or replay a failed write. */
+export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  const account = path === ACCOUNT
+  if (expired && !account) throw new SessionExpired()
+  const started = generation
   let response: Response
   try {
-    response = await fetch(path, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined || body instanceof Blob ? {} : { 'Content-Type': 'application/json' },
-      body: body instanceof Blob ? body : body === undefined ? undefined : JSON.stringify(body),
-    })
-  } catch {
-    throw new ApiError(0, 'The harness is not reachable. Check that square-harness --gui is still running.')
+    response = await fetch(path, { ...options, credentials: 'same-origin', redirect: 'manual',
+      ...(account && { cache: 'no-store', signal: AbortSignal.timeout(8000) }) })
+  } catch (error) {
+    if (options.signal?.aborted) throw error
+    // Access answers an expired session with a redirect, so a network failure is only a network failure.
+    throw unreachable()
   }
+  if (response.type === 'opaqueredirect') {
+    // Private requests never redirect otherwise; the account endpoint confirms the Access boundary.
+    const login = account || hosted !== false && await signInRequired()
+    if (login && started === generation) {
+      if (!expired) {
+        expired = true
+        authListeners.forEach(listener => listener('expired'))
+      }
+      throw new SessionExpired()
+    }
+    throw unreachable()
+  }
+  if (response.status === 401 && !hosted && !expired && started === generation) {
+    authListeners.forEach(listener => listener('needed'))
+  }
+  return response
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await apiFetch(path, {
+    method,
+    headers: body === undefined || body instanceof Blob ? {} : { 'Content-Type': 'application/json' },
+    body: body instanceof Blob ? body : body === undefined ? undefined : JSON.stringify(body),
+  })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
-    if (response.status === 401) authListeners.forEach((listener) => listener())
     throw new ApiError(response.status, (data && data.error) || response.statusText)
   }
   return data as T
@@ -703,27 +870,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 const indexPages = new Map<string, ResearchIndex>()
 async function indexPage(path: string): Promise<ResearchIndex> {
   const known = indexPages.get(path)
-  let response: Response
-  try {
-    response = await fetch(path, { credentials: 'same-origin', headers: known?.revision ? { 'If-None-Match': '"' + known.revision + '"' } : {} })
-  } catch {
-    throw new ApiError(0, 'The harness is not reachable. Check that square-harness --gui is still running.')
-  }
+  const response = await apiFetch(path, { headers: known?.revision ? { 'If-None-Match': '"' + known.revision + '"' } : {} })
   if (response.status === 304 && known) return known
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
-    if (response.status === 401) authListeners.forEach((listener) => listener())
     throw new ApiError(response.status, (data && data.error) || response.statusText)
   }
   indexPages.set(path, data as ResearchIndex)
   if (indexPages.size > 12) indexPages.delete(indexPages.keys().next().value!)
   return data as ResearchIndex
-}
-
-const authListeners = new Set<() => void>()
-export function onUnauthorized(listener: () => void) {
-  authListeners.add(listener)
-  return () => authListeners.delete(listener)
 }
 
 const get = <T,>(path: string) => request<T>('GET', path)
@@ -740,13 +895,9 @@ async function saveFile(path: string, content: string, sha256: string) {
 }
 
 async function zip(path: string, body: unknown): Promise<Blob> {
-  let response: Response
-  try {
-    response = await fetch(path, { method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  } catch { throw new ApiError(0, 'The harness is not reachable.') }
+  const response = await apiFetch(path, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   if (!response.ok) {
-    if (response.status === 401) authListeners.forEach((listener) => listener())
     const data = await response.json().catch(() => ({}))
     throw new ApiError(response.status, data.error || 'Could not download the archive.')
   }
@@ -757,10 +908,16 @@ export type StartResult = { task: TaskSummary; id: string | null }
 
 export const api = {
   status: () => get<Status>('/api/status'),
+  setThinking: (level: ThinkingLevel) => post<{ thinking: ThinkingLevel }>('/api/thinking', { level }),
   account: async (): Promise<Account | null> => {
     try {
-      const account = await get<Account>('/api/account')
-      return typeof account.email === 'string' && typeof account.logout_url === 'string' ? account : null
+      const account = await get<Account>(ACCOUNT)
+      if (typeof account.email === 'string' && account.email && typeof account.logout_url === 'string') {
+        hosted = true
+        return account
+      }
+      if (hosted === undefined) hosted = false
+      return null
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) return null
       throw error
@@ -783,6 +940,8 @@ export const api = {
    *  to attach them; each result gives the copy's path relative to the open folder, or an error. */
   copyFiles: (paths: string[], project_id?: string) =>
     post<{ files: { source: string; path?: string; copied?: boolean; error?: string }[] }>('/api/files/copy', { paths, project_id }),
+  /** Delete files the file explorer lists (paths relative to the interface root); each one says whether it was deleted. */
+  deleteFiles: (paths: string[]) => post<{ files: { path: string; deleted: boolean; error?: string }[] }>('/api/files/delete', { paths }),
   /** One folder below the interface root; paths are relative to the root, not to the open folder. */
   browse: (path = '') => get<FolderFiles>('/api/files/browse?path=' + encodeURIComponent(path)),
   /** One file for the viewer, by its path relative to the interface root. */
@@ -791,7 +950,19 @@ export const api = {
     return get<DocumentCitation>('/api/documents/' + encodeURIComponent(id) + query)
   },
   documentContent: (id: string) => get<CitedDocument>('/api/documents/' + encodeURIComponent(id) + '?content=1'),
-  viewFile: (path: string) => get<ViewedFile>('/api/files/view?path=' + encodeURIComponent(path)),
+  viewFile: (path: string, page?: { sheet?: string; offset: number }) => get<ViewedFile>(
+    '/api/files/view?' + new URLSearchParams({ path, ...(page && { offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) }) })),
+  /** More of a Word or Excel deliverable than the preview kept with it: the rows (or paragraphs) after `offset`. */
+  officeView: (url: string, page: { sheet?: string; offset: number }) => get<{ office: OfficePreview }>(
+    url + '/view?' + new URLSearchParams({ offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) })),
+  /** A LaTeX source's line in its PDF; the saved source is compiled first when needed, unless `unsaved`. */
+  /** A replacement confirmation names the exact PDF shown when the viewer asked. */
+  compileFile: (path: string, pdf_sha?: string) => post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha }),
+  syncForward: (path: string, line: number, unsaved: boolean, pdf_sha?: string) =>
+    post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved, rebuild: !!pdf_sha, pdf_sha }),
+  /** The source line at a point of a PDF's page; `fraction` (the point's place in the document) when no SyncTeX data. */
+  syncInverse: (path: string, page: number, x: number, y: number, fraction: number) =>
+    post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),
   /** Save a text file edited in the viewer; refused (409) if it changed since `sha256` was read. */
   saveFile,
   previewImages: (files: string[]) => post<{ images: ImageRef[] }>('/api/images/preview', { files }),
@@ -821,22 +992,27 @@ export const api = {
   openFolder: (path: string) => post<{ workspace: string }>('/api/workspace', { path }),
   personalization: () => get<Personalization>('/api/personalization'),
   savePersonalization: (value: Personalization) => post<Personalization>('/api/personalization', value),
-  upload: async (file: File, project_id?: string | null) => {
-    let response: Response
-    try {
-      response = await fetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : ''), {
-        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
-      })
-    } catch {
-      throw new ApiError(0, 'The harness is not reachable.')
-    }
+  /** `pending`: dropped on a message box, so the file stays only once that message is sent. */
+  upload: async (file: File, project_id?: string | null, pending = false) => {
+    const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+    })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) {
-      if (response.status === 401) authListeners.forEach((listener) => listener())
       throw new ApiError(response.status, data.error || response.statusText)
     }
-    return data as { path: string; size?: number; image?: ImageRef; note?: string }
+    return data as FileUpload
   },
+  /** Release private draft bytes. An accepted send has already consumed its upload IDs. */
+  discardUploads: (upload_ids: string[]) => {
+    if (expired || !upload_ids.length) return
+    void fetch('/api/files/discard', { redirect: 'manual', method: 'POST', credentials: 'same-origin', keepalive: true,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ upload_ids }) }).catch(() => {})
+  },
+  renewUploads: (upload_ids: string[]) => {
+    if (upload_ids.length) void post('/api/files/pending/renew', { upload_ids }).catch(() => {})
+  },
+  pendingUploadUrl: (id: string) => '/api/files/pending/' + encodeURIComponent(id),
   templates: () => get<{ templates: Template[] }>('/api/templates'),
   startWriteup: (body: Record<string, unknown>) => post<StartResult>('/api/writeup', body),
   styles: () => get<{ styles: StyleProfile[]; choice: StyleChoice }>('/api/styles'),
@@ -851,6 +1027,7 @@ export const api = {
   researchTexUrl: (id: string) => `/api/research/${id}/tex`,
   researchSourceUrl: (id: string) => `/api/research/${id}/source`,
   researchBodyUrl: (id: string) => `/api/research/${id}/body`,
+  writeupReview: (id: string, action: 'run' | 'skip') => post<{ task: TaskSummary | null; id: string }>(`/api/research/${id}/review-offer`, { action }),
   writeupNeeds: (id: string, action: 'waive' | 'stop') => post<{ task: TaskSummary | null; id: string }>(`/api/research/${id}/needs`, { action }),
   researchReviewDownloadUrl: (id: string) => `/api/research/${id}/review?download=1`,
   researchBibDownloadUrl: (id: string) => `/api/research/${id}/bib?download=1`,
@@ -858,35 +1035,43 @@ export const api = {
   reviewMarkdownUrl: (id: string) => `/api/research/${id}/download.md`,
   reviewBibtexUrl: (id: string) => `/api/research/${id}/download.bib`,
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
-  route: (id: string, content: string, files: string[], mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, queue = false) =>
-    post<{ ok: boolean; task?: TaskSummary }>(`/api/chats/${id}/route`, { content, files, mode_call, ...(queue ? { queue: true } : {}) }),
+  route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, queue = false) =>
+    post<{ ok: boolean; task?: TaskSummary }>(`/api/chats/${id}/route`, { ...message, mode_call, queue }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
   savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/answers/${answer}`),
+  revision: (chat: string, revision: string) => get<Revision>(`/api/chats/${chat}/revisions/${revision}`),
+  /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. With `block`, only that
+   * changed block is put back; `note` says when a LaTeX file's PDF could not be recompiled after it. */
+  revertRevision: (chat: string, revision: string, force = false, block?: number) =>
+    post<{ id: string; path: string; reverted: string | null; reverted_blocks: number[]; note?: string }>(
+      `/api/chats/${chat}/revisions/${revision}/revert`, block === undefined ? { force } : { force, block }),
   stopInvestigation: (id: string, expectedId?: string) => post<{ status: string; answer: string }>(
     `/api/chats/${id}/investigation/stop`, expectedId ? { investigation_id: expectedId } : {}),
   resumeAssistant: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/assistant/resume`),
   stopAssistant: (id: string) => post<{ status: string }>(`/api/chats/${id}/assistant/stop`),
-  startRoute: (id: string, index: number, body: { mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
+  startRoute: (id: string, index: number, body: { model?: string; mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/start`, body),
   cancelRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/cancel`),
   dismissRoute: (id: string, index: number) => post<{ item: TranscriptItem }>(`/api/chats/${id}/routes/${index}/dismiss`),
-  chats: (query = '') => get<{ chats: ChatListItem[]; truncated?: boolean }>('/api/chats' + (query ? '?q=' + encodeURIComponent(query) : '')),
+  chats: (query = '') => get<{ chats: ChatListItem[]; truncated?: boolean }>('/api/chats' + (query ? '?q=' + encodeURIComponent(query) : ''))
+    .then((value) => ({ ...value, chats: value.chats.map((chat) => ({ ...chat, title: chatTitle(chat.title) })) })),
   projects: () => get<{ projects: Project[] }>('/api/projects'),
   project: (id: string) => get<{ project: Project }>(`/api/projects/${id}`),
   createProject: (name: string, notes = '') => post<{ project: Project }>('/api/projects', { name, notes }),
   saveProject: (id: string, value: { name?: string; notes?: string; revision: string }) => post<{ project: Project }>(`/api/projects/${id}`, value),
   projectFiles: (id: string) => get<{ files: ProjectFile[]; truncated?: boolean }>(`/api/projects/${id}/files`),
   deleteProject: (id: string) => request<{ ok: boolean; moved: number }>('DELETE', `/api/projects/${id}`),
-  chat: (id: string) => get<Chat>(`/api/chats/${id}`),
+  chat: (id: string) => get<Chat>(`/api/chats/${id}`).then((chat) => ({ ...chat, title: chatTitle(chat.title) })),
   chatTitle: (id: string, title: string) => post<Chat>(`/api/chats/${id}/title`, { title }),
   chatProject: (id: string, project_id: string | null) => post<Chat>(`/api/chats/${id}/project`, { project_id }),
   deleteChat: (id: string) => request<{ deleted: string }>('DELETE', `/api/chats/${id}`),
-  createChat: (mode: string, think?: boolean, project_id: string | null = null) => post<Chat>('/api/chats', { mode, think, project_id }),
+  createChat: (mode: string, think?: boolean, project_id: string | null = null, model?: string) => post<Chat>('/api/chats', { mode, think, project_id, model }),
   chatSettings: (id: string, settings: { think: boolean }) => post<Chat>(`/api/chats/${id}/settings`, settings),
-  send: (id: string, content: string, files: string[] = []) => post<{ task: TaskSummary }>(`/api/chats/${id}/messages`, { content, files, queue: true }),
-  review: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/review`, { queue: true }),
+  send: (id: string, message: ChatSubmission) =>
+    post<{ task: TaskSummary }>(`/api/chats/${id}/messages`, { ...message, queue: true }),
+  review: (id: string, model?: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/review`, { queue: true, model }),
   feedbackConfig: () => get<FeedbackConfig>('/api/feedback/config'),
   previewFeedbackTrace: (chat_id: string) => post<FeedbackPreview>('/api/feedback/preview', { chat_id }),
   exportFeedbackTrace: (chat_id: string) => zip('/api/feedback/export', { chat_id }),
@@ -900,5 +1085,7 @@ export const api = {
  * and navpanes, Firefox zoom and pagemode; each ignores the others. */
 export const PDF_FIT = '#view=FitH&navpanes=0&pagemode=none&zoom=page-width'
 export const fileRawUrl = (path: string) => '/api/files/raw?path=' + encodeURIComponent(path)
+/** A Word or Excel file of the folder as its printed pages (a PDF the server makes with LibreOffice). */
+export const filePagesUrl = (path: string) => '/api/files/pages?path=' + encodeURIComponent(path)
 /** The file as it is on disk, as a download. */
 export const fileDownloadUrl = (path: string) => fileRawUrl(path) + '&download=1'

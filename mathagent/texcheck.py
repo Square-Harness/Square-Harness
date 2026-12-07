@@ -30,7 +30,7 @@ import re
 CATEGORIES = ('BLOCKER', 'MATH', 'PROSE', 'LAYOUT', 'FIDELITY')
 # The gate each blocking rule belongs to (writeup.WriteupRunner._gates); PROSE and FIDELITY never block.
 GATE = {'latex-error': 'G1', 'undefined-reference': 'G2', 'undefined-citation': 'G2', 'duplicate-label': 'G2',
-        'todo': 'G4', 'draft-notice': 'G4', 'composed': 'G4', 'part-missing': 'G6', 'overfull': 'G7'}
+        'todo': 'G4', 'draft-notice': 'G4', 'composed': 'G4', 'part-missing': 'G6', 'overfull': 'G7', 'tall-frame': 'G7'}
 LAYOUT_POINTS = 5.0
 
 # Formulas referred to by position or by a number typed by hand (writeup.reference_problems uses it too).
@@ -62,6 +62,8 @@ _SOURCE_TALK = re.compile(r"\b(?:the|these|those|your|author's|user's|original) 
 _DRAFT_NOTICE = re.compile(r'Points to check before using this draft|\bthis is a draft\b|\b(?:preliminary|rough) draft\b', re.I)
 _OVERFULL = re.compile(r'Overfull \\hbox \(([\d.]+)pt too wide\) (?:(?:in paragraph|in alignment) at lines (\d+)--\d+'
                        r'|detected at line (\d+)|has occurred while \\output is active)')
+# In a presentation, a frame whose content is taller than the slide: Beamer reports it at the frame's last line.
+_TALL = re.compile(r'Overfull \\vbox \(([\d.]+)pt too high\) detected at line (\d+)')
 # -file-line-error also points into listed scripts and nested source files.
 LOG_FILE_ERROR = re.compile(r'^(?:\./)?((?![./])[^:\r\n]+\.[A-Za-z0-9]+):(\d+): (.+)$', re.M)
 _MISSING_FILE = re.compile(r"File [`'‘]([^'’\n]+)['’] not found")
@@ -251,6 +253,10 @@ def check(document, body_line, log='', material='', kind=None, points_total=None
         line = int(number) if number else None
         excerpt = lines[line - 1] if line and line <= len(lines) else 'the page head or foot (a long title?)'
         add('LAYOUT', 'overfull', f'a line runs {width:g}pt into the margin', excerpt, line=line)
+    if kind == 'slides':
+        for points, line in tall_frames(log, body_line):
+            add('LAYOUT', 'tall-frame', f'a frame is {points:g}pt too tall: its content runs off the slide',
+                lines[line - 1] if line <= len(lines) else '', line=line)
 
     # -- numbers the material does not contain
     if material.strip():
@@ -288,6 +294,84 @@ _WARNING_KINDS = (
 _WARNING_ACTION = {'reference': 'fix', 'citation': 'fix', 'duplicate': 'fix', 'float': 'fix', 'overfull': 'fix',
                    'pdfstring': 'fix', 'class': 'hold'}
 _LOG_LINE = re.compile(r'on input line (\d+)|at lines (\d+)--\d+|detected at line (\d+)')
+
+
+def tall_frames(log, body_line=1):
+    """[(points, line)]: the frames of a presentation whose content runs off the slide by more than LAYOUT_POINTS,
+    by the line of the document where each ends (from `body_line`), once each."""
+    found = {}
+    for m in _TALL.finditer(log):
+        points, line = float(m.group(1)), int(m.group(2))
+        if points > LAYOUT_POINTS and line >= body_line:
+            found[line] = max(points, found.get(line, 0))
+    return [(points, line) for line, points in sorted(found.items())]
+
+
+# -- Beamer: what every module that reads a presentation's source shares ---------------------------------------------
+
+_BEAMER = re.compile(r'^[^%\n]*\\documentclass\s*(?:\[[^\]]*\]\s*)?\{\s*beamer\s*\}', re.M)
+BEGIN_FRAME, END_FRAME = re.compile(r'\\begin\{frame\}'), re.compile(r'\\end\{frame\}')
+GRAPHIC = re.compile(r'\\includegraphics\s*(?:\[([^\]]*)\])?\s*\{([^{}]*)\}')
+# The height an included figure may take on a slide, as a share of the text height: when the slides are first
+# assembled, and when a frame that is still too tall is made to fit.
+GRAPHIC_HEIGHT, FITTED_GRAPHIC_HEIGHT = 0.6, 0.55
+
+
+def is_beamer(text):
+    """Whether a LaTeX source is a Beamer presentation: its \\documentclass, outside a comment."""
+    return bool(_BEAMER.search(text))
+
+
+def frame_count(text):
+    """How many frame environments a text opens."""
+    return len(BEGIN_FRAME.findall(text))
+
+
+def frame_span(body, line):
+    """(first, last): the indices of the lines of the frame that ends on this line of the body, or None."""
+    lines = body.split('\n')
+    start = next((i for i in range(min(line, len(lines)) - 1, -1, -1) if BEGIN_FRAME.search(lines[i])), None)
+    if start is None:
+        return None
+    return start, next((i for i in range(start, len(lines)) if END_FRAME.search(lines[i])), len(lines) - 1)
+
+
+def limit_graphics(text, height, *, replace=False):
+    """Every \\includegraphics of `text` limited to `height` of the text height, its aspect ratio kept. A graphic that
+    sets its own height, total height or scale is left alone, and one without a size gets the line width. With
+    `replace`, only a height already within the limit is left alone: any other size gives way to the limit, and the
+    width stays as it is."""
+    def one(match):
+        options = [o.strip() for o in (match.group(1) or '').split(',') if o.strip()]
+        sized = [o for o in options if re.match(r'(?:height|totalheight|scale)\b', o)]
+        own = re.search(r'height\s*=\s*([\d.]+)\s*\\textheight', match.group(1) or '')
+        if (sized and not replace) or (replace and own and float(own.group(1)) <= height + 0.01):
+            return match.group(0)
+        kept = [o for o in options if o not in sized and not re.match(r'keepaspectratio\b', o)]
+        if not kept and not replace:
+            kept = ['width=\\linewidth']
+        return '\\includegraphics[' + ','.join(kept + [f'height={height:g}\\textheight', 'keepaspectratio']) + ']{' + match.group(2) + '}'
+    return GRAPHIC.sub(one, text)
+
+
+def fit_frame(body, line, points=None):
+    """The frame that ends on this line of the body, made to fit its slide by a change the audience does not see,
+    and never by adding a frame. Too tall by at most 25pt (`points`): set a few per cent smaller (Beamer's shrink).
+    Otherwise its graphics are limited once to FITTED_GRAPHIC_HEIGHT of the text height, keeping their width and
+    aspect ratio. A frame that neither step settles is returned unchanged: the report lists it."""
+    span = frame_span(body, line)
+    if span is None:
+        return body
+    lines = body.split('\n')
+    start, end = span
+    chunk = '\n'.join(lines[start:end + 1])
+    if points is not None and points <= 25 and 'shrink' not in chunk:
+        fitted = re.sub(r'\\begin\{frame\}(?:\[([^\]]*)\])?', lambda m: '\\begin{frame}[' + (m.group(1) + ',' if m.group(1) else '')
+                        + f'shrink={min(12, int(points / 2.5) + 3)}]', chunk, count=1)
+    else:
+        fitted = limit_graphics(chunk, FITTED_GRAPHIC_HEIGHT, replace=True)
+    lines[start:end + 1] = fitted.split('\n')
+    return '\n'.join(lines)
 
 
 def log_warnings(log, body_line=1):

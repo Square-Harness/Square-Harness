@@ -1,48 +1,66 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type Chat, type LiveTurn, type RouteMode, type TranscriptItem } from '../api'
+import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
-import { assistantBudgetDisplay } from '../assistantBudget'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
-import { CloseIcon, FileIcon, FolderIcon, PauseIcon, PlayIcon, SendIcon, StopIcon } from '../components/Icons'
+import { ScrollThumb } from '../components/ScrollThumb'
+import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
+import { ModelMark, ThinkingLine } from '../components/ModelMark'
+import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
+import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, typedCall, validCall, type ModeCall } from '../modeCalls'
+import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
+import { clampPanel, NOTEBOOK_BESIDE } from '../components/PanelResize'
+import { workPreferences } from '../panels'
+import { chatNow, keptChat } from '../chatAhead'
+import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
 import { loadDraft, saveDraft } from '../drafts'
-import { artifactsOf, displayOf, type Artifact } from '../artifacts'
+import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
+import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
-import { ago, count, displayPath, duration } from '../format'
+import { ago, displayPath, elapsed } from '../format'
 import { MODES } from '../modes'
 import { FIXED_EFFORT } from '../review'
 import { WorkspaceSwitch } from '../components/Shell'
-import { WorkPanel } from '../components/WorkPanel'
+import { NotebookButton, WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
-import { ResultPanel } from '../components/ResultPanel'
+import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
-import { go, href, openFile, parse, useRoute, viewHref } from '../router'
+import { go, goStart, href, openFile, parse, useRoute, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
-import { getState, refreshLists, setProjectFilter, useApp, useTick } from '../store'
+import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
-import { AgentGroup, FirstReading, WaitingForResults } from '../components/AgentGroup'
-import { JobDownloads } from '../components/JobDownloads'
+import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
+import { DocumentActions, JobDownloads } from '../components/JobDownloads'
+import { RevisionActions } from '../components/Changes'
 import { AttachMenu } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
 
-/** An unsent message kept when its conversation is deleted (here or in another tab). */
-let rescued: { draft: string; attachments: string[] } | null = null
+/** Carry an unsent draft to the new conversation that replaces a deleted one, or a message that failed after its view
+ * was left (with the error) to the next view of the same conversation or start page. */
+let carriedDraft: { destination: string | null; draft: string; attachments: string[]; staged: Map<string, string>; error?: string } | null = null
+
+/** A message whose view was left before the server answered: a view of the same conversation (or a start page) opened
+ * meanwhile hears how it ended, so that it neither offers the sent text again nor loses a failed message. */
+type Settled = { chat: string | null; sent: string; error?: string; attachments?: string[]; staged?: Map<string, string> }
+const SETTLED = 'square-message-settled'
+/** What remains of a draft once `sent` has gone: the text typed while it was being sent. */
+const unsent = (now: string, sent: string) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now)
 
 const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] }> = {
   free: {
@@ -68,11 +86,12 @@ const INTRO: Record<ChatMode, { title: string; text: string; examples: string[] 
 // How a card names what the model started. Explore and saved Critique are both answers here;
 // a literature check also answers here, with its evidence.
 type Kind = 'answer' | 'check' | 'prove' | 'literature' | 'referee' | 'detailed_review' | 'typo_check' | 'quick_review' | 'explain' | 'writeup' | 'summarize'
-  | 'python_lab' | 'sanity_check'
+  | 'document' | 'revise' | 'tikz' | 'python_lab' | 'sanity_check' | 'web_research'
 // `cover` names the mark (components/Glyph.tsx) and its colour class.
 const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   answer: { noun: 'an answer', label: 'Answer', cover: 'free' },
   check: { noun: 'a literature check', label: 'Literature Check', cover: 'check' },
+  web_research: { noun: 'a web search', label: 'Web research', cover: 'web_research' },
   prove: { noun: 'a proof', label: 'Proof', cover: 'prove' },
   literature: { noun: 'a literature review', label: 'Literature Review', cover: 'literature' },
   referee: { noun: 'a review', label: 'Review', cover: 'referee' },
@@ -82,6 +101,9 @@ const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   explain: { noun: 'an explanation', label: 'Explanation', cover: 'explain' },
   writeup: { noun: 'a write-up', label: 'Write-Up', cover: 'writeup' },
   summarize: { noun: 'a summary', label: 'Summary', cover: 'writeup' },
+  document: { noun: 'a document', label: 'Document', cover: 'document' },
+  revise: { noun: 'a revision', label: 'Revision', cover: 'revise' },
+  tikz: { noun: 'a TikZ figure', label: 'TikZ figure', cover: 'tikz' },
   python_lab: { noun: 'a Python Lab run', label: 'Python Lab', cover: 'python_lab' },
   sanity_check: { noun: 'a numerical sanity check', label: 'Numerical Sanity Check', cover: 'sanity_check' },
 }
@@ -90,25 +112,34 @@ const effortKind = (mode: RouteMode): EffortKind | null =>
   mode === 'prove' ? 'proof' : mode === 'writeup' || mode === 'summarize' ? 'writeup' : mode === 'literature' ? 'literature' : ['referee', 'detailed_review', 'typo_check', 'quick_review', 'explain'].includes(mode) ? 'research' : null
 // Quick reviews and explanations are pages of the Review notebook; summaries are write-ups.
 // Python Lab and sanity checks answer in the conversation: they have no notebook page.
-type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check'>
+type Paged = Exclude<RouteMode, 'investigate' | 'check' | 'python_lab' | 'sanity_check' | 'document' | 'revise' | 'tikz' | 'web_research'>
 const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
   mode !== 'critic' && mode !== 'free' && mode !== 'investigate' && mode !== 'check' && mode !== 'python_lab' && mode !== 'sanity_check'
+  && mode !== 'document' && mode !== 'revise' && mode !== 'tikz' && mode !== 'web_research'
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
 
-export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
+export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: string | null; actions?: ReactNode; onMenu?: () => void }) {
   const app = useApp()
-  const { viewer: viewing, result } = useRoute()
+  const route = useRoute()
+  const { viewer: viewing, panel } = route
   const tick = useTick(id)
   const personalizationTick = useTick('personalization')
   // Reloaded when a turn ends too: its last save may have arrived before the turn was marked done.
   const [ended, setEnded] = useState(0)
-  const { data, error } = useLoad(() => (id ? api.chat(id) : Promise.resolve(null)), [id], [tick, ended, personalizationTick].join('/'))
+  const { data: loaded, error } = useLoad(() => (id ? chatNow(id) : Promise.resolve(null)), [id], [tick, ended, personalizationTick].join('/'))
+  // A conversation opened before (or read ahead) is drawn at once from its last copy; the request made at the same
+  // time replaces it with what changed since (chatAhead.ts).
+  const [kept0] = useState(() => (id ? keptChat(id) : null))
+  const data = loaded ?? kept0
   const agentLanes = useMemo(() => data && data.id === id ? deriveAgents(data, app.proofs || [], app.research || []) : [],
     [data, id, app.proofs, app.research])
   const work = chatWork(app.snapshot, id)
   const task = work.active?.task
   const ours = !!task
+  // The background (Figures.tsx) works with this conversation when Thinking animations are on: as many as its agents
+  // at work, 1 for the assistant alone, nothing while the turn pauses or is paused.
+  const atWork = task && task.state !== 'pausing' ? Math.max(1, agentLanes.filter(activeAgent).length) : 0
   const current = work.active?.live?.chat === id ? work.active.live : null
   // Keep a finished turn on screen until the saved transcript replaces it.
   const [lingering, setLingering] = useState<LiveTurn | null>(null)
@@ -120,14 +151,52 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   useEffect(() => { setLingering(null) }, [data])
   const live = current || lingering
   const routing = work.routing
-  const [kept] = useState(() => id ? null : rescued)
-  useEffect(() => { if (kept) rescued = null }, [kept])
+  const [kept] = useState(() => carriedDraft?.destination === id ? carriedDraft : null)
+  useEffect(() => { if (kept === carriedDraft) carriedDraft = null }, [kept])
   // An unsent message is kept for this conversation while the tab stays open (drafts.ts).
   const [draft, setDraft] = useState(() => kept?.draft || loadDraft(id))
   useEffect(() => { saveDraft(id, draft) }, [id, draft])
   const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
-  const [deletedNotice, setDeletedNotice] = useState(!!kept)
+  // Proposed names are display labels. Draft bytes can only be read or discarded by upload ID.
+  const staged = useRef(new Map(kept?.staged))
+  const inFlight = useRef(new Set<string>())
+  const departed = useRef(false)
+  const discardStaged = (paths: Iterable<string> = staged.current.keys()) => {
+    const ids: string[] = []
+    for (const path of paths) {
+      const upload = staged.current.get(path)
+      if (upload && !inFlight.current.has(upload)) {
+        staged.current.delete(path)
+        ids.push(upload)
+      }
+    }
+    api.discardUploads(ids)
+  }
+  const detach = (path: string) => {
+    setAttachments((items) => items.filter((item) => item !== path))
+    discardStaged([path])
+  }
+  const leaving = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    departed.current = false
+    window.clearTimeout(leaving.current)  // a development double mount is not a departure
+    const closing = () => { departed.current = true; discardStaged() }
+    const pageHide = (event: PageTransitionEvent) => { if (!event.persisted) closing() }
+    const renew = () => api.renewUploads([...staged.current.values()])
+    const visible = () => { if (document.visibilityState === 'visible') renew() }
+    const timer = window.setInterval(renew, 3600_000)
+    window.addEventListener('pagehide', pageHide)
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      window.removeEventListener('pagehide', pageHide)
+      document.removeEventListener('visibilitychange', visible)
+      window.clearInterval(timer)
+      departed.current = true  // at once: a message still being sent must not move a view that is gone
+      leaving.current = window.setTimeout(closing, 0)
+    }
+  }, [])
+  const [deletedNotice, setDeletedNotice] = useState(kept?.destination === null && !kept.error)
   const defaultProject = app.projects?.some((project) => project.id === app.projectFilter) ? app.projectFilter : null
   const [newProject, setNewProject] = useState<string | null>(defaultProject)
   const [projectOverride, setProjectOverride] = useState<string | null | undefined>(undefined)
@@ -136,15 +205,18 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   const savedProject = data ? data.project_id || null : app.chats?.find((chat) => chat.id === id)?.project_id || null
   const currentProject = id ? (projectOverride !== undefined ? projectOverride : savedProject) : newProject
   useEffect(() => { if (!id && !createdChat.current) setNewProject(defaultProject) }, [defaultProject, id])
-  const [sendError, setSendError] = useState('')
+  const [sendError, setSendError] = useState(kept?.error || '')
   // A refusal because this conversation is busy (another tab sent first) clears once its turn ends.
   const [busyError, setBusyError] = useState(false)
   const [sending, setSending] = useState(false)
   const createdChat = useRef<string | null>(null)
   useEffect(() => {
     const deleted = (event: Event) => {
+      // The conversation a failed first message created is gone: the next message makes a new one.
+      if ((event as CustomEvent<string>).detail === createdChat.current) createdChat.current = null
       if ((event as CustomEvent<string>).detail !== id) return
-      rescued = { draft, attachments }
+      carriedDraft = { destination: null, draft, attachments, staged: new Map(staged.current) }
+      staged.current.clear()  // they travel with the unsent message
       saveDraft(id, '')
       setProjectFilter(currentProject || 'all')
     }
@@ -152,21 +224,168 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
     return () => window.removeEventListener('square-chat-deleted', deleted)
   })
   useEffect(() => {
+    const settled = (event: Event) => {
+      const detail = (event as CustomEvent<Settled>).detail
+      if (detail.chat !== id) return
+      event.preventDefault()
+      if (!detail.error) { setDraft((now) => unsent(now, detail.sent)); return }
+      setDraft((now) => now.trim() ? now : detail.sent)
+      for (const [path, upload] of detail.staged || []) staged.current.set(path, upload)
+      setAttachments((items) => [...new Set([...items, ...detail.attachments || []])])
+      setSendError(detail.error)
+    }
+    window.addEventListener(SETTLED, settled)
+    return () => window.removeEventListener(SETTLED, settled)
+  }, [id])
+  useEffect(() => {
     const prepare = (event: Event) => {
+      // Only a start page becomes the project's page; a conversation keeps its draft for when it is opened again.
+      if (id) return
       if (sending) { event.preventDefault(); setSendError('Wait for the message to be sent before changing projects.'); return }
       if ((draft.trim() || attachments.length) && !window.confirm('Start a new conversation in this project? Your unsent message and attachments will be cleared.')) {
         event.preventDefault(); return
       }
+      discardStaged()
       setDraft(''); setAttachments([]); setSelectedCall(null); setSendError(''); createdChat.current = null
     }
     window.addEventListener('square-new-project-chat', prepare)
     return () => window.removeEventListener('square-new-project-chat', prepare)
-  }, [draft, attachments, sending])
+  }, [id, draft, attachments, sending])
   const [resuming, setResuming] = useState(false)
   const [think, setThink] = useState<boolean>(app.status?.defaults.think ?? true)
   const scroller = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLFormElement>(null)
+  const column = useRef<HTMLDivElement>(null)
+  // The parts this view draws itself and moves when a view arrives or leaves: the conversation's sheet, the field with
+  // its buttons, the chips. The parts other components draw (the text box, the start page's) are found by their class.
+  const sheet = useRef<HTMLDivElement>(null)
+  const fieldBox = useRef<HTMLDivElement>(null)
+  const sideButtons = useRef<HTMLDivElement>(null)
+  const chipsRow = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
+  // When the conversation was last drawn anew, and when the reader last scrolled by hand (wheel, touch, key, pointer).
+  const settling = useRef(0)
+  const lastMove = useRef(0)
+  const moved = () => { lastMove.current = performance.now() }
+  // The first message: this view becomes the conversation (same message box), the start page gives way, the message
+  // is the first bubble until the saved transcript has it, and the title fades in when it arrives.
+  const [firstMessage, setFirstMessage] = useState('')
+  // The field's bottom edge: the bottom of the conversation's message box stays put while the field shrinks.
+  const departure = useRef<{ field: number; width: number; focused: boolean } | null>(null)
+  const depart = (chatId: string, content: string) => {
+    const chat = column.current
+    const field = composer.current?.querySelector('.composer-field > :first-child')
+    if (chat && field && !reducedMotion()) {
+      const rect = field.getBoundingClientRect()
+      departure.current = { field: rect.bottom, width: rect.width, focused: !!composer.current?.contains(document.activeElement) }
+      ghostOut([[chat.querySelector('.start-hero'), HERO_OUT], [chat.querySelector('.start-below'), BELOW_OUT]])
+    }
+    adoptChat(chatId)
+    setFirstMessage(content)
+    // The drop target keeps its project, so an upload that finishes now still joins this message box.
+    setProjectOverride(newProject)
+    setSending(false)
+    go(mode, chatId, undefined, undefined, parse(window.location.hash).viewer)
+  }
+  const wasStart = useRef(!id)
+  const arrived = useRef(false)
+  const fadeWhenShown = useRef(false)
+  useLayoutEffect(() => {
+    const before = wasStart.current
+    wasStart.current = !id
+    const first = !arrived.current
+    arrived.current = true
+    const form = composer.current
+    if (!form) return
+    const field = fieldBox.current
+    const text = form.querySelector('.composer-field > :first-child')
+    if (id && first) {
+      // A conversation opened from the list, from another conversation or from a project's page: it fades in, and
+      // the message box glides from where the last view left it (from a start page, the first message's movement).
+      const from = takeField()
+      // From another conversation (pageMotion): the messages rise in when they arrive.
+      if (takeRise()) fadeWhenShown.current = true
+      if (reducedMotion()) return
+      const thread = scroller.current
+      // Nothing to glide: the conversation fades in when its messages arrive (below), not while the pane is empty.
+      if (!from || !field || !text) { fadeWhenShown.current = true; return }
+      const now = text.getBoundingClientRect()
+      if (!from.start && Math.abs(from.bottom - now.bottom) < 4 && Math.abs(from.width - now.width) < 4) { fadeWhenShown.current = true; return }
+      if (!from.start) {
+        // Between two conversations whose message boxes sit differently (a notebook open in one, Pause and Stop
+        // beside one): the box still moves to its new place, but within the rise, not in the start page's long glide.
+        glide(field, [{ transform: `translateY(${from.bottom - now.bottom}px)` }, { transform: 'none' }], { duration: RISE_TIME })
+        glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }], { duration: RISE_TIME })
+        fadeWhenShown.current = true
+        return
+      }
+      glide(field, [{ transform: `translateY(${from.bottom - now.bottom}px)` }, { transform: 'none' }])
+      glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }])
+      if (from.start) glide(form.querySelector('textarea'), [{ minHeight: '92px' }, { minHeight: '72px' }])
+      glide(sideButtons.current, [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 40 })
+      glide(chipsRow.current, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 60 })
+      glide(thread, [{ opacity: 0, transform: 'translateY(60px)' }, { opacity: 1, transform: 'none' }])
+      return
+    }
+    if (before && id) {
+      // Leaving the start page: the field glides down to the bottom; the chips and Send find their new places.
+      const leave = departure.current
+      departure.current = null
+      if (!leave || !field || !text) return
+      const now = text.getBoundingClientRect()
+      glide(field, [{ transform: `translateY(${leave.field - now.bottom}px)` }, { transform: 'none' }])
+      glide(text, [{ marginRight: `${now.width - leave.width}px` }, { marginRight: '0px' }])
+      glide(form.querySelector('textarea'), [{ minHeight: '92px' }, { minHeight: '72px' }])
+      glide(sideButtons.current, [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 40 })
+      glide(chipsRow.current, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 60 })
+      glide(scroller.current, [{ opacity: 0, transform: 'translateY(160px)' }, { opacity: 1, transform: 'none' }])
+      if (leave.focused) form.querySelector('textarea')?.focus({ preventScroll: true })
+      return
+    }
+    if (!id && before) {
+      // A new start page in place of a conversation: the same movement, backwards.
+      const from = takeField()
+      if (!from || !field || !text || reducedMotion()) return
+      const now = text.getBoundingClientRect()
+      glide(field, [{ transform: `translateY(${from.top - now.top}px)` }, { transform: 'none' }])
+      glide(text, [{ marginRight: `${now.width - from.width}px` }, { marginRight: '0px' }])
+      glide(form.querySelector('textarea'), [{ minHeight: '72px' }, { minHeight: '92px' }])
+      glide(chipsRow.current, [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 60 })
+      glide(column.current?.querySelector('.start-hero'), [{ opacity: 0, transform: 'translateY(-28px)' }, { opacity: 1, transform: 'none' }])
+      glide(column.current?.querySelector('.start-below'), [{ opacity: 0, transform: 'translateY(40px)' }, { opacity: 1, transform: 'none' }])
+    }
+  }, [id])
+  // The conversation's messages are drawn: they rise into place.
+  const drawn = !!id && data?.id === id
+  useLayoutEffect(() => {
+    if (!drawn || !fadeWhenShown.current) return
+    fadeWhenShown.current = false
+    if (!reducedMotion()) glide(sheet.current, RISE, { duration: RISE_TIME })
+  }, [drawn])
+  // A long conversation is drawn from its end: the last turns first (what the reader sees, at the bottom), the
+  // earlier ones right after that first paint, without a jump (the column is held at the bottom meanwhile).
+  const transcriptItems = data?.transcript
+  const tail = useMemo(() => tailStart(transcriptItems || []), [transcriptItems])
+  const [whole, setWhole] = useState(false)
+  useEffect(() => {
+    if (whole || !tail) return
+    let timer = 0
+    const frame = requestAnimationFrame(() => { timer = window.setTimeout(() => startTransition(() => setWhole(true)), 0) })
+    return () => { cancelAnimationFrame(frame); window.clearTimeout(timer) }
+  }, [whole, tail])
+  const from = whole ? 0 : tail
+  // A view that is replaced remembers where its field is, for the view that follows. A start page that is replaced
+  // (a conversation opened from the list) gives way as it does for a first message.
+  const shownId = useRef(id)
+  shownId.current = id
+  useLayoutEffect(() => () => {
+    const start = !shownId.current
+    // Not when the session has expired: the sign-in page replaces the app at once.
+    if (start && !reducedMotion() && getState().auth === 'ok') {
+      ghostOut([[column.current?.querySelector('.start-hero'), HERO_OUT], [column.current?.querySelector('.start-below'), BELOW_OUT]])
+    }
+    rememberField(composer.current?.querySelector('.composer-field > :first-child'), start)
+  }, [])
 
   // The sidebar follows the open conversation: a project view that does not contain it returns to all conversations.
   useEffect(() => {
@@ -198,8 +417,10 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
     return () => window.removeEventListener('square-attach-paths', attach)
   }, [])
 
-  const uploading = useDropTarget('Attached to your next message', (paths) => setAttachments((items) => [...new Set([...items, ...paths])]),
-    currentProject)
+  const uploading = useDropTarget('Attached to your next message', (paths, uploads) => {
+    for (const upload of uploads) if (upload.upload_id) staged.current.set(upload.path, upload.upload_id)
+    setAttachments((items) => [...new Set([...items, ...paths])])
+  }, currentProject, true)
   useEffect(() => { if (data) setThink(data.settings.think) }, [data?.id])
 
   // Follow new output while the reader is at the bottom; never yank them back up.
@@ -207,16 +428,35 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   useLayoutEffect(() => {
     const element = scroller.current
     if (element && pinned.current) element.scrollTop = element.scrollHeight
-  }, [data, liveSize, routing])
+  }, [data, liveSize, routing, from])
+  useLayoutEffect(() => { settling.current = performance.now() }, [id, drawn, from])
+  // And while what is already there settles: a long message put on the page section by section from its end
+  // (Markdown) grows upwards, and the reader at the bottom must stay there.
+  useEffect(() => {
+    const element = scroller.current, inner = sheet.current
+    if (!element || !inner || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => { if (pinned.current) element.scrollTop = element.scrollHeight })
+    observer.observe(inner)
+    return () => observer.disconnect()
+  }, [id])
 
   const free = mode === 'free'
+  // A new conversation is the start page until its first message is sent; in a project, the project's page.
+  const start = !id
+  const startProject = start ? app.projects?.find((item) => item.id === currentProject) : undefined
+  // A project's page named by the address waits for the list of projects; a project not in it (another folder, a
+  // deleted project) leaves the plain start page and a sentence.
+  const missingProject = start && !!route.project && !!app.projects && !app.projects.some((item) => item.id === route.project)
+  const awaitingProject = start && !!route.project && !missingProject && currentProject !== route.project
   const hasImages = attachments.some(isImagePath)
-  const budgetDisplay = data?.assistant_budget ? assistantBudgetDisplay(data.assistant_budget) : null
   const paused = free && assistantResumable(data)
   const pausedInvestigation = paused && !!data?.investigation?.current
   // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
+  const thinking = currentThinking(app)
   const canQueue = free && !!id && (!!work.active || work.routing) && !work.queued
-  const send = async (text?: string) => {
+  const queuedText = work.queued ? data?.queued_followup?.content || work.queued.title || '' : ''
+  const send = async (text?: string, button?: TurnButton) => {
+    const model = app.selectedModel?.id
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
     if (hasImages) {
@@ -227,32 +467,64 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
         raw = (raw.trimEnd() ? raw.trimEnd() + '\n\n' : '') + 'Please examine the attached images.'
       }
     }
-    // A message that is only a mode name ("@summarize") is that call, picked from the menu or not.
+    // A message that is only a mode name ("@writeup") is that call, picked from the menu or not.
     const call = validCall(raw, selectedCall) ? selectedCall : imageOnlyCall || (raw.trim().match(/^@[a-z_]+$/) ? typedCall(raw, true) : null)
     const modeCall = free && text === undefined ? callPayload(raw, call) : undefined
-    const content = modeCall ? raw : raw.trim()
+    const typed = modeCall ? raw : raw.trim()
+    // The skill goes to the server under its engine name (@quick_review for @proof_check), which every version of the
+    // server accepts at that place; it is taken out of the message there. What was typed is what is remembered.
+    const content = modeCall && call && raw.slice(call.start + 1, call.end) !== call.mode
+      ? raw.slice(0, call.start) + '@' + call.mode + raw.slice(call.end) : typed
     // A new message while the Assistant is paused sets that turn aside (the server says so in the conversation).
     const queue = canQueue
     if (!content.trim() || pausedInvestigation || sending || resuming || projectSaving || uploading || (work.blocked && !queue) || (hasImages && !app.status?.image_support)) return
+    const submitted = new Set(attachments)
+    const sent = draft
+    const uploads = attachments.flatMap(path => {
+      const upload = staged.current.get(path)
+      return upload ? [upload] : []
+    })
+    inFlight.current = new Set(uploads)
     setSending(true)
     setSendError('')
     setBusyError(false)
     try {
       let chatId = id || createdChat.current
-      if (!chatId) { chatId = (await api.createChat(mode, think, newProject)).id; createdChat.current = chatId }
-      if (free) await api.route(chatId, content, attachments, modeCall, queue)
-      else await api.send(chatId, content, attachments)
-      if (text === undefined) rememberMessage(content)
-      saveDraft(id, '')  // at once: a first message leaves this view before the draft effect runs
-      setDraft('')
+      if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
+      const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button }
+      if (free) await api.route(chatId, message, modeCall, queue)
+      else await api.send(chatId, message)
+      if (text === undefined) rememberMessage(typed)
+      // Text typed while the message was being sent stays. At once: a first message's view leaves the start page
+      // before the draft effect runs, and takes that text to its conversation.
+      saveDraft(id, !id && !departed.current ? '' : unsent(loadDraft(id), sent))
+      setDraft((now) => unsent(now, sent))
       setSelectedCall(null)
-      setAttachments([])
+      for (const path of submitted) staged.current.delete(path)
+      setAttachments(items => items.filter(path => !submitted.has(path)))
       pinned.current = true
-      if (!id) go(mode, chatId, undefined, undefined, parse(window.location.hash).viewer)  // an open file stays open
+      // A view left meanwhile stays left: the start page opened since stays a start page.
+      if (departed.current) window.dispatchEvent(new CustomEvent<Settled>(SETTLED, { detail: { chat: id, sent }, cancelable: true }))
+      else if (!id) depart(chatId, typed)
     } catch (reason) {
-      setSendError((reason as Error).message)
+      const message = (reason as Error).message
+      if (departed.current) {
+        // The view was left meanwhile: the message, its attachments and the error go to the next view of this
+        // conversation (of a new one, for a first message); a view already open takes them at once.
+        const carried = new Map([...submitted].flatMap((path): [string, string][] => {
+          const upload = staged.current.get(path)
+          return upload ? [[path, upload]] : []
+        }))
+        for (const path of carried.keys()) staged.current.delete(path)
+        const detail: Settled = { chat: id, sent, error: message, attachments: [...submitted], staged: carried }
+        if (window.dispatchEvent(new CustomEvent<Settled>(SETTLED, { detail, cancelable: true })))
+          carriedDraft = { destination: id, draft: loadDraft(id) || sent, attachments: [...submitted], staged: carried, error: message }
+      }
+      setSendError(message)
       setBusyError(reason instanceof ApiError && reason.status === 409)
     } finally {
+      inFlight.current.clear()
+      if (departed.current) discardStaged()
       setSending(false)
     }
   }
@@ -269,8 +541,9 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
       } catch (reason) { setSendError((reason as Error).message); return }
       finally { setProjectSaving(false) }
     }
-    if (!id) setNewProject(project)
-    setProjectFilter(project || 'all')
+    // On a start page the project chosen is the page's own: the address says so (App opens it in the list).
+    if (!id) { setNewProject(project); goStart(project, true) }
+    else setProjectFilter(project || 'all')
   }
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (boxKeys(event)) return
@@ -302,20 +575,17 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
     } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
   const transcript = data?.transcript || []
+  // While paused, the last pause notice is said once, in the line under the conversation, with its time.
+  const pauseNotice = paused && !ours ? transcript.map((item) => item.role === 'notice' && item.content.startsWith(PAUSE_NOTICE)).lastIndexOf(true) : -1
+  const pausedAt = pauseNotice >= 0 ? clock(transcript[pauseNotice].time || '') : ''
   // ↑ in an empty message box recalls what was sent: this conversation's messages, or this tab's in a new one.
   const sentHere = useMemo(() => sentMessages(data?.transcript || []), [data?.transcript])
   const recall = useRecall(sentHere.length ? sentHere : recentMessages(), draft, (text) => {
     setDraft(text)
     setSelectedCall(free ? typedCall(text, true) : null)
   })
-  // Esc in the message box pauses the running turn, as the Pause button does.
-  const boxKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (recall(event)) return true
-    if (event.key !== 'Escape' || !task || task.state === 'pausing' || event.nativeEvent.isComposing) return false
-    event.preventDefault()
-    api.pause(task.id).catch((reason: Error) => setSendError(reason.message))
-    return true
-  }
+  // Esc in the message box closes a menu only; pausing is a click on Pause.
+  const boxKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => recall(event)
   const lastTask = app.snapshot.task
   const taskError = lastTask?.target === id && lastTask.state === 'error' ? lastTask.error : ''
   const last = transcript.at(-1)
@@ -325,117 +595,145 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
   const blocked = work.blocked
   // Only an Assistant turn is closed by Stop; a job started from a card pauses and resumes from its own page.
   const stoppable = free && task?.kind === 'chat'
-  // With Queue beside them, Pause and Stop keep only their icons on a narrow screen, so the text box keeps its room.
-  const crowded = ours && canQueue && !!(draft.trim() || hasImages)
+  // Nothing running, paused or queued: no Send button, only the Enter key at the end of the field.
+  const keyed = !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
+  const ready = !((blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support))
 
+  const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
+  // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
+  const chips = <div key="chips" className="composer-top" ref={chipsRow}>
+    <WorkspaceSwitch />
+    <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
+    <AttachMenu label="Attach files" disabled={sending || projectSaving || (work.blocked && !canQueue)}
+      attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
+      startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
+    {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
+    <span className="composer-top-space" />
+    {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
+    {start && <button type="submit" className="btn btn-primary composer-send composer-send-start"
+      disabled={blocked || sending || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)}>
+      {uploading ? 'Uploading…' : 'Send'}</button>}
+  </div>
+  // The children of the column keep their keys on both pages: the message box is one element before and after the
+  // first message.
   return (
     <MathMacrosProvider definitions={data?.math_macros}>
     <div className="chat-workspace">
-    <div className="chat">
-      <div className="chat-scroll sheet paper" ref={scroller}
-        onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
-        <div className="sheet-inner chat-inner">
-          {!id && <Intro mode={mode} project={app.projects?.find((item) => item.id === currentProject)?.name} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
-          {id && error && <ErrorNote>{error}</ErrorNote>}
-          {id && !data && !error && <Loading />}
-          {data && !transcript.length && !live && !routing && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
-          {id && <Transcript items={transcript} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} waiting={data?.waiting_for_results} paused={paused && !ours} />}
+    <div className={'chat' + (start ? ' chat-start' : '')} ref={column}>
+      {/* The start page scrolls as a whole column: its thin bar is the column's, not the inner sheet's. */}
+      {start && <ScrollThumb key="start-thumb" />}
+      <PaneFigure key="figure" chat={id} work={atWork} />
+      <header key="title" className="chat-titlebar">
+        {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
+        {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
+        {!start && <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours} queued={!!work.queued && !ours && !routing} />}
+        <span className="chat-titlebar-space" />
+        <div className="chat-actions">
+          {actions}
+          {data && !panel && !viewing && !route.result && <NotebookButton chat={data} />}
+        </div>
+      </header>
+      <div key="scroll" className="chat-scroll sheet paper" ref={scroller}
+        onWheel={moved} onTouchMove={moved} onPointerDown={moved} onKeyDown={moved}
+        onScroll={(event) => {
+          // While a conversation just drawn settles, only the reader's own scrolling takes them away from its end:
+          // the browser moving the view as content arrives above (Firefox does) must not.
+          const el = event.currentTarget, near = el.scrollHeight - el.scrollTop - el.clientHeight < 80, now = performance.now()
+          if (near || now - settling.current > 1500 || now - lastMove.current < 400) pinned.current = near
+        }}>
+        <ScrollThumb key="thumb" />
+        {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <div className={'sheet-inner chat-inner' + (from ? ' chat-inner-tail' : '')} ref={sheet}>
+          {error && <ErrorNote>{error}</ErrorNote>}
+          {!data && !error && !firstMessage && <Loading />}
+          {firstMessage && !transcript.some((item) => item.role === 'user') && !live?.user &&
+            <div className="turn"><UserMessage item={{ role: 'user', content: firstMessage, time: '' }} /></div>}
+          {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
+          {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
+            waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
+            onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text, button) => send(text, button) : undefined} />}
           {routing && !live && (
             <div className="entry message message-model">
-              <span className="in-margin speaker speaker-model mode-free">∀</span>
-              <p className="muted routing"><Square variant="running" size={12} /> Reading your request…</p>
+              <ModelMark thinking />
+              <ThinkingLine word="Reading your request" since={task?.started} />
             </div>
           )}
-          {live && <LiveTurnView live={live} mode={mode} investigating={!!data?.investigation?.current} agentsWorking={agentLanes.some(activeAgent)} waitingForOutput={!!task?.waiting_model_calls} />}
+          {live && <LiveTurnView live={live} mode={mode} investigating={!!data?.investigation?.current} agentsWorking={agentLanes.some(activeAgent)} waitingForOutput={!!task?.waiting_model_calls}
+            running={current === live} started={task?.started} />}
           {free && data?.assistant_progress && !agentLanes.some(activeAgent) && <div className="entry">
             <span className="in-margin" />
             <WorkProgressNote progress={data.assistant_progress} status={data.assistant_status || ''} running={ours} />
           </div>}
           {paused && !ours && (
             <div className="entry message message-model">
-              <span className={'in-margin speaker speaker-model mode-' + (pausedInvestigation ? 'investigate' : 'free')}><Glyph mode={pausedInvestigation ? 'investigate' : 'free'} /></span>
+              <ModelMark title={pausedInvestigation ? 'Investigation' : undefined} />
               <div>
-                <p className="notice">{pausedInvestigation
-                  ? 'The investigation is paused. Resume the plan or finish with a report on the evidence collected so far.'
-                  : 'The assistant is paused. Resume its saved work, stop it for good, or send a new message to set this turn aside.'}</p>
+                {/* One line: when it paused (the notice in the transcript is not repeated above) and what can be done. */}
+                <p className="notice">{pausedAt ? `Paused at ${pausedAt}. ` : ''}{pausedInvestigation
+                  ? (pausedAt ? 'Resume the plan or finish with a report on the evidence collected so far.' : 'The investigation is paused. Resume the plan or finish with a report on the evidence collected so far.')
+                  : (pausedAt ? 'Resume its saved work, stop it for good, or send a new message to set this turn aside.' : 'The assistant is paused. Resume its saved work, stop it for good, or send a new message to set this turn aside.')}</p>
                 {pausedInvestigation && <button type="button" className="btn btn-quiet btn-small" disabled={resuming || work.blocked}
                   onClick={stopInvestigation}>Stop and report</button>}
               </div>
             </div>
           )}
-        </div>
+        </div>}
       </div>
-      <form className="composer" ref={composer} onSubmit={submit}>
+      <form key="composer" className="composer" ref={composer} onSubmit={submit}>
+        {missingProject && <p className="warning-note composer-notice" role="status">The project this address names is not in this workspace.</p>}
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
-        <div className="composer-top">
-          <WorkspaceSwitch />
-          <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
-          <AttachMenu label={'Attach files' + (app.status?.image_support ? ' or images' : '')} disabled={sending || projectSaving || (work.blocked && !canQueue)}
-            attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
-            startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
+        <div className="composer-box">
+        {!start && chips}
+        {attachments.some((path) => !isImagePath(path)) && <div key="attached" className="composer-attached" role="group" aria-label="Attached to your next message">
           {attachments.filter((path) => !isImagePath(path)).map((path) => (
-            <AttachedChip key={path} path={path} size={14}>
-              <button type="button" className="chip-remove" aria-label={`Remove ${displayPath(path)}`}
-                onClick={() => setAttachments((items) => items.filter((item) => item !== path))}><CloseIcon size={13} /></button>
+            <AttachedChip key={path} path={path} size={14} upload={staged.current.get(path)}>
+              <button type="button" className="chip-remove" disabled={sending} aria-label={`Remove ${displayPath(path)}`}
+                onClick={() => detach(path)}><CloseIcon size={13} /></button>
             </AttachedChip>
           ))}
-        </div>
-        <PinnedImages paths={attachments} onRemove={(path) => setAttachments((items) => items.filter((item) => item !== path))} />
-        {hasImages && app.status?.image_support === false && <p className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
-        <div className="composer-box">
+        </div>}
+        <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
+        {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
+        {/* While work runs, Enter still queues a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
+        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')} ref={fieldBox}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
+            placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
-            placeholder={free ? 'Describe what you want to do; drop files here to attach them…'
-              : mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
+            placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
-          {ours && canQueue && (draft.trim() || hasImages) && (
-            <button type="submit" className="btn btn-primary composer-send" disabled={sending || !!uploading || (hasImages && !app.status?.image_support)}
-              title="Send this message after the current turn finishes">
-              <SendIcon size={16} /> {sending ? 'Queueing…' : 'Queue'}
+          {!start && keyed && <button type="submit" className={'composer-enter' + (ready ? ' composer-enter-ready' : '')} disabled={!ready}
+            aria-label={uploading ? 'Uploading…' : 'Send (Enter)'} title={uploading ? 'Uploading…' : 'Send (Enter)'}>
+            <EnterIcon size={18} /></button>}
+          {!start && !keyed && <div className="composer-actions" ref={sideButtons}>
+          {ours ? <div className="composer-actions-pair">
+            <button type="button" className="btn composer-send" disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).catch((reason: Error) => setSendError(reason.message))}
+              aria-label={free ? 'Pause' : 'Stop'} title={free ? 'Pause at the next checkpoint: the work is saved and can be resumed' : undefined}>
+              {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : free ? 'Pause' : 'Stop'}</span>
             </button>
-          )}
-          {ours ? <>
-            <button type="button" className={'btn composer-send' + (crowded ? ' btn-quiet' : '')} disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).catch((reason: Error) => setSendError(reason.message))}
-              aria-label={free ? 'Pause' : 'Stop'} title={free ? 'Pause at the next checkpoint: the work is saved and can be resumed (Esc in the message box)' : 'Esc in the message box'}>
-              {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span className={crowded ? 'composer-long-label' : undefined}>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : free ? 'Pause' : 'Stop'}</span>
-            </button>
-            {stoppable && <StopButton disabled={!!task?.killed} investigation={!!data?.investigation?.current} compact={crowded} onClick={stop} />}
-          </> : paused && (pausedInvestigation || (!draft.trim() && !hasImages)) ? <>
+            {stoppable && <StopButton disabled={!!task?.killed} investigation={!!data?.investigation?.current} onClick={stop} />}
+          </div> : paused && (pausedInvestigation || (!draft.trim() && !hasImages)) ? <>
             <button type="button" className="btn btn-primary composer-send" disabled={work.blocked || resuming || sending || !!uploading} onClick={resume}>
               <PlayIcon size={16} /> {resuming ? 'Resuming…' : 'Resume'}
             </button>
             <StopButton disabled={work.blocked || resuming || sending} investigation={pausedInvestigation} onClick={stop} />
-          </> : work.queued && !work.active && !work.queued.followup ? (
-            <button type="button" className="btn composer-send" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
+          </> : (
+            <button type="button" className="btn composer-send composer-send-tall" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
               <CloseIcon size={16} /> Cancel queued turn
             </button>
-          ) : (
-            <button type="submit" className="btn btn-primary composer-send" disabled={(blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)} aria-label={canQueue ? 'Queue' : 'Send'}>
-              <SendIcon size={16} /> <span className="composer-send-label">{uploading ? 'Uploading…' : canQueue ? 'Queue' : 'Send'}</span>
-            </button>
           )}
+          </div>}
         </div>
-        <div className="composer-bar">
-          {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
-          {free && (budgetDisplay || data?.usage_total) && (
-            <details className="composer-usage"><summary>Usage details</summary>
-              {data?.usage_total && <p title="Summed over every turn of this conversation, as reported by the model provider where available.">
-                This conversation: {count(data.usage_total.input_tokens)} input · {count(data.usage_total.output_tokens)} output tokens · {duration(data.usage_total.seconds)} working time</p>}
-              {budgetDisplay && <p title={budgetDisplay.title}>{data?.usage_total ? 'Latest turn: ' : ''}{[budgetDisplay.output, budgetDisplay.reserved, budgetDisplay.uncertain,
-                budgetDisplay.context, budgetDisplay.time].filter(Boolean).join(' · ')}</p>}
-            </details>
-          )}
-          {free && <span className="composer-hint">@ selects a skill<span className="composer-long-label">{ours ? ' · Esc pauses' : ' · ↑ recalls your last message'}</span></span>}
+        {start && chips}
         </div>
         <ModelWaitNote taskId={task?.id} />
         {work.queued && (work.active || work.routing || work.queued.followup ? (
           <div className="queued-note" role="status">
-            <span><Square variant="ready" size={12} /> Queued: {(data?.queued_followup?.content || work.queued.title)
-              ? <Inline limit={90}>{data?.queued_followup?.content || work.queued.title}</Inline> : 'your next message'}.
+            <span><Square variant="ready" size={12} /> Queued:
+              {/* The message and its full stop stay together; one that ends its own sentence gets no second one. */}
+              <span>{queuedText ? <Inline limit={90}>{queuedText}</Inline> : 'your next message'}{/[.!?…]\s*$/.test(queuedText) ? '' : '.'}</span>
               {work.active || work.routing ? ' It starts when the current turn finishes.' : paused ? ' It starts after you resume the paused turn.' : ' It starts in a moment.'}</span>
             <button type="button" className="btn btn-quiet btn-small" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
               <CloseIcon size={14} /> Cancel
@@ -445,33 +743,48 @@ export function ChatView({ mode, id }: { mode: ChatMode; id: string | null }) {
         {!blocked && capacityFull(app.snapshot, app.status) && <BusyNote queue />}
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
+      {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : awaitingProject ? null : <SkillShowcase key="below" paused={!!draft.trim()} />)}
     </div>
-    {/* An open file takes the notebook's place; the notebook comes back when it closes. */}
-    {viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} /> : data && result ? <ResultPanel key={result} chat={data} id={result} />
-      : data && <WorkPanel key={data.id} chat={data} />}
+    {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
+    {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} />
+      // The notebook's place is kept while the conversation is read, so that nothing changes width when it arrives.
+      : id && route.panel && window.matchMedia(NOTEBOOK_BESIDE).matches ? <div className="work-panel work-panel-waiting" aria-hidden="true"
+        style={{ width: clampPanel(workPreferences().width ?? 500) }} /> : null}
     </div>
     </MathMacrosProvider>
   )
 }
 
 /** Ends the turn for good, beside Pause or Resume. The square is the notebook's end mark. */
-function StopButton({ disabled, investigation, compact, onClick }: { disabled: boolean; investigation: boolean; compact?: boolean; onClick: () => void }) {
+function StopButton({ disabled, investigation, onClick }: { disabled: boolean; investigation: boolean; onClick: () => void }) {
   return <button type="button" className="btn btn-delete composer-send" disabled={disabled} onClick={onClick} aria-label="Stop for good"
     title={investigation ? 'Stop the investigation for good and report on the evidence collected so far'
       : 'Stop this turn for good: it cannot be resumed. Jobs it started keep their saved work.'}>
-    <StopIcon size={16} /> <span className={compact ? 'composer-long-label' : undefined}>Stop</span>
+    <StopIcon size={16} /> <span>Stop</span>
   </button>
 }
 
-function Intro({ mode, project, onPick }: { mode: ChatMode; project?: string; onPick: (text: string) => void }) {
+/** The conversation's state in its title bar: how long its work has run, or that it is paused or queued. */
+function StatusPill({ started, paused, queued }: { started?: number | null; paused: boolean; queued: boolean }) {
+  const now = useNow()
+  // Each state has its square, so that the chip still says it when a narrow title bar keeps only the mark.
+  if (started !== undefined) {
+    const text = 'Running' + (started ? ', ' + elapsed(now / 1000 - started) : '')
+    return <span className="status-pill" role="status" title={text}><Square variant="running" size={14} /><span className="status-pill-text">{text}</span></span>
+  }
+  if (paused) return <span className="status-pill status-pill-quiet" role="status" title="Paused"><Square variant="paused" size={14} /><span className="status-pill-text">Paused</span></span>
+  if (queued) return <span className="status-pill status-pill-quiet" role="status" title="Queued"><Square variant="ready" size={14} /><span className="status-pill-text">Queued</span></span>
+  return null
+}
+
+function Intro({ mode, onPick }: { mode: ChatMode; onPick: (text: string) => void }) {
   const intro = INTRO[mode]
   return (
     <div className="entry intro">
-      <span className={`in-margin speaker speaker-model mode-${mode}`}>{MODES[mode].glyph}</span>
+      <ModelMark />
       <div>
         <h1 className="page-title">{intro.title}</h1>
         <p className="lede">{intro.text}</p>
-        {project && <p className="intro-project"><FolderIcon size={15} /><span>This conversation will belong to <strong>{project}</strong> and read its notes.</span></p>}
         {mode === 'free' && <>
           <p className="muted intro-about">See the <a href={href('about')}>About</a> page for the available skills.</p>
           <p className="muted small intro-feedback">Found an issue or have an idea? <button type="button" className="link-btn" onClick={() => window.dispatchEvent(new Event('square-feedback'))}>Send feedback</button>.</p>
@@ -489,19 +802,46 @@ function Intro({ mode, project, onPick }: { mode: ChatMode; project?: string; on
 }
 
 type Step = { item: TranscriptItem; index: number }
-type Turn = { user?: TranscriptItem; steps: Step[] }
+type Turn = { start: number; user?: TranscriptItem; steps: Step[] }
 
 function group(items: TranscriptItem[]): Turn[] {
   const turns: Turn[] = []
   items.forEach((item, index) => {
-    if (item.role === 'user' || !turns.length) turns.push({ user: item.role === 'user' ? item : undefined, steps: item.role === 'user' ? [] : [{ item, index }] })
+    if (item.role === 'user' || !turns.length) turns.push({ start: index, user: item.role === 'user' ? item : undefined, steps: item.role === 'user' ? [] : [{ item, index }] })
     else turns[turns.length - 1].steps.push({ item, index })
   })
   return turns
 }
 
-function Transcript({ items, mode, chatId, lanes, plan, waiting, paused }: { items: TranscriptItem[]; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']; waiting?: Chat['waiting_for_results']; paused: boolean }) {
+/** Where a long transcript's first drawing starts: the turn from which its end holds about TAIL_CHARS characters
+ * (0, all of it, for a conversation short enough to draw at once). */
+const TAIL_CHARS = 6_000
+function tailStart(items: TranscriptItem[]) {
+  const size = (item: TranscriptItem) => (item.content?.length || 0) + (item.thinking?.length || 0)
+  const starts: number[] = []
+  items.forEach((item, index) => { if (item.role === 'user' || !index) starts.push(index) })
+  const turns = starts.map((start, turn) => items.slice(start, starts[turn + 1] ?? items.length).reduce((sum, item) => sum + size(item), 0))
+  if (turns.reduce((sum, chars) => sum + chars, 0) <= TAIL_CHARS * 1.5) return 0
+  // The last turn always; earlier ones while they fit in TAIL_CHARS.
+  let chars = turns[turns.length - 1], turn = turns.length - 1
+  while (turn > 0 && chars + turns[turn - 1] <= TAIL_CHARS) chars += turns[--turn]
+  return turn
+}
+
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hiddenPause, running, office, onAnswer }: {
+  items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
+  waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
+  /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
+  onAnswer?: (text: string, button: TurnButton) => Promise<void>
+}) {
   const turns = group(items)
+  const officeByTurn = new Map<number, OfficeOutput[]>()
+  for (const output of office || []) {
+    if (output.message_index === undefined) continue
+    const outputs = officeByTurn.get(output.message_index)
+    if (outputs) outputs.push(output)
+    else officeByTurn.set(output.message_index, [output])
+  }
   const groups = groupsOf(lanes)
   const byCard = new Map<number, AgentLane[]>()
   const cardTurns = new Map<number, number>()
@@ -536,12 +876,14 @@ function Transcript({ items, mode, chatId, lanes, plan, waiting, paused }: { ite
   }
   return (
     <>
-      {turns.map((turn, index) => (
+      {turns.map((turn, index) => index < from ? null : (
         <div key={index} className="turn">
           {turn.user && <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
-          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} prompt={turn.user?.content} paused={paused && index === turns.length - 1} />
-          {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} prompt={turn.user?.content} chatId={chatId} />)}
+          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard}
+            hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} />
+          {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
         </div>
@@ -575,9 +917,10 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
   const picked = call?.mode && call.mode !== 'clarify' ? call.mode : null
   const cover = picked && picked !== 'critic' && picked !== 'free' ? KINDS[kindOf(picked)].cover : null
   return (
-    <div className={'entry message message-user' + (item.discarded ? ' message-discarded' : '')}>
-      <span className="in-margin speaker speaker-user">You</span>
-      <div className="message-body">
+    <section className={'message message-user' + (item.discarded ? ' message-discarded' : '')} aria-label="Your message"
+      title={item.time ? 'Sent ' + ago(item.time) : undefined}>
+      {item.content && <CopyButton className="message-user-copy" label="Copy" title="Copy your message" text={item.content} />}
+      <div className="message-body bubble">
         {picked && <p className="message-call" title="You selected this skill for the message">
           {cover && <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>}
           <strong>@{callName(picked)}</strong>{call?.effort && effortKind(picked as RouteMode) ? <span> · {effortLabel(call.effort)} effort</span> : null}
@@ -593,18 +936,27 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
             {' · '}{available.map(displayPath).join(', ')}</p>
         )}
         {!!item.images?.length && <ImageGallery images={item.images} />}
-        {item.time && <span className="message-time">{ago(item.time)}</span>}
       </div>
-    </div>
+    </section>
   )
 }
 
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-function ModelSteps({ steps, mode, chatId, groups, prompt, paused }: { steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; prompt?: string; paused: boolean }) {
+function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office, onAnswer }: {
+  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; hiddenPause: number; running: boolean; office?: OfficeOutput[]
+  onAnswer?: (text: string, button: TurnButton) => Promise<void>
+}) {
+  // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
+  const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
+  const designed = routes.some(item => item.talk_design && item.status === 'done') && !routes.some(item => item.mode === 'writeup')
+  const lastReply = steps.filter(({ item }) => item.role === 'assistant' && !item.tool_calls?.length && !!item.content && !item.discarded).at(-1)?.index
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
+  const placed = placedArtifacts(steps.map(({ item }) => item.role === 'assistant' ? item.content || '' : '').join('\n'))
+  const officeCard = office?.length ? <OfficeOutputCards key="office" outputs={office} /> : null
+  const officeIndex = officeCard ? steps.filter(({ item }) => item.role === 'assistant' && !item.tool_calls?.length && !item.discarded).at(-1)?.index : undefined
   // An Assistant conversation answers with one voice, whichever engine mode wrote it, except
   // a literature check, which keeps its citation mark; older critique and exploration chats
   // keep their own mark.
@@ -613,7 +965,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused }: { steps: St
     if (!blocks.length) return
     out.push(
       <div key={'answer' + key} className="entry message message-model">
-        <span className={`in-margin speaker speaker-model mode-${mark}`} title={mark === 'investigate' ? 'Investigation' : mark === 'check' ? 'Literature Check' : MODES[mark].label}><Glyph mode={mark} /></span>
+        <ModelMark title={mark === 'investigate' ? 'Investigation' : mark === 'check' ? 'Literature Check' : mark === 'free' ? undefined : MODES[mark].label} />
         <div className="message-body">{blocks}</div>
       </div>,
     )
@@ -627,7 +979,7 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused }: { steps: St
       flush(index)
       const batch = mode === 'free' && item.orchestrated ? groups.get(index) : undefined
       if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
-      else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} prompt={prompt} chatId={chatId} />)
+      else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {
       if (markFor(item) !== mark) { flush(index); mark = markFor(item) }
       const calls = item.tool_calls || []
@@ -644,7 +996,11 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused }: { steps: St
             </Collapse>
           ))}
           {item.content && (item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
-            : <Markdown className={final ? 'answer' : 'interim'}>{item.content}</Markdown>)}
+            : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>)}
+          {index === officeIndex && officeCard}
+          {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
+            .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
+          {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
           </div>}
@@ -667,19 +1023,22 @@ function ModelSteps({ steps, mode, chatId, groups, prompt, paused }: { steps: St
       if (item.discarded && steps.some(({ item: card }) => card.role === 'route' && card.orchestrated &&
           card.status === 'stopped' && card.error && item.content === 'Not added to the conversation: ' + card.error)) continue
       if (item.content.startsWith(PAUSE_NOTICE)) {
-        // While paused, the paused note under the conversation says it once; afterwards this is history.
-        const later = steps.slice(i + 1).some(({ item: next }) => next.role === 'notice' && next.content.startsWith(PAUSE_NOTICE))
-        if (paused && !later) continue
-        blocks.push(<p key={index} className="notice notice-history">Paused{item.time && clock(item.time) ? ` at ${clock(item.time)}` : ''}.</p>)
+        // While paused, the line under the conversation says it once, with this time; afterwards this is history.
+        if (index === hiddenPause) continue
+        // Once the turn went on (later steps, or it runs again now), the pause is past: say it was resumed.
+        // A later pause means this one was resumed in between.
+        const resumed = running || steps.slice(i + 1).some(({ item: next }) => next.role !== 'notice' || next.content.startsWith(PAUSE_NOTICE))
+        blocks.push(<p key={index} className="notice notice-history">Paused{item.time && clock(item.time) ? ` at ${clock(item.time)}` : ''}{resumed ? ', then resumed' : ''}.</p>)
         continue
       }
       blocks.push(<p key={index} className={'notice' + (item.discarded ? ' notice-discarded' : '')}>{item.content}</p>)
     } else if (item.role === 'tool') {
       blocks.push(<Collapse key={index} className="tool-step" summary={<span className="tool-line">{item.tool_name || 'tool'} result</span>}><pre className="plain">{item.content}</pre></Collapse>)
     } else if (item.role === 'experiment') {
-      blocks.push(<ExperimentFigures key={index} item={item} />)
+      blocks.push(<ExperimentFigures key={index} item={item} placed={placed} />)
     }
   }
+  if (officeCard && officeIndex === undefined) blocks.push(officeCard)
   flush(-1)
   return <>{out}</>
 }
@@ -696,7 +1055,7 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
   if (item.mode === 'clarify' || !item.mode) {
     return (
       <div className="entry route route-clarify">
-        <span className="in-margin speaker speaker-model mode-free">{MODES.free.glyph}</span>
+        <ModelMark />
         <div className="route-card">
           <p className="route-title">One detail first</p>
           <Markdown className="route-question">{item.question || ''}</Markdown>
@@ -723,7 +1082,7 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
   const start = (activeMode: RouteMode) => act(() => {
     const effort = effortKind(activeMode)
     const limits = effort && app.status ? effortLimits(effort, app.status.defaults, !!FIXED_EFFORT[activeMode]) : undefined
-    return api.startRoute(chatId, index, { mode: activeMode, request: item.request || '', files: item.files || [], limits: limits as Record<string, number> | undefined })
+    return api.startRoute(chatId, index, { model: app.selectedModel?.id, mode: activeMode, request: item.request || '', files: item.files || [], limits: limits as Record<string, number> | undefined })
   })
 
   const task = taskById(app.snapshot, item.task)?.task
@@ -774,7 +1133,10 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
               {item.orchestrated && running ? <PauseIcon size={14} /> : <CloseIcon size={14} />} {item.orchestrated && running ? 'Pause assistant' : 'Cancel'}
             </button>
           )}
-          {item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
+          {item.outputs?.revision ? <RevisionActions outputs={item.outputs} />
+            : item.outputs?.document ? <DocumentActions outputs={item.outputs} />
+            : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} lead={!queued && !running}
+              partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
           {link && <a className="btn btn-small btn-quiet" href={link.url}>{link.label}</a>}
           {mode !== 'critic' && mode !== 'free' && !item.orchestrated && ['proposed', 'failed', 'cancelled'].includes(item.status || '') && (
             <button type="button" className="btn btn-small" disabled={acting} onClick={() => start(mode)}>
@@ -824,18 +1186,22 @@ function SavedWorkerAnswer({ chat, id }: { chat: string; id: string }) {
 }
 
 /** The files of one sandbox run, shown where the run happened, each by its MIME type. */
-function ExperimentFigures({ item }: { item: TranscriptItem }) {
-  const artifacts = artifactsOf(item)
+function ExperimentFigures({ item, placed }: { item: TranscriptItem; placed?: Set<string> }) {
+  // A file the answer places in its own text is shown there, once.
+  const artifacts = artifactsOf(item).filter(artifact => !placed?.has(artifact.url))
   if (!artifacts.length) return null
-  return (
-    <div className="experiment">
-      {artifacts.map((artifact) => <ArtifactView key={artifact.artifact_id} artifact={artifact} purpose={item.purpose} />)}
-    </div>
-  )
+  const files = <div className="experiment">
+    {artifacts.map((artifact) => <ArtifactView key={artifact.artifact_id} artifact={artifact} purpose={item.purpose} />)}
+  </div>
+  // Once the answer shows the figures it rests on, what else the runs saved (drafts, earlier attempts) is kept folded.
+  return placed?.size ? <details className="work-fold experiment-rest">
+    <summary>{artifacts.length === 1 ? 'Another file' : artifacts.length + ' other files'} from a run</summary>{files}
+  </details> : files
 }
 
 export function ArtifactView({ artifact, purpose }: { artifact: Artifact; purpose?: string }) {
-  const display = displayOf(artifact.mime_type)
+  const display = displayOf(artifact.mime_type, artifact.filename)
+  if (display === 'chart') return <RunChart url={artifact.url} caption={purpose} />
   const caption = (
     <figcaption>
       {purpose ? `${purpose} · ` : ''}
@@ -871,24 +1237,30 @@ export function ArtifactView({ artifact, purpose }: { artifact: Artifact; purpos
   )
 }
 
-function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutput }: { live: LiveTurn; mode: ChatMode; investigating: boolean; agentsWorking: boolean; waitingForOutput: boolean }) {
+/** The turn being written. While the assistant itself thinks (before its answer starts, and between its steps), its
+ * logo is alive and a line says so with the time since the turn began; skills at work keep their own square. */
+function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutput, running, started }: {
+  live: LiveTurn; mode: ChatMode; investigating: boolean; agentsWorking: boolean; waitingForOutput: boolean; running: boolean; started?: number | null
+}) {
   const glyph = investigating ? 'investigate' : live.mode ?? mode
   const steps = agentsWorking ? live.steps.filter(step => !('progress' in step && step.progress)) : live.steps
   if (agentsWorking && !steps.length && !live.user && live.kind !== 'review') return null
+  const last = steps.at(-1)
+  const writing = last?.type === 'call' && !!last.text
+  const thinking = running && !agentsWorking && !writing
+  // The thinking line stands alone when nothing else says what is happening (no visible thoughts streaming).
+  const quiet = thinking && !(last?.type === 'call' && last.thinking)
   return (
     <div className="turn turn-live">
       {live.kind === 'message' && live.user && <UserMessage item={{ role: 'user', content: live.user, time: '' }} />}
       <div className="entry message message-model">
-        <span className={`in-margin speaker speaker-model mode-${glyph}`}><Glyph mode={glyph} /></span>
+        <ModelMark thinking={thinking} title={glyph === 'investigate' ? 'Investigation' : glyph === 'check' ? 'Literature Check' : undefined} />
         <div className="message-body">
           {live.kind === 'review' && <p className="review-label">Fresh-context review in progress</p>}
-          {steps.map((step, index) => step.type === 'call' ? (
+          {steps.map((step, index) => step.type === 'call' ? (!step.thinking && !step.text ? null :
             <div key={index} className="step">
               <Thinking text={step.thinking} live={!step.text} />
               {step.text && <StreamingMarkdown text={step.text} className="answer" />}
-              {!step.text && !step.thinking && !waitingForOutput && index === steps.length - 1 && (
-                <p className="muted small">Preparing a response…</p>
-              )}
             </div>
           ) : step.type === 'tool' ? (
             // The agents block above already shows each delegated task with its own state.
@@ -901,7 +1273,7 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
           ) : (
             <p key={index} className="notice">{step.text}</p>
           ))}
-          {!steps.length && !agentsWorking && !waitingForOutput && <p className="muted small">Waiting for the model…</p>}
+          {quiet && <ThinkingLine word={waitingForOutput && !steps.length ? 'Waiting for the model' : 'Thinking'} since={started} />}
         </div>
       </div>
     </div>
@@ -909,15 +1281,27 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
 }
 
 /** An attached file (path relative to the open folder): a double click opens it in the viewer, beside the conversation. */
-function AttachedChip({ path, size = 13, children }: { path: string; size?: number; children?: ReactNode }) {
+function AttachedChip({ path, size = 13, upload, children }: { path: string; size?: number; upload?: string; children?: ReactNode }) {
   const { status } = useApp()
   const route = useRoute()
   const fromRoot = (status?.workspace_path ? status.workspace_path + '/' : '') + path
+  const preview = upload ? api.pendingUploadUrl(upload) : viewHref(route, fromRoot)
+  const downloadDraft = !!upload && /\.(docx|xlsx)$/i.test(path)
+  const label = downloadDraft ? 'Download draft attachment' : 'View'
   return (
-    <span className={'chip chip-viewable' + (children ? '' : ' chip-static')} title={`${path} (double-click to view)`}
-      onDoubleClick={() => openFile(fromRoot)}>
+    <span className={'chip chip-viewable' + (children ? '' : ' chip-static')} title={`${path} (double-click to ${downloadDraft ? 'download' : 'view'})`}
+      onDoubleClick={() => {
+        if (downloadDraft) {
+          const anchor = document.createElement('a')
+          anchor.href = preview
+          anchor.download = displayPath(path)
+          anchor.click()
+        } else if (upload) window.open(preview, '_blank', 'noopener,noreferrer')
+        else openFile(fromRoot)
+      }}>
       <FileIcon size={size} /><span>{displayPath(path)}</span>
-      <a className="sr-only" href={viewHref(route, fromRoot)}>View {displayPath(path)}</a>
+      <a className="sr-only" href={preview} download={downloadDraft ? displayPath(path) : undefined}
+        target={upload && !downloadDraft ? '_blank' : undefined} rel={upload && !downloadDraft ? 'noopener noreferrer' : undefined}>{label} {displayPath(path)}</a>
       {children}
     </span>
   )

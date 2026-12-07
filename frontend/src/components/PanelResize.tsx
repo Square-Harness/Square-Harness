@@ -12,15 +12,51 @@ const MAX_SHARE = 0.75
 export const panelMax = () => Math.max(PANEL_MIN, Math.round(window.innerWidth * MAX_SHARE))
 export const clampPanel = (value: number) => Math.max(PANEL_MIN, Math.min(panelMax(), Math.round(value)))
 
-export function useWide() {
-  const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches)
+/** The notebook stands beside a conversation as a column from this width (a phone's covers the screen). Below WIDE
+ * the conversation list folds to its spine while the notebook is open, and the notebook narrows so that the
+ * conversation keeps CONVERSATION_MIN pixels where it can (never below PANEL_MIN for the notebook). */
+export const NOTEBOOK_BESIDE = '(min-width: 761px)'
+export const FOLDS_LIST = '(min-width: 761px) and (max-width: 1199px)'
+export const CONVERSATION_MIN = 480
+const SPINE = 30
+
+function useMedia(query: string) {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
   useEffect(() => {
-    const query = window.matchMedia(WIDE)
-    const changed = () => setWide(query.matches)
-    query.addEventListener('change', changed)
-    return () => query.removeEventListener('change', changed)
-  }, [])
-  return wide
+    const list = window.matchMedia(query)
+    const changed = () => setMatches(list.matches)
+    changed()
+    list.addEventListener('change', changed)
+    return () => list.removeEventListener('change', changed)
+  }, [query])
+  return matches
+}
+
+export function useWide() {
+  return useMedia(WIDE)
+}
+
+export function useNotebookBeside() {
+  return useMedia(NOTEBOOK_BESIDE)
+}
+
+/** Whether the conversation list folds to its spine for the notebook (between a phone's width and WIDE). */
+export function useListFolds() {
+  return useMedia(FOLDS_LIST)
+}
+
+/** The notebook's width in a window narrower than WIDE: what the conversation beside it can spare. */
+export function useFittedNotebook(width: number) {
+  const folds = useListFolds()
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth)
+  useEffect(() => {
+    if (!folds) return
+    const resize = () => setWindowWidth(window.innerWidth)
+    resize()
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [folds])
+  return folds ? Math.max(PANEL_MIN, Math.min(width, windowWidth - SPINE - CONVERSATION_MIN)) : width
 }
 
 /** A panel's width, from the stored preference. A narrower window lowers it; the preference is kept for later. */

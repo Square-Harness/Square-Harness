@@ -5,9 +5,10 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type M
 import { api, fileDownloadUrl, type FolderFiles, type WorkspaceFile, type WorkspaceFolder } from '../api'
 import { ago, bytes, count, displayPath } from '../format'
 import { useApp, useTick } from '../store'
-import { openFile, useRoute } from '../router'
-import { BackIcon, ChevronIcon, DownloadIcon, ExternalIcon, FileIcon, FolderIcon } from './Icons'
+import { closeFile, filesDeleted, openFile, useRoute } from '../router'
+import { BackIcon, CheckIcon, ChevronIcon, DownloadIcon, FileIcon, FolderIcon, TrashIcon } from './Icons'
 import { ErrorNote, Loading, Modal } from './common'
+import { dropDraft } from '../views/FileView'
 import { isImagePath } from './ImageAttachments'
 
 /** A file's name and extension, the extension kept whole for archives (.tar.gz). */
@@ -76,15 +77,18 @@ function compare(sort: Sort) {
  * `multiple`, Ctrl/⌘-click adds or removes one file and Shift-click selects the range from the last file
  * clicked. Typing in the search box searches every folder. Hovering a file shows "Download" and "View file", which
  * opens it in the viewer beside the conversation (`onView`, by default openFile). A double click (or Enter) on a
- * file calls `onOpen`; both dialogs attach the file with it.
+ * file calls `onOpen`; both dialogs attach the file with it. With `checking` (My files' delete mode), a plain
+ * click selects or unselects a file, each file shows a check box, and the Download and View buttons are hidden.
  */
-export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onView, unavailable, badge, startFolder, folderNote }: {
+export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onView, onDelete, unavailable, badge, startFolder, folderNote, checking = false }: {
   selected: string[]
   onSelect: (paths: string[]) => void
   multiple?: boolean
   onOpen?: (file: WorkspaceFile) => void
   /** View file: the dialogs close first. */
   onView?: (file: WorkspaceFile) => void
+  /** Where files can be deleted: each row offers it, and the caller asks for confirmation. */
+  onDelete?: (file: WorkspaceFile) => void
   /** Why a file cannot be selected here (for instance an image the model cannot read), or nothing. */
   unavailable?: (file: WorkspaceFile) => string | undefined
   /** A short label shown after a file's name (for instance "Attached"). */
@@ -93,6 +97,8 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
   startFolder?: string
   /** A note about the folder shown (for instance that its files cannot be attached), or nothing. */
   folderNote?: (folder: string) => string | undefined
+  /** A click selects or unselects a file, as a check box (the files to delete in My files). */
+  checking?: boolean
 }) {
   const { status } = useApp()
   const openFolder = status?.workspace_path || ''
@@ -108,7 +114,6 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
   const rowRefs = useRef<(HTMLDivElement | null)[]>([])
   const root = status?.root.split('/').filter(Boolean).pop() || 'Folders'
   const openName = openFolder.split('/').pop() || root
-
   // A folder that disappeared (deleted or renamed outside the interface): back to the workspace.
   useEffect(() => { if (error && folder) { setFolder(''); } }, [error, folder])
 
@@ -147,7 +152,7 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
     if (row.type === 'folder') { setActiveFolder(row.folder.path); return }
     setActiveFolder(null)
     if (unavailable?.(row.file)) return
-    pick(row.file.path, { toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
+    pick(row.file.path, { toggle: checking || event.metaKey || event.ctrlKey, range: event.shiftKey })
   }
   const open = (row: Row) => {
     if (row.type === 'folder') go(row.folder.path)
@@ -166,7 +171,7 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
       if (event.key === 'ArrowUp' && event.altKey) { event.preventDefault(); up(); return }
       event.preventDefault()
       const target = move(event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : focus + (event.key === 'ArrowDown' ? 1 : -1))
-      if (target?.type === 'file' && !unavailable?.(target.file) && !mod) pick(target.file.path, { toggle: false, range: event.shiftKey })
+      if (target?.type === 'file' && !unavailable?.(target.file) && !mod && !checking) pick(target.file.path, { toggle: false, range: event.shiftKey })
       else if (target?.type === 'folder') setActiveFolder(target.folder.path)
     } else if (event.key === 'Enter' && row) {
       event.preventDefault(); open(row)
@@ -184,7 +189,9 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
   const loading = searching ? !all.files : !listing && !error
   const truncated = searching ? all.truncated : !!listing?.truncated
   const selectedHere = selected.length
-  const statusText = selectedHere === 1 ? displayPath(selected[0])
+  const statusText = checking ? (selectedHere === 1 ? '1 file selected' : selectedHere > 1 ? `${count(selectedHere)} files selected`
+      : 'Click the files to delete, in any folder; Shift-click selects a range. Double-click a folder to open it.')
+    : selectedHere === 1 ? displayPath(selected[0])
     : selectedHere > 1 ? `${count(selectedHere)} files selected`
     : multiple ? `Double-click a folder to open it${onOpen ? ', a file to attach it' : ''}. ${MOD}-click or Shift-click to select several files.`
     : 'Double-click a folder to open it.'
@@ -249,23 +256,29 @@ export function FileExplorer({ selected, onSelect, multiple = false, onOpen, onV
           return (
             <div key={'f:' + file.path} ref={(element) => { rowRefs.current[index] = element }} role="option" tabIndex={tab}
               aria-selected={on} aria-disabled={reason ? true : undefined}
-              className={'ws-file-row' + (on ? ' ws-file-row-selected' : '') + (reason ? ' ws-file-row-unavailable' : '')}
+              className={'ws-file-row' + (on ? ' ws-file-row-selected' : '') + (reason ? ' ws-file-row-unavailable' : '') + (checking ? ' ws-file-row-checking' : '')}
               title={reason || displayPath(file.path)} onClick={(event) => click(event, row, index)}
               onDoubleClick={onOpen ? () => open(row) : undefined}
               onMouseDown={(event) => { if (event.shiftKey) event.preventDefault() }}>
-              <FileIcon size={15} />
+              {checking ? <span className={'ws-file-check' + (on ? ' ws-file-check-on' : '')} aria-hidden="true">{on && <CheckIcon size={12} />}</span>
+                : <FileIcon size={15} />}
               <span className="ws-file-name">
                 {part.name}
                 {searching && <button type="button" className="link-btn ws-file-where" title="Open this folder"
                   onClick={(event) => { event.stopPropagation(); go(part.folder) }}>{part.folder ? displayPath(part.folder) : root}</button>}
               </span>
               {label && <span className="pill">{label}</span>}
+              {!checking && <>
+              {onDelete && <button type="button" className="btn btn-quiet btn-small ws-file-view ws-file-delete" aria-label={'Delete ' + (file.path.split('/').pop() || part.name)}
+                title="Delete this file…" onClick={(event) => { event.stopPropagation(); onDelete(file) }} onDoubleClick={(event) => event.stopPropagation()}>
+                <TrashIcon size={13} /></button>}
               <a className="btn btn-quiet btn-small ws-file-view" href={fileDownloadUrl(file.path)} download={part.name}
                 title="Download the file" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
                 <DownloadIcon size={13} /> Download</a>
-              <button type="button" className="btn btn-quiet btn-small ws-file-view" title="Open the file in the viewer, beside the conversation"
+              <button type="button" className="btn btn-quiet btn-small ws-file-view" title="Open the file in a notebook tab, beside the conversation"
                 onClick={(event) => { event.stopPropagation(); if (onView) onView(file); else openFile(file.path) }} onDoubleClick={(event) => event.stopPropagation()}>
-                View file <ExternalIcon size={13} /></button>
+                View file</button>
+              </>}
               {part.extension && <span className={'ws-file-ext ws-file-ext-' + file.kind}>.{part.extension}</span>}
               <span className="ws-file-size">{bytes(file.size)}</span>
               <span className="ws-file-date">{ago(file.updated_at)}</span>
@@ -304,12 +317,15 @@ const failures = (failed: { source: string; error: string }[]) =>
   failed.map((item) => `${item.source.split('/').pop()}: ${item.error}`).join(' · ')
 
 /** "See my files": what the folders hold, from the folder browser. A double click attaches a file to the next
- * message of the conversation open behind it. */
+ * message of the conversation open behind it. "Delete files" switches to a delete mode: a click selects each file to
+ * delete (in any folder, or from a search), and one button deletes them all. */
 export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?: () => void }) {
   const { status, chats } = useApp()
   const route = useRoute()
   const [selected, setSelected] = useState<string[]>([])
   const [error, setError] = useState('')
+  const [removing, setRemoving] = useState(false)
+  const [busy, setBusy] = useState(false)
   const prefix = status?.workspace_path ? status.workspace_path + '/' : ''
   const projectId = chats?.find((chat) => chat.id === route.id)?.project_id ?? null
   const attach = async (file: WorkspaceFile) => {
@@ -324,16 +340,50 @@ export function FilesDialog({ onClose, onBack }: { onClose: () => void; onBack?:
       setError((reason as Error).message)
     }
   }
+  const mode = (on: boolean) => { setRemoving(on); setSelected([]); setError('') }
+  const remove = async () => {
+    setBusy(true); setError('')
+    try {
+      const { files } = await api.deleteFiles(selected)
+      const gone = files.filter((item) => item.deleted).map((item) => item.path)
+      // A deleted file's unsaved changes and its notebook tab go with it; open in the viewer, it closes.
+      gone.forEach(dropDraft)
+      filesDeleted(gone)
+      if (route.viewer?.kind === 'file' && gone.includes(route.viewer.path)) closeFile()
+      const failed = files.filter((item) => !item.deleted)
+      if (!failed.length) { mode(false); return }
+      setSelected(failed.map((item) => item.path))
+      setError(failures(failed.map((item) => ({ source: item.path, error: item.error || 'not deleted' })))
+        + (gone.length ? ` The other ${gone.length === 1 ? 'file was' : 'files were'} deleted.` : ''))
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
-    <Modal title="My files" icon={<FileIcon />} onClose={onClose} wide>
-      <p className="modal-lede">Your folders and their files, starting in the open folder, whose files the model can be given. Double-click a file to attach it to your next message; point at it to view or download it.</p>
-      <FileExplorer selected={selected} onSelect={setSelected} multiple onOpen={(file) => void attach(file)}
-        onView={(file) => { onClose(); openFile(file.path) }} />
+    <Modal title="My files" icon={<FileIcon />} onClose={busy ? undefined : onClose} wide>
+      <p className="modal-lede">{removing
+        ? 'Select the files to delete: click each one (Shift-click selects a range). You can open other folders or search; the selection is kept.'
+        : 'Your folders and their files, starting in the open folder, whose files the model can be given. Double-click a file to attach it to your next message; point at it to view, download or delete it.'}</p>
+      <FileExplorer selected={selected} onSelect={setSelected} multiple checking={removing}
+        // A row's bin starts the deletion with that file selected: the red button below confirms it, and more files can be added first.
+        onDelete={(file) => { setRemoving(true); setSelected([file.path]); setError('') }}
+        onOpen={removing ? undefined : (file) => void attach(file)} onView={(file) => { onClose(); openFile(file.path) }} />
       <ErrorNote>{error}</ErrorNote>
-      <div className="modal-actions">
+      {removing ? <div className="modal-actions">
+        <span className="muted small action-start">{selected.length
+          ? `${selected.length === 1 ? 'This file is deleted from its folder' : `These ${count(selected.length)} files are deleted from their folders`} and cannot be recovered.`
+          : 'No file selected yet.'}</span>
+        <button type="button" className="btn" disabled={busy} onClick={() => mode(false)}>Cancel</button>
+        <button type="button" className="btn btn-delete" disabled={busy || !selected.length} onClick={() => void remove()}>
+          <TrashIcon size={15} /> {busy ? 'Deleting…' : selected.length > 1 ? `Delete ${count(selected.length)} files` : 'Delete file'}
+        </button>
+      </div> : <div className="modal-actions">
         {onBack && <button type="button" className="btn action-start" onClick={onBack}><BackIcon size={15} /> Back to folders</button>}
+        <button type="button" className="btn" onClick={() => mode(true)}><TrashIcon size={15} /> Delete files…</button>
         <button type="button" className="btn btn-primary" onClick={onClose}>Done</button>
-      </div>
+      </div>}
     </Modal>
   )
 }
@@ -440,7 +490,7 @@ export function AttachMenu({ label, disabled, attached, onAttach, startFolder, p
       </button>
       {open && <div className="attach-menu-list" id={menuId} role="menu" aria-label={label} onKeyDown={arrows}>
         <button type="button" role="menuitem" className="attach-menu-item" onClick={() => pick('device')}>
-          <FileIcon size={15} /><span><strong>From my device</strong><span className="attach-menu-hint">Upload files; they are saved in the workspace</span></span>
+          <FileIcon size={15} /><span><strong>From my device</strong><span className="attach-menu-hint">Attach files to this message. They are saved when you send it.</span></span>
         </button>
         <button type="button" role="menuitem" className="attach-menu-item" onClick={() => pick('workspace')}>
           <FolderIcon size={15} /><span><strong>From the workspace</strong><span className="attach-menu-hint">Files already uploaded; from another folder, a copy is made here</span></span>

@@ -117,15 +117,14 @@ HELP = '''Commands
   /explore [query]                     Explore approaches and connections
   /check [result]                     Quick literature check: 1-2 precise references, verified online
   /literature [topic]                 Saved bibliographical research and Markdown report
-  /referee [task]                     Two readings of the --research-file manuscript, then a combined review.
+  /referee [task]                     Two readings of a linked paper or --research-file manuscript, then a combined review.
                                       /detailed_review is the same. Specify a focus or a target journal in the task.
   /typo_check [task]                  Typos and presentation of the --research-file manuscript, corrections checked
   /quick_review [statement + proof]   Is this proof correct? Verdict and located issues; or name a
                                       result of the --research-file manuscript, e.g. "Lemma 3.2"
-  /explain [result + proof]           Precise step-by-step explanation of a result and its proof
+  /explain [query]                     Explain a result, a passage or a whole paper from its source
   /writeup [instructions]             LaTeX write-up of --research-file notes in the --template-file style
   /python-lab [request or code]       Run Python computations and plots in the Docker sandbox
-  /sanity-check [claim]               Try to falsify a claim with cheap numerical experiments
   /experiments                       List saved sandbox experiments
   /investigate <question>              Plan and run a bounded multi-mode investigation
   /investigations                     List saved investigations
@@ -159,8 +158,9 @@ Reports save automatically in .mathagent/research/; --output exports Markdown.
 '''
 
 
-COMMAND_ALIASES = {'/python-lab': 'python_lab', '/sanity-check': 'sanity_check',
-                   '/numerical-sanity-check': 'sanity_check'}
+COMMAND_ALIASES = {'/python-lab': 'python_lab'}
+# Worker modes that are not terminal commands: Explore, Proof and /review run the sanity check themselves.
+NOT_COMMANDS = ('sanity_check',)
 
 
 def parser():
@@ -224,13 +224,13 @@ def parser():
     p.add_argument('--research-requests', type=int, default=None, help='Maximum external HTTP requests per new report (default: no cumulative source-request limit)')
     p.add_argument('--research-chars', type=int, default=UNLIMITED_SOURCE, help='Maximum response characters for model-invoked literature tools (survey synthesis uses the input-token budget)')
     p.add_argument('--output', metavar='PATH', help='Export the research/referee Markdown report inside the workspace')
-    p.add_argument('--mode', choices=MODES, default='prove')
+    p.add_argument('--mode', choices=[m for m in MODES if m not in NOT_COMMANDS], default='prove')
     p.add_argument('--no-think', action='store_true')
     p.add_argument('--show-thinking', action='store_true')
     p.add_argument('--allow-python', action='store_true', help='Offer unsandboxed Python with per-call approval')
     sandbox = p.add_argument_group('Python sandbox (Docker; see docs/guide.md)')
     sandbox.add_argument('--no-numerical-checks', action='store_true',
-                         help='Do not offer automatic numerical sanity checks in chat (/python-lab and /sanity-check remain)')
+                         help='Do not offer automatic numerical sanity checks in chat (/python-lab remains)')
     sandbox.add_argument('--no-python-sandbox', action='store_true',
                          help='Disable the Docker Python sandbox entirely (python-lab and numerical checks)')
     sandbox.add_argument('--python-image', metavar='TAG', help=f'Sandbox image (default: {IMAGE})')
@@ -479,7 +479,7 @@ def main():
         nonlocal sandbox_noted
         skill = SANDBOX_MODES.get(mode)
         if skill:
-            try:  # The user's own /python-lab or /sanity-check.
+            try:  # The user's own /python-lab.
                 return sandbox.bind(skill, workspace.root, explicit=True, approve=ui.approve)
             except SandboxUnavailable as exc:
                 raise ValueError(f'{skill} needs the Python sandbox. {exc}') from None
@@ -527,7 +527,7 @@ def main():
             proof_result(result)
             agent.history.extend([{'role': 'user', 'content': query},
                                   {'role': 'assistant', 'content': result.get('answer') or result.get('report', '')}])
-        elif agent.mode in {'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain'}:
+        elif agent.mode in {'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review'}:
             if args.output and workspace.path(args.output).suffix.lower() != '.md':
                 raise ValueError('--output must be a workspace-relative .md file')
             ensure_model()
@@ -536,8 +536,8 @@ def main():
             if agent.mode == 'literature':
                 runner, kind = ReviewRunner(agent, ui.emit, concurrency=review_concurrency()), 'literature'
             else:
-                variant = {'referee': 'review', 'detailed_review': 'review', 'typo_check': 'typos', 'quick_review': 'quick',
-                           'explain': 'explain'}[agent.mode]
+                variant = {'referee': 'review', 'detailed_review': 'review', 'typo_check': 'typos',
+                           'quick_review': 'quick'}[agent.mode]
                 runner, kind = review_runner(variant)(agent, ui.emit, concurrency=review_concurrency()), 'referee'
                 runner.sandbox = sandbox  # the Review's referees compute in the sandbox (policy "review")
             result = runner.start(query, kind=kind,
@@ -617,10 +617,11 @@ def main():
                     from .terminal_investigation import command as investigation_command
                     last_job_status = investigation_command(command, rest, args, ui)
                 elif command == '/skills':
-                    for name in ('check', 'literature', 'review', 'typo-check', 'review-quick', 'explain', 'writeup'):
+                    for name in ('check', 'literature', 'review', 'typo-check', 'review-quick', 'writeup'):
                         ui.say(f'{name}: {Path(__file__).parent / "skills" / name / "SKILL.md"}')
                     for skill in skill_catalog.catalog():
-                        how = '/python-lab only' if skill.invocation == 'explicit' else 'automatic in Explore, Proof and /review, or /sanity-check'
+                        how = ({'tikz': '@tikz in the web app only'}.get(skill.name, '/python-lab only')
+                               if skill.invocation == 'explicit' else 'automatic in Explore, Proof and /review')
                         ui.say(f'{skill.name} ({how}): {Path(__file__).parent / "skills" / skill.name / "SKILL.md"}')
                 elif command == '/experiments':
                     from .numerics.artifacts import ExperimentStore
@@ -666,7 +667,7 @@ def main():
                     research_running = False
                     model_checked = False
                     research_result(result, export=not writeup)
-                elif command in {'/' + m for m in MODES} or command in COMMAND_ALIASES:
+                elif command in {'/' + m for m in MODES if m not in NOT_COMMANDS} or command in COMMAND_ALIASES:
                     agent.mode = COMMAND_ALIASES.get(command, command[1:])
                     ui.say('Mode: ' + agent.mode)
                     if rest:

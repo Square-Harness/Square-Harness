@@ -21,6 +21,14 @@ export function duration(seconds: number): string {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
 
+/** How long work has run, to the minute: "45 s", "7 min", "1 h 7 min". */
+export function elapsed(seconds: number): string {
+  if (!isFinite(seconds) || seconds < 0) return ''
+  if (seconds < 60) return `${Math.round(seconds)} s`
+  const minutes = Math.floor(seconds / 60)
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
 // The interface is written in English: numbers follow it, not the browser's locale.
 export const NUMBER = new Intl.NumberFormat('en-US')
 export function count(value: number): string {
@@ -65,3 +73,11 @@ export function findFolded(text: string, query: string): [number, number] | null
 
 /** A file as the person knows it: a project's own files without their internal projects/<id>/ folder. */
 export const displayPath = (path: string) => path.replace(/^projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\//, '')
+
+/** A conversation's title as shown: a leading label a model may have written ("Conversation title: …") is dropped.
+ * New titles are cleaned where they are made (store.clean_generated_title); this covers those saved before. */
+const TITLE_LABEL = /^\W*?(?:(?:conversation|chat)\s+)?(?:title|titre(?:\s+de\s+la\s+conversation)?)\s*[*_]*\s*[:：]\s*/i
+export const chatTitle = (title: string) => {
+  const clean = title.replace(TITLE_LABEL, '').replace(/^[\s"'`*_]+|[\s"'`*_]+$/g, '')
+  return clean && clean !== title.trim() ? clean : title
+}

@@ -4,6 +4,8 @@
 """Task-local native images, frozen as private content-addressed workspace snapshots."""
 import base64
 import copy
+from contextlib import contextmanager
+import threading
 import hashlib
 import os
 from pathlib import Path
@@ -20,7 +22,7 @@ MAX_SIDE = 8192
 MAX_PIXELS = 32_000_000
 # DeepSeek documents <=1024 tokens/image after resizing. Keep extra provider/framing room.
 VISION_TOKEN_ESTIMATE = 4096
-UNSUPPORTED = 'Image attachments require DS4.1 Flash 1017 through DeepInfra or OpenRouter.'
+UNSUPPORTED = 'The selected model does not support image attachments.'
 VISUAL_SOURCE_NOTICE = (
     'These attachments contain the original frozen image bytes in native image_url blocks, not a text '
     'transcription or rendered description. Visually inspect them directly: no read_file call or tool result '
@@ -40,7 +42,11 @@ def _fail(message):
 
 
 def supported(profile, model):
-    return profile in ('deepinfra', 'openrouter') and model == 'deepseek-ai/DeepSeek-V4.1-Flash-1017'
+    if profile == 'openrouter':
+        from .openrouter import MODEL_CHOICES
+        choice = MODEL_CHOICES.get(model)
+        return bool(choice and choice.image_support)
+    return profile == 'deepinfra' and model == 'deepseek-ai/DeepSeek-V4.1-Flash-1017'
 
 
 def is_image(path):
@@ -216,7 +222,55 @@ def _cache(root):
     return root / '.mathagent' / 'images'
 
 
+def describe(name, data):
+    """Validate image bytes and describe them without creating a snapshot."""
+    if not 0 < len(data) <= MAX_IMAGE_BYTES:
+        _fail('Each image must be nonempty and at most 8 MiB')
+    mime, width, height = _format(data)
+    if mime != _SUFFIXES.get(Path(name).suffix.lower()):
+        _fail('Image content does not match its filename type')
+    return {'sha256': hashlib.sha256(data).hexdigest(), 'mime': mime, 'name': name,
+            'width': width, 'height': height, 'bytes': len(data)}
+
+
+def inspect_file(root, path):
+    root = _root(root)
+    name = _name(root, path)
+    return describe(name, _read(root, name))
+
+
+_snapshot_lock = threading.RLock()
+_snapshot_journal = threading.local()
+
+
+@contextmanager
+def snapshot_transaction():
+    """Keep new image cache entries only if admission succeeds. Concurrent snapshotters wait."""
+    with _snapshot_lock:
+        created = {}
+        _snapshot_journal.created = created
+        try:
+            yield
+        except BaseException:
+            for path, identity in created.items():
+                try:
+                    current = path.lstat()
+                    if (os.path.samestat(current, identity) and current.st_size == identity.st_size
+                            and current.st_mtime_ns == identity.st_mtime_ns):
+                        path.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
+        finally:
+            del _snapshot_journal.created
+
+
 def snapshot(root, paths):
+    with _snapshot_lock:
+        return _snapshot(root, paths)
+
+
+def _snapshot(root, paths):
     root = _root(root)
     if not isinstance(paths, (list, tuple)) or len(paths) > MAX_IMAGES:
         _fail('Attach at most eight images to one task')
@@ -226,13 +280,11 @@ def snapshot(root, paths):
         if not is_image(name):
             _fail('Images need a PNG, JPEG or WebP filename')
         data = _read(root, name)
-        mime, width, height = _format(data)
-        if mime != _SUFFIXES[Path(name).suffix.lower()]:
-            _fail('Image content does not match its filename type')
+        ref = describe(name, data)
+        mime, digest = ref['mime'], ref['sha256']
         total += len(data)
         if total > MAX_TOTAL_BYTES:
             _fail('Attached images exceed the 24 MiB total limit')
-        digest = hashlib.sha256(data).hexdigest()
         directory = _cache(root)
         fd, temporary = tempfile.mkstemp(prefix='.snapshot-', dir=directory)
         try:
@@ -241,7 +293,11 @@ def snapshot(root, paths):
                 stream.flush()
                 os.fsync(stream.fileno())
             try:
-                os.link(temporary, directory / (digest + _EXTENSIONS[mime]))
+                destination = directory / (digest + _EXTENSIONS[mime])
+                os.link(temporary, destination)
+                created = getattr(_snapshot_journal, 'created', None)
+                if created is not None:
+                    created[destination] = os.stat(temporary)
             except FileExistsError:
                 pass  # Existing content is revalidated below; it is never replaced.
         finally:
@@ -251,11 +307,34 @@ def snapshot(root, paths):
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
-        ref = {'sha256': digest, 'mime': mime, 'name': name, 'width': width, 'height': height, 'bytes': len(data)}
         validate(root, ref)
         if ref not in refs:
             refs.append(ref)
     return refs
+
+
+def snapshot_bytes(root, name, data):
+    """A frozen image the controller made itself (a rendered page): stored like a snapshot of a workspace file,
+    under a display name that need not exist in the workspace."""
+    with _snapshot_lock:
+        root = _root(root)
+        ref = describe(_name(root, name), data)
+        directory = _cache(root)
+        destination = directory / (ref['sha256'] + _EXTENSIONS[ref['mime']])
+        if not destination.exists():
+            fd, temporary = tempfile.mkstemp(prefix='.snapshot-', dir=directory)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                try:
+                    os.link(temporary, destination)
+                except FileExistsError:
+                    pass
+            finally:
+                os.unlink(temporary)
+        return validate(root, ref)
 
 
 def read(root, sha):
@@ -337,6 +416,18 @@ def capture(agent, source_files):
             text.append(name)
     bind(agent, refs)
     return text
+
+
+def shown(agent, messages, refs, caption):
+    """The user message that shows a model images a tool of its run made (a rendered page), to append after the
+    tool results: a transport attaches images to user messages only. The images are bound to the agent beside the
+    task's own, which stay where they were sent, on the last user message before this one."""
+    own = copy.deepcopy(getattr(agent, 'image_refs', []))
+    users = [message for message in messages if message.get('role') == 'user']
+    if own and users and not any('images' in message for message in users):
+        users[-1]['images'] = copy.deepcopy(own)
+    bind(agent, own + [ref for ref in refs if ref not in own])
+    return {'role': 'user', 'content': caption, 'images': copy.deepcopy(refs)}
 
 
 def _label(ref, index, total):

@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// Side panels the reader can slide away on wide screens: the notebook's list on the
-// left and a job's overview (budget, candidates, checks) on the right. Remembered
-// per browser; phones and narrow windows ignore it.
+// The side panel the reader can slide away on wide screens: the conversation list on the left. Remembered per
+// browser; phones and narrow windows ignore it. Then what the notebook remembers: open, width, tabs.
 import { useSyncExternalStore } from 'react'
 import type { WorkTab } from './router'
 
-export type Panel = 'sidebar' | 'aside'
+export type Panel = 'sidebar'
 
-const KEYS: Record<Panel, string> = { sidebar: 'square-hide-sidebar', aside: 'square-hide-aside' }
+const KEYS: Record<Panel, string> = { sidebar: 'square-hide-sidebar' }
 const listeners = new Set<() => void>()
 
 function read(panel: Panel) {
@@ -20,7 +19,7 @@ function read(panel: Panel) {
   }
 }
 
-const hidden: Record<Panel, boolean> = { sidebar: read('sidebar'), aside: read('aside') }
+const hidden: Record<Panel, boolean> = { sidebar: read('sidebar') }
 
 export function setPanelHidden(panel: Panel, value: boolean) {
   hidden[panel] = value
@@ -42,20 +41,17 @@ export function usePanelHidden(panel: Panel): boolean {
   return useSyncExternalStore(subscribe, () => hidden[panel])
 }
 
-/** For event handlers: whether the panel is hidden right now. */
-export function isPanelHidden(panel: Panel): boolean {
-  return hidden[panel]
-}
-
-type WorkPreference = { open?: boolean; width?: number; tab?: WorkTab }
+type WorkPreference = { open?: boolean; width?: number; tab?: WorkTab; expanded?: boolean }
 
 export function workPreferences(): WorkPreference {
   try {
     const value = JSON.parse(localStorage.getItem('square-work-panel') || '{}')
     return {
       open: typeof value?.open === 'boolean' ? value.open : undefined,
+      expanded: value?.expanded === true || undefined,
       width: typeof value?.width === 'number' && Number.isFinite(value.width) ? value.width : undefined,
-      tab: ['agents', 'outputs', 'record', 'plan'].includes(value?.tab) ? value.tab : undefined,
+      // The earlier Agents and Results tabs are now Contents.
+      tab: ['agents', 'outputs', 'contents'].includes(value?.tab) ? 'contents' : ['record', 'plan'].includes(value?.tab) ? value.tab : undefined,
     }
   } catch { return {} }
 }
@@ -64,6 +60,50 @@ export function rememberWorkPanel(change: WorkPreference) {
   try { localStorage.setItem('square-work-panel', JSON.stringify({ ...workPreferences(), ...change })) }
   catch { /* Navigation and resizing still work without browser storage. */ }
 }
+
+/** Whether the notebook is expanded over the conversation (everything but the conversation list). Remembered per
+ * browser like its open state; the two remembered widths are not touched. */
+let notebookExpanded = workPreferences().expanded === true
+
+export function setNotebookExpanded(value: boolean) {
+  notebookExpanded = value
+  rememberWorkPanel({ expanded: value })
+  listeners.forEach((listener) => listener())
+}
+
+export function useNotebookExpanded(): boolean {
+  return useSyncExternalStore(subscribe, () => notebookExpanded)
+}
+
+/** At most this many closable notebook tabs are open in a conversation (WorkPanel), and as many come back after a
+ * reload. */
+export const MAX_NOTEBOOK_TABS = 40
+
+/** The skill pages a conversation has open as notebook tabs, in the order they were opened; remembered per
+ * browser like the notebook itself. */
+export function notebookPages(chat: string): string[] {
+  try {
+    const value = JSON.parse(localStorage.getItem('square-notebook-pages') || '{}')?.[chat]
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(-MAX_NOTEBOOK_TABS) : []
+  } catch { return [] }
+}
+
+export function rememberNotebookPages(chat: string, pages: string[]) {
+  try {
+    const all = JSON.parse(localStorage.getItem('square-notebook-pages') || '{}') || {}
+    delete all[chat]
+    if (pages.length) all[chat] = pages.slice(-MAX_NOTEBOOK_TABS)
+    // Keep the pages of the 40 conversations most recently changed.
+    const keys = Object.keys(all)
+    for (const key of keys.slice(0, Math.max(0, keys.length - 40))) delete all[key]
+    localStorage.setItem('square-notebook-pages', JSON.stringify(all))
+  } catch { /* The tabs still work for this page. */ }
+}
+
+/** The section a notebook tab's page shows (Work, Report, Sources…), kept while the tab stays open. */
+const pageSections = new Map<string, string | null>()
+export const pageSection = (key: string) => pageSections.get(key) ?? null
+export const setPageSection = (key: string, section: string | null) => { pageSections.set(key, section) }
 
 /** The file viewer's width beside a conversation, in pixels, once the reader has set it. */
 export function filePanelWidth(): number | undefined {

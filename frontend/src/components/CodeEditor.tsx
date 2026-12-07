@@ -5,12 +5,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from 
 import { colour, languageOf, numberedLines, type Language } from '../highlight'
 import { REVEAL_LINES, type LineRange } from '../router'
 import { ErrorNote } from './common'
+import { useInFront } from '../keptTabs'
 import './CodeEditor.css'
 
 /** Large uncited files fall back to plain text so that typing stays immediate. */
-const MAX_COLOURED = 400_000
+export const MAX_COLOURED = 400_000
 
-function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false) {
+function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false, errors?: ReadonlySet<number>) {
   const language = syntax ?? languageOf(name)
   const start = lines?.start, end = lines?.end
   const enabled = !!lines || !!syntax || text.length <= MAX_COLOURED
@@ -27,14 +28,17 @@ function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Lan
   }, [enabled, text, language, from, to])
   return useMemo(() => {
     if (coloured === null) return null
-    const { html, count } = numberedLines(coloured, start, end)
+    const { html, count } = numberedLines(coloured, start, end, errors)
     return { html, count, style: { '--gutter': Math.max(2, String(count).length) + 'ch' } as CSSProperties }
-  }, [coloured, start, end])
+  }, [coloured, start, end, errors])
 }
 
 function useRevealLines(lines?: LineRange) {
   const box = useRef<HTMLDivElement>(null)
   const start = lines?.start, end = lines?.end
+  // A notebook tab kept behind the one in front keeps its caret and scroll when a citation is clicked again.
+  const inFront = useRef(true)
+  inFront.current = useInFront()
   useLayoutEffect(() => {
     const scroller = box.current
     if (!start || !end || !scroller) return
@@ -67,11 +71,12 @@ function useRevealLines(lines?: LineRange) {
     observer.observe(scroller)
     const inputs = ['pointerdown', 'wheel', 'keydown']
     inputs.forEach(type => scroller.addEventListener(type, stopFollowing, { passive: true }))
-    window.addEventListener(REVEAL_LINES, reveal)
+    const revealAgain = () => { if (inFront.current) reveal() }
+    window.addEventListener(REVEAL_LINES, revealAgain)
     return () => {
       stopFollowing(); observer.disconnect()
       inputs.forEach(type => scroller.removeEventListener(type, stopFollowing))
-      window.removeEventListener(REVEAL_LINES, reveal)
+      window.removeEventListener(REVEAL_LINES, revealAgain)
     }
   }, [start, end])
   return box
@@ -99,15 +104,24 @@ export function CodeView({ name, text, lines, syntax }: { name: string; text: st
  * textarea grows with the text and the box around both scrolls, so the two always line up and typing, selection
  * and undo stay the browser's own. The line numbers sit in the copy's left margin, outside the text.
  */
-export function CodeEditor({ name, value, onChange, autoFocus = false, lines }: {
+export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines }: {
   name: string; value: string; onChange: (value: string) => void; autoFocus?: boolean; lines?: LineRange
+  /** Lines the last compile of this source stopped at, marked in red. */
+  errorLines?: ReadonlySet<number>
+  /** Cmd+click (Ctrl+click) on a line: the switch to the PDF at that line (a LaTeX source with its PDF). */
+  onSyncClick?: (line: number) => void
 }) {
-  const numbered = useNumbered(name, value, lines, undefined, true)
+  const numbered = useNumbered(name, value, lines, undefined, true, errorLines)
   const box = useRevealLines(lines)
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { if (autoFocus) input.current?.focus() }, [autoFocus])
   const textarea = <textarea ref={input} className={numbered ? 'code-editor-input' : 'file-view-editor'} value={value} spellCheck={false}
-    autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${name}`} onChange={(event) => onChange(event.target.value)} />
+    autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${name}`} onChange={(event) => onChange(event.target.value)}
+    onClick={onSyncClick && ((event) => {
+      if (!(event.metaKey || event.ctrlKey)) return
+      const area = event.currentTarget  // the click has put the caret where it landed
+      onSyncClick(area.value.slice(0, area.selectionStart).split('\n').length)
+    })} />
   if (!numbered) return textarea
   return <>
     {lines && lines.end > numbered.count && <ErrorNote>The citation extends past the end of this file.</ErrorNote>}

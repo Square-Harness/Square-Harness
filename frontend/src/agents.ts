@@ -4,7 +4,7 @@
 import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, TranscriptItem } from './api'
 import { proofLook, researchLook, type Variant } from './components/Square'
 import { conversationAnswers, literatureReviewLink, literatureReviewState, researchModeName } from './outputs'
-import { href } from './router'
+import { href, PAGE_MODES, type NotebookPage, type PageMode } from './router'
 import { VERDICTS } from './review'
 import { PHASES, workProgressText } from './workProgress'
 import { activityCaption, taskNotice, workNotice } from './workNotice'
@@ -12,8 +12,10 @@ import { activityCaption, taskNotice, workNotice } from './workNotice'
 export const agentLabels: Record<AgentStatus, string> = {
   waiting: 'Waiting', running: 'Working', finished: 'Done', failed: 'Interrupted', stopped: 'Stopped',
 }
+// A worker stopped because the person paused or stopped the work is drawn as a pause, in the neutral colour: red is
+// for failures only.
 export const agentSquares: Record<AgentStatus, Variant> = {
-  waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'halted',
+  waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'paused',
 }
 export const skillName = researchModeName
 const summaryStages: Record<string, string> = {
@@ -27,9 +29,12 @@ export type AgentLane = Agent & {
   stateLabel: string
   hasPreliminary: boolean
   notebook: { url: string; label: string } | null
+  /** The skill's own page (proof, literature review, manuscript review, write-up), opened as a notebook tab. */
+  page: NotebookPage | null
   result: { label: string; variant: Variant; outputId: string | null }
   /** The document a write-up, summary or literature review produced (its card's downloads), once saved. */
-  documents: { job: string; outputs: NonNullable<TranscriptItem['outputs']> } | null
+  documents: { job: string | null; outputs: NonNullable<TranscriptItem['outputs']> } | null
+  /** A Revision whose changes can still be reverted (right after its turn). */
 }
 
 /** The durable child identity survives card creation, resume and chat reload. */
@@ -61,10 +66,13 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const phase = (agent.mode === 'summarize' && summaryStages[phaseId]) ||
       (agent.progress && agent.progress.total > 1 ? workProgressText(agent.progress, status, status === 'running') : PHASES[phaseId])
     const latest = agent.timeline?.map(activityCaption).filter(Boolean).at(-1)
+    // A Proof that asked for a reference check: the card names the skill at work, then what it is doing.
+    const nested = status === 'running' && agent.using ? 'Using ' + skillName(agent.using.mode) : ''
     const step = status === 'waiting' ? 'Waiting to start'
       : pausedHere && look.variant === 'paused' ? 'Paused with the Assistant; Resume continues it'
       : operational ? (agent.error?.code === 'worker_budget_exhausted' ? '' : taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || []))
-      : status === 'running' ? phase || latest || 'Starting work' : workNotice(agent.outcome || '')
+      : status === 'running' ? (nested ? [nested, latest].filter(Boolean).join(' · ') : phase || latest || 'Starting work')
+      : workNotice(agent.outcome || '')
     const cardOutput = agent.card_index != null && (item?.outputs || oldAnswers.has(agent.card_index))
     const nativeOutput = agent.job_id && (agent.mode === 'check' || proof || job) ? agent.job_id : null
     let outputId = agent.answer_id || nativeOutput || (cardOutput ? 'card-' + agent.card_index : null)
@@ -77,8 +85,10 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : { url: href(book, agent.job_id, null, chat.id), label: 'Open ' + skillName(agent.mode).toLowerCase() }
     const documentJob = agent.job_id || item?.job_id
     const outputs = review?.outputs || job?.outputs || item?.outputs
-    const documents = documentJob && outputs ? { job: documentJob, outputs } : null
-    return { ...agent, step, notebook, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
+    // A write-up's or a review's downloads belong to its job; a Document's file has none (outputs.document).
+    const documents = outputs && (documentJob || outputs.document) ? { job: documentJob || null, outputs } : null
+    const page = agent.job_id && book && (PAGE_MODES as readonly string[]).includes(book) ? { mode: book as PageMode, id: agent.job_id } : null
+    return { ...agent, step, notebook, page, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
       result: { ...look, outputId }, documents }
   })
 }
