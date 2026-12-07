@@ -1068,6 +1068,7 @@ class Hub:
                               and isinstance(item.get('time'), str)), '')
                 claim['deleted'] = [{**note, 'scope': scope} for scope, folder in notes.scopes.items()
                                     for note in memory.removed(folder, since)]
+                claim['scopes'] = list(notes.scopes)
 
                 def execute(args):
                     # A new message stops the review before its next write, never in the middle of one.
@@ -1114,7 +1115,9 @@ class Hub:
                           f'writes, {outcome["refused"]} refused, {usage["input_tokens"]} input and '
                           f'{usage["output_tokens"]} output tokens, {usage["seconds"]} s'
                           + (' (stopped: the conversation went on or the notes changed)' if task.cancel.is_set()
-                             else '' if moved else ' (stretch kept for the next review)'), file=sys.stderr, flush=True)
+                             else '' if moved else ' (stretch kept for the next review)')
+                          + ''.join(f'\n  refused {reason[:300]}' for reason in outcome.get('reasons', ())),
+                          file=sys.stderr, flush=True)
                 self._schedule_review()
 
         task.thread = threading.Thread(target=work, daemon=True, name='mathagent-memory-review')

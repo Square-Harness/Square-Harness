@@ -18,7 +18,8 @@
   lines read "Saved to memory after the reply", with **Undo**. It keeps only your own words (not a quoted text or
   the Assistant's replies), never changes a note you wrote, never saves again what you undid or deleted, never keeps
   what you said while notes were off, and stops as soon as you write again in that conversation or change your
-  notes. Its cost is counted in the conversation's usage.
+  notes or their switches. Its cost is counted in the conversation's usage. A note holds what you said, with no
+  example, consequence or requirement you did not give.
 - **Import and export of memory.** **Import…** on the Memory page reads what another assistant keeps about you (a
   `CLAUDE.md`, `AGENTS.md`, Claude Code memory files, ChatGPT's memory): keys are removed, the model proposes
   notes, and only those you tick are saved; it is unavailable while notes are off. **Export** downloads every note

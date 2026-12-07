@@ -59,7 +59,8 @@ request asks you to remember, note or keep something in mind, write that note fi
 other tool call or delegation of the turn: the rest of the work must not make you forget it."""
 _SAVE_HOW = """ First
 check the list: when a note already covers the subject, update it with str_replace. Keep one fact, or one
-closely related group, in a note, worded so that it is clear without this conversation."""
+closely related group, in a note, worded so that it is clear without this conversation: what the user said,
+with no example, consequence or requirement they did not give."""
 _FORGET = """ When the user
 asks you to forget something, delete its note."""
 _SAVE_NOT = """

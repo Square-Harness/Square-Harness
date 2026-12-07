@@ -32,14 +32,16 @@ class Unfinished(RuntimeError):
 REVIEW_CALLS = 3
 
 
-def review_tool():
+def review_tool(scopes=('user', 'project')):
+    """The review's memory tool. `scopes`: the note folders this conversation has; a conversation without a project
+    is not offered /memories/project (a live review wrote there, was refused and spent its repair on it)."""
     string, integer = {'type': 'string'}, {'type': 'integer'}
+    folders = ' or '.join(f'{memory.ROOT}/{scope}/notes/<name>.md' for scope in ('user', 'project') if scope in scopes)
     return {'type': 'function', 'function': {
         'name': 'memory',
         'description': 'Read and keep the Assistant\'s notes, as files under /memories. view reads a note or lists a '
-                       'folder. create writes a new note at /memories/user/notes/<name>.md or '
-                       '/memories/project/notes/<name>.md, with a one-line description (what the note says), a type and '
-                       'its text. str_replace replaces one exact passage of a note (and its description, when given). '
+                       f'folder. create writes a new note at {folders}, with a one-line description (what the note '
+                       'says), a type and its text. str_replace replaces one exact passage of a note (and its description, when given). '
                        'Every create and str_replace gives user_words: words copied exactly from one of the user\'s '
                        'messages of the stretch, which state what the note keeps.',
         'parameters': {'type': 'object', 'additionalProperties': False, 'required': ['command'], 'properties': {
@@ -219,18 +221,19 @@ def review(agent, claim, standing, execute, done=None):
     # that much text per message and one more, twice over when the model reasons first. It bounds the review.
     output = (len(users) + 1) * memory.NOTE_CHARS * (2 if agent.think else 1)
     client = _budget(agent, REVIEW_CALLS, output)
+    tool = review_tool(claim.get('scopes') or ('user', 'project'))
     messages = [{'role': 'system', 'content': memory.REVIEW},
                 {'role': 'user', 'content': material(claim, standing, result_budget(agent.ctx))}]
-    done.update(calls=0, writes=0, refused=0, usage=store._turn_usage(client.snapshot()))
+    done.update(calls=0, writes=0, refused=0, reasons=[], usage=store._turn_usage(client.snapshot()))
     try:
         with busy_patience(0):  # in the background: a busy provider is not waited for; the next stretch brings it back
-            _calls(agent, client, messages, users, gone, execute, done)
+            _calls(agent, client, messages, tool, users, gone, execute, done)
     finally:
         done['usage'] = store._turn_usage(client.snapshot())
     return done
 
 
-def _calls(agent, client, messages, users, gone, execute, done):
+def _calls(agent, client, messages, tool, users, gone, execute, done):
     """The calls of one review: the first, one more after a view, one more to correct a refused write."""
     viewed = repaired = False
     while done['calls'] < REVIEW_CALLS:
@@ -238,7 +241,7 @@ def _calls(agent, client, messages, users, gone, execute, done):
         if cap <= 0:
             raise Unfinished('the review used its output allowance before it finished')
         payload = {'model': agent.model, 'stream': True, 'think': agent.think, 'messages': messages,
-                   'tools': [review_tool()], 'options': {'num_ctx': agent.ctx, 'num_predict': cap,
+                   'tools': [tool], 'options': {'num_ctx': agent.ctx, 'num_predict': cap,
                                                          'temperature': agent.temperature, 'top_p': agent.top_p}}
         done['calls'] += 1
         content, thinking, calls, final = _call(client, payload)
@@ -258,8 +261,9 @@ def _calls(agent, client, messages, users, gone, execute, done):
                 args = dict(args)
                 words = args.pop('user_words', None)
                 if args['command'] != 'view' and not memory.grounded(words, users):
-                    raise ValueError('user_words must be copied exactly from one of the user\'s messages of the '
-                                     'stretch, enough of them to point to one place. Keep only what the user said.')
+                    raise ValueError(f'user_words {json.dumps(words, ensure_ascii=False)} must be copied exactly from '
+                                     'one of the user\'s messages of the stretch, enough of them to point to one place. '
+                                     'Keep only what the user said.')
                 if args['command'] == 'create' and args.get('path') in gone:
                     raise ValueError(f'The user removed {args["path"]}: do not save it again')
                 result = execute(args)
@@ -270,6 +274,7 @@ def _calls(agent, client, messages, users, gone, execute, done):
             except ValueError as exc:
                 refused = True
                 done['refused'] += 1
+                done['reasons'].append(f'{(args or {}).get("command")}: {exc}')
                 result = {'error': str(exc)}
             messages.append({'role': 'tool', 'tool_name': 'memory', 'content': json.dumps(result, ensure_ascii=False)})
         if refused and not repaired:

@@ -990,6 +990,7 @@ def memory_overview(h, body):
 def memory_settings(h, body):
     hub = h.server.hub
     value = memory.save_settings(hub.base, enabled=body.get('enabled'), projects_off=body.get('projects_off'))
+    hub.restart_review()  # a review running when notes go off stops at once, without spending a call to find out
     hub.bus.publish('memory')
     return value
 

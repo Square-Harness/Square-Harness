@@ -662,8 +662,10 @@ The source of truth for the machine-readable version is
   `memory_review._users` skips it, so switching notes on later never exposes it
   (`reviewable(claim)` false moves the cursor without a call). Deleting or moving a
   conversation, retiring a project and admission cancel its review;
-  `Hub.restart_review` (every Memory-page save, delete, move, undo and import)
-  cancels the running review and queues its conversation again. A follow-up that
+  `Hub.restart_review` (every Memory-page save, delete, move, undo and import,
+  and every change of the memory switches) cancels the running review and queues
+  its conversation again. The log line of a review lists the reason of each
+  refused write (`done['reasons']`). A follow-up that
   `_advance` starts brings the review at its own end. The review
   writes through `Memory(by='review')` built by `_review_notes` (no other projects,
   no conversations; None when notes are off for it or the project is gone, which
@@ -678,7 +680,8 @@ The source of truth for the machine-readable version is
   since)`, read from the `.previous-*` copy a deletion keeps), the end of the
   previous exchange, the stretch: all its texts share `result_budget(ctx)` by one
   water filling (`_fair`), replies counted at most `NOTE_CHARS`). Tools: view,
-  create and str_replace; every write carries `user_words` that `memory.grounded`
+  create and str_replace, in `review_tool(claim['scopes'])`, which names only the
+  note folders the conversation has; every write carries `user_words` that `memory.grounded`
   finds in a user message of the stretch as whole words pointing to one place
   (or a whole message), typographic quotes folded; a create at a removed path is
   refused. A code check cannot judge that the quote supports the note: it stops
