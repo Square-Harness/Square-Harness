@@ -157,11 +157,23 @@ def _legacy_receipts(items, start, stop):
     return result
 
 
-def agents(chat, *, current_only=False):
-    state = chat.get('assistant_state') or {}
+def agents(chat, *, current_only=False, states=None):
+    """The worker lanes of the conversation. `states`: the chains whose children are read (default: the newest
+    chain and every older open one); a child's worker fields come from its run's checkpoint while it runs."""
+    from . import store
+    if states is None:
+        states = store.all_chains(chat)
     items = chat.get('transcript') or []
-    children = state.get('children') or []
-    active_turn = state.get('id')
+    owner = {}
+    for chain in states:
+        for child in chain.get('children') or []:
+            if isinstance(child, dict):
+                owner.setdefault(id(child), chain)
+    children = [store.child_view(chat, child) for chain in states for child in chain.get('children') or []
+                if isinstance(child, dict)]
+    owners = [owner[id(child)] for chain in states for child in chain.get('children') or [] if isinstance(child, dict)]
+    chain_of = {child.get('id'): chain for child, chain in zip(children, owners)}
+    state = states[0] if states else {}
     indexed = {child['card_index']: child for child in children if type(child.get('card_index')) is int}
     # Saved run records: a card with `run` takes its state from it, a child from the run of that child. Records
     # derived for an older conversation are not used here (its lanes keep today's rules). This view cannot see live
@@ -188,11 +200,12 @@ def agents(chat, *, current_only=False):
                 if card.get('role') != 'route' or not card.get('orchestrated'):
                     continue
                 child = indexed.get(index, {})
+                chain = chain_of.get(child.get('id'), state) if child else {}
                 if index in receipts:
                     card = {**receipts[index], **card}
                 run = by_id.get(card.get('run')) if card.get('run') else by_child.get(child.get('id'))
-                lane = _lane(child, card, index, active_turn if child else f'legacy-{start}',
-                             legacy.get(index, f'legacy-{start}'), state.get('status') if child else 'set_aside', run)
+                lane = _lane(child, card, index, chain.get('id') if child else f'legacy-{start}',
+                             legacy.get(index, f'legacy-{start}'), chain.get('status') if child else 'set_aside', run)
                 if not child and run is None and lane['status'] in ('running', 'waiting'):
                     lane['status'] = 'stopped'
                 lanes.append(lane)
@@ -201,12 +214,15 @@ def agents(chat, *, current_only=False):
         if child.get('id') in seen:
             continue
         idx = child.get('card_index')
+        chain = chain_of.get(child.get('id'), state)
         card = items[idx] if type(idx) is int and 0 <= idx < len(items) and items[idx].get('role') == 'route' else {}
-        lane = _lane(child, card, idx if card else None, active_turn, child.get('batch_id') or active_turn, state.get('status'),
+        lane = _lane(child, card, idx if card else None, chain.get('id'), child.get('batch_id') or chain.get('id'), chain.get('status'),
                      by_id.get(card.get('run')) if card.get('run') else by_child.get(child.get('id')))
         lanes.append(lane)
         seen.add(lane['id'])
-    inv = state.get('investigation') or {}
+    inv = next((chain.get('investigation') for chain in states if chain.get('investigation')), None) or {}
+    inv_state = next((chain for chain in states if chain.get('investigation')), {})
+    active_turn = inv_state.get('id')
     if inv.get('approved'):
         for task in (inv.get('plan') or {}).get('tasks', []):
             slot = (inv.get('tasks') or {}).get(task['id'], {})
@@ -215,17 +231,17 @@ def agents(chat, *, current_only=False):
                 continue
             lane = _lane({'id': ident, 'status': slot.get('status'), 'action': {**task, 'request': task['objective']},
                           'allocation': (inv.get('allowances', {}).get(task['id']) or {}).get('tokens')},
-                         {}, None, active_turn, slot.get('batch_id') or active_turn, state.get('status'), by_child.get(ident))
+                         {}, None, active_turn, slot.get('batch_id') or active_turn, inv_state.get('status'), by_child.get(ident))
             lane['outcome'] = slot.get('reason') or ''
             lanes.append(lane)
     return lanes
 
 
-def archive_turn(chat, next_state):
-    previous = chat.get('assistant_state') or {}
-    if not previous.get('id') or previous['id'] == next_state.get('id'):
+def archive_turn(chat, previous):
+    """A closed chain leaves the conversation file: its lanes are kept on their cards (or archived without one)."""
+    if not (previous or {}).get('id'):
         return
-    for lane in agents(chat, current_only=True):
+    for lane in agents(chat, current_only=True, states=[previous]):
         index = lane['card_index']
         if index is None:
             # Planned or cancelled before acquiring a worker. No card will ever be written for it.

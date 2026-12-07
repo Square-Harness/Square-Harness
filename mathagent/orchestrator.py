@@ -706,7 +706,7 @@ class Orchestrator:
         if hasattr(self.agent, 'turn_image_refs'):
             message['images'] = copy.deepcopy(self.agent.turn_image_refs)
         self.state = {
-            'version': STATE_VERSION, 'high_effort': True, 'as_of': turn_date(), 'id': 'assistant_' + uuid.uuid4().hex,
+            'version': STATE_VERSION, 'high_effort': True, 'as_of': turn_date(), 'id': getattr(self, 'chain_id', None) or 'assistant_' + uuid.uuid4().hex,
             'status': 'running', 'query': query, 'transport': assistant_transport(self.agent.client),
             'files': list(files), 'history': original,
             'messages': self._working_history(original) + [message],

@@ -360,11 +360,15 @@ def _trace(root, chat_id):
     omissions = []
     related = set()
     entries = list(chat['transcript'])
-    state = chat.get('assistant_state') or {}
-    if isinstance(state, dict):
+    chains = chat.get('chains') if isinstance(chat.get('chains'), dict) else {}
+    states = [state for state in [chat.get('assistant_state'), *chains.values()] if isinstance(state, dict)]
+    for state in states:
         state.pop('personal_context', None)
     files = {'conversation.json': _json(chat)}
-    entries += state.get('children', []) if isinstance(state, dict) else []
+    entries += [child for state in states for child in state.get('children', []) if isinstance(state.get('children'), list)]
+    # A child whose run is still open keeps its worker fields in the run's checkpoint.
+    entries += [record['checkpoint'] for record in (chat.get('runs') or {}).values()
+                if isinstance(record, dict) and isinstance(record.get('checkpoint'), dict)] if isinstance(chat.get('runs'), dict) else []
     # The jobs the conversation's runs own (a job started from a card, or again from its page).
     entries += [{'job_id': (record.get('job') or {}).get('id'), 'mode': record.get('skill')}
                 for record in (chat.get('runs') or {}).values()

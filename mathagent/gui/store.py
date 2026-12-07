@@ -1018,7 +1018,8 @@ def image_history(chat, history=None):
     This is a read-only view: existing anchors win, and unmatched messages are
     explicitly text-only rather than receiving the conversation's image pool.
     """
-    result = copy.deepcopy(chat.get('history', []) if history is None else history)
+    result = [{key: value for key, value in message.items() if key != 'chain'}
+              for message in copy.deepcopy(chat.get('history', []) if history is None else history)]
     users = [item for item in chat.get('transcript', [])
              if item.get('role') == 'user' and not item.get('discarded')
              and isinstance(item.get('content'), str) and item['content']]
@@ -1380,9 +1381,12 @@ def save_direct_reading(root, chat_id, record):
 @_locked_chat
 def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=None, *, files=(), attached_files=(), user_content=None,
                 project_snapshot=None, image_refs=(), job_id=None, source_coverage=None, display_answer=None,
-                readings=None, reasoning_effort=None, model=None, read=()):
+                readings=None, reasoning_effort=None, model=None, read=(), tag=None):
     """Save a completed turn: exact model context plus an append-only transcript. `read`: the lines saying what the
-    turn read of the user's notebooks, put at the start of the answer."""
+    turn read of the user's notebooks, put at the start of the answer. In an Assistant conversation the turn's own
+    messages (from its last user message) are appended to the history, each tagged with `tag` (its chain id, or
+    `card:<run id>` for a card's answer): other writers may have appended in between. An Explore conversation keeps
+    its model context as given."""
     chat = load_chat(root, chat_id)
     start = max(i for i, m in enumerate(history) if m.get('role') == 'user')
     calls = [call for call in calls if not call.get('discarded')]
@@ -1438,11 +1442,22 @@ def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=Non
         items.append({'role': 'notice', 'content': '\n'.join(dict.fromkeys(notices)), 'time': stamp})
     # The model context may drop old turns to fit; the transcript never does.
     chat.pop('direct_reading', None)
-    chat['history'] = history
+    if chat.get('mode') == 'free':
+        chat['history'].extend(_tagged(history[start:], tag))
+        for item in items:
+            if tag is not None and not tag.startswith('card:') and item.get('role') != 'user':
+                item.setdefault('chain', tag)
+    else:
+        chat['history'] = history
     chat['transcript'].extend(items)
     if not chat['title']:
         chat['title'] = one_line(history[start]['content'] if user_content is None else user_content, 80)
     _save_chat(root, chat)
+
+
+def _tagged(messages, tag):
+    """Copies of history messages carrying `chain` = tag (none when tag is None)."""
+    return [dict(message, chain=tag) if tag is not None else dict(message) for message in messages]
 
 
 @_locked_chat
@@ -1495,7 +1510,7 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
     if images is not None:
         chat['images'] = [dict(ref) for ref in images]
     if assistant_state is not None:
-        _set_assistant(chat, assistant_state)
+        _set_chain(chat, assistant_state)
     index = len(chat['transcript'])
     chat['transcript'].extend(items)
     if any(isinstance(item, dict) and item.get('role') == 'user' for item in items):
@@ -2014,7 +2029,7 @@ def close_turn(root, chat_id, closed_state, notice, run_reason='user', live=None
     chat = load_chat(root, chat_id)
     turn = (closed_state or chat.get('assistant_state') or {}).get('id')
     if closed_state is not None:
-        _set_assistant(chat, closed_state)
+        _set_chain(chat, closed_state)
     if turn:
         _stop_turn_runs(chat, turn, run_reason, live)
     if notice is not None:
@@ -2045,14 +2060,11 @@ def find_job_chat(root, job_id):
     return None
 
 
-def _archive_experiments(chat, next_state):
-    """Keep a replaced turn's sandbox runs on its worker cards, for the research index (_chat_evidence).
+def _archive_experiments(chat, previous):
+    """Keep a closed chain's sandbox runs on its worker cards, for the research index (_chat_evidence).
 
     An interrupted worker has no job or answer that would otherwise link them.
     """
-    previous = chat.get('assistant_state') or {}
-    if not previous.get('id') or previous['id'] == next_state.get('id'):
-        return
     for child in previous.get('children') or []:
         index, runs = child.get('card_index'), child.get('experiment_ids')
         if not runs or type(index) is not int or not 0 <= index < len(chat['transcript']):
@@ -2068,11 +2080,8 @@ def _turn_usage(budget):
             'seconds': round(budget.get('seconds', 0), 1)}
 
 
-def _archive_turn_record(chat, next_state):
-    """Keep each finished turn's routing decision and usage when the next turn replaces its checkpoint."""
-    previous = chat.get('assistant_state') or {}
-    if not previous.get('id') or previous['id'] == next_state.get('id'):
-        return
+def _archive_turn_record(chat, previous):
+    """Keep each closed chain's routing decision and usage when its checkpoint leaves the conversation."""
     routing = previous.get('proof_routing') or {}
     record = {'turn_id': previous['id'], 'status': previous.get('status'),
               'usage': _turn_usage(assistant_accounting(None, previous, chat.get('transcript', ())))}
@@ -2087,8 +2096,12 @@ def usage_total(chat, budget):
     """Usage over every recorded turn of the conversation and the current one, and the memory reviews after them."""
     total = {'input_tokens': 0, 'output_tokens': 0, 'seconds': 0}
     review = chat.get('memory_review') if isinstance(chat.get('memory_review'), dict) else {}
+    # Older chains still open and the runs' own pools count too (a run's usage is written at its end).
+    older = [_turn_usage(assistant_accounting(None, state, ())) for state in _chain_map(chat).values()
+             if isinstance(state, dict)]
+    ran = [record['usage'] for record in run_records(chat).values() if isinstance(record.get('usage'), dict)]
     for usage in ([record.get('usage') or {} for record in chat.get('turn_records', [])] + [_turn_usage(budget)]
-                  + [review.get('usage') if isinstance(review.get('usage'), dict) else {}]):
+                  + older + ran + [review.get('usage') if isinstance(review.get('usage'), dict) else {}]):
         for key in total:
             value = usage.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -2101,24 +2114,165 @@ def usage_total(chat, budget):
 def save_assistant(root, chat_id, state):
     """Checkpoint the parent and its child identities in the same atomic chat file."""
     chat = load_chat(root, chat_id)
-    _set_assistant(chat, state)
+    _set_chain(chat, state)
     _save_chat(root, chat)
 
 
-def _set_assistant(chat, state):
+# -- chains: one user message and the steps that answer it ----------------------------------------------------------
+
+# A chain whose status is one of these has ended; `set_aside` is read from conversations saved before stage 2.
+CLOSED_CHAIN = ('complete', 'failed', 'budget_exhausted', 'stopped', 'set_aside')
+
+
+def _chain_map(chat):
+    return chat['chains'] if isinstance(chat.get('chains'), dict) else {}
+
+
+def inbox(chat):
+    """The events no step has taken yet (2.5 of the stage-2 specification)."""
+    return [event for event in chat.get('inbox') or [] if isinstance(event, dict)]
+
+
+def push_event(chat, kind, chain, **fields):
+    """Add an event to the inbox in the caller's write; returns it."""
+    chat['inbox_seq'] = int(chat.get('inbox_seq') or 0) + 1
+    event = {'id': f"e{chat['inbox_seq']}", 'kind': kind, 'chain': chain, **fields, 'time': _now()}
+    chat['inbox'] = [*inbox(chat), event]
+    return event
+
+
+def take_events(chat, ids):
+    """Remove the events a step took (W3), in the caller's write."""
+    ids = set(ids or ())
+    if ids and any(event.get('id') in ids for event in inbox(chat)):
+        chat['inbox'] = [event for event in inbox(chat) if event.get('id') not in ids]
+
+
+def chain_state(chat, chain_id):
+    """The saved state of a chain, wherever it lives (`assistant_state` holds the newest), or None."""
+    if not chain_id:
+        return None
+    state = chat.get('assistant_state') or {}
+    if state.get('id') == chain_id:
+        return state
+    found = _chain_map(chat).get(chain_id)
+    return found if isinstance(found, dict) else None
+
+
+def chain_open(chat, state):
+    """Whether a chain is still open: not closed, or a run it delegated has not ended, or an event of it waits."""
+    if not isinstance(state, dict) or not state.get('id'):
+        return False
+    if state.get('status') not in CLOSED_CHAIN:
+        return True
+    ident = state['id']
+    if any(event.get('chain') == ident for event in inbox(chat)):
+        return True
+    return any(record.get('for') == ident and record.get('kind') in ('delegated', 'investigation')
+               and record.get('state') not in runs.FINAL for record in run_records(chat).values())
+
+
+def open_chains(chat):
+    """The open chains, newest first (`assistant_state` first when it is open)."""
+    states = [chat.get('assistant_state') or {}, *reversed(list(_chain_map(chat).values()))]
+    return [state for state in states if chain_open(chat, state)]
+
+
+def all_chains(chat):
+    """`assistant_state` (open or not) and the older open chains, newest first: what lanes and usage read."""
+    state = chat.get('assistant_state') or {}
+    return [*([state] if state.get('id') else []),
+            *[found for found in reversed(list(_chain_map(chat).values())) if isinstance(found, dict)]]
+
+
+def investigation_chain(chat):
+    """The open chain whose state carries an investigation, or None."""
+    return next((state for state in open_chains(chat) if state.get('investigation')), None)
+
+
+def chain_user_index(chat, chain_id, hint=None):
+    """Transcript index of a chain's user item, found by `chain` from the end (`hint` is checked, never trusted).
+    A chain saved before stage 2 has untagged items: its user item is the last user message, as before."""
+    items = chat.get('transcript') or []
+    if chain_id:
+        state = chain_state(chat, chain_id) or {}
+        hint = state.get('user_index_hint') if hint is None else hint
+        if type(hint) is int and 0 <= hint < len(items) and items[hint].get('chain') == chain_id \
+                and items[hint].get('role') == 'user':
+            return hint
+        for index in range(len(items) - 1, -1, -1):
+            if items[index].get('role') == 'user' and items[index].get('chain') == chain_id:
+                return index
+    return next((i for i in range(len(items) - 1, -1, -1) if items[i].get('role') == 'user'), len(items))
+
+
+def child_view(chat, child):
+    """A chain's child merged with its run's saved checkpoint while the run is open (the stub keeps the transaction
+    state; the record's checkpoint holds the worker's fields)."""
+    if not isinstance(child, dict):
+        return child
+    records = run_records(chat)
+    record = records.get(child.get('run')) if child.get('run') else None
+    if record is None:
+        record = next((r for r in reversed(list(records.values()))
+                       if (r.get('origin') or {}).get('child') == child.get('id')), None)
+    checkpoint = (record or {}).get('checkpoint')
+    if not isinstance(checkpoint, dict):
+        return child
+    return {**checkpoint, **{key: child[key] for key in ('id', 'status', 'action', 'job_id', 'batch_id', 'turn_id',
+                                                          'card_index', 'run', 'files_left_out') if key in child}}
+
+
+def _archive_chain(chat, previous):
+    """A chain leaves the conversation file: keep its sandbox runs, its routing and usage, and its lanes."""
+    _archive_experiments(chat, previous)
+    _archive_turn_record(chat, previous)
+    agent_views.archive_turn(chat, previous)
+
+
+def _set_chain(chat, state):
+    """Save a chain's state. The newest chain lives in `assistant_state`; when a new chain's first state is saved,
+    the previous one moves to `chains` if it is still open, otherwise it is archived (2.2). A run's worker value and
+    checkpoint are kept only until the chain records its child complete: this write records it (W4)."""
     previous = chat.get('assistant_state') or {}
-    _archive_experiments(chat, state)
-    _archive_turn_record(chat, state)
-    agent_views.archive_turn(chat, state)
-    chat['assistant_state'] = state
-    if (previous.get('id'), previous.get('status')) != ((state or {}).get('id'), (state or {}).get('status')):
+    ident = (state or {}).get('id')
+    chains = _chain_map(chat)
+    if ident and ident in chains:
+        chains[ident] = state  # an older chain still open
+    else:
+        if previous.get('id') and previous['id'] != ident:
+            if chain_open(chat, previous):
+                chat.setdefault('chains', {})[previous['id']] = previous
+            else:
+                _archive_chain(chat, previous)
+        chat['assistant_state'] = state
+    if (previous.get('id'), previous.get('status')) != (ident, (state or {}).get('status')):
         _bump(chat)
     if isinstance(chat.get('runs'), dict):
-        # A run's worker value is kept only until the turn records its child complete: this write records it.
         complete = {c.get('id') for c in (state or {}).get('children') or [] if isinstance(c, dict) and c.get('status') == 'complete'}
         for record in chat['runs'].values():
-            if record.get('value') is not None and (record.get('origin') or {}).get('child') in complete:
-                record['value'] = None
+            if (record.get('origin') or {}).get('child') in complete:
+                if record.get('value') is not None:
+                    record['value'] = None
+                if record.get('checkpoint') is not None:
+                    record['checkpoint'] = None
+    _settle_chains(chat)
+
+
+def _settle_chains(chat):
+    """Close the waiting chains that have nothing left (no open run, no pending event): `complete` when they
+    committed a reply, else `stopped`. A closed chain in `chains` is archived and leaves it (W6)."""
+    chains = _chain_map(chat)
+    for state in [chat.get('assistant_state') or {}, *list(chains.values())]:
+        if not isinstance(state, dict) or state.get('status') != 'waiting' or chain_open(chat, {**state, 'status': 'complete'}):
+            continue
+        state['status'] = 'complete' if state.get('answer') or state.get('committed') else 'stopped'
+        _bump(chat)
+    for ident, state in list(chains.items()):
+        if not chain_open(chat, state):
+            del chains[ident]
+            _archive_chain(chat, state)
+            _bump(chat)
 
 
 @_locked_chat
@@ -2126,7 +2280,7 @@ def checkpoint_investigation(root, chat_id, state, *, stop_runs=None):
     """Commit the final report and checkpoint together, including after a crash or a repeated stop. `stop_runs`:
     (turn id, reason) when the investigation closes for good: its waiting and paused runs stop in the same write."""
     chat = load_chat(root, chat_id)
-    _set_assistant(chat, state)
+    _set_chain(chat, state)
     if stop_runs is not None:
         _stop_turn_runs(chat, *stop_runs)
     inv = state['investigation']
@@ -2138,8 +2292,8 @@ def checkpoint_investigation(root, chat_id, state, *, stop_runs=None):
         prefix = state.get('history_prefix_count', len(state.get('history', ())))
         user = next((item for item in state.get('messages', [])[prefix:] if item['role'] == 'user'),
                     {'role': 'user', 'content': state['query']})
-        chat['history'] = list(state.get('history', ())) + [user, answer]
-        chat['transcript'].append({**answer, 'mode': 'free', ident: record_id, 'time': _now(),
+        chat['history'].extend(_tagged([user, answer], state.get('id')))
+        chat['transcript'].append({**answer, 'mode': 'free', ident: record_id, 'time': _now(), 'chain': state.get('id'),
                                    'synthesis': inv.get('synthesis', ''), 'synthesis_steps': inv.get('synthesis_steps', [])})
         if not chat['title']:
             chat['title'] = one_line(state['query'], 80)
@@ -2265,7 +2419,8 @@ def assistant_view(chat, root=None):
     if root is not None:
         _agent_receipts(root, chat, lanes)
     from ..mode_calls import waiting_routed_tasks
-    waiting = [{'mode': t['mode'], 'objective': t['request']} for t in waiting_routed_tasks(state)] if status == 'running' else []
+    waiting = [{'mode': t['mode'], 'objective': t['request']} for chain in open_chains(chat)
+               if chain.get('status') in ('running', 'waiting') for t in waiting_routed_tasks(chain)]
     return {'agents': lanes, 'waiting_for_results': waiting, 'agent_concurrency': (state.get('limits') or {}).get('concurrency'),
             'assistant_status': status,
             'assistant_resumable': status in ('paused', 'running'),

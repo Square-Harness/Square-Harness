@@ -1677,7 +1677,7 @@ def _investigation_view(record, can_stop=False, *, current=False, usage=None):
 
 
 def _chat_view(chat, root):
-    state = chat.get('assistant_state') or {}
+    state = store.investigation_chain(chat) or chat.get('assistant_state') or {}
     investigation = state.get('investigation')
     can_stop = bool(investigation and state.get('status') in ('paused', 'interrupted', 'incomplete'))
     if not investigation:

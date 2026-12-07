@@ -437,6 +437,12 @@ class InterruptibleLlamaCpp(Interruptible, LlamaCpp):
 INTERRUPTIBLE = {'ollama': InterruptibleOllama, 'openai': InterruptibleOpenAI, 'llamacpp': InterruptibleLlamaCpp}
 
 
+def _card_tag(task):
+    """The history tag of a card's answer: `card:<run id>` when the task carries a card run, else None."""
+    run = getattr(task, 'run', None)
+    return f'card:{run[1]}' if run else None
+
+
 class Task:
     def __init__(self, kind, target, label, title='', on_update=None, *, model=None, reasoning_effort=None):
         self.id = uuid.uuid4().hex[:12]
@@ -2439,7 +2445,7 @@ class Hub:
                               echo_user=echo_user, mode=turn_mode, files=files, attached_files=attached_files, source_coverage=coverage,
                               user_content=content,
                               project_snapshot=project_snapshot, image_refs=attached_images, readings=readings,
-                              reasoning_effort=task.reasoning_effort, model=task.model, read=read)
+                              reasoning_effort=task.reasoning_effort, model=task.model, read=read, tag=_card_tag(task))
             self.bus.publish('chat_saved', chat=chat_id)
             return {'status': 'done', 'answer': answer}
         return work
@@ -2494,7 +2500,8 @@ class Hub:
                 answer = f'*The check stopped early ({state.get("stop_reason", state["status"])}).*\n\n' + answer
             answer += f'\n\nFull log: `.mathagent/checks/{result["id"]}/report.md`'
             history = fresh['history'] + [{'role': 'user', 'content': question}, {'role': 'assistant', 'content': answer}]
-            store.commit_turn(root, chat_id, history, [], [], echo_user=False, mode='check', job_id=result['id'])
+            store.commit_turn(root, chat_id, history, [], [], echo_user=False, mode='check', job_id=result['id'],
+                              tag=_card_tag(task))
             self.bus.publish('chat_saved', chat=chat_id)
             return {'status': 'done', 'answer': answer}
         live = {'chat': chat_id, 'kind': 'message', 'user': '', 'steps': [], 'mode': 'check'}
@@ -2785,6 +2792,7 @@ class Hub:
             self._cancel_review(chat_id)
             try:
                 if not resume:
+                    chain_id = 'assistant_' + uuid.uuid4().hex  # the chain this message begins (its state's id)
                     items = []
                     if set_aside:
                         items.append({'role': 'notice', 'discarded': True, 'time': store._now(),
@@ -2792,7 +2800,7 @@ class Hub:
                                                  'Jobs it started keep their saved work.'})
                     switches = memory.load_settings(self.base)
                     notes_off = not switches['enabled'] or (project_snapshot or {}).get('id') in switches['projects_off']
-                    items.append({'role': 'user', 'content': content, 'model': model, 'files': files, 'attached_files': attached_files,
+                    items.append({'role': 'user', 'content': content, 'chain': chain_id, 'model': model, 'files': files, 'attached_files': attached_files,
                                   **({'reasoning_effort': reasoning_effort} if reasoning_effort is not None else {}),
                                   # the memory review never keeps anything from a message sent with notes off
                                   **({'notes_off': True} if notes_off else {}),
@@ -3017,6 +3025,8 @@ class Hub:
                 parent = ModeOrchestrator(main, delegate, required_mode=required_mode,
                                           required_effort=required_effort or (previous or {}).get('required_effort'),
                                           local_markdown_conversion=local_conversion, button=button, **options)
+            if not resume:
+                parent.chain_id = chain_id  # the state takes the id its user item already carries
             checkpoint_lock = parent._state_lock
             history = store.image_history(fresh)
             if not history:
@@ -3071,7 +3081,7 @@ class Hub:
                     if WRITEUP_NEEDS in notices and WRITEUP_NEEDS not in parent.state.get('warnings', []):
                         notices = [n for n in notices if n != WRITEUP_NEEDS]  # a later write-up delivered its document
                     store.commit_turn(root, chat_id, parent.conversation_history(), capture.calls, notices,
-                                      echo_user=False, mode='free')
+                                      echo_user=False, mode='free', tag=parent.state.get('id'))
                 suggestion = parent.state.get('open_problem_suggestion')
                 if suggestion:
                     # The reply says the problem is open; the Proof is offered under it (Hub.start_proof_offer).

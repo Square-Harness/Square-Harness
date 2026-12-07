@@ -28,13 +28,13 @@ STATES = ('waiting', 'running', 'pausing', 'paused', 'finished', 'failed', 'stop
 FINAL = ('finished', 'failed', 'stopped')
 ACTIVE = ('waiting', 'running', 'pausing')
 REASONS = ('slot', 'resume', 'after_turn', 'user', 'interrupted', 'retryable_error', 'set_aside', 'error')
-KINDS = ('delegated', 'card', 'page')
+KINDS = ('delegated', 'card', 'page', 'investigation')
 EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', 'pause_by_itself', 'resume',
           'set_aside', 'orphaned', 'defer', 'reconcile')
 # Fields a record may hold. A record never carries context, notes or tool results (see the module docstring).
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
-          'updated_at', 'seconds', 'target')
+          'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage')
 
 MESSAGES = {'final': 'This job has already ended.', 'not_paused': 'This job is not paused.',
             'not_running': 'This job is already paused.', 'already_pausing': 'This job is already pausing.',
