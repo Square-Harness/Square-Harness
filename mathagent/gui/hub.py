@@ -2015,6 +2015,17 @@ class Hub:
         return value
 
     def _approve(self, task, preview):
+        if getattr(task, 'kind', None) == 'run' and str(preview).startswith('WRITE '):
+            # A run writing a file another open run writes waits for it first (4.7); a pause while waiting denies.
+            path = str(preview)[6:].split('\n', 1)[0].split(' (saved as ', 1)[0].strip()
+            try:
+                relative = Path(path).resolve().relative_to(Path(self.root).resolve()).as_posix()
+            except ValueError:
+                relative = path
+            try:
+                self.runs.claim_file(task, path, relative=relative, running=True)
+            except KeyboardInterrupt:
+                return False
         approval = Approval(task, str(preview))
         self.bus.publish('approval', mutate=lambda: self._approvals.__setitem__(approval.id, approval),
                          state='pending', approval=approval.summary())

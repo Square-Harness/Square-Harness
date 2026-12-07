@@ -30,10 +30,10 @@ class Busy(Exception):
 STATES = ('waiting', 'running', 'pausing', 'paused', 'finished', 'failed', 'stopped')
 FINAL = ('finished', 'failed', 'stopped')
 ACTIVE = ('waiting', 'running', 'pausing')
-REASONS = ('slot', 'resume', 'after_turn', 'user', 'interrupted', 'retryable_error', 'set_aside', 'error')
+REASONS = ('slot', 'resume', 'after_turn', 'user', 'interrupted', 'retryable_error', 'set_aside', 'error', 'file')
 KINDS = ('delegated', 'card', 'page', 'investigation')
 EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', 'pause_by_itself', 'resume',
-          'set_aside', 'orphaned', 'defer', 'reconcile')
+          'set_aside', 'orphaned', 'defer', 'reconcile', 'wait_file')
 # Fields a record may hold. A record never carries context, notes or tool results (see the module docstring).
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
@@ -107,7 +107,7 @@ def _stopped_or(record, state, reason, now, error=None):
         _end(record, state, reason, now, error)
 
 
-def transition(record, event, *, reason=None, error=None, value=None, result=None, now, boot):
+def transition(record, event, *, reason=None, error=None, value=None, result=None, target=None, now, boot):
     """Return (new record, runtime actions) or raise Refused. Pure: never mutates ``record``.
 
     The caller passes the effective record (``effective``). Runtime actions are performed by the caller after the
@@ -127,8 +127,17 @@ def transition(record, event, *, reason=None, error=None, value=None, result=Non
     elif event == 'admit':
         if state != 'waiting':
             raise Refused('impossible')
-        new.update(state='running', reason=None, boot=boot, running_since=now)
+        new.update(state='running', reason=None, boot=boot, running_since=now, target=None)
         new['started_at'] = new.get('started_at') or now
+    elif event == 'wait_file':
+        # Another open run writes the file this run must write: it waits for that run to end or pause (4.7).
+        if state == 'running':
+            if new.get('running_since'):
+                new['seconds'] = round((new.get('seconds') or 0) + _seconds_between(new['running_since'], now), 1)
+            new['running_since'] = None
+        elif state != 'waiting':
+            raise Refused('impossible')
+        new.update(state='waiting', reason='file', boot=boot, target=copy.deepcopy(target))
     elif event == 'pause':
         if state == 'paused':
             raise Refused('not_running')
@@ -197,6 +206,8 @@ def transition(record, event, *, reason=None, error=None, value=None, result=Non
             _end(new, 'finished', None, now)
     else:
         raise ValueError(f'Unknown run event {event!r}')
+    if new.get('state') != 'waiting' and new.get('target') is not None:
+        new['target'] = None  # a run waits for a file only while it is waiting
     new['updated_at'] = now
     return new, actions
 
@@ -234,7 +245,9 @@ def summary(record):
             'stop_requested': bool(record.get('stop_requested')), 'for': record.get('for'),
             'job': {'kind': job.get('kind'), 'id': job.get('id')} if job else None,
             'started_at': record.get('started_at'), 'ended_at': record.get('ended_at'),
-            'seconds': record.get('seconds') or 0}
+            'seconds': record.get('seconds') or 0,
+            'target': ({'path': record['target'].get('path'), 'holder': record['target'].get('holder')}
+                       if isinstance(record.get('target'), dict) else None)}
 
 
 def resumable_by_all(record, turn):
@@ -347,6 +360,7 @@ def run_records(chat):
 
 # -- the run executor: delegated runs execute in threads the hub owns ----------------------------------------------
 
+from pathlib import Path  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
 
@@ -492,6 +506,9 @@ class RunExecutor:
         self._live, self._by_child, self._expected = {}, {}, {}
         self._deferred, self._starting, self._tasks = {}, set(), {}
         self._jobs, self._turns = {}, {}
+        # {resolved absolute path: (chat id, run id)}: the file a run writes, for the whole process (4.7, Q5).
+        self._claims = {}
+        self._claims_changed = threading.Condition(self._lock)
 
     # -- liveness --------------------------------------------------------------------------------------------------
 
@@ -753,6 +770,14 @@ class RunExecutor:
                 self._stopped_before_start(handle, handle)
                 return
             record = (store.load_chat(self.hub.root, chat_id).get('runs') or {}).get(run_id) or {}
+            target = ((record.get('checkpoint') or {}).get('action') or {}).get('target')
+            if record.get('skill') == 'revise' and isinstance(target, str) and target:
+                # A revision reads its file when it starts: it waits before, so that it never loses another's edit.
+                try:
+                    self.claim_file(handle, self.hub.root / target, relative=target, running=False)
+                except KeyboardInterrupt:
+                    self._stopped_before_start(handle, handle)
+                    return
             job = (record.get('job') or {}).get('id')
             with self._lock:
                 holder = self._jobs.get(job) if job else None
@@ -805,8 +830,46 @@ class RunExecutor:
             self._apply(handle.chat_id, handle.run_id, event, **({} if event == 'stop' else {'reason': reason}))
         self._forget(handle)
 
+    def claim_file(self, handle, path, *, relative, running):
+        """Claim a file this run writes; while another open run holds it, the record waits (`waiting/file`, with
+        `target`) and continues by itself when that run ends or pauses. `running`: the run already runs (a write
+        through approval), so it is admitted again after the wait. Raises KeyboardInterrupt on a pause or stop."""
+        if not handle.run_id:
+            return
+        resolved, key, waited = str(Path(path).resolve()), (handle.chat_id, handle.run_id), False
+        while True:
+            with self._lock:
+                holder = self._claims.get(resolved)
+                if holder is None or holder == key or holder not in self._live:
+                    self._claims[resolved] = key
+                    break
+                if waited:
+                    self._claims_changed.wait(0.2)
+            if not waited:
+                waited = True
+                self._apply(handle.chat_id, handle.run_id, 'wait_file',
+                            target={'path': relative, 'holder': holder[1], 'holder_chat': holder[0]})
+                handle.state = 'waiting'
+            if handle.cancel.is_set() or self.hub._closing:
+                raise KeyboardInterrupt
+        if waited and running:
+            admitted = self._apply(handle.chat_id, handle.run_id, 'admit')
+            if admitted is None or admitted.get('state') != 'running':
+                raise KeyboardInterrupt
+            handle.state = 'running'
+
+    def _release_claims(self, handle):
+        # Caller holds self._lock.
+        key = (handle.chat_id, handle.run_id)
+        released = [path for path, holder in self._claims.items() if holder == key]
+        for path in released:
+            del self._claims[path]
+        if released:
+            self._claims_changed.notify_all()
+
     def _forget(self, handle):
         with self._lock:
+            self._release_claims(handle)
             if self._by_child.get((handle.chat_id, handle.child_id)) is handle:
                 del self._by_child[(handle.chat_id, handle.child_id)]
             if handle.run_id and self._live.get((handle.chat_id, handle.run_id)) is handle:
