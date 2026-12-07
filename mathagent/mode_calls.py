@@ -815,8 +815,13 @@ class ModeOrchestrator(Orchestrator):
                                     'and use the available ordinary tools for its remaining objectives.')
                 attempts, waiting, unsure = routed_attempts(self.state)
                 can_start = bool(tools) and not self.state.get('force_final')
-                startable = waiting if can_start else []
-                if startable:
+                # Work of this request still running in the background: what needs its result starts after it (5.5).
+                running = any(c.get('status') == 'running' for c in self.state['children'])
+                startable = waiting if can_start and not running else []
+                if waiting and running:
+                    instruction += ('\nThese objectives wait for work still running; they start after it.\n'
+                                    + json.dumps(waiting, ensure_ascii=False))
+                elif startable:
                     instruction += (
                         '\nThese objectives of the current request needed an earlier result and have not started. '
                         'The results above are now available. Delegate them now with the listed mode and files (and format, for a document; target, for a revise). '

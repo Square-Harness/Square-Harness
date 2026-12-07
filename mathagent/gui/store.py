@@ -1389,9 +1389,39 @@ def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=Non
     its model context as given."""
     chat = load_chat(root, chat_id)
     start = max(i for i, m in enumerate(history) if m.get('role') == 'user')
+    stamp = _now()
+    items = _turn_items(history[start:], calls, stamp, echo_user=echo_user, mode=mode, files=files,
+                        attached_files=attached_files, user_content=user_content, project_snapshot=project_snapshot,
+                        image_refs=image_refs, job_id=job_id, source_coverage=source_coverage,
+                        display_answer=display_answer, readings=readings, reasoning_effort=reasoning_effort, model=model)
+    first = 1 if items and items[0]['role'] == 'user' else 0
+    items[first:first] = [dict(item) for item in read]
+    if notices:
+        items.append({'role': 'notice', 'content': '\n'.join(dict.fromkeys(notices)), 'time': stamp})
+    # The model context may drop old turns to fit; the transcript never does.
+    chat.pop('direct_reading', None)
+    if chat.get('mode') == 'free':
+        chat['history'].extend(_tagged(history[start:], tag))
+        for item in items:
+            if tag is not None and not tag.startswith('card:') and item.get('role') != 'user':
+                item.setdefault('chain', tag)
+    else:
+        chat['history'] = history
+    chat['transcript'].extend(items)
+    if not chat['title']:
+        chat['title'] = one_line(history[start]['content'] if user_content is None else user_content, 80)
+    _save_chat(root, chat)
+
+
+def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), attached_files=(), user_content=None,
+                project_snapshot=None, image_refs=(), job_id=None, source_coverage=None, display_answer=None,
+                readings=None, reasoning_effort=None, model=None):
+    """The transcript items of a turn's (or a step's) messages. A work update's assistant message is not a model
+    call: it takes no thinking or stats."""
     calls = [call for call in calls if not call.get('discarded')]
-    stamp, index, items, figures = _now(), 0, [], []
-    for message in history[start:]:
+    index, items, figures = 0, [], []
+    last = messages[-1] if messages else None
+    for message in messages:
         if message['role'] != 'tool' and figures:
             # Sandbox figures follow the whole block of tool results, keeping calls and results paired.
             items.extend(figures)
@@ -1414,21 +1444,24 @@ def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=Non
                 item['content'] = user_content
         if mode and message['role'] != 'user':
             item['mode'] = mode  # which workflow answered (Default mode mixes them)
+        if message.get('work_update'):
+            item['work_update'] = message['work_update']
         if message['role'] == 'assistant':
-            if display_answer is not None and message is history[-1]:
+            if display_answer is not None and message is last:
                 item['content'] = display_answer
                 item['notebook_display'] = True
-            if source_coverage is not None and message is history[-1]:
+            if source_coverage is not None and message is last:
                 item['source_coverage'] = source_coverage
-            if readings is not None and message is history[-1]:
+            if readings is not None and message is last:
                 item['readings'] = readings  # the independent readings behind a combined answer
             if job_id and mode == 'check':
                 item['job_id'] = job_id
             if message.get('tool_calls'):
                 item['tool_calls'] = message['tool_calls']
-            if index < len(calls):
-                item['thinking'], item['stats'] = calls[index]['thinking'], calls[index]['stats']
-            index += 1
+            if not message.get('work_update'):
+                if index < len(calls):
+                    item['thinking'], item['stats'] = calls[index]['thinking'], calls[index]['stats']
+                index += 1
         elif message['role'] == 'tool':
             item['tool_name'] = message.get('tool_name', '')
             experiment = _tool_experiment(message)
@@ -1436,23 +1469,55 @@ def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=Non
                 figures.append(experiment)
         items.append(item)
     items.extend(figures)
-    first = 1 if items and items[0]['role'] == 'user' else 0
-    items[first:first] = [dict(item) for item in read]
+    return items
+
+
+@_locked_chat
+def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), taking=()):
+    """The end of a step of a chain, in one write (W5): its new messages (``messages[committed:]`` without the
+    foreign ones) appended to the history with ``chain`` and shown as transcript items (``commit``; a step that did
+    not finish adds only ``items``, its discarded reply and notice), its notices, the chain's state with ``committed``
+    and ``seen_history``, the events it took removed, the chains settled. A chain that ended its step with runs
+    still open or events pending is saved ``waiting``. Returns the saved state."""
+    chat = load_chat(root, chat_id)
+    state = copy.deepcopy(state)
+    chain = state.get('id')
+    stamp = _now()
+    new_items = []
+    if commit:
+        committed = state.get('committed', state.get('history_prefix_count', 0))
+        messages = [m for m in (state.get('messages') or [])[committed:] if not m.get('foreign')]
+        new_items = _turn_items(messages, calls, stamp, echo_user=False, mode='free')
+        chat['history'].extend(_tagged(messages, chain))
+        state['committed'] = len(state.get('messages') or [])
+        if state.get('status') == 'complete':
+            state['replied'] = True
+        if not chat['title']:
+            chat['title'] = one_line(state.get('query') or '', 80)
+    new_items.extend(dict(item) for item in items)
     if notices:
-        items.append({'role': 'notice', 'content': '\n'.join(dict.fromkeys(notices)), 'time': stamp})
-    # The model context may drop old turns to fit; the transcript never does.
-    chat.pop('direct_reading', None)
-    if chat.get('mode') == 'free':
-        chat['history'].extend(_tagged(history[start:], tag))
-        for item in items:
-            if tag is not None and not tag.startswith('card:') and item.get('role') != 'user':
-                item.setdefault('chain', tag)
-    else:
-        chat['history'] = history
-    chat['transcript'].extend(items)
-    if not chat['title']:
-        chat['title'] = one_line(history[start]['content'] if user_content is None else user_content, 80)
+        new_items.append({'role': 'notice', 'content': '\n'.join(dict.fromkeys(notices)), 'time': stamp})
+    for item in new_items:
+        if item.get('role') != 'user':
+            item.setdefault('chain', chain)
+    chat['transcript'].extend(new_items)
+    state['seen_history'] = len(chat['history'])
+    take_events(chat, taking)
+    _step_status(chat, state)
+    _set_chain(chat, state)
+    _bump(chat)
     _save_chat(root, chat)
+    return state
+
+
+def _step_status(chat, state):
+    """A step that ended (replied, failed, ran out of budget) while its chain still has runs open or events
+    pending leaves the chain `waiting`; the chain ends as `ended_as` once nothing is left (3.6, 3.10)."""
+    if state.get('status') in ('complete', 'failed', 'budget_exhausted', 'incomplete', 'waiting') and chain_open(
+            chat, {**state, 'status': 'complete'}):
+        if state['status'] != 'waiting':
+            state['ended_as'] = 'complete' if state['status'] == 'complete' else state['status']
+        state['status'] = 'waiting'
 
 
 def _tagged(messages, tag):
@@ -1946,9 +2011,11 @@ def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_
 
 
 @_locked_chat
-def apply_runs(root, chat_id, changes, *, live=None, touch=False):
+def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, events=(), take=(), items=()):
     """Several transitions in one write. `changes`: (run id, event, keyword arguments, card fields or None); a run
-    may appear more than once (applied in order). Refused changes are skipped. Returns (chat, applied, refused):
+    may appear more than once (applied in order). Refused changes are skipped. In the same write (Pause all, Resume
+    all, Stop all: 7.1): `chains` {chain id: {key: value, or None to remove it}}, `events` (kind, chain, fields) added
+    to the inbox, `take` event ids removed, `items` appended to the transcript. Returns (chat, applied, refused):
     applied (run id, record, actions), refused (run id, Refused)."""
     chat = load_chat(root, chat_id)
     _ensure_runs(chat, live)
@@ -1965,10 +2032,40 @@ def apply_runs(root, chat_id, changes, *, live=None, touch=False):
             if item is not None:
                 _update_card(item, card)
         if record is not before:
+            _wake_event(chat, before, record, event)
             applied.append((run_id, record, actions))
+    for ident, fields in (chains or {}).items():
+        state = chain_state(chat, ident)
+        if state is not None:
+            for key, value in fields.items():
+                if value is None:
+                    state.pop(key, None)
+                else:
+                    state[key] = value
+    for kind, chain, fields in events:
+        push_event(chat, kind, chain, **(fields or {}))
+    take_events(chat, take)
+    chat['transcript'].extend(dict(item) for item in items)
+    _settle_chains(chat)
     _bump(chat)
-    _save_chat(root, chat, touch=touch)
+    _save_chat(root, chat, touch=touch or bool(items))
     return chat, applied, refused
+
+
+def _wake_event(chat, before, record, event=None):
+    """W7: the end of a step's delegated run wakes its chain: `run_end` when it finished or failed, `run_paused`
+    when it paused after a provider error. Pauses and stops by the user wake nothing (3.8), nor a record reconciled
+    with a child its chain already recorded."""
+    origin = record.get('origin') or {}
+    if (record.get('kind') != 'delegated' or origin.get('by') != 'step' or not origin.get('chain')
+            or event == 'reconcile'):
+        return
+    if (before or {}).get('state') == record.get('state'):
+        return
+    if record.get('state') in ('finished', 'failed'):
+        push_event(chat, 'run_end', origin['chain'], run=record['id'])
+    elif record.get('state') == 'paused' and record.get('reason') == 'retryable_error':
+        push_event(chat, 'run_paused', origin['chain'], run=record['id'])
 
 
 @_locked_chat
@@ -1981,6 +2078,10 @@ def apply_run(root, chat_id, run_id, event, *, card=None, job=None, live=None, u
     record, actions = _apply(chat, run_id, event, kwargs)
     if isinstance(usage, dict) and record is not before:
         record['usage'] = dict(usage)
+    if record is not before:
+        _wake_event(chat, before, record, event)
+        if record.get('state') in runs.FINAL:
+            _settle_chains(chat)  # a waiting chain whose last run was stopped closes without a step (3.10)
     if job and record.get('job') is not None:
         record['job'] = {**record['job'], 'id': job}
     if card:
@@ -2161,10 +2262,14 @@ def usage_total(chat, budget):
 
 
 @_locked_chat
-def save_assistant(root, chat_id, state, *, taking=()):
+def save_assistant(root, chat_id, state, *, taking=(), ending=False):
     """Checkpoint the parent and its child identities in the same atomic chat file. `taking`: the inbox events
-    this step took, removed by this write (W3)."""
+    this step took, removed by this write (W3). `ending`: the step ends with this write (its status is mapped as in
+    commit_step)."""
     chat = load_chat(root, chat_id)
+    if ending:
+        state = copy.deepcopy(state)
+        _step_status(chat, state)
     _set_chain(chat, state)
     if taking:
         take_events(chat, taking)
@@ -2187,6 +2292,34 @@ def drop_message(root, chat_id, chain_id, event_ids, reason=None):
                                        'time': _now(), 'discarded': True, 'chain': chain_id})
     _bump(chat)
     _save_chat(root, chat)
+    return chat
+
+
+@_locked_chat
+def hold_events(root, chat_id, chain_id, drop_ids, keep_ids):
+    """A step of an existing chain ended before it took its events: `drop_ids` leave the inbox, the run events
+    `keep_ids` stay and the chain is held (Resume all continues it), so that a result is never lost and a step that
+    cannot start is not started again by itself. One write."""
+    chat = load_chat(root, chat_id)
+    take_events(chat, drop_ids)
+    state = chain_state(chat, chain_id)
+    if keep_ids and state is not None and not state.get('held'):
+        state['held'] = True
+    _bump(chat)
+    _save_chat(root, chat)
+    return chat
+
+
+@_locked_chat
+def resume_chain(root, chat_id, chain_id):
+    """Resume all for one chain: it is no longer held and a `resume` event starts its step. One write."""
+    chat = load_chat(root, chat_id)
+    state = chain_state(chat, chain_id)
+    if state is not None:
+        state.pop('held', None)
+    push_event(chat, 'resume', chain_id)
+    _bump(chat)
+    _save_chat(root, chat, touch=False)
     return chat
 
 
@@ -2278,6 +2411,26 @@ def chain_user_index(chat, chain_id, hint=None):
     return next((i for i in range(len(items) - 1, -1, -1) if items[i].get('role') == 'user'), len(items))
 
 
+def foreign_messages(chat, chain_id, seen):
+    """What other chains (and card answers) added to the history since a chain last looked, reduced to text (3.5):
+    user messages, and assistant messages that have text, each marked `foreign` with its tag. Tool transactions
+    of other chains are left out: they must not count as this chain's tool results."""
+    history = chat.get('history') or []
+    seen = seen if type(seen) is int and 0 <= seen <= len(history) else len(history)
+    found = []
+    for message in history[seen:]:
+        tag = message.get('chain')
+        if tag == chain_id or not isinstance(message, dict):
+            continue
+        content = message.get('content') if isinstance(message.get('content'), str) else ''
+        if message.get('role') == 'user':
+            found.append({'role': 'user', 'content': content, 'foreign': tag or 'earlier',
+                          **({'images': copy.deepcopy(message['images'])} if message.get('images') else {})})
+        elif message.get('role') == 'assistant' and content.strip():
+            found.append({'role': 'assistant', 'content': content, 'foreign': tag or 'earlier'})
+    return found
+
+
 def child_view(chat, child):
     """A chain's child merged with its run's saved checkpoint while the run is open (the stub keeps the transaction
     state; the record's checkpoint holds the worker's fields)."""
@@ -2311,6 +2464,9 @@ def _set_chain(chat, state):
     previous = chat.get('assistant_state') or {}
     ident = (state or {}).get('id')
     chains = _chain_map(chat)
+    saved = chain_state(chat, ident)
+    if isinstance(state, dict) and isinstance(saved, dict) and saved.get('held') and 'held' not in state:
+        state['held'] = True  # `held` is written by Pause all and cleared by Resume all, never by a step's checkpoint
     if ident and ident in chains:
         chains[ident] = state  # an older chain still open
     else:
@@ -2340,7 +2496,9 @@ def _settle_chains(chat):
     for state in [chat.get('assistant_state') or {}, *list(chains.values())]:
         if not isinstance(state, dict) or state.get('status') != 'waiting' or chain_open(chat, {**state, 'status': 'complete'}):
             continue
-        state['status'] = 'complete' if state.get('answer') or state.get('committed') else 'stopped'
+        ended = state.pop('ended_as', None)
+        state['status'] = ('complete' if state.get('replied') or state.get('answer') else
+                           ended if ended in ('failed', 'budget_exhausted') else 'stopped')
         _bump(chat)
     for ident, state in list(chains.items()):
         if not chain_open(chat, state):

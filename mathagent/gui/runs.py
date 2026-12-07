@@ -250,24 +250,20 @@ def summary(record):
                        if isinstance(record.get('target'), dict) else None)}
 
 
-def resumable_by_all(record, turn):
-    """Whether Resume all would resume this paused run: a card or page run, or a delegated run of a paused turn
-    that Resume all restarts (no live turn)."""
-    if record.get('state') != 'paused':
-        return False
-    if record.get('kind') != 'delegated':
-        return True
-    return bool(turn.get('resumable')) and not turn.get('live') and record.get('for') == turn.get('id')
+def resumable_by_all(record, turn=None):
+    """Whether Resume all resumes this paused run: every paused run except the workers of an investigation (their
+    investigation resumes them), 7.1 of the stage-2 specification."""
+    return record.get('state') == 'paused' and (record.get('origin') or {}).get('by') != 'investigation'
 
 
 def controls(turn, runs):
-    """The three conversation controls (page state, 6.1 of the stage-1 specification). ``turn``: its id, status,
-    resumable and live flags; ``runs``: effective records."""
+    """The three conversation controls (7.1 of the stage-2 specification). ``turn``: the conversation's step and
+    chains (live: a step is live; resumable: a chain paused during a step, or held with events); ``runs``: effective
+    records."""
     live = turn.get('live') and turn.get('status') in ('running', 'starting')
     pause_all = bool(live) or any(r.get('state') in ('waiting', 'running') for r in runs)
     pausing = any(r.get('state') == 'pausing' for r in runs) or turn.get('status') == 'pausing'
-    resume_all = not pausing and ((not turn.get('live') and bool(turn.get('resumable')))
-                                  or any(resumable_by_all(r, turn) for r in runs))
+    resume_all = not pausing and (bool(turn.get('resumable')) or any(resumable_by_all(r, turn) for r in runs))
     stop_all = (pause_all or resume_all or bool(turn.get('live'))
                 or any(r.get('state') == 'pausing' and not r.get('stop_requested') for r in runs))
     return {'pause_all': pause_all, 'resume_all': resume_all, 'stop_all': stop_all}
@@ -750,6 +746,29 @@ class RunExecutor:
             raise
         return 'started', handle
 
+    def prepare_resume(self, chat_id, record):
+        """Resume all, for a paused run of a step (7.1): a handle that carries the record from now on (so that the
+        resume write sees it live). Returns the handle, or None when the child already has one."""
+        child_id = (record.get('origin') or {}).get('child')
+        key = (chat_id, child_id)
+        frozen = record.get('frozen') or {}
+        handle = RunHandle(chat_id, child_id, model=record.get('model'), reasoning_effort=frozen.get('reasoning_effort'),
+                           title=record.get('request') or '')
+        with self._lock:
+            if key in self._by_child:
+                return None
+            self._by_child[key] = handle
+        self._carry(handle, record['id'])
+        handle.resumed = True
+        handle.name(record['id'])
+        return handle
+
+    def launch_resumed(self, handle, work):
+        """Start the thread of a run resumed by Resume all (its record was resumed in that write)."""
+        handle.thread = threading.Thread(target=self._run_thread, args=(handle, work),
+                                         name='square-run-' + handle.run_id, daemon=True)
+        handle.thread.start()
+
     def _carry(self, handle, run_id):
         with self._lock:
             handle.run_id = run_id
@@ -810,11 +829,6 @@ class RunExecutor:
             self.hub._advance(handle)
             self.hub._publish_runs(chat_id)
             self.hub.run_ended(handle)
-
-    def wait_run(self, turn, handle):
-        """Block until a run ends (the blocking delegation of a turn, until steps stop waiting). The turn's pause
-        or stop follows into the run."""
-        return self._wait(turn, handle)
 
     def hub_state(self, chat_id):
         from . import store
@@ -997,9 +1011,11 @@ class RunExecutor:
             chat = store.load_chat(self.hub.root, chat_id)
         except (OSError, ValueError, store.NotFound):
             return True
-        state = chat.get('assistant_state') or {}
+        chain = getattr(turn, 'chain', None)
+        state = (store.chain_state(chat, chain) if chain else None) or chat.get('assistant_state') or {}
         turn_id = state.get('id')
-        resumable = state.get('status') in PAUSED_TURN
+        # A waiting chain's runs go on after its step: they are its work, carried by their own handles.
+        resumable = state.get('status') in PAUSED_TURN + ('waiting',)
         reason = 'user' if turn.cancel.is_set() and not self.hub._closing else 'interrupted'
         complete = {c.get('id'): c for c in state.get('children') or [] if isinstance(c, dict) and c.get('status') == 'complete'}
         changes = []

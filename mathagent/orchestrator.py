@@ -268,6 +268,18 @@ Do not paraphrase the same objective, raise effort, or use another worker to
 evade it. Use an available independent capability or explain the blocker.
 """
 
+# Keys the conversation loop puts on messages (2.6, 3.5 of the stage-2 specification); never sent to a model.
+LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call')
+
+# A step of the interface's conversation loop: delegated work runs in the background (stage 2). The sentence on the
+# pause_run and stop_run tools is added with those tools.
+POLICY_BACKGROUND = """
+Delegated work runs in the background. `delegate` returns at once with a run id; the work's card is shown to the user.
+After starting work, end your reply without writing anything: the user sees the card. When a run ends, its result
+reaches you as a read_result call and a delegate result; then report it, or start the next work. Do not wait, poll or
+repeat a run that is still working; the work status line lists them.
+"""
+
 # Where the interface draws an ```email block as a letter (frontend/src/email.ts reads the same format).
 POLICY_EMAIL = """
 A message the user will send (an email, a reply, a letter to paste) goes in a fenced block whose language is
@@ -567,11 +579,12 @@ def _without_notes(messages):
     return kept
 
 
-def _delegate_schema():
+def _delegate_schema(background=False):
     return {'type': 'function', 'function': {
         'name': 'delegate',
         'description': 'Run one existing mathematical worker for a precise objective. '
-                       'The worker returns before you decide the next step. A proof can pin an explicit PDF or '
+                       + ('The worker runs in the background; its result arrives in a later message. ' if background else
+                          'The worker returns before you decide the next step. ') + 'A proof can pin an explicit PDF or '
                        'cached doc-ID in files. To use only verified passages from a specific research entry, '
                        'name its exact entry ID in the proof objective.',
         'parameters': copy.deepcopy(TASK_SCHEMA),
@@ -739,6 +752,11 @@ class Orchestrator:
             self.state['workspace_overview'], self.state['workspace_paths'] = workspace_overview(workspace)
         self.state['images'] = copy.deepcopy(getattr(self.agent, 'image_refs', []))
         self.state['history_prefix_count'] = len(self.state['messages']) - 1
+        # What of `messages` the conversation's history already holds (its steps commit from here), and how much
+        # of the conversation's history this chain has seen (messages appended later by others are foreign).
+        self.state['committed'] = self.state['history_prefix_count']
+        self.state['seen_history'] = getattr(self, 'seen_history', None) if isinstance(
+            getattr(self, 'seen_history', None), int) else len(original)
 
     @staticmethod
     def _conversation_text(record):
@@ -793,7 +811,7 @@ class Orchestrator:
                 'their omission here is not evidence that a claim was verified. Index: ' + json.dumps(archived)})
         return messages
 
-    def _restore(self, state, query, files):
+    def _restore(self, state, query, files, wake=False):
         state = copy.deepcopy(state)
         if not isinstance(state, dict) or state.get('version') != STATE_VERSION:
             raise ValueError('Unsupported assistant checkpoint')
@@ -822,7 +840,10 @@ class Orchestrator:
                 row for row in state.get('workspace_overview', '').splitlines()
                 if not is_project_notebook(row.partition(' · ')[0]))
         self.state = state
-        self.state['resumed_checkpoint'] = True
+        if not wake:  # a wake-up continues a waiting chain: it is not a resume
+            self.state['resumed_checkpoint'] = True
+        self.state.setdefault('committed', self.state.get('history_prefix_count', 0))
+        self.state.setdefault('seen_history', len(self.state['history']))
         from . import images
         images.restore(self.agent, self.state)
         self.state.setdefault('blockers', [])
@@ -977,7 +998,7 @@ class Orchestrator:
                        'Which part of a long section, from 1 (the default).'}}, ['section'])
 
     def _tools(self):
-        tools = [_delegate_schema(), schema('read_result',
+        tools = [_delegate_schema(getattr(self, 'background_runs', False)), schema('read_result',
             'Retrieve a previously delegated worker result without rerunning the worker. A job_id from an earlier turn '
             'of this conversation returns what that job saved.',
             {'job_id': {'type': 'string'}}, ['job_id']), schema('read_conversation',
@@ -1152,8 +1173,9 @@ class Orchestrator:
     def _model_messages(self):
         # `notebook_source`: a turn saved before notebooks were read with the memory tool, which resumes with it, or
         # a skill the user selected whose request names another project (mode_calls).
-        messages = with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'),
-                                          self.state.get('history_prefix_count', 0))
+        messages = with_notebook_evidence([{key: value for key, value in message.items() if key not in LOOP_KEYS}
+                                           for message in copy.deepcopy(self.state['messages'])],
+                                          self.state.get('notebook_source'), self.state.get('history_prefix_count', 0))
         return _without_notes(messages) if self._notes_dropped() else messages
 
     def _notes_dropped(self):
@@ -1324,6 +1346,9 @@ class Orchestrator:
                 ' You may instead perform the promised next step with an available tool.' if tools else
                 ' No further tools are available: report confirmed references with their evidence '
                 'levels and clearly identify details that remain unconfirmed.')})
+        status_line = self.work_status() if callable(getattr(self, 'work_status', None)) else ''
+        if status_line:
+            payload['messages'].append({'role': 'user', 'content': status_line})
         if not tools and (self.state.get('empty_final_retried') or not self.state['children']):
             instruction = ('CONTROLLER FINAL ANSWER REQUEST: answer the current user request directly. '
                            'Tools are unavailable. Use earlier findings only when relevant to this request. '
@@ -1405,6 +1430,8 @@ class Orchestrator:
                          'with empty files. Preserve the full public question including date range and language. '
                          'For a follow-up continuing the previous public subject, set continues_web_topic=true '
                          'so the scoped reader receives the previous public objective. Leave it false for a new topic.')
+        if getattr(self, 'background_runs', False):
+            parts.append(POLICY_BACKGROUND)
         if 'write_file' in names:
             parts.append(POLICY_WRITE)
         if 'read_guide' in names:
@@ -1776,7 +1803,8 @@ class Orchestrator:
         for message in self.state['history']:
             if message.get('role') == 'user' and found:
                 found['fresh'] = False
-            if message.get('role') == 'tool' and found and message.get('tool_call_id') == found['call']:
+            if message.get('role') == 'tool' and found and found['call'] in (message.get('tool_call_id'),
+                                                                             message.get('for_call')):
                 try:
                     result = loads(message.get('content') or '').get('result')
                 except (ValueError, TypeError, AttributeError):
@@ -2085,6 +2113,17 @@ class Orchestrator:
                     return copy.deepcopy(child['result'])
                 if not isinstance(value, dict):
                     raise AgentError('Worker adapter must return a result object')
+                if value.get('status') == 'started' and value.get('run'):
+                    # The run works in the background (5.1): the child keeps its stub until the run's end is
+                    # recorded as a work update; the step ends after this round (Orchestrator.run).
+                    with self._state_lock:
+                        child['status'] = 'running'
+                        child['run'] = value['run']
+                        self._started_runs += 1
+                        self._save()
+                    return {'run': value['run'], 'child_id': child['id'], 'mode': child['action']['mode'],
+                            'job_id': child.get('job_id'), 'status': 'started',
+                            'note': 'Started in the background. Its result arrives in a later message; do not repeat it.'}
                 if not isinstance(value.get('status'), str) or not value['status']:
                     raise AgentError('Worker adapter must preserve an explicit result status')
                 if value.get('job_id') is not None and not isinstance(value['job_id'], str):
@@ -2434,7 +2473,7 @@ class Orchestrator:
             self.state.setdefault('web_evidence', []).extend(fresh)
         return bool(fresh)
 
-    def _append_result(self, pending, result):
+    def _append_result(self, pending, result, extra=None):
         value = result.get('result') or {}
         # A write-up that stopped for missing material goes back to the main agent once in a turn; the second time,
         # its needs are the reply (see _document_answer). What to do next is told to the model in its tool result.
@@ -2442,8 +2481,16 @@ class Orchestrator:
         if handed_back:
             result = dict(result, next_step=WRITEUP_HAND_BACK)
         message = {'role': 'tool', 'tool_name': pending['call']['function']['name'],
-                   'tool_call_id': pending['call']['id'], 'content': json.dumps(result, ensure_ascii=False)}
+                   'tool_call_id': pending['call']['id'], **(extra or {}), 'content': json.dumps(result, ensure_ascii=False)}
         self.state['messages'].append(message)
+        self._result_rules(pending, result, handed_back)
+        self._save()
+        self.emit('result', message['content'])
+
+    def _result_rules(self, pending, result, handed_back):
+        """What a tool result decides for the rest of the chain (a result returned now, or a run's end recorded as a
+        work update): progress, final answers, the required worker, an unreviewed proof, a write-up's hand-back."""
+        value = result.get('result') or {}
         pending['status'] = 'complete'
         pending['progress'] = self._made_progress(pending, result)
         error = value.get('error') if isinstance(value, dict) else None
@@ -2499,8 +2546,6 @@ class Orchestrator:
             # Optional precision is not an unfinished obligation. Finish this
             # simple lookup even if the model would prefer another citation hunt.
             self.state['force_final'] = True
-        self._save()
-        self.emit('result', message['content'])
 
     def _required_worker(self, pending):
         """The result of the worker the user selected, once every call of its batch has returned; None before.
@@ -2515,10 +2560,18 @@ class Orchestrator:
                  if p is pending or (pending.get('batch_id') and p.get('batch_id') == pending['batch_id'])]
         if any(p['status'] != 'complete' for p in batch):
             return None
+        # A run's end arrives after its batch left pending_calls: the batch is also the chain's children started with
+        # it, all complete (a review and its literature review end in either order).
+        children = [c for c in self.state['children'] if c.get('id') == pending.get('child_id')
+                    or (pending.get('batch_id') and c.get('batch_id') == pending['batch_id'])]
+        if any(c.get('status') != 'complete' for c in children):
+            return None
         selected = next((p for p in batch if p['call']['function']['name'] == 'delegate'
                          and isinstance(p['call']['function']['arguments'], dict)
                          and p['call']['function']['arguments'].get('mode') == required), None)
         child = selected and next((c for c in self.state['children'] if c['id'] == selected.get('child_id')), None)
+        if child is None:
+            child = next((c for c in children if (c.get('action') or {}).get('mode') == required), None)
         return child['result'] if child and child['status'] == 'complete' and isinstance(child.get('result'), dict) else None
 
     def _reference_only_request(self):
@@ -2846,17 +2899,93 @@ class Orchestrator:
         self.emit('end', '')
         return self._finish('complete', answer)
 
-    def run(self, query, *, files=(), history=(), state=None):
+    def record_updates(self, updates):
+        """Record the ends of runs this chain started, in order (5.3): each becomes a work update, a read_result call
+        and its delegate result, and the result rules apply to it as to a result returned at once. ``updates``: dicts
+        {kind: run_end | run_paused, run, child_id, call, value, checkpoint, error} read from the run records."""
+        for update in updates or ():
+            rid = update.get('run')
+            with self._state_lock:
+                child = next((c for c in self.state['children'] if c.get('id') == update.get('child_id')), None)
+                if child is None or not rid:
+                    continue
+                if update.get('kind') == 'run_end' and child.get('status') == 'complete':
+                    continue  # already recorded (a resumed step that saved it before pausing)
+                seen = self.state.setdefault('updates_seen', {})
+                seen[rid] = number = seen.get(rid, 0) + 1
+                call_id = f'{rid}_update_{number}'
+                mode = (child.get('action') or {}).get('mode')
+                if update.get('kind') == 'run_end':
+                    saved = update.get('checkpoint')
+                    if isinstance(saved, dict):
+                        kept = {key: child[key] for key in ('id', 'action', 'batch_id', 'turn_id', 'call_id') if key in child}
+                        child.clear()
+                        child.update(copy.deepcopy(saved), **kept)
+                        child.pop('budget', None)
+                    value = update.get('value') if isinstance(update.get('value'), dict) else {
+                        'status': 'failed', 'error': {'code': 'no_result', 'message': 'The run ended without a saved result.',
+                                                      'retryable': False}}
+                    child['status'] = 'complete'
+                    child['run'] = rid
+                    child['result'] = copy.deepcopy(value)
+                    child['job_id'] = value.get('job_id') or child.get('job_id') or child['id']
+                    receipt = {'job_id': child['job_id'], 'child_id': child['id'], 'mode': mode, 'run': rid,
+                               'result': copy.deepcopy(child['result']),
+                               **({'files_left_out': copy.deepcopy(child['files_left_out'])} if child.get('files_left_out') else {})}
+                else:
+                    error = update.get('error') if isinstance(update.get('error'), dict) else {}
+                    receipt = {'job_id': child.get('job_id'), 'child_id': child['id'], 'mode': mode, 'run': rid,
+                               'status': 'paused', 'error': {'code': error.get('code'), 'message': error.get('message'),
+                                                             'retryable': True},
+                               'note': 'The run paused after a provider error. Resume all continues it.'}
+                self.state['messages'].append({'role': 'assistant', 'content': '', 'work_update': rid, 'tool_calls': [
+                    {'id': call_id, 'type': 'function',
+                     'function': {'name': 'read_result', 'arguments': {'job_id': child['id']}}}]})
+            if update.get('kind') == 'run_end':
+                self._record_blocker(mode, child['result'], self._delegate_target(child['action']))
+            pending = {'call': {'id': call_id, 'type': 'function',
+                                'function': {'name': 'delegate', 'arguments': copy.deepcopy(child.get('action') or {})}},
+                       'status': 'complete', 'child_id': child['id'], 'batch_id': child.get('batch_id')}
+            self._append_result(pending, receipt, extra={'work_update': rid, 'for_call': update.get('call')})
+
+    def _keep_wake(self):
+        """Save what the hub gives a wake-up or resume step (``wake_inputs``: foreign messages, work updates) in the
+        state, in the checkpoint that takes the step's events: a pause before they are recorded loses nothing."""
+        wake, self.wake_inputs = getattr(self, 'wake_inputs', None), None
+        if not wake:
+            return
+        earlier = self.state.get('wake_pending') or {}
+        self.state['wake_pending'] = {'foreign': copy.deepcopy(wake.get('foreign') or []),
+                                      'seen_history': wake.get('seen_history'),
+                                      'updates': (earlier.get('updates') or []) + copy.deepcopy(wake.get('updates') or [])}
+
+    def _take_wake(self):
+        """Give the chain what happened while it waited (3.5): the other chains' words since it last looked (text
+        only) and the work updates of the events its steps took."""
+        with self._state_lock:
+            wake = self.state.pop('wake_pending', None)
+            if not wake:
+                return
+            # Foreign messages are already in the conversation's history: a commit skips them (store.commit_step).
+            self.state['messages'].extend(copy.deepcopy(m) for m in wake.get('foreign') or () if isinstance(m, dict))
+            if isinstance(wake.get('seen_history'), int):
+                self.state['seen_history'] = wake['seen_history']
+            self._save()
+        self.record_updates(wake.get('updates'))
+
+    def run(self, query, *, files=(), history=(), state=None, wake=False):
         self._retired_calls = set()
+        self._started_runs = 0
         if state is None:
             self._new_state(query, files, history)
             numerics = self._numerics()
             if numerics is not None:
                 numerics.new_turn()  # One sanity-check allowance per user turn.
         else:
-            self._restore(state, query, files)
-            if self.state['status'] in ('complete', 'failed'):
+            self._restore(state, query, files, wake=wake)
+            if self.state['status'] in ('complete', 'failed') and not getattr(self, 'wake_inputs', None):
                 return self._result()
+            self._keep_wake()
         self.state['status'] = 'running'
         self._save()
         try:
@@ -2874,6 +3003,9 @@ class Orchestrator:
                                              and last.get('final_recovery') is not True)
             if handoff is not None:
                 return handoff
+            self._take_wake()
+            if self._started_runs:
+                return self._finish('waiting')  # the step ends once its work is started (5.2)
             # Old reading loops could use every call without retrying their empty
             # final answer. Permit one saved final-only rescue, without resetting
             # actions, usage or the original limits.
@@ -2917,6 +3049,8 @@ class Orchestrator:
                 if assistant.get('tool_calls'):
                     self._prepare_calls(assistant)
                     self._complete_pending(allow_tools=tools_enabled)
+                    if self._started_runs:
+                        return self._finish('waiting')
                     if not tools_enabled:
                         return self._finish('incomplete', assistant['content'],
                             'The main agent requested an action while further tools were disabled.')
