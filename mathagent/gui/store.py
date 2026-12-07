@@ -1472,10 +1472,15 @@ def record_discarded(root, chat_id, content, reason, *, files=(), attached_files
 
 
 @_locked_chat
-def append_items(root, chat_id, items, *, images=None, assistant_state=None, touch=True, review_from=False):
+def append_items(root, chat_id, items, *, images=None, assistant_state=None, touch=True, review_from=False, expire=False):
     """Append display items (Default mode messages and route cards); returns the first index. `review_from`: a
-    conversation the memory review has never followed is followed from these items on (memory_review)."""
+    conversation the memory review has never followed is followed from these items on (memory_review). `expire`: a
+    new request the user typed, after which a Proof still offered (open_proof_offer) is offered no more."""
     chat = load_chat(root, chat_id)
+    if expire:
+        found = open_proof_offer(chat)
+        if found is not None and found[1] is not chat['transcript'][found[0]]:  # an offer on a reply, not an old card
+            found[1]['status'] = 'expired'
     if images is not None:
         chat['images'] = [dict(ref) for ref in images]
     if assistant_state is not None:
@@ -1489,6 +1494,98 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
         chat['title'] = one_line(first, 80) if first else ''
     _save_chat(root, chat, touch=touch)
     return index
+
+
+# -- the Proof of a famous open problem, offered under the reply that says it is open --------------------------------
+
+OPEN_PROBLEM_CARD = 'Not started: this is a famous open problem.'
+
+
+def legacy_proof_offer(item):
+    """A card an earlier version added under such a reply, not started yet: it is offered the same way."""
+    return (item.get('role') == 'route' and item.get('status') == 'proposed' and item.get('mode') == 'prove'
+            and not item.get('orchestrated') and str(item.get('reason') or '').startswith(OPEN_PROBLEM_CARD))
+
+
+def open_proof_offer(chat):
+    """(index, offer) of the Proof still offered in the conversation's last turn: ``proof_offer`` on its reply with
+    status 'proposed', or an earlier version's card (legacy_proof_offer, then the card itself); None otherwise."""
+    items = chat.get('transcript') or []
+    start = next((i for i in range(len(items) - 1, -1, -1) if items[i].get('role') == 'user'), -1)
+    for index in range(len(items) - 1, start, -1):
+        item = items[index]
+        offer = item.get('proof_offer') if item.get('role') == 'assistant' else None
+        if isinstance(offer, dict) and offer.get('status') == 'proposed':
+            return index, offer
+        if legacy_proof_offer(item):
+            return index, item
+    return None
+
+
+@_locked_chat
+def offer_proof(root, chat_id, offer):
+    """Put the offer of a Proof on the reply of the turn that just committed (its last answer)."""
+    chat = load_chat(root, chat_id)
+    items = chat['transcript']
+    start = next((i for i in range(len(items) - 1, -1, -1) if items[i].get('role') == 'user'), -1)
+    reply = next((item for item in reversed(items[start + 1:]) if item.get('role') == 'assistant'
+                  and not item.get('discarded')), None)
+    if reply is None:
+        return False
+    reply['proof_offer'] = {**offer, 'status': 'proposed'}
+    _save_chat(root, chat)
+    return True
+
+
+def _take(item):
+    """Mark the Proof offered by ``item`` as started; an earlier version's card gives way to the turn that runs it."""
+    if item.get('role') == 'route':
+        item.update(status='dismissed', status_time=_now())
+    else:
+        item['proof_offer']['status'] = 'started'
+
+
+@_locked_chat
+def take_proof_offer(root, chat_id, index):
+    """Take the Proof offered at ``index`` once, in one step under the store's lock: only the offer still open in the
+    last turn. Returns its request, files, effort and model; raises ValueError otherwise."""
+    chat = load_chat(root, chat_id)
+    found = open_proof_offer(chat)
+    if found is None or found[0] != index:
+        raise ValueError('This proof is no longer offered: it has started, or a newer message replaced the offer.')
+    item = chat['transcript'][index]
+    offer = ({key: item.get(key) for key in ('request', 'files', 'effort')} if item.get('role') == 'route'
+             else dict(item['proof_offer']))
+    _take(item)
+    _save_chat(root, chat)
+    return offer
+
+
+@_locked_chat
+def accepted_proof_offer(root, chat_id, index):
+    """The message after the offer at ``index`` accepted it in words and started its Proof: it was taken, not replaced
+    (append_items marked it expired when that message came)."""
+    chat = load_chat(root, chat_id)
+    item = chat['transcript'][index] if 0 <= index < len(chat['transcript']) else {}
+    offer = item.get('proof_offer') if item.get('role') == 'assistant' else None
+    if not (legacy_proof_offer(item) or isinstance(offer, dict) and offer.get('status') in ('proposed', 'expired')):
+        return
+    _take(item)
+    _save_chat(root, chat)
+
+
+@_locked_chat
+def release_proof_offer(root, chat_id, index):
+    """Offer again a Proof whose start failed."""
+    chat = load_chat(root, chat_id)
+    item = chat['transcript'][index] if 0 <= index < len(chat['transcript']) else {}
+    if item.get('role') == 'route' and item.get('status') == 'dismissed':
+        item['status'] = 'proposed'
+    elif isinstance(item.get('proof_offer'), dict) and item['proof_offer'].get('status') == 'started':
+        item['proof_offer']['status'] = 'proposed'
+    else:
+        return
+    _save_chat(root, chat)
 
 
 def without_memory_lines(transcript):

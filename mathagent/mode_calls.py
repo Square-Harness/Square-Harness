@@ -337,9 +337,9 @@ STATEMENT_QUESTION = ('CONTROLLER: the user asked for a proof, but neither the m
 OPEN_PROBLEM_NOTE = ('CONTROLLER: the request asks for a proof of a statement the routing step recognised as a famous open '
                      'problem. Proof was not started. In the user\'s language and briefly: say that it is a famous open '
                      'problem and what is firmly established about its status (no recent claims you cannot verify); say '
-                     'that a Proof run would very likely use its whole budget without settling it, and that the card '
-                     'below this answer can start Proof anyway; offer an explanation of known partial results or a '
-                     'literature review instead. Do not attempt a proof.')
+                     'that a Proof run would very likely use its whole budget without settling it, and that the user can '
+                     'start Proof anyway, with the button below this answer or by saying so in the next message; offer '
+                     'an explanation of known partial results or a literature review instead. Do not attempt a proof.')
 
 
 def statement_missing(query, files=(), history=(), images=(), project=None):
@@ -691,12 +691,15 @@ class ModeOrchestrator(Orchestrator):
         prep.update(status='fallback', reason=reason)
         chosen = (self.required_effort or self.state.get('required_effort')
                   or self.state.get('proof_routing', {}).get('effort') or 'high')
-        query = self.state['query']
-        action = {'mode': 'prove', 'request': query, 'files': list(self.state['files']),
+        action = {'mode': 'prove', 'request': self.state['query'], 'files': list(self.state['files']),
                   'effort': chosen, 'reason': 'Start Proof now from the unchanged original request and context.'}
+        offer = self._accepted_offer()
+        if offer:
+            # An accepted offer ("yes, start it") proves the statement offered, not the words of the answer.
+            action = self._offer_action(action, offer)
         self._validate_delegate(action)
         self._save()
-        self.emit('notice', 'Starting Proof on the request as written.')
+        self.emit('notice', 'Starting Proof on the statement offered.' if offer else 'Starting Proof on the request as written.')
         return {'role': 'assistant', 'content': '', 'tool_calls': [
             {'id': self.state['id'] + '_proof_handoff', 'type': 'function',
              'function': {'name': 'delegate', 'arguments': action}}]}, ''
@@ -957,7 +960,11 @@ class ModeOrchestrator(Orchestrator):
         if function['name'] == 'delegate':
             try:
                 self._validate_delegate(function['arguments'])
-                if _unrelated_proof_task(function['arguments']['request'], self.state['query']):
+                offer = self._accepted_offer()
+                if offer:
+                    # The user accepted the offered Proof: it proves the statement offered, as Start the proof does.
+                    function['arguments'] = self._offer_action(function['arguments'], offer)
+                elif _unrelated_proof_task(function['arguments']['request'], self.state['query']):
                     # An earlier record or another statement can pass for the request; prove the request itself.
                     raise ValueError('The prepared task does not restate the current request')
             except (ValueError, TypeError, KeyError) as exc:
@@ -969,6 +976,23 @@ class ModeOrchestrator(Orchestrator):
         assistant.pop('thinking', None)
         self._save()
         return assistant, ''
+
+    def _accepted_offer(self):
+        """The Proof offered by the previous reply when routing said this request accepts it, else None."""
+        offer = self.state.get('proof_offer') or {}
+        accepted = (self.state.get('proof_routing') or {}).get('accepts_offer') is True
+        return offer if accepted and isinstance(offer.get('request'), str) and offer['request'].strip() else None
+
+    def _offer_action(self, action, offer):
+        """``action`` proving the statement offered, with the files of the question it was offered on, as Start the
+        proof does; without those files when one of them can no longer be read."""
+        files = [name for name in offer.get('files') or [] if isinstance(name, str)]
+        proving = {**action, 'request': offer['request'], 'files': list(dict.fromkeys([*files, *action['files']]))}
+        try:
+            self._validate_delegate(proving)
+        except ValueError:
+            return {**action, 'request': offer['request']}
+        return proving
 
     def _writer_proof_action(self, files, target=None):
         refs = list(files)
@@ -1228,6 +1252,9 @@ class ModeOrchestrator(Orchestrator):
             state['proof_routing'] = {'status': 'running'}
             self._save()
             self.emit('progress', 'Selecting the appropriate workflow…')
+            # The previous reply offered the Proof of a famous open problem (the hub passes the offer still open as
+            # agent.proof_offer_open; kept in the state for a resume): routing says whether this request accepts it.
+            offer = state.setdefault('proof_offer', getattr(self.agent, 'proof_offer_open', None))
             try:
                 current = next(message for message in reversed(state['messages']) if message.get('role') == 'user')
                 office = getattr(self.agent, 'office', None)
@@ -1243,6 +1270,7 @@ class ModeOrchestrator(Orchestrator):
                                              known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
                                              web_context={'as_of_utc': state.get('as_of'),
                                                           'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
+                                             proof_offer=(offer or {}).get('request'),
                                              **({'office_context': True} if office is not None and office.offered else {}),
                                              **({'keeps_notes': self.agent.memory.writable, 'notebooks': True,
                                                  'other_projects': self.agent.memory.other_names(),
@@ -1262,6 +1290,9 @@ class ModeOrchestrator(Orchestrator):
                                     'directly.')
             finally:
                 self.emit('progress', '')
+            if decision.get('accepts_offer') is True:
+                # Accepted, the Proof runs at the effort it was offered with, as Start the proof does.
+                decision['effort'] = offer.get('effort') if offer.get('effort') in ('low', 'medium', 'high') else 'high'
             state['proof_routing'] = decision = {'status': 'complete', **decision}
             self._save()
         if decision.get('remember') and decision['route'] in ('web_lookup', 'suggested', 'workers', 'prove') and allow_tools:
@@ -1346,8 +1377,10 @@ class ModeOrchestrator(Orchestrator):
             state['statement_missing'] = True
             self._save()
             return
-        if decision.get('open_problem') and decision['effort'] in ('medium', 'high'):
-            # A long Proof of a famous open problem starts only when the user asks for it: a suggestion card.
+        # A Proof offered by the previous reply starts when routing says this request accepts it (accepts_offer),
+        # and then proves the statement offered (_accepted_offer); any other famous open problem is offered in turn.
+        if decision.get('open_problem') and decision['effort'] in ('medium', 'high') and not self._accepted_offer():
+            # A long Proof of a famous open problem starts only when the user asks for it: an offer under the reply.
             state['open_problem_suggestion'] = {'mode': 'prove', 'request': state['query'], 'files': list(state['files']),
                                                 'effort': decision['effort'], 'reason': decision['reason']}
             self._save()

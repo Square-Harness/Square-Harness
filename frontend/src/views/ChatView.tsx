@@ -560,6 +560,16 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSendError('')
     try { await api.resumeAssistant(id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
+  // Start the Proof offered under a reply that says the problem is open: false when the server refused it.
+  const startOffer = async (index: number) => {
+    if (!id) return false
+    setSendError('')
+    try {
+      await api.startProofOffer(id, index, { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined })
+      pinned.current = true
+      return true
+    } catch (reason) { setSendError((reason as Error).message); return false }
+  }
   const stopInvestigation = async () => {
     if (!id || resuming) return
     setResuming(true)
@@ -651,7 +661,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
-            onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text, button) => send(text, button) : undefined} />}
+            onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text, button) => send(text, button) : undefined}
+            onOffer={free && !ours && !routing && !sending && !work.blocked ? startOffer : undefined} />}
           {routing && !live && (
             <div className="entry message message-model">
               <ModelMark thinking />
@@ -829,11 +840,13 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hiddenPause, running, office, onAnswer }: {
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hiddenPause, running, office, onAnswer, onOffer }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
   onAnswer?: (text: string, button: TurnButton) => Promise<void>
+  /** Starts the Proof offered at a transcript index, in the last turn only; false when refused. Absent while a turn runs. */
+  onOffer?: (index: number) => Promise<boolean>
 }) {
   const turns = group(items)
   const officeByTurn = new Map<number, OfficeOutput[]>()
@@ -883,7 +896,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hidde
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={index === turns.length - 1 ? onOffer : undefined} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -945,9 +958,27 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office, onAnswer }: {
+const OPEN_PROBLEM_CARD = 'Not started: this is a famous open problem.'
+// Started (store.take_proof_offer marks it dismissed) or not, it is never drawn as a card.
+const legacyProofOffer = (item: TranscriptItem) => item.role === 'route' && (item.status === 'proposed' || item.status === 'dismissed')
+  && item.mode === 'prove' && !item.orchestrated && (item.reason || '').startsWith(OPEN_PROBLEM_CARD)
+
+/** The Proof of a famous open problem, offered under the reply that says so: one button. It starts an Assistant turn
+ * with Proof selected; the server takes the offer once. */
+function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
+  const [sending, setSending] = useState(false)
+  const start = () => {
+    setSending(true)
+    void onStart().then((done) => { if (!done) setSending(false) })
+  }
+  return <div className="proof-offer" role="group" aria-label="Proof of an open problem">
+    <button type="button" className="btn btn-small" disabled={sending} onClick={start}>Start the proof</button>
+  </div>
+}
+
+function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office, onAnswer, onOffer }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; hiddenPause: number; running: boolean; office?: OfficeOutput[]
-  onAnswer?: (text: string, button: TurnButton) => Promise<void>
+  onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (index: number) => Promise<boolean>
 }) {
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
@@ -981,7 +1012,9 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
     if (item.role === 'route') {
       flush()
       const batch = mode === 'free' && item.orchestrated ? groups.get(index) : undefined
-      if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
+      // An earlier version's card offering the Proof of an open problem: offered the new way, in the last turn only.
+      if (legacyProofOffer(item)) { if (onOffer && item.status === 'proposed') out.push(<ProofOffer key={'offer' + index} onStart={() => onOffer(index)} />) }
+      else if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
       else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {
       if (markFor(item) !== mark) { flush(); mark = markFor(item) }
@@ -1004,6 +1037,7 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
           {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
             .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
+          {item.proof_offer?.status === 'proposed' && onOffer && <ProofOffer onStart={() => onOffer(index)} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
           </div>}

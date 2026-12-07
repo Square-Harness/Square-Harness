@@ -674,6 +674,9 @@ export type TranscriptItem = AgentOrigin & {
   orchestrated?: boolean
   /** An Explore card whose reading designed a talk: the slides are written on the user's answer to that design. */
   talk_design?: boolean
+  /** On a reply saying that a requested proof is a famous open problem: the Proof offered anyway; 'proposed' until it
+   * is started ('started') or a new request replaces it ('expired'). */
+  proof_offer?: { request: string; files?: string[]; effort?: string; status: 'proposed' | 'started' | 'expired' }
   outcome?: string
   // A sandbox run's files (role 'experiment'), served by /api/artifacts/<id>/<name>.
   experiment?: string
@@ -1085,6 +1088,10 @@ export const api = {
   stopInvestigation: (id: string, expectedId?: string) => post<{ status: string; answer: string }>(
     `/api/chats/${id}/investigation/stop`, expectedId ? { investigation_id: expectedId } : {}),
   resumeAssistant: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/assistant/resume`),
+  /** Start the Proof offered at that transcript index (under a reply, or an earlier version's card): an Assistant turn
+   * with Proof selected. Refused once it has started or a newer request replaced the offer. */
+  startProofOffer: (id: string, index: number, options: { model?: string; reasoning_effort?: string }) =>
+    post<{ ok: boolean; task: TaskSummary }>(`/api/chats/${id}/proof-offer/${index}`, options),
   stopAssistant: (id: string) => post<{ status: string }>(`/api/chats/${id}/assistant/stop`),
   startRoute: (id: string, index: number, body: { model?: string; mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/start`, body),

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Ask about Square Harness.** A question about the product ("what can you do?", "how does the review work?") is
+  answered from the matching section of the guide, which the Assistant reads with a new tool. A turn that calls a
+  skill with `@` does not get that tool.
+- **The Proof of a famous open problem is offered under the reply.** When DS4 recognises one, the reply says what
+  is known and a **Start the proof** button runs Proof anyway, with the request's files and effort; "yes, start
+  it" in the next message does the same, on the statement offered. The offer ends with your next message. Cards
+  added by earlier versions are offered the same way in the last turn. The card's cost line is gone.
 - Saving a LaTeX file again during compilation now saves the edits and queues the latest build.
   A PDF that changes while you confirm its replacement is kept.
 - **Memory.** The Assistant keeps short notes between conversations, about you and about each project: what

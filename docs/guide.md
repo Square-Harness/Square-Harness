@@ -648,6 +648,10 @@ one with a message.
   gives its LaTeX between `$` signs.
 - **While the Assistant works**, you can type your next message and press Enter:
   it is queued and starts when the current turn ends, and **Cancel** removes it.
+- **Ask the Assistant about Square Harness** ("what can you do?", "how does the
+  review work?", "what happens to my files?"): it reads the matching section of
+  this guide and answers from it. A message that calls a skill with `@` is not
+  answered this way.
 - **Call a skill yourself** by typing `@` in the text box: `@prove`, `@literature_check`,
   `@literature`, `@proof_check`, `@review`, `@typo`, `@explain`,
   `@writeup`, `@document`, `@revise`, `@tikz`, `@investigate`, `@explore`, `@python_lab`. Each handle is
@@ -1109,9 +1113,15 @@ Assistant reports the result in its own words.
 A request to prove that names no statement ("Prove the lemma.", with nothing in
 the message, its files or the conversation to say which) gets a question asking
 for the statement instead of a Proof job. When DS4 recognises a famous open
-problem (for example the Riemann hypothesis), it proposes Proof for you to start: the reply says what is known about the problem, and a Proof card
-below it states the time and tokens such a run may use. Select **Start** on the
-card to run it anyway. Selecting **@prove** always starts Proof.
+problem (for example the Riemann hypothesis), it does not start Proof: the reply
+says what is known about the problem, and under it a button **Start the proof**
+lets you run it anyway. It starts Proof as if you had sent `@prove` with your
+request, its files and the effort chosen for it: an ordinary turn of the
+Assistant. You can also answer the reply in words ("yes, start it"): Proof then
+starts on the statement offered, with the same files and effort. A request to
+prove another famous open problem is offered in its turn. The offer lasts until
+you use it or send another message; a message you queued while the reply was
+being written does not accept it. Selecting **@prove** always starts Proof.
 
 Preparation is charged to the shared Assistant budget and uses the existing
 saved delegation mechanism. Its call and token limits persist across pause and

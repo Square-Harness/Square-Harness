@@ -891,6 +891,14 @@ def route_cancel(h, body, id, index):
     return {'task': h.server.hub.cancel_route(id, int(index)).summary()}
 
 
+@route('POST', '/api/chats/' + UUID + r'/proof-offer/(?P<index>\d{1,6})')
+def proof_offer_start(h, body, id, index):
+    """Start the Proof offered under a reply that says the problem is open (or on an earlier version's card): an
+    Assistant turn with Proof selected. Refused (400) once it has started or a newer message replaced the offer."""
+    task = h.server.hub.start_proof_offer(id, int(index), model=body.get('model'), reasoning_effort=body.get('reasoning_effort'))
+    return {'ok': True, 'task': task.summary()}
+
+
 @route('POST', '/api/chats/' + UUID + r'/routes/(?P<index>\d{1,6})/dismiss')
 def route_dismiss(h, body, id, index):
     return {'item': h.server.hub.dismiss_route(id, int(index))}
