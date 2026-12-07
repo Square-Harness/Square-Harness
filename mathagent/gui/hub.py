@@ -61,7 +61,8 @@ from .. import bibcheck, briefs, images, memory, revisions
 from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
-from .runs import Busy
+from . import runs
+from .runs import Busy, RunExecutor
 from .store import one_line
 
 TASK_SLOTS = 10
@@ -77,10 +78,12 @@ VARIANT_LABELS = {'review': 'Review', 'journal': 'Review', 'typos': LABELS['typo
 class _ChatWorkerHost:
     """GUI effects used by the shared worker adapter."""
 
-    def __init__(self, hub, task, root, chat_id, request):
+    def __init__(self, hub, task, root, chat_id, request, run=None):
         self.hub, self.task, self.root, self.chat_id, self.request = hub, task, root, chat_id, request
         self.online = not excludes_external_sources(request)
-        self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, task.cancel
+        # With a run (runs.RunHandle) the worker stops on the run's own cancel; the turn stays its owner.
+        self.run = run
+        self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, (run.cancel if run else task.cancel)
 
     def check_files(self, files, image_refs=()):
         return self.hub.check_files(files, image_refs=image_refs, model=self.task.model)
@@ -89,11 +92,11 @@ class _ChatWorkerHost:
         return projects.context(snapshot)
 
     def engine(self, mode):
-        return self.hub._engine(self.task, mode=mode, source_request=self.request)[0]
+        return self.hub._engine(self.run or self.task, mode=mode, source_request=self.request)[0]
 
     def bind_sandbox(self, skill, *, routed):
         return self.hub.sandbox.bind(skill, self.root, explicit=not routed, routed=routed, cancel=self.cancel,
-                                     approve=lambda preview: self.hub._approve(self.task, preview))
+                                     approve=lambda preview: self.hub._approve(self.run or self.task, preview))
 
     def show_experiments(self, workspace):
         self.hub._show_experiments(workspace, self.root, self.chat_id, self.task, producer=self.producer)
@@ -148,6 +151,8 @@ class _ChatWorkerHost:
                     child_id=child['id'], turn_id=child.get('turn_id'), batch_id=child.get('batch_id'),
                     started_at=stamp, status_time=stamp, files=files, images=image_refs,
                     effort=action['effort'], reason=action['reason'], orchestrated=True, task=self.task.id, time=stamp)
+        if self.run is not None and self.run.run_id:
+            item['run'] = self.run.run_id  # the card names its run: later updates find it by this field
         if talk_step(action) == TALK_DESIGN:
             item['talk_design'] = True  # the reply that shows this design gets a button that answers yes
         index, job = store.start_worker_card(self.root, self.chat_id, item, child.get('card_index'))
@@ -157,8 +162,18 @@ class _ChatWorkerHost:
             child['job_id'] = job
 
     def update_card(self, child, **changes):
-        store.update_item(self.root, self.chat_id, child['card_index'], child_id=child['id'],
-                          turn_id=child.get('turn_id'), batch_id=child.get('batch_id'), **changes)
+        fields = dict(child_id=child['id'], turn_id=child.get('turn_id'), batch_id=child.get('batch_id'), **changes)
+        if self.run is not None and self.run.run_id:
+            if changes.get('status') in ('done', 'failed', 'stopped'):
+                # A final card is written by the executor together with the run's end (one write).
+                self.run.final_card.update(fields)
+            else:
+                job = changes.get('job_id')
+                store.update_run_card(self.root, self.chat_id, self.run.run_id, fields, job=job)
+                if job:
+                    self.hub.runs.note_job(self.run, job)
+        else:
+            store.update_item(self.root, self.chat_id, child['card_index'], **fields)
         if (changes.get('outputs') or {}).get('document'):
             self.hub.bus.publish('files', path=changes['outputs']['document'])
 
@@ -453,13 +468,15 @@ class Task:
         self.investigation_phase = None
         # A queued follow-up holds its content, files, mode, effort, and image refs frozen on upload.
         self.followup = None
+        # (chat id, run id) of the card or page run this task carries (runs.RunExecutor), or None.
+        self.run = None
 
     def summary(self):
         return {'id': self.id, 'kind': self.kind, 'target': self.target, 'label': self.label,
                 'model': self.model, 'title': self.title[:500], 'state': self.state, 'error': self.error,
                 'result_status': self.result_status, 'started': self.started, 'finished': self.finished,
                 'origin_chat': self.origin_chat, 'waiting_model_calls': self.waiting_model_calls,
-                'queued_at': self.queued_at, 'slot': self.slot,
+                'queued_at': self.queued_at, 'slot': self.slot, 'run': list(self.run) if self.run else None,
                 **({'killed': True} if self.killed else {}),
                 **({'followup': True} if self.followup is not None else {})}
 
@@ -475,8 +492,9 @@ class Approval:
         self.approved = False
 
     def summary(self):
-        return {'id': self.id, 'task': self.task.id, 'task_kind': self.task.kind,
-                'target': self.task.target, 'kind': self.kind, 'preview': self.preview}
+        owner = runs.owner(self.task)  # a run's approval belongs to its turn, so the page's dialog finds it
+        return {'id': self.id, 'task': owner.id, 'task_kind': owner.kind, 'target': owner.target,
+                'run': getattr(self.task, 'run_id', None), 'kind': self.kind, 'preview': self.preview}
 
 
 class ChatCapture:
@@ -593,6 +611,12 @@ class Hub:
         self.uploads = PendingUploads()
         # DS4 default reasoning effort for new work; the interface's Thinking picker sets it.
         self.thinking = thinking.load(self.base)
+        # Runs: delegated workers execute in threads of this executor; it knows which runs something carries.
+        self.runs = RunExecutor(self)
+        # One conversation action (Pause all, Resume all, Stop all) at a time per conversation.
+        self._controls = {}
+        # Job id -> conversation, filled by every lookup of a job's run (job_run).
+        self._job_chats = {}
 
     def selected_model(self, model=None):
         """Resolve the model at admission. Only the OpenRouter profile offers a choice."""
@@ -756,6 +780,8 @@ class Hub:
                 task.thread.start()
         if stopped:
             self._publish_task(task)
+            if task.kind == 'chat':
+                self.runs.turn_ended(task)
             self._advance(task)
 
     def _run(self, task, work):
@@ -790,6 +816,9 @@ class Hub:
                         self._discarded(task.target, '', AgentError(task.error))
                 except (ValueError, OSError, store.NotFound):
                     pass
+            if task.kind == 'chat':
+                # Runs of this turn that nothing carries any more are paused (or stopped), before the turn closes.
+                self.runs.turn_ended(task)
             if task.killed and task.kind == 'chat' and task.state == 'paused':
                 try:
                     with self._lock:
@@ -797,6 +826,7 @@ class Hub:
                     self.bus.publish('chat_saved', chat=task.target)
                 except (ValueError, OSError, store.NotFound):
                     pass
+                self._publish_runs(task.target)
             task.finished = time.time()
             task.ready.set()
             self._publish_task(task)
@@ -1224,7 +1254,20 @@ class Hub:
             task.cancel.set()
             task.state = 'pausing'
         self._publish_task(task)
+        self._live_change(task)
         return task
+
+    def _live_change(self, task):
+        """A task of an Assistant conversation or of a run changed its live state: count it in the conversation's
+        version and send the conversation's state."""
+        chat_id = task.run[0] if task.run else task.target if task.kind == 'chat' and self.runs.live_turn(task.target) is task else None
+        if chat_id is None:
+            return
+        try:
+            chat = store.bump_state_version(self.root, chat_id)
+        except (OSError, ValueError, store.NotFound):
+            return
+        self._publish_runs(chat_id, chat)
 
     def kill(self, task_id):
         """Stop a running task for good. It stops as a pause does, so its saved work is kept; an Assistant turn
@@ -1237,6 +1280,7 @@ class Hub:
             task.cancel.set()
             task.state = 'pausing'
         self._publish_task(task)
+        self._live_change(task)
         return task
 
     def _close_turn(self, chat_id, *, notice=False):
@@ -1253,10 +1297,11 @@ class Hub:
             if state.get('investigation'):
                 return self._stop_investigation(chat_id, state)
             closed = {**state, 'status': 'set_aside'}
-            store.save_assistant(self.root, chat_id, closed)
         if closed or notice:
-            store.append_items(self.root, chat_id, [{'role': 'notice', 'discarded': True, 'time': store._now(),
-                'content': 'Not added to the conversation: you stopped this turn. Jobs it started keep their saved work.'}])
+            # One write: the closed state, the Stop notice and the turn's waiting and paused runs stopped.
+            store.close_turn(self.root, chat_id, closed, {'role': 'notice', 'discarded': True, 'time': store._now(),
+                'content': 'Not added to the conversation: you stopped this turn. Jobs it started keep their saved work.'},
+                'user', live=self.runs.live_check)
         return closed
 
     def stop_assistant(self, chat_id):
@@ -1279,6 +1324,8 @@ class Hub:
         self.uploads.close()
         with self._lock:
             self._closing = True
+        self.runs.shutdown()  # every executing run pauses, reason interrupted
+        with self._lock:
             self._title_queue.clear()
             self._review_queue.clear()
             self._cancel_review()
@@ -1309,6 +1356,44 @@ class Hub:
         for task in tasks:
             if task.thread:
                 task.thread.join(max(0, deadline - time.monotonic()))
+
+    # -- runs: the conversation's page state --------------------------------------------------------------------------
+
+    def conversation_state(self, chat_id, chat=None):
+        """The state of an Assistant conversation's work for its page: the turn, the runs not ended (effective
+        states, allowlisted), the controls allowed and the conversation's version. Reads the chat outside the hub lock
+        (or uses the dict a store write returned)."""
+        if chat is None:
+            chat = store.load_chat(self.root, chat_id)
+        turn_task = self.runs.live_turn(chat_id)
+        with self._lock:
+            live = turn_task is not None and turn_task.state in RUNNING
+            pausing = live and turn_task.state == 'pausing'
+            queued = any(t.kind == 'chat' and t.target == chat_id and t.thread is None and t.followup is None
+                         for t in self.queue)
+        saved = chat.get('assistant_state') or {}
+        status = saved.get('status')
+        turn_status = ('pausing' if pausing else 'running' if live else 'queued' if queued
+                       else 'paused' if status in store.PAUSED else status or 'none')
+        turn = {'id': saved.get('id'), 'status': turn_status, 'resumable': turn_status == 'paused', 'live': live,
+                'investigation': bool(saved.get('investigation'))}
+        records = [runs.effective(record, store.BOOT, self.runs.live_check(chat, record))
+                   for record in store.run_records(chat).values() if isinstance(record, dict)]
+        open_runs = sorted((r for r in records if r.get('state') not in runs.FINAL),
+                           key=lambda r: int(str(r.get('id', 'r0'))[1:] or 0))
+        listed = [{**runs.summary(r), 'actions': {'resume': runs.resumable_by_all(r, turn), 'continue': False}}
+                  for r in open_runs]
+        return {'chat': chat_id, 'version': chat.get('state_version') or 0, 'turn': turn, 'runs': listed,
+                'finished_runs': len(records) - len(open_runs), 'controls': runs.controls(turn, open_runs),
+                'busy': bool(live) or any(r.get('state') in runs.ACTIVE for r in open_runs)}
+
+    def _publish_runs(self, chat_id, chat=None):
+        """Send the conversation's page state after a change of its runs or of its live turn."""
+        try:
+            state = self.conversation_state(chat_id, chat)
+        except (OSError, ValueError, store.NotFound):
+            return
+        self.bus.publish('runs', chat=chat_id, state=state)
 
     def snapshot(self):
         """Current task, its live chat turn, the queue and pending approvals, with the event seq."""
@@ -1602,16 +1687,18 @@ class Hub:
             profile = resolve_api_profile(getattr(args, 'api_profile', None))
             client_class = {'default': InterruptibleOpenAI, 'mlx': InterruptibleMLX,
                             'deepinfra': InterruptibleDeepInfra, 'openrouter': InterruptibleOpenRouter}[profile]
+        # A run's calls stop on the run's own cancel and count for its turn (the inference owner) as before runs.
+        owner = runs.owner(task)
         client = client_class(args.host, task.cancel, timeout=args.request_timeout,
-                              pool=self.inference, owner=task.id)
+                              pool=self.inference, owner=owner.id)
         if isinstance(client, DeepInfra) and task.reasoning_effort is not None:
             client.reasoning_effort = task.reasoning_effort
         if isinstance(client, DeepInfra) and task.kind not in ('title', 'memory'):  # not background tasks the hub does not list
             def update_wait(waiting):
                 with self.bus._cond:
-                    task.waiting_model_calls += 1 if waiting else -1
-                    if task.state in RUNNING:
-                        self.bus.publish('task', task=task.summary())
+                    owner.waiting_model_calls += 1 if waiting else -1
+                    if owner.state in RUNNING:
+                        self.bus.publish('task', task=owner.summary())
             client.on_model_wait = update_wait
         agent = Agent(client, workspace, model, context, predict,
                       (not args.no_think) if think is None else bool(think), mode, args.max_rounds,
@@ -1681,7 +1768,7 @@ class Hub:
                 break
         self.bus.publish('approval', mutate=lambda: self._approvals.pop(approval.id, None),
                          state='approved' if approval.approved else 'denied',
-                         approval={'id': approval.id, 'task': task.id})
+                         approval={'id': approval.id, 'task': runs.owner(task).id, 'run': getattr(task, 'run_id', None)})
         return approval.approved
 
     def decide(self, approval_id, approved):
@@ -2321,7 +2408,7 @@ class Hub:
         from ..investigation import save_record, stop_state
         if state.get('status') != 'complete':
             state = stop_state(self.root, state)
-        store.checkpoint_investigation(self.root, chat_id, state)
+        store.checkpoint_investigation(self.root, chat_id, state, stop_runs=(state.get('id'), 'user'))
         save_record(self.root, state, chat_id)
         return state
 
@@ -2505,7 +2592,8 @@ class Hub:
                     store.append_items(self.root, chat_id, items,
                                        images=None if local_conversion or compile_job else image_refs,
                                        assistant_state={**latest, 'status': 'set_aside'} if set_aside else None,
-                                       review_from=True, expire=True)
+                                       review_from=True, expire=True,
+                                       stop_runs=(latest.get('id'), 'set_aside') if set_aside else None)
                     if store.kept_memory_changes(current['transcript'], shown=True):
                         # The conversation goes on: what its earlier lines kept for an Undo is erased.
                         self._erase_kept(self.root, current['transcript'], shown=True)
@@ -2515,9 +2603,11 @@ class Hub:
                 task = task or Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
                 task.state = 'starting'
                 self._register(task)
+                self.runs.register_turn(task)
             except BaseException:
                 self.routing.pop(chat_id, None)
                 raise
+        self._live_change(task)  # outside the hub lock: the turn's live state is part of the conversation's version
         if upload_ids:
             self.bus.publish('files')
         root = self.root
@@ -2694,9 +2784,15 @@ class Hub:
                     if kind == 'end' and parent is not None and capture.calls:
                         capture.calls[-1]['discarded'] = (parent.state.get('last_call') or {}).get('status') == 'invalid_tool_call'
             def delegate(action, child, save):
-                self._hold_slot(task, budget, lambda: capture.emit('progress', 'Waiting for a free task slot to start a worker…'),
-                                resumed=resume)
-                return self._assistant_worker(task, root, chat_id, parent, budget, action, child, save, source_request, checkpoint_lock)
+                # The run executor creates or re-attaches to the child's run, admits it with the turn's slot, executes
+                # the worker in its own thread with its own cancel, and blocks until it ends (runs.RunExecutor).
+                # `parent` is read late, so the investigation hand-off below keeps working.
+                return self.runs.delegate(
+                    task, chat_id, action, child,
+                    hold=lambda: self._hold_slot(task, budget, lambda: capture.emit(
+                        'progress', 'Waiting for a free task slot to start a worker…'), resumed=resume),
+                    work=lambda handle: self._assistant_worker(task, root, chat_id, parent, budget, action, child, save,
+                                                               source_request, checkpoint_lock, run=handle))
 
             options = dict(emit=capture_main, checkpoint=checkpoint, concurrency=concurrency,
                            max_actions=previous['limits']['actions'] if previous else DEFAULT_ACTIONS,
@@ -2963,8 +3059,9 @@ class Hub:
             raise
         return task
 
-    def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock):
-        host = _ChatWorkerHost(self, task, root, chat_id, source_request)
+    def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock,
+                          run=None):
+        host = _ChatWorkerHost(self, task, root, chat_id, source_request, run=run)
         host.bind_child(child)
         return run_worker(host, parent, budget, action, child, save)
 

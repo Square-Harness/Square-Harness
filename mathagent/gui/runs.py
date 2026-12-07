@@ -30,7 +30,7 @@ ACTIVE = ('waiting', 'running', 'pausing')
 REASONS = ('slot', 'resume', 'after_turn', 'user', 'interrupted', 'retryable_error', 'set_aside', 'error')
 KINDS = ('delegated', 'card', 'page')
 EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', 'pause_by_itself', 'resume',
-          'set_aside', 'orphaned', 'defer')
+          'set_aside', 'orphaned', 'defer', 'reconcile')
 # Fields a record may hold. A record never carries context, notes or tool results (see the module docstring).
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
@@ -183,6 +183,15 @@ def transition(record, event, *, reason=None, error=None, value=None, result=Non
         if state not in ACTIVE:
             raise Refused('impossible')
         _stopped_or(new, 'paused', reason or 'interrupted', now)
+    elif event == 'reconcile':
+        # The turn recorded the child complete although the run's end was never saved (a failed write): the
+        # checkpoint is the truth for the outcome.
+        if result is not None:
+            new['result'] = copy.deepcopy(result)
+        if error:
+            _end(new, 'failed', 'error', now, copy.deepcopy(error))
+        else:
+            _end(new, 'finished', None, now)
     else:
         raise ValueError(f'Unknown run event {event!r}')
     new['updated_at'] = now
@@ -331,3 +340,404 @@ def run_records(chat):
     if isinstance(chat.get('runs'), dict):
         return chat['runs']
     return derive_runs(chat)[0]
+
+
+# -- the run executor: delegated runs execute in threads the hub owns ----------------------------------------------
+
+import sys  # noqa: E402
+import threading  # noqa: E402
+
+STOPPED_VALUE = {'status': 'failed', 'answer': '', 'warnings': ['Stopped by the user.'],
+                 'error': {'code': 'run_stopped', 'message': 'Stopped by the user.', 'retryable': False, 'scope': 'operation'}}
+JOB_IN_USE_VALUE = {'status': 'failed', 'answer': '', 'warnings': ['This job is already running elsewhere in this interface.'],
+                    'error': {'code': 'job_in_use', 'message': 'This job is already running elsewhere in this interface.',
+                              'retryable': False, 'scope': 'operation'}}
+
+
+def owner(task):
+    """The task that owns a carrier's model calls, approvals and activity: the turn for a delegated run."""
+    return getattr(task, 'owner_task', None) or task
+
+
+class RunHandle:
+    """Carrier of one executing delegated run. Passed where a Task was passed for cancellation and approvals."""
+    kind = 'run'
+
+    def __init__(self, chat_id, child_id, turn):
+        self.chat_id, self.child_id, self.run_id = chat_id, child_id, None
+        self.id = f'run@{chat_id[:8]}-{child_id[-8:]}'
+        self.owner_task = turn                    # the turn Task: inference owner, approvals, activity
+        self.model, self.reasoning_effort = turn.model, turn.reasoning_effort
+        self.target, self.origin_chat = chat_id, chat_id
+        self.cancel = threading.Event()           # this run only
+        self.killed = False
+        self.reason = 'user'                      # reason of the pause in progress
+        self.job_id = None
+        self.final_card = {}                      # card fields run_worker asked for at its end
+        self.done = threading.Event()
+        self.outcome = None                       # ('value', dict) | ('interrupt', None) | ('error', exc)
+        self.thread = None
+        self.state = 'waiting'                    # mirror for summaries; the record is the truth
+        self.waiting_model_calls = 0
+        self.live = None
+
+    def name(self, run_id):
+        self.run_id = run_id
+        self.id = f'{run_id}@{self.chat_id[:8]}'
+
+    def summary(self):
+        return owner(self).summary()
+
+
+class RunExecutor:
+    """Executes delegated runs, and knows which runs of this process something still carries.
+
+    Maps, guarded by ``_lock`` (a leaf lock: never held while calling the store or the hub):
+    ``_live`` {(chat, run): RunHandle} delegated runs being admitted or executed; ``_by_child`` {(chat, child):
+    RunHandle}; ``_expected`` {(chat, run): turn Task} resumed delegated runs not yet re-attached; ``_deferred``
+    {chat: [run, ...]} card runs waiting for the turn to end; ``_starting`` {(chat, run)} card runs between record
+    creation and Task registration; ``_tasks`` {(chat, run): Task} the hub Task carrying a card or page run;
+    ``_jobs`` {job id: (chat, run)} jobs of live runs; ``_turns`` {chat: Task} live Assistant turns."""
+
+    def __init__(self, hub):
+        self.hub = hub
+        self._lock = threading.Lock()
+        self._live, self._by_child, self._expected = {}, {}, {}
+        self._deferred, self._starting, self._tasks = {}, set(), {}
+        self._jobs, self._turns = {}, {}
+
+    # -- liveness --------------------------------------------------------------------------------------------------
+
+    def is_live(self, chat_id, record, turn_id=None):
+        rid = record.get('id')
+        key = (chat_id, rid)
+        child = (record.get('origin') or {}).get('child')
+        with self._lock:
+            if key in self._live or key in self._expected or key in self._starting or key in self._tasks:
+                return True
+            if rid in self._deferred.get(chat_id, ()):
+                return True
+            return bool(child and (chat_id, child) in self._by_child)
+
+    def live_check(self, chat, record):
+        """The `live` callable of the store's run writes."""
+        return self.is_live(chat.get('id'), record, (chat.get('assistant_state') or {}).get('id'))
+
+    def _live_except(self, run_id):
+        return lambda chat, record: record.get('id') != run_id and self.live_check(chat, record)
+
+    def register_turn(self, task):
+        with self._lock:
+            self._turns[task.target] = task
+
+    def live_turn(self, chat_id):
+        with self._lock:
+            return self._turns.get(chat_id)
+
+    def job_owner(self, job_id):
+        """(chat id, run id, carrier) of the live run that owns a job, or None."""
+        with self._lock:
+            found = self._jobs.get(job_id)
+            if found is None:
+                return None
+            carrier = self._live.get(found) or self._tasks.get(found) or self._expected.get(found)
+            if carrier is None and found in self._starting:
+                carrier = self._turns.get(found[0])
+            if carrier is None and found[1] in self._deferred.get(found[0], ()):
+                carrier = 'deferred'
+            if carrier is None:
+                del self._jobs[job_id]
+                return None
+            return found[0], found[1], carrier
+
+    def note_job(self, handle, job_id):
+        if job_id and handle.run_id:
+            with self._lock:
+                handle.job_id = job_id
+                self._jobs[job_id] = (handle.chat_id, handle.run_id)
+
+    def carriers(self, chat_id):
+        """The live handles and Tasks of a conversation, by run id."""
+        with self._lock:
+            found = {rid: h for (chat, rid), h in self._live.items() if chat == chat_id}
+            found.update({rid: t for (chat, rid), t in self._tasks.items() if chat == chat_id})
+            return found
+
+    def deferred(self, chat_id):
+        with self._lock:
+            return list(self._deferred.get(chat_id, ()))
+
+    # -- writes ----------------------------------------------------------------------------------------------------
+
+    def _apply(self, chat_id, run_id, event, *, quiet=True, live=None, **kwargs):
+        """apply_run with this executor's liveness; returns the record, or None when refused (quiet)."""
+        from . import store
+        try:
+            chat, record, actions = store.apply_run(self.hub.root, chat_id, run_id, event,
+                                                    live=live or self.live_check, **kwargs)
+        except Refused:
+            if not quiet:
+                raise
+            return None
+        self.hub._publish_runs(chat_id, chat)
+        return record
+
+    # -- delegated runs (the adapter of the hub's delegate closure) --------------------------------------------------
+
+    def delegate(self, turn, chat_id, action, child, *, hold, work):
+        """Create or re-attach to the run of a turn's child, admit it, execute it in its own thread and block until it
+        ends. Returns the worker's value, or raises KeyboardInterrupt (paused or stopped) or the worker's exception."""
+        from . import store
+        key = (chat_id, child['id'])
+        with self._lock:
+            handle = self._by_child.get(key)
+        if handle is not None:  # a second call for the same child in this process: wait for that execution
+            return self._wait(turn, handle)
+        handle = RunHandle(chat_id, child['id'], turn)
+        with self._lock:
+            if key in self._by_child:
+                handle = self._by_child[key]
+                registered = False
+            else:
+                self._by_child[key] = handle
+                registered = True
+        if not registered:
+            return self._wait(turn, handle)
+        try:
+            record = store.run_for_child(self.hub.root, chat_id, child['id'])
+            mode = action.get('mode') or (child.get('action') or {}).get('mode') or 'explore'
+            if record is not None and record.get('state') in FINAL:
+                if record['state'] in ('finished', 'failed') and record.get('value') is not None:
+                    # The run ended before the turn recorded it (a crash in between): its value, never a second run.
+                    self._forget(handle)
+                    return copy.deepcopy(record['value'])
+                if record['state'] == 'stopped':
+                    self._forget(handle)
+                    return {**copy.deepcopy(STOPPED_VALUE), 'job_id': child.get('job_id')}
+                record = None  # ended without its value (corrupt data): run again under a new record
+            if record is None:
+                state = (self.hub_state(chat_id) or {})
+                turn_id = child.get('turn_id') or state.get('id')
+                job_id = child.get('job_id') or child.get('native_id')
+                _, record = store.create_run(self.hub.root, chat_id, {
+                    'kind': 'delegated', 'skill': mode, 'request': action.get('request') or '',
+                    'effort': action.get('effort'), 'files': list(action.get('files') or []), 'model': turn.model,
+                    'origin': {'by': 'step', 'turn': turn_id, 'child': child['id']}, 'for': turn_id,
+                    'job': {'kind': job_kind(mode), 'id': job_id}}, live=self.live_check)
+            else:
+                with self._lock:
+                    expected = self._expected.pop((chat_id, record['id']), None)
+                if not (record.get('state') == 'waiting' and record.get('boot') == BOOT and expected is not None):
+                    # Paused (by the user, a retryable error, a restart) or carried by nothing any more: resume it.
+                    record = self._apply(chat_id, record['id'], 'resume', live=self._live_except(record['id'])) or record
+            handle.name(record['id'])
+            with self._lock:
+                self._live[(chat_id, record['id'])] = handle
+            self.hub._publish_runs(chat_id)
+            # Admission: the turn's task slot, as before runs existed.
+            try:
+                hold()
+            except KeyboardInterrupt:
+                self._stopped_before_start(turn, handle)
+                raise
+            if handle.cancel.is_set() or turn.cancel.is_set():
+                self._stopped_before_start(turn, handle)
+                raise KeyboardInterrupt
+            job = (record.get('job') or {}).get('id')
+            with self._lock:
+                holder = self._jobs.get(job) if job else None
+                in_use = holder is not None and holder != (chat_id, record['id']) and (
+                    holder in self._live or holder in self._tasks or holder in self._starting)
+                if job and not in_use:
+                    self._jobs[job] = (chat_id, record['id'])
+            if in_use:
+                value = {**copy.deepcopy(JOB_IN_USE_VALUE), 'job_id': child.get('job_id')}
+                self._apply(chat_id, record['id'], 'fail', error=value['error'], value=value,
+                            result={'status': 'failed', 'outcome': value['error']['message'], 'answer_id': None})
+                self._forget(handle)
+                return value
+            admitted = self._apply(chat_id, record['id'], 'admit')
+            if admitted is None or admitted.get('state') != 'running':
+                # Paused or stopped between its creation and its admission.
+                self._forget(handle)
+                raise KeyboardInterrupt
+            handle.state = 'running'
+            handle.thread = threading.Thread(target=self._execute, args=(handle, work), name='square-run-' + record['id'],
+                                             daemon=True)
+            handle.thread.start()
+        except BaseException:
+            if handle.thread is None:
+                self._forget(handle)
+            raise
+        return self._wait(turn, handle)
+
+    def hub_state(self, chat_id):
+        from . import store
+        try:
+            return store.load_chat(self.hub.root, chat_id).get('assistant_state') or {}
+        except (OSError, ValueError, store.NotFound):
+            return {}
+
+    def _stopped_before_start(self, turn, handle):
+        event = 'stop' if turn.killed else 'pause'
+        reason = 'interrupted' if self.hub._closing else 'user'
+        if handle.run_id:
+            self._apply(handle.chat_id, handle.run_id, event, **({} if event == 'stop' else {'reason': reason}))
+        self._forget(handle)
+
+    def _forget(self, handle):
+        with self._lock:
+            if self._by_child.get((handle.chat_id, handle.child_id)) is handle:
+                del self._by_child[(handle.chat_id, handle.child_id)]
+            if handle.run_id and self._live.get((handle.chat_id, handle.run_id)) is handle:
+                del self._live[(handle.chat_id, handle.run_id)]
+            for job, found in list(self._jobs.items()):
+                if found == (handle.chat_id, handle.run_id) and (found not in self._tasks):
+                    del self._jobs[job]
+
+    def _wait(self, turn, handle):
+        while not handle.done.wait(0.25):
+            if turn.cancel.is_set() and not handle.cancel.is_set():
+                self.cancel_from_turn(turn, handle)
+        kind, value = handle.outcome or ('interrupt', None)
+        if kind == 'value':
+            return value
+        if kind == 'interrupt':
+            raise KeyboardInterrupt
+        raise value
+
+    def cancel_from_turn(self, turn, handle):
+        """The turn was paused or stopped (an old endpoint, the Plan tab, shutdown): its run follows."""
+        reason = 'interrupted' if self.hub._closing else 'user'
+        if handle.run_id:
+            if turn.killed:
+                self._apply(handle.chat_id, handle.run_id, 'stop')
+            else:
+                self._apply(handle.chat_id, handle.run_id, 'pause', reason=reason)
+        handle.killed = handle.killed or turn.killed
+        handle.reason = reason
+        handle.cancel.set()
+
+    def cancel_handle(self, chat_id, run_id, *, kill=False, reason='user'):
+        """The runtime side of a pause or stop already written (Pause all, Stop all)."""
+        with self._lock:
+            handle = self._live.get((chat_id, run_id))
+        if handle is None:
+            return False
+        handle.killed = handle.killed or kill
+        handle.reason = reason
+        handle.cancel.set()
+        return True
+
+    def _execute(self, handle, work):
+        from . import store
+        from .agent_views import FAILED
+        chat_id, run_id = handle.chat_id, handle.run_id
+        card = None
+        try:
+            try:
+                value = work(handle)
+                card = dict(handle.final_card) or None
+                error = value.get('error') if isinstance(value, dict) else None
+                result = {'status': value.get('status'), 'outcome': str((card or {}).get('outcome') or '')[:1000],
+                          'answer_id': (card or {}).get('answer_id')}
+                if isinstance(error, dict) and error.get('retryable') is True:
+                    event, kwargs = 'pause_by_itself', {'error': error}
+                elif value.get('status') in FAILED or error:
+                    event, kwargs = 'fail', {'error': error if isinstance(error, dict) else {
+                        'code': str(value.get('status')), 'message': result['outcome'] or str(value.get('status')),
+                        'retryable': False}}
+                else:
+                    event, kwargs = 'finish', {}
+                handle.outcome = ('value', value)
+                self._end(chat_id, run_id, event, value=value, result=result, card=card, **kwargs)
+            except KeyboardInterrupt:
+                handle.outcome = ('interrupt', None)
+                self._end(chat_id, run_id, 'interrupted', card=dict(handle.final_card) or None,
+                          reason=handle.reason if handle.cancel.is_set() else 'interrupted')
+            except BaseException as exc:  # noqa: BLE001 - recorded on the run, then raised in the turn
+                handle.outcome = ('error', exc)
+                self._end(chat_id, run_id, 'fail', card=dict(handle.final_card) or None,
+                          error={'code': 'worker_crashed', 'message': f'{type(exc).__name__}: {exc}', 'retryable': False})
+        finally:
+            handle.state = 'ended'
+            self._forget(handle)
+            handle.done.set()
+            self.hub._publish_runs(chat_id)
+
+    def _end(self, chat_id, run_id, event, *, card=None, reason=None, **kwargs):
+        from . import store
+        try:
+            if reason is not None:
+                kwargs['reason'] = reason
+            chat, _, _ = store.end_run(self.hub.root, chat_id, run_id, event, card=card, live=self.live_check, **kwargs)
+            self.hub.bus.publish('chat_saved', chat=chat_id)
+        except Refused:
+            pass
+        except Exception as exc:  # noqa: BLE001 - the record then reads paused (no carrier); the next write saves it
+            print(f'Run {run_id}: its end could not be saved: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+
+    # -- turn begin and end ----------------------------------------------------------------------------------------
+
+    def expect(self, chat_id, run_ids, turn):
+        with self._lock:
+            for rid in run_ids:
+                self._expected[(chat_id, rid)] = turn
+
+    def turn_ended(self, turn):
+        """A turn task of an Assistant conversation ended: runs of its turn that nothing carries any more are paused
+        (or stopped after Stop), and stopped when the turn cannot resume."""
+        from . import store
+        chat_id = turn.target
+        with self._lock:
+            if self._turns.get(chat_id) is not turn:
+                return False
+            del self._turns[chat_id]
+            for key, task in list(self._expected.items()):
+                if task is turn:
+                    del self._expected[key]
+        try:
+            chat = store.load_chat(self.hub.root, chat_id)
+        except (OSError, ValueError, store.NotFound):
+            return True
+        state = chat.get('assistant_state') or {}
+        turn_id = state.get('id')
+        resumable = state.get('status') in PAUSED_TURN
+        reason = 'user' if turn.cancel.is_set() and not self.hub._closing else 'interrupted'
+        complete = {c.get('id'): c for c in state.get('children') or [] if isinstance(c, dict) and c.get('status') == 'complete'}
+        changes = []
+        for rid, record in run_records(chat).items():
+            if record.get('kind') != 'delegated' or record.get('for') != turn_id:
+                continue
+            child = complete.get((record.get('origin') or {}).get('child'))
+            if child is not None and record.get('state') not in FINAL and not (
+                    record.get('state') in ACTIVE and record.get('boot') == BOOT and self.live_check(chat, record)):
+                result = child.get('result') if isinstance(child.get('result'), dict) else {}
+                error = result.get('error') if isinstance(result.get('error'), dict) else None
+                changes.append((rid, 'reconcile', {'result': {'status': result.get('status'), 'outcome': '',
+                                                             'answer_id': None}, 'error': error}, None))
+                continue
+            if record.get('state') in ACTIVE:
+                if record.get('boot') == BOOT and self.live_check(chat, record):
+                    continue  # still carried
+                changes.append((rid, 'orphaned', {'reason': reason}, None))
+                if not resumable:
+                    changes.append((rid, 'set_aside', {}, None))
+            elif record.get('state') == 'paused' and not resumable:
+                changes.append((rid, 'set_aside', {}, None))
+        try:
+            # These runs are converted by the events above (with their reason), not by the read rule.
+            saved, _, _ = store.apply_runs(self.hub.root, chat_id, changes, live=lambda c, r: True)
+        except (OSError, ValueError, store.NotFound) as exc:
+            print(f'Turn end of conversation {chat_id}: runs not saved: {exc}', file=sys.stderr, flush=True)
+            return True
+        self.hub._publish_runs(chat_id, saved)
+        return True
+
+    def shutdown(self):
+        """The interface stops: every executing run pauses, reason interrupted."""
+        with self._lock:
+            handles = list(self._live.values())
+        for handle in handles:
+            handle.reason = 'interrupted'
+            handle.cancel.set()

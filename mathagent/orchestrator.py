@@ -614,7 +614,10 @@ class Orchestrator:
     It may mutate ``child['job_id']`` and call ``checkpoint()`` to save a worker
     launch, or pass the child to that callback. On resumption the *same* child
     and job identifier are supplied. The adapter owns recovery of unfinished
-    worker execution; completed children are never executed twice here.
+    worker execution; completed children are never executed twice here. In the
+    interface the adapter is the hub's run executor (gui/runs.py): ``delegate``
+    blocks until the child's run ends, and the run record, not this class,
+    guarantees that a run that ended before a crash is not executed again.
 
     ``checkpoint(state)`` receives an independent, full JSON-serializable
     snapshot. No original mathematical context is clipped or summarized.

@@ -1499,7 +1499,10 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
     index = len(chat['transcript'])
     chat['transcript'].extend(items)
     if any(isinstance(item, dict) and item.get('role') == 'user' for item in items):
-        _bump(chat)  # a new turn begins: what the conversation's controls allow changes
+        # A new turn begins: what the conversation's controls allow changes. The earlier turns' records are saved now
+        # (lazy migration), so that this turn's children are never mistaken for an older turn's paused work.
+        _ensure_runs(chat, live)
+        _bump(chat)
     if review_from:
         chat.setdefault('memory_review', {'cursor': index})
     if not chat['title']:
@@ -1953,9 +1956,9 @@ def apply_run(root, chat_id, run_id, event, *, card=None, job=None, live=None, *
     return chat, record, actions
 
 
-def end_run(root, chat_id, run_id, event, *, value=None, result=None, card=None, error=None, live=None):
+def end_run(root, chat_id, run_id, event, *, value=None, result=None, card=None, error=None, live=None, **kwargs):
     """The executor's end of a run: its transition, its value and its card's final fields, in one write."""
-    return apply_run(root, chat_id, run_id, event, card=card, live=live, value=value, result=result, error=error)
+    return apply_run(root, chat_id, run_id, event, card=card, live=live, value=value, result=result, error=error, **kwargs)
 
 
 @_locked_chat
