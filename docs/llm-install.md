@@ -580,7 +580,9 @@ app bundles Python and the Office file libraries. It needs no repository or
   TLS-inspecting network, the user selects the network's root certificate
   under "Advanced: custom CA certificate" on the folder page.
 - The app uses port 8790 (the next free one if taken) and stops a harness left
-  over from a crash at its next launch.
+  over from a crash at its next launch when it can identify the orphan. If
+  the launcher reports a startup error, resolve the error and choose **Start
+  again**.
 
 ## Plan A: local model
 

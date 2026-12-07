@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -68,7 +69,8 @@ impl Paths {
         self.data.join("harness.pid")
     }
     pub fn certifi(&self) -> PathBuf {
-        self.python.join("lib/python3.12/site-packages/certifi/cacert.pem")
+        self.python
+            .join("lib/python3.12/site-packages/certifi/cacert.pem")
     }
     pub fn interpreter(&self) -> PathBuf {
         self.python.join("bin/python3.12")
@@ -81,12 +83,41 @@ pub fn private_dir(path: &Path) -> std::io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }
 
+/// Keep the profile exclusive even if two launchers use separate D-Bus sessions.
+pub fn lock_profile(data: &Path) -> std::io::Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(data.join("launcher.lock"))?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            return Err(std::io::Error::new(
+                error.kind(),
+                "Square Harness already uses this desktop profile.",
+            ));
+        }
+        return Err(error);
+    }
+    Ok(lock)
+}
+
 /// Write a file atomically with mode 0600 (temporary file in the same folder, then rename).
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().expect("file path has a parent");
-    let temporary = parent.join(format!(".{}.tmp-{}", path.file_name().unwrap().to_string_lossy(), std::process::id()));
+    let temporary = parent.join(format!(
+        ".{}.tmp-{}",
+        path.file_name().unwrap().to_string_lossy(),
+        std::process::id()
+    ));
     {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
     }
@@ -94,7 +125,10 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 impl Settings {
@@ -107,7 +141,10 @@ impl Settings {
 
     pub fn save(&self, paths: &Paths) -> std::io::Result<()> {
         private_dir(&paths.data)?;
-        write_private(&paths.settings(), &serde_json::to_vec_pretty(self).expect("settings serialise"))
+        write_private(
+            &paths.settings(),
+            &serde_json::to_vec_pretty(self).expect("settings serialise"),
+        )
     }
 
     pub fn default_workspace() -> PathBuf {
@@ -115,14 +152,18 @@ impl Settings {
     }
 
     pub fn workspace_or_default(&self) -> PathBuf {
-        self.workspace.clone().unwrap_or_else(Settings::default_workspace)
+        self.workspace
+            .clone()
+            .unwrap_or_else(Settings::default_workspace)
     }
 
     pub fn access(&self, paths: &Paths) -> Access {
         if !paths.credential().is_file() {
             return Access::None;
         }
-        let Some(token) = &self.token else { return Access::Ok };
+        let Some(token) = &self.token else {
+            return Access::Ok;
+        };
         if token.model != BUNDLED_MODEL {
             return Access::ModelChanged;
         }
@@ -138,7 +179,9 @@ impl Settings {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// macOS folders that are privacy-protected (permission tied to the code signature, asked again
@@ -149,10 +192,25 @@ pub fn folder_warning(path: &Path) -> Option<&'static str> {
     }
     let home = home();
     let protected = [
-        ("Documents", "macOS asks for permission to use Documents, and asks again after each app update."),
-        ("Desktop", "macOS asks for permission to use the Desktop, and asks again after each app update."),
-        ("Downloads", "macOS asks for permission to use Downloads, and asks again after each app update."),
-        ("Library/Mobile Documents", "iCloud Drive may move files off this Mac or sync the private .mathagent folder."),
+        (
+            "Documents",
+            "macOS asks for permission to use Documents, and asks again after each app update.",
+        ),
+        (
+            "Desktop",
+            "macOS asks for permission to use the Desktop, and asks again after each app update.",
+        ),
+        (
+            "Downloads",
+            "macOS asks for permission to use Downloads, and asks again after each app update.",
+        ),
+        (
+            "Library/Mobile Documents",
+            "iCloud Drive may move files off this Mac or sync the private .mathagent folder.",
+        ),
     ];
-    protected.iter().find(|(folder, _)| path.starts_with(home.join(folder))).map(|(_, reason)| *reason)
+    protected
+        .iter()
+        .find(|(folder, _)| path.starts_with(home.join(folder)))
+        .map(|(_, reason)| *reason)
 }

@@ -501,7 +501,8 @@ you can read. Renewing creates a new token but does not cancel the old one; to
 cancel every token, delete or rotate the key in DeepInfra.
 
 The app then opens the usual web interface in its own window. Closing it pauses
-running work, which you can resume at the next launch.
+running work, which you can resume at the next launch. You can close the app
+or change folders while the workspace is opening.
 
 **The Workspace menu.**
 

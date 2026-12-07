@@ -24,7 +24,14 @@ struct Inner {
 
 impl Log {
     pub fn new(path: PathBuf) -> Log {
-        Log { path, inner: Mutex::new(Inner { file: None, written: 0, tail: VecDeque::new() }) }
+        Log {
+            path,
+            inner: Mutex::new(Inner {
+                file: None,
+                written: 0,
+                tail: VecDeque::new(),
+            }),
+        }
     }
 
     pub fn path(&self) -> &PathBuf {
@@ -41,7 +48,12 @@ impl Log {
         inner.tail.push_back(clean.clone());
         if inner.file.is_none() || inner.written >= ROTATE_BYTES {
             inner.file = self.open(inner.written >= ROTATE_BYTES).ok();
-            inner.written = inner.file.as_ref().and_then(|f| f.metadata().ok()).map(|m| m.len()).unwrap_or(0);
+            inner.written = inner
+                .file
+                .as_ref()
+                .and_then(|f| f.metadata().ok())
+                .map(|m| m.len())
+                .unwrap_or(0);
         }
         if let Some(file) = inner.file.as_mut() {
             if writeln!(file, "{clean}").is_ok() {
@@ -69,7 +81,11 @@ impl Log {
             }
             let _ = fs::rename(&self.path, self.rotated(1));
         }
-        OpenOptions::new().create(true).append(true).mode(0o600).open(&self.path)
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&self.path)
     }
 
     fn rotated(&self, index: usize) -> PathBuf {
@@ -87,7 +103,14 @@ pub fn redact(text: &str) -> String {
         let (before, after) = rest.split_at(at + "token=".len());
         out.push_str(before);
         let end = after
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '~' || c == '%'))
+            .find(|c: char| {
+                !(c.is_ascii_alphanumeric()
+                    || c == '-'
+                    || c == '_'
+                    || c == '.'
+                    || c == '~'
+                    || c == '%')
+            })
             .unwrap_or(after.len());
         if end > 0 {
             out.push_str("[redacted]");

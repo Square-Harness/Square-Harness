@@ -31,7 +31,11 @@ fn route(url: &Url, harness: &HarnessOrigin) -> Route {
         "tauri" => Route::Inside,
         "blob" | "about" => Route::Inside,
         "http" | "https" => {
-            let same = harness.read().unwrap().as_ref().is_some_and(|origin| *origin == url.origin());
+            let same = harness
+                .read()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|origin| *origin == url.origin());
             let launcher_page = url.host_str() == Some("tauri.localhost");
             if same || launcher_page {
                 Route::Inside
@@ -51,7 +55,11 @@ fn to_browser(app: &AppHandle<Wry>, url: &Url) {
 }
 
 pub fn launcher_page(view: &str) -> Url {
-    let base = if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" };
+    let base = if cfg!(windows) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
     Url::parse(&format!("{base}/index.html?view={view}")).expect("valid launcher URL")
 }
 
@@ -78,9 +86,15 @@ pub fn build<'a>(
         .on_new_window(move |url, features| match route(&url, &win_origin) {
             Route::Inside if url.scheme() == "http" => {
                 let label = format!("view-{}", CHILDREN.fetch_add(1, Ordering::SeqCst));
-                let builder = build(&win_app, &label, WebviewUrl::External(url.clone()), Arc::clone(&win_origin));
+                let builder = build(
+                    &win_app,
+                    &label,
+                    WebviewUrl::External(url.clone()),
+                    Arc::clone(&win_origin),
+                );
                 #[cfg(target_os = "macos")]
-                let builder = builder.with_webview_configuration(features.opener().target_configuration.clone());
+                let builder = builder
+                    .with_webview_configuration(features.opener().target_configuration.clone());
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_related_view(features.opener().webview.clone());
                 match builder.build() {
@@ -102,7 +116,10 @@ pub fn build<'a>(
     #[cfg(not(target_os = "linux"))]
     builder.on_download(|_webview, event| match event {
         DownloadEvent::Requested { destination, .. } => {
-            let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "download".into());
+            let name = destination
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "download".into());
             let mut dialog = rfd::FileDialog::new().set_file_name(&name);
             if let Some(folder) = destination.parent().filter(|p| p.is_dir()) {
                 dialog = dialog.set_directory(folder);
@@ -117,7 +134,10 @@ pub fn build<'a>(
         }
         DownloadEvent::Finished { success, url, .. } => {
             if !success {
-                eprintln!("Download did not finish: {}", crate::logfile::redact(url.as_str()));
+                eprintln!(
+                    "Download did not finish: {}",
+                    crate::logfile::redact(url.as_str())
+                );
             }
             true
         }

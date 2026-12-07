@@ -8,7 +8,10 @@ fn main() {
     let text = std::fs::read_to_string(source).expect("read mathagent/deepinfra.py");
     let model = text
         .lines()
-        .find_map(|line| line.strip_prefix("MODEL = '").and_then(|rest| rest.strip_suffix('\'')))
+        .find_map(|line| {
+            line.strip_prefix("MODEL = '")
+                .and_then(|rest| rest.strip_suffix('\''))
+        })
         .expect("mathagent/deepinfra.py must define MODEL = '...' on one line");
     println!("cargo:rustc-env=SH_BUNDLED_MODEL={model}");
     tauri_build::build()

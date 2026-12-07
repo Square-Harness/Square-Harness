@@ -11,11 +11,10 @@ mod settings;
 mod shellpath;
 mod webview;
 
-use harness::{Event, Harness, Launch};
+use harness::{Event, Harness, Launch, Running};
 use serde_json::{json, Value};
 use settings::{Access, Paths, Settings};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WindowEvent, Wry};
@@ -51,22 +50,29 @@ fn wait_for_termination(app: AppHandle<Wry>) {
         let set = termination_set();
         let mut signal: libc::c_int = 0;
         if unsafe { libc::sigwait(&set, &mut signal) } == 0 {
-            quit(&app);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || quit(&handle));
         }
     });
+}
+
+enum Phase {
+    Idle,
+    Active(Running),
+    Pausing(Running, &'static str),
+    Quitting(Running),
+    Exiting,
 }
 
 struct Launcher {
     paths: Paths,
     harness: Arc<Harness>,
     origin: HarnessOrigin,
-    path_env: OnceLock<String>,
-    /// Why the last start or session ended, shown on the error page.
+    path_env: Arc<OnceLock<String>>,
+    /// Start, stop and navigation transitions run on the GUI thread.
+    phase: Mutex<Phase>,
     failure: Mutex<Option<String>>,
-    /// Set once quitting has begun, so a second close or Cmd+Q does not start it again.
-    quitting: AtomicBool,
-    /// Set when the harness has been stopped for quitting, so the final exit is allowed.
-    stopped_for_exit: AtomicBool,
+    _profile_lock: std::fs::File,
 }
 
 impl Launcher {
@@ -78,7 +84,8 @@ impl Launcher {
         if let Some(file) = &settings.ca_file {
             return Some(file.clone());
         }
-        let inherited = std::env::var_os("SSL_CERT_FILE").is_some() || std::env::var_os("SSL_CERT_DIR").is_some();
+        let inherited = std::env::var_os("SSL_CERT_FILE").is_some()
+            || std::env::var_os("SSL_CERT_DIR").is_some();
         let certifi = self.paths.certifi();
         (!inherited && certifi.is_file()).then_some(certifi)
     }
@@ -90,81 +97,123 @@ fn show(app: &AppHandle<Wry>, view: &str) {
     }
 }
 
-/// Start the harness on the saved workspace and show its interface when it is ready.
-fn start_harness(app: &AppHandle<Wry>) {
+/// Claim a launch before yielding to the GUI loop. A repeated request is harmless
+/// during startup, while the harness runs, and while it settles a stop.
+fn start_harness(app: &AppHandle<Wry>, remember_workspace: bool) -> Result<(), String> {
     let launcher = app.state::<Launcher>();
-    let settings = Settings::load(&launcher.paths);
+    let mut phase = launcher.phase.lock().unwrap();
+    if !matches!(*phase, Phase::Idle) {
+        return Ok(());
+    }
+
+    let mut settings = Settings::load(&launcher.paths);
     let workspace = settings.workspace_or_default();
+    if remember_workspace && settings.workspace.is_none() {
+        settings.workspace = Some(workspace.clone());
+        settings
+            .save(&launcher.paths)
+            .map_err(|error| format!("Cannot save the settings: {error}"))?;
+    }
+    let launch = Launch {
+        workspace,
+        path_env: Arc::clone(&launcher.path_env),
+        ssl_cert_file: launcher.ssl_cert_file(&settings),
+    };
+    let handle = app.clone();
+    let running = launcher
+        .harness
+        .start(launch, move |event| {
+            let handle_for_event = handle.clone();
+            let _ = handle.run_on_main_thread(move || harness_event(&handle_for_event, event));
+        })
+        .map_err(|error| format!("Cannot start the harness supervisor: {error}"))?;
+
+    *phase = Phase::Active(running);
+    drop(phase);
     *launcher.failure.lock().unwrap() = None;
     *launcher.origin.write().unwrap() = None;
     show(app, "starting");
-    let launch = Launch { workspace, path_env: launcher.path_env(), ssl_cert_file: launcher.ssl_cert_file(&settings) };
-    let handle = app.clone();
-    let notify: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |event| {
-        let launcher = handle.state::<Launcher>();
-        if launcher.quitting.load(Ordering::SeqCst) {
-            return;
-        }
-        match event {
-            Event::Ready(url) => {
-                *launcher.origin.write().unwrap() = Some(url.origin());
-                if let Some(window) = main_window(&handle) {
-                    let _ = window.navigate(url);
-                }
-            }
-            Event::Exited { code } => {
-                *launcher.failure.lock().unwrap() = Some(match code {
-                    Some(code) => format!("The harness stopped unexpectedly (exit code {code})."),
-                    None => "The harness stopped unexpectedly.".into(),
-                });
-                *launcher.origin.write().unwrap() = None;
-                show(&handle, "crashed");
-            }
-            Event::Failed(message) => {
-                *launcher.failure.lock().unwrap() = Some(message);
-                *launcher.origin.write().unwrap() = None;
-                show(&handle, "crashed");
-            }
-        }
-    });
-    launcher.harness.start(launch, notify);
+    Ok(())
 }
 
-/// Pause running work, stop the harness, then show a launcher page. Runs in the background.
-fn stop_then_show(app: &AppHandle<Wry>, view: &'static str) {
+fn show_failure(app: &AppHandle<Wry>, message: String) {
     let launcher = app.state::<Launcher>();
-    if !launcher.harness.is_running() {
-        show(app, view);
+    *launcher.failure.lock().unwrap() = Some(message);
+    show(app, "crashed");
+}
+
+fn harness_event(app: &AppHandle<Wry>, event: Event) {
+    let launcher = app.state::<Launcher>();
+    let mut phase = launcher.phase.lock().unwrap();
+    if let Event::Ready(url) = event {
+        if matches!(*phase, Phase::Active(_)) {
+            drop(phase);
+            *launcher.origin.write().unwrap() = Some(url.origin());
+            if let Some(window) = main_window(app) {
+                let _ = window.navigate(url);
+            }
+        }
         return;
     }
-    show(app, "pausing");
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        let launcher = handle.state::<Launcher>();
-        launcher.harness.stop();
-        *launcher.origin.write().unwrap() = None;
-        show(&handle, view);
-    });
+    let previous = std::mem::replace(&mut *phase, Phase::Idle);
+    if matches!(previous, Phase::Quitting(_) | Phase::Exiting) {
+        *phase = Phase::Exiting;
+    }
+    drop(phase);
+    *launcher.origin.write().unwrap() = None;
+    match previous {
+        Phase::Active(_) => match event {
+            Event::Exited { code } => show_failure(
+                app,
+                match code {
+                    Some(code) => format!("The harness stopped unexpectedly (exit code {code})."),
+                    None => "The harness stopped unexpectedly.".into(),
+                },
+            ),
+            Event::Failed(message) => show_failure(app, message),
+            _ => {}
+        },
+        Phase::Pausing(_, view) => show(app, view),
+        Phase::Quitting(_) => app.exit(0),
+        _ => {}
+    }
+}
+
+fn stop_then_show(app: &AppHandle<Wry>, view: &'static str) {
+    let launcher = app.state::<Launcher>();
+    let mut phase = launcher.phase.lock().unwrap();
+    match std::mem::replace(&mut *phase, Phase::Idle) {
+        Phase::Active(running) => {
+            running.request_stop();
+            *phase = Phase::Pausing(running, view);
+            drop(phase);
+            show(app, "pausing");
+        }
+        Phase::Pausing(running, _) => *phase = Phase::Pausing(running, view),
+        Phase::Idle => {
+            drop(phase);
+            show(app, view);
+        }
+        exiting => *phase = exiting,
+    }
 }
 
 fn quit(app: &AppHandle<Wry>) {
     let launcher = app.state::<Launcher>();
-    if launcher.quitting.swap(true, Ordering::SeqCst) {
-        return;
+    let mut phase = launcher.phase.lock().unwrap();
+    match std::mem::replace(&mut *phase, Phase::Exiting) {
+        Phase::Active(running) | Phase::Pausing(running, _) => {
+            running.request_stop();
+            *phase = Phase::Quitting(running);
+            drop(phase);
+            show(app, "pausing");
+        }
+        Phase::Idle => {
+            drop(phase);
+            app.exit(0);
+        }
+        exiting => *phase = exiting,
     }
-    if !launcher.harness.is_running() {
-        launcher.stopped_for_exit.store(true, Ordering::SeqCst);
-        app.exit(0);
-        return;
-    }
-    show(app, "pausing");
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        let launcher = handle.state::<Launcher>();
-        launcher.harness.stop();
-        launcher.stopped_for_exit.store(true, Ordering::SeqCst);
-        handle.exit(0);
-    });
 }
 
 // ---- Commands for the bundled launcher pages (the harness origin has no IPC) ----
@@ -182,7 +231,7 @@ fn launcher_state(launcher: State<Launcher>) -> Value {
         "access": settings.access(&launcher.paths),
         "token": settings.token,
         "bundled_model": settings::BUNDLED_MODEL,
-        "running": launcher.harness.is_running(),
+        "running": !matches!(*launcher.phase.lock().unwrap(), Phase::Idle),
         "failure": *launcher.failure.lock().unwrap(),
         "log_tail": launcher.harness.log.tail(),
     })
@@ -196,7 +245,12 @@ async fn choose_folder(app: AppHandle<Wry>) -> Option<Value> {
         .dialog()
         .file()
         .set_title("Choose the folder for your Square Harness work")
-        .set_directory(settings.workspace_or_default().parent().unwrap_or(&settings::home()))
+        .set_directory(
+            settings
+                .workspace_or_default()
+                .parent()
+                .unwrap_or(&settings::home()),
+        )
         .blocking_pick_folder()?;
     let path = picked.into_path().ok()?;
     settings.workspace = Some(path.clone());
@@ -211,7 +265,11 @@ async fn choose_ca_file(app: AppHandle<Wry>, clear: bool) -> Result<Option<PathB
     settings.ca_file = if clear {
         None
     } else {
-        let picked = app.dialog().file().set_title("Choose a CA certificate file (PEM)").blocking_pick_file();
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Choose a CA certificate file (PEM)")
+            .blocking_pick_file();
         match picked.and_then(|p| p.into_path().ok()) {
             Some(path) => Some(path),
             None => return Ok(settings.ca_file),
@@ -223,35 +281,41 @@ async fn choose_ca_file(app: AppHandle<Wry>, clear: bool) -> Result<Option<PathB
 
 #[tauri::command]
 fn start(app: AppHandle<Wry>) -> Result<(), String> {
-    let launcher = app.state::<Launcher>();
-    let mut settings = Settings::load(&launcher.paths);
-    if settings.workspace.is_none() {
-        settings.workspace = Some(Settings::default_workspace());
-        settings.save(&launcher.paths).map_err(|e| format!("Cannot save the settings: {e}"))?;
-    }
-    start_harness(&app);
-    Ok(())
+    start_harness(&app, true)
 }
 
 /// Create the scoped DeepInfra token from the account key typed on the access page, then start.
 #[tauri::command]
-async fn mint_access(app: AppHandle<Wry>, key: String, key_name: String, limit: f64, days: u32) -> Result<Value, String> {
+async fn mint_access(
+    app: AppHandle<Wry>,
+    key: String,
+    key_name: String,
+    limit: f64,
+    days: u32,
+) -> Result<Value, String> {
     let launcher = app.state::<Launcher>();
-    if launcher.harness.is_running() {
+    if !matches!(*launcher.phase.lock().unwrap(), Phase::Idle) {
         return Err("Square Harness is still running; wait for it to pause and try again.".into());
     }
     let mut settings = Settings::load(&launcher.paths);
     let ssl = launcher.ssl_cert_file(&settings);
     let path_env = launcher.path_env();
     let paths = launcher.paths.clone();
-    let minted = tauri::async_runtime::spawn_blocking(move || mint::mint(&paths, &path_env, ssl, key, &key_name, limit, days))
-        .await
-        .map_err(|e| e.to_string())??;
-    settings.token = Some(settings::TokenInfo { model: minted.model, expires_at: minted.expires_at });
+    let minted = tauri::async_runtime::spawn_blocking(move || {
+        mint::mint(&paths, &path_env, ssl, key, &key_name, limit, days)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    settings.token = Some(settings::TokenInfo {
+        model: minted.model,
+        expires_at: minted.expires_at,
+    });
     if settings.workspace.is_none() {
         settings.workspace = Some(Settings::default_workspace());
     }
-    settings.save(&launcher.paths).map_err(|e| format!("The token was saved, but the settings could not be: {e}"))?;
+    settings
+        .save(&launcher.paths)
+        .map_err(|e| format!("The token was saved, but the settings could not be: {e}"))?;
     Ok(json!({ "expires_at": settings.token.as_ref().map(|t| t.expires_at) }))
 }
 
@@ -262,7 +326,9 @@ fn show_log(app: AppHandle<Wry>) -> Result<(), String> {
     if !path.is_file() {
         return Err("No log has been written yet.".into());
     }
-    app.opener().reveal_item_in_dir(&path).map_err(|e| e.to_string())
+    app.opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -271,7 +337,9 @@ fn open_link(app: AppHandle<Wry>, url: String) -> Result<(), String> {
     if parsed.scheme() != "https" {
         return Err("Only https links can be opened.".into());
     }
-    app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -321,7 +389,9 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
         }
         "licences" => {
             if let Ok(resources) = app.path().resource_dir() {
-                let _ = app.opener().reveal_item_in_dir(resources.join("legal").join("README.txt"));
+                let _ = app
+                    .opener()
+                    .reveal_item_in_dir(resources.join("legal").join("README.txt"));
             }
         }
         _ => {}
@@ -345,6 +415,7 @@ fn main() {
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             settings::private_dir(&data)?;
+            let profile_lock = settings::lock_profile(&data)?;
             let resources = app.path().resource_dir()?;
             let paths = Paths { data, python: resources.join("python"), helper: resources.join("helper") };
             let origin: HarnessOrigin = Arc::new(RwLock::new(None));
@@ -352,10 +423,10 @@ fn main() {
                 harness: Arc::new(Harness::new(paths.clone())),
                 paths: paths.clone(),
                 origin: Arc::clone(&origin),
-                path_env: OnceLock::new(),
+                path_env: Arc::new(OnceLock::new()),
+                phase: Mutex::new(Phase::Idle),
                 failure: Mutex::new(None),
-                quitting: AtomicBool::new(false),
-                stopped_for_exit: AtomicBool::new(false),
+                _profile_lock: profile_lock,
             });
             let handle = app.handle().clone();
             wait_for_termination(handle.clone());
@@ -379,12 +450,9 @@ fn main() {
                 }
             });
             if autostart {
-                // Resolve PATH off the main thread: the login shell may take up to its timeout.
-                let handle = handle.clone();
-                std::thread::spawn(move || {
-                    let _ = handle.state::<Launcher>().path_env();
-                    start_harness(&handle);
-                });
+                if let Err(message) = start_harness(&handle, false) {
+                    show_failure(&handle, message);
+                }
             }
             if access == Access::Expiring {
                 if let Some(token) = &settings.token {
@@ -405,14 +473,22 @@ fn main() {
         .run(|app, event| match event {
             RunEvent::ExitRequested { api, code, .. } => {
                 let launcher = app.state::<Launcher>();
-                if code.is_none() && !launcher.stopped_for_exit.load(Ordering::SeqCst) {
+                if code.is_none() && !matches!(*launcher.phase.lock().unwrap(), Phase::Exiting) {
                     api.prevent_exit();
                     quit(app);
                 }
             }
             RunEvent::Exit => {
                 // Last resort: never leave the harness running behind the app.
-                app.state::<Launcher>().harness.stop();
+                let launcher = app.state::<Launcher>();
+                let phase = std::mem::replace(&mut *launcher.phase.lock().unwrap(), Phase::Exiting);
+                match phase {
+                    Phase::Active(running) | Phase::Pausing(running, _) | Phase::Quitting(running) => {
+                        running.request_stop();
+                        running.wait();
+                    }
+                    _ => {}
+                }
             }
             _ => {}
         });

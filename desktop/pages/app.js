@@ -73,8 +73,18 @@ $('choose-ca').addEventListener('click', (e) => guarded(e.target, async () => se
 $('clear-ca').addEventListener('click', (e) => guarded(e.target, async () => setCa(await invoke('choose_ca_file', { clear: true }))));
 $('setup-continue').addEventListener('click', () => { location.search = '?view=access'; });
 $('access-setup').addEventListener('click', () => { location.search = '?view=setup'; });
-$('open-work').addEventListener('click', (e) => guarded(e.target, () => invoke('start')));
-$('restart').addEventListener('click', (e) => guarded(e.target, () => invoke('start')));
+async function requestStart(button) {
+  button.disabled = true;
+  try {
+    await invoke('start');
+  } catch (error) {
+    button.disabled = false;
+    alert(String(error));
+  }
+}
+
+$('open-work').addEventListener('click', (e) => requestStart(e.currentTarget));
+$('restart').addEventListener('click', (e) => requestStart(e.currentTarget));
 $('crash-log').addEventListener('click', (e) => guarded(e.target, () => invoke('show_log')));
 $('crash-setup').addEventListener('click', () => { location.search = '?view=setup'; });
 

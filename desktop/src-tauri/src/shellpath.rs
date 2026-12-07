@@ -1,7 +1,8 @@
 //! The PATH a terminal would have. Apps opened from the Finder or a desktop launcher get a
 //! minimal PATH, so Docker and TeX would not be found. The user's login shell is asked once, with
 //! a timeout, because an interactive shell profile can wait for input forever.
-use std::io::Read;
+use std::io::{ErrorKind, Read};
+use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -46,17 +47,33 @@ fn login_shell_path() -> Option<String> {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < TIMEOUT => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) if started.elapsed() < TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(25))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                eprintln!("Login shell did not report PATH within {TIMEOUT:?}; using the current PATH.");
+                eprintln!(
+                    "Login shell did not report PATH within {TIMEOUT:?}; using the current PATH."
+                );
                 return None;
             }
         }
     }
+    // A shell profile can leave a background program holding the pipe open
+    // after the shell exits. Only read the bytes already available.
+    let mut stdout = child.stdout.take()?;
+    let fd = stdout.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return None;
+    }
     let mut output = String::new();
-    child.stdout.take()?.read_to_string(&mut output).ok()?;
+    if let Err(error) = stdout.read_to_string(&mut output) {
+        if error.kind() != ErrorKind::WouldBlock {
+            return None;
+        }
+    }
     let start = output.rfind(START)? + START.len();
     let end = output[start..].find(END)? + start;
     let path = output[start..end].trim();

@@ -43,7 +43,7 @@
     },
     "macOS": {
       "signingIdentity": "-",
-      "minimumSystemVersion": "13.0",
+      "minimumSystemVersion": "14.0",
       "dmg": {
         "background": "../dmg/background.tiff",
         "windowSize": {

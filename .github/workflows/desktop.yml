@@ -14,10 +14,12 @@ on:
       - standalone-app-version
     paths:
       - 'desktop/**'
+      - 'mathagent/numerics/docker/requirements.lock'
       - '.github/workflows/desktop.yml'
   pull_request:
     paths:
       - 'desktop/**'
+      - 'mathagent/numerics/docker/requirements.lock'
       - '.github/workflows/desktop.yml'
   release:
     types: [published]
@@ -43,13 +45,11 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
             platform: macos
-            bundles: app,dmg
           - name: macos-x64
             label: macOS-Intel
             os: macos-15-intel
             target: x86_64-apple-darwin
             platform: macos
-            bundles: app,dmg
           - name: linux-x64
             label: Linux-x86_64
             # TODO: move to `container: ubuntu:22.04` on ubuntu-24.04 before the 22.04 runner is
@@ -57,77 +57,36 @@ jobs:
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             platform: linux
-            bundles: deb,appimage
     env:
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
       RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
       - name: Linux build dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
             libayatana-appindicator3-dev librsvg2-dev file
-      - name: Rust toolchain and cargo-about
+      - name: Install packaging tools
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup override set 1.93.1
+          cargo install --locked tauri-cli@2.12.6
           cargo install --locked cargo-about@0.9.3 --features cli
-      - name: Check the version and prepare the build configuration
-        id: version
-        run: |
-          python -m pip install packaging
-          tag_args=()
-          if [ -n "$RELEASE_TAG" ]; then tag_args=(--tag "$RELEASE_TAG"); fi
-          echo "semver=$(python desktop/release-version.py --semver "${tag_args[@]}")" >> "$GITHUB_OUTPUT"
-          echo "config=$(python desktop/release-version.py --platform ${{ matrix.platform }} --build ${{ github.run_number }} "${tag_args[@]}")" >> "$GITHUB_OUTPUT"
-      - name: Bundle Python
-        run: desktop/build-backend.sh ${{ matrix.target }}
-      - name: Licence files
-        run: desktop/build-notices.sh
-      - name: Build the app
+      - name: Check the release inputs
+        working-directory: desktop
+        run: cargo test --locked -p xtask
+      - name: Build and verify the packages
         working-directory: desktop
         env:
-          TAURI_CONFIG: ${{ steps.version.outputs.config }}
-          # Without this, the bundler skips the Finder step that lays out the disk image window
-          # (background, icon positions) whenever it detects CI.
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
-        run: |
-          npm ci --no-fund --no-audit
-          npx tauri build --bundles ${{ matrix.bundles }} --config "$TAURI_CONFIG"
-      - name: Verify the ad-hoc signature
-        if: matrix.platform == 'macos'
-        run: |
-          app="desktop/src-tauri/target/release/bundle/macos/Square Harness.app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' "$app/Contents/Info.plist"
-      - name: Collect packages and checksums
-        env:
-          SEMVER: ${{ steps.version.outputs.semver }}
-          LABEL: ${{ matrix.label }}
-        run: |
-          mkdir -p dist
-          bundle=desktop/src-tauri/target/release/bundle
-          for file in "$bundle"/dmg/*.dmg "$bundle"/deb/*.deb "$bundle"/appimage/*.AppImage; do
-            [ -f "$file" ] || continue
-            cp "$file" "dist/Square-Harness-$SEMVER-$LABEL.${file##*.}"
-          done
-          cd dist
-          for file in *; do shasum -a 256 "$file" > "$file.sha256"; done
-          ls -la
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: cargo xtask package ${{ matrix.target }}
       - uses: actions/upload-artifact@v7
         with:
           name: Square-Harness-${{ matrix.label }}
-          path: dist/
+          path: desktop/dist/${{ matrix.target }}/
           if-no-files-found: error
 
   release:

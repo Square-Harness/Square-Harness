@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The desktop app starts one harness per session and can safely close or switch folders while it starts.
 - On Linux, desktop downloads open a Save As dialog and leave the app responsive.
 - In the desktop app, external conversation links open in the system browser.
 - Desktop app for macOS (Apple silicon and Intel) and Linux (`desktop/`), built by the

@@ -36,7 +36,7 @@ pub fn mint(
 ) -> Result<Minted, String> {
     let helper = paths.helper.join("mint.py");
     if !helper.is_file() || !paths.interpreter().is_file() {
-        return Err("The bundled Python or its minting helper is missing. In a development checkout, run desktop/build-backend.sh.".into());
+        return Err("The bundled Python or its minting helper is missing. In a development checkout, run cargo xtask python <target> from desktop/.".into());
     }
     let mut command = Command::new(paths.interpreter());
     command
@@ -53,23 +53,33 @@ pub fn mint(
     if let Some(file) = ssl_cert_file {
         command.env("SSL_CERT_FILE", file);
     }
-    let mut child = command.spawn().map_err(|e| format!("Could not start the minting helper: {e}"))?;
-    let request = serde_json::json!({ "key": key, "key_name": key_name, "limit": limit, "days": days }).to_string();
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Could not start the minting helper: {e}"))?;
+    let request =
+        serde_json::json!({ "key": key, "key_name": key_name, "limit": limit, "days": days })
+            .to_string();
     drop(key);
     {
         let mut stdin = child.stdin.take().expect("piped stdin");
-        stdin.write_all(request.as_bytes()).map_err(|e| format!("Could not talk to the minting helper: {e}"))?;
+        stdin
+            .write_all(request.as_bytes())
+            .map_err(|e| format!("Could not talk to the minting helper: {e}"))?;
     }
     drop(request);
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < TIMEOUT => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) if started.elapsed() < TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(100))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("DeepInfra did not answer in time. Check your network and try again.".into());
+                return Err(
+                    "DeepInfra did not answer in time. Check your network and try again.".into(),
+                );
             }
         }
     };
@@ -86,7 +96,12 @@ pub fn mint(
         format!("The minting helper failed ({status}): {detail}")
     })?;
     match reply {
-        Reply { ok: true, model: Some(model), expires_at: Some(expires_at), .. } => Ok(Minted { model, expires_at }),
+        Reply {
+            ok: true,
+            model: Some(model),
+            expires_at: Some(expires_at),
+            ..
+        } => Ok(Minted { model, expires_at }),
         Reply { error, .. } => Err(error.unwrap_or_else(|| "Minting failed.".into())),
     }
 }

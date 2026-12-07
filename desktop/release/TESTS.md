@@ -239,3 +239,121 @@ Append an entry after each task. Keep sensitive logs and test workspaces private
 | Observations | Actual result per scenario, exit status, artifact opened, and whether save/reopen worked. |
 | Failure or skip | Exact sanitized diagnostic, effect on users, next action, owner and required resource. |
 | Handoff | Files changed, verification still open, checkpoint decision if applicable and next runnable task. |
+
+## Single-session startup fix and Task 1 repeatable Rust packaging on 2026-12-07
+
+**Source:** started at `6634d9d` on `desktop-linux`. An interrupted run had
+left the launcher state machine, the Cargo workspace, `xtask`, the wheel locks,
+the workflow and the documentation uncommitted. This run inspected those edits,
+formatted the Rust workspace, removed the legacy scripts, verified the build and
+packages, and records the result here. The ending revision is the commit that
+contains this record.
+
+**Environment:** Ubuntu 24.04.5 LTS development host, x86_64, kernel
+7.0.0-44-generic, glibc 2.39, WebKitGTK 2.52.6, 22 CPUs and 743 GiB free.
+Rust/Cargo 1.93.1 (rustfmt 1.8.0-stable), Node 22.23.2, npm 10.9.8. Prebuilt
+`cargo-about` 0.9.3, `cargo-tauri` 2.12.6 and the pinned archive/wheel cache
+were on `PATH`. These are development-host artifacts; the Ubuntu 22.04 build
+and clean-machine qualification remain open.
+
+### Changes
+
+- **Launcher:** replaced the shared `AtomicBool`/`Condvar` runner with a `Phase`
+  state machine (`Idle`, `Active`, `Pausing`, `Quitting`, `Exiting`) driven on
+  the GUI thread. `start_harness` claims a start before yielding, `Harness::start`
+  returns a `Running` handle whose supervisor owns the child, and stop requests
+  are queued to that supervisor. `settings::lock_profile` holds an exclusive
+  `flock` on `launcher.lock` under the private profile, so a second launcher,
+  even with a separate D-Bus session, is refused. `shellpath` reads only the
+  bytes already available from the login shell. Orphan detection now requires a
+  session leader (`getpgid == pid`), parent `1` and the bundled interpreter's
+  exact `-I -B -u -m mathagent --gui` command.
+- **Packaging:** added the `desktop/` Cargo workspace (`src-tauri`, `xtask`), the
+  `cargo xtask` alias, a single `desktop/Cargo.lock`, per-target hash-pinned wheel
+  locks in `desktop/locks/` and the `xtask` implementations of `python`,
+  `notices`, `version`, `package` and `check`. Removed `build-backend.sh`,
+  `build-notices.sh`, `release-version.py`, `desktop/package.json`,
+  `desktop/package-lock.json` and the stale `desktop/node_modules` ignore entry.
+  The desktop workflow pins Rust 1.93.1 and tauri-cli 2.12.6, runs
+  `cargo test --locked -p xtask` and `cargo xtask package`, and drops the desktop
+  Node setup. Developer error strings now point at
+  `cargo xtask python <target>`.
+
+### Commands and results
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Format | `cargo fmt --all -- --check` after `cargo fmt --all` | Clean. |
+| Workspace tests | `cargo test --workspace --locked` from `desktop/` | Pass. No launcher unit tests are defined; 3 `xtask` tests pass: corrupt download preserves the previous cache entry, candidate version mapping, and numerical wheel-lock parity with `mathagent/numerics/docker/requirements.lock`. |
+| Version | `cargo xtask version`; `cargo xtask version --tag v1.1.0` | `1.1.0`; the tag matches. A nonmatching tag fails as intended. |
+| Relocated check | `cargo xtask check` | `Bundled Python imports and plot passed`. |
+| Notices | `cargo xtask notices` | Staged `LICENSE.md`, `NOTICE.txt`, `README.txt` and a 459,791-byte `THIRD-PARTY-RUST.txt`. |
+| Cache reuse | `cargo xtask python x86_64-unknown-linux-gnu` | Passed. The archive kept its 16:05 mtime, all 31 cached wheels were reused, and imports, an Agg PNG and `-m mathagent --help` passed. |
+| Package build | `APPIMAGE_EXTRACT_AND_RUN=1 cargo xtask package x86_64-unknown-linux-gnu` | Exit 0 after the formatting and error-string edits; rebuilt both bundles and their SHA-256 files. |
+
+### Packages
+
+| File under `desktop/dist/x86_64-unknown-linux-gnu/` | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `Square-Harness-1.1.0-Linux-x86_64.deb` | 163,782,656 | `eb028e3a2dcbb6d7aefb4f0851c948f0d4d6c2d5d7a6b7f8e67ce9ee47e15fbe` |
+| `Square-Harness-1.1.0-Linux-x86_64.AppImage` | 231,176,696 | `47c75fc8d3bbbc7d188620f31b82812b88c0d72e969f26b3e06d7ae02ada0e58` |
+
+`sha256sum -c *.sha256` passed for both. `dpkg-deb -I` reports
+`square-harness` 1.1.0, `amd64`, section `science`, priority `optional`,
+497,507 KiB installed size and dependencies `libwebkit2gtk-4.1-0, libgtk-3-0`.
+The package contains the 3.12.16 interpreter, 159 native `.so` files under
+`site-packages`, `mathagent/gui/static` including its
+`THIRD-PARTY-NOTICES.txt`, the DeepInfra helper, and the legal README, LICENSE,
+NOTICE and Rust notices. The AppImage extracts cleanly; FUSE mounting is still
+unavailable on this host.
+
+### Relocated runtime check
+
+Extracted the new Debian package under `/tmp`, cleared `PYTHONPATH`, and ran its
+interpreter from that directory. It reported CPython 3.12.16, imported
+`pypdf`, `docx`, `openpyxl`, `xlsxwriter`, `defusedxml`, NumPy, SciPy, SymPy,
+mpmath, Pillow, `ssl` and `certifi`, generated an Agg PNG and ran
+`-m mathagent --help`.
+
+### Startup race checks
+
+The interrupted run exercised the fix on the extracted Debian package built at
+21:27 (launcher SHA-256 `eb8525fab15f4c7263141303bb5be23bc4201e5967a44b85916a39855b01ebb8`)
+under Xephyr/i3 with fresh profiles, a private D-Bus session and a
+loopback-only namespace. Logs are in `/tmp/sqh-task0-tools/gui/start-*`.
+
+| Scenario | Result |
+| --- | --- |
+| 12 rapid **Open** clicks and a same-bus second launch | One harness started; the PID and start count did not change. |
+| Independent desktop bus for the same profile | Refused with `Square Harness already uses this desktop profile`; the owned child was untouched. |
+| Window close during the delayed PATH probe | No bundled Python spawned, no PID file remained, and the launcher exited. |
+| Change Folder during startup | The pending child was cancelled; a later start opened exactly one harness. |
+| Failed start while an independent harness held the workspace | The independent harness kept its PID and working directory; **Start again** opened the local harness after the lock cleared. |
+| Synthetic saved conversation | Byte-identical after every case. |
+
+This run did not alter the startup state machine. It re-formatted the Rust
+workspace, updated two developer-facing error strings, and rebuilt the packages;
+the GUI scenarios were not repeated against the rebuilt binary. Include them in
+the clean-install qualification.
+
+### Shared checks
+
+- `python -B -m unittest discover -s tests -v` with the project Python 3.12
+  environment: 17 run, 16 passed, 1 skipped (the optional gateway test
+  dependency).
+- From `frontend/`: `npm ci --no-fund --no-audit` (155 packages), `npm test`
+  (8 passed) and `npm run build` (type-check, production build and 123-package
+  notices). `git status mathagent/gui/static` stayed clean.
+- `git diff --check` passed.
+
+### Remaining and handoff
+
+- Open: build on Ubuntu 22.04; clean Ubuntu 24.04 installation; FUSE-mounted
+  AppImage; macOS arm64/x64 CI jobs; live provider sign-in (no capped credential
+  was provided); repeat the startup race on a clean install.
+- Task 1 acceptance on the development host: both Linux packages, notices and
+  checksums; a second build reused the verified cache; a damaged download was
+  rejected; the packaged interpreter imports the numerical stack and Office
+  extras. macOS CI status is not yet available.
+- Next: task 2, **Connect OpenRouter and define the launch contract**, in
+  [PLAN.md](PLAN.md#2-connect-openrouter-and-define-the-launch-contract).

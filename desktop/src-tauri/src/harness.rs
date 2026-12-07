@@ -12,8 +12,8 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -25,9 +25,16 @@ pub const STOP_TIMEOUT: Duration = Duration::from_secs(25);
 /// Inherited variables that must not reach the harness (the maintained launcher,
 /// scripts/start-deepinfra.py, removes the same ones). Keep the two lists in sync.
 pub const SCRUBBED: &[&str] = &[
-    "DEEPINFRA_API_KEY", "DEEPINFRA_API_KEY_FILE", "DEEPINFRA_ALLOW_LOOPBACK", "SH_DEEPINFRA_SERVICE_TIER",
-    "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE", "OPENROUTER_ALLOW_LOOPBACK",
-    "SQUARE_OPENAI_THINKING_FRACTION", "SQUARE_OPENAI_STRUCTURED_THINKING_FRACTION", "SQUARE_OPENAI_PROFILE",
+    "DEEPINFRA_API_KEY",
+    "DEEPINFRA_API_KEY_FILE",
+    "DEEPINFRA_ALLOW_LOOPBACK",
+    "SH_DEEPINFRA_SERVICE_TIER",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_API_KEY_FILE",
+    "OPENROUTER_ALLOW_LOOPBACK",
+    "SQUARE_OPENAI_THINKING_FRACTION",
+    "SQUARE_OPENAI_STRUCTURED_THINKING_FRACTION",
+    "SQUARE_OPENAI_PROFILE",
 ];
 
 pub enum Event {
@@ -37,68 +44,121 @@ pub enum Event {
     Exited { code: Option<i32> },
     /// It could not be started, or did not become ready in time.
     Failed(String),
+    /// A requested stop completed.
+    Stopped,
 }
 
 pub struct Launch {
     pub workspace: PathBuf,
-    pub path_env: String,
+    pub path_env: Arc<OnceLock<String>>,
     pub ssl_cert_file: Option<PathBuf>,
 }
 
-struct Running {
-    pid: i32,
-    stopping: Arc<AtomicBool>,
-    done: Arc<(Mutex<bool>, Condvar)>,
+enum Message {
+    Stop,
+    Ready(Url),
+}
+
+/// Only the supervisor owns and signals the child. Stop requests can be queued
+/// as soon as the worker exists, even before it has resolved PATH or spawned.
+pub struct Running {
+    control: mpsc::Sender<Message>,
+    thread: JoinHandle<()>,
+}
+
+impl Running {
+    pub fn request_stop(&self) {
+        let _ = self.control.send(Message::Stop);
+    }
+
+    pub fn wait(self) {
+        let _ = self.thread.join();
+    }
 }
 
 pub struct Harness {
     paths: Paths,
     pub log: Arc<Log>,
-    current: Mutex<Option<Running>>,
 }
 
 impl Harness {
     pub fn new(paths: Paths) -> Harness {
         let log = Arc::new(Log::new(paths.log_file()));
-        Harness { paths, log, current: Mutex::new(None) }
+        Harness { paths, log }
     }
 
-    pub fn is_running(&self) -> bool {
-        self.current.lock().unwrap().as_ref().is_some_and(|r| !*r.done.0.lock().unwrap())
-    }
-
-    /// Start the harness; `notify` receives events on the supervisor's threads.
-    pub fn start(self: &Arc<Self>, launch: Launch, notify: Arc<dyn Fn(Event) + Send + Sync>) {
-        self.stop();
+    pub fn start(
+        self: &Arc<Self>,
+        launch: Launch,
+        notify: impl Fn(Event) + Send + 'static,
+    ) -> std::io::Result<Running> {
+        let (control, inbox) = mpsc::channel();
+        let readiness = control.clone();
         let harness = Arc::clone(self);
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("harness-supervisor".into())
-            .spawn(move || harness.supervise(launch, notify))
-            .expect("spawn supervisor thread");
+            .spawn(move || {
+                let event = harness.supervise(launch, inbox, readiness, &notify);
+                notify(event);
+            })?;
+        Ok(Running { control, thread })
     }
 
-    fn supervise(self: Arc<Self>, launch: Launch, notify: Arc<dyn Fn(Event) + Send + Sync>) {
+    fn supervise(
+        &self,
+        launch: Launch,
+        inbox: mpsc::Receiver<Message>,
+        readiness: mpsc::Sender<Message>,
+        notify: &impl Fn(Event),
+    ) -> Event {
         self.log.clear_tail();
+        if matches!(inbox.try_recv(), Ok(Message::Stop)) {
+            return Event::Stopped;
+        }
+        let path_env = launch.path_env.get_or_init(crate::shellpath::resolve);
+        if matches!(inbox.try_recv(), Ok(Message::Stop)) {
+            return Event::Stopped;
+        }
         stop_orphan(&self.paths, &self.log);
         let interpreter = self.paths.interpreter();
         if !interpreter.is_file() {
-            notify(Event::Failed(format!(
-                "The bundled Python is missing ({}). In a development checkout, run desktop/build-backend.sh.",
+            return Event::Failed(format!(
+                "The bundled Python is missing ({}). In a development checkout, run cargo xtask python <target> from desktop/.",
                 interpreter.display()
-            )));
-            return;
+            ));
         }
         if let Err(error) = std::fs::create_dir_all(&launch.workspace) {
-            notify(Event::Failed(format!("Cannot create the workspace folder {}: {error}", launch.workspace.display())));
-            return;
+            return Event::Failed(format!(
+                "Cannot create the workspace folder {}: {error}",
+                launch.workspace.display()
+            ));
+        }
+        if matches!(inbox.try_recv(), Ok(Message::Stop)) {
+            return Event::Stopped;
         }
         let mut command = Command::new(&interpreter);
         command
-            .args(["-I", "-B", "-u", "-m", "mathagent", "--gui", "--no-browser", "--gui-host", "127.0.0.1"])
+            .args([
+                "-I",
+                "-B",
+                "-u",
+                "-m",
+                "mathagent",
+                "--gui",
+                "--no-browser",
+                "--gui-host",
+                "127.0.0.1",
+            ])
             .args(["--gui-port", &PREFERRED_PORT.to_string()])
             .arg("--workspace")
             .arg(&launch.workspace)
-            .args(["--backend", "openai", "--api-profile", "deepinfra", "--allow-remote-model"])
+            .args([
+                "--backend",
+                "openai",
+                "--api-profile",
+                "deepinfra",
+                "--allow-remote-model",
+            ])
             .args(["--assistant-concurrency", "5"])
             .current_dir(&launch.workspace)
             .stdin(Stdio::null())
@@ -108,7 +168,7 @@ impl Harness {
             command.env_remove(name);
         }
         command
-            .env("PATH", &launch.path_env)
+            .env("PATH", path_env)
             .env("DEEPINFRA_API_KEY_FILE", self.paths.credential())
             .env("SH_DEEPINFRA_SERVICE_TIER", "standard");
         match &launch.ssl_cert_file {
@@ -139,94 +199,92 @@ impl Harness {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
-                notify(Event::Failed(format!("Could not start the bundled Python: {error}")));
-                return;
+                return Event::Failed(format!("Could not start the bundled Python: {error}"))
             }
         };
         let pid = child.id() as i32;
-        let _ = crate::settings::write_private(&self.paths.pid_file(), format!("{pid}\n").as_bytes());
-        let stopping = Arc::new(AtomicBool::new(false));
-        let done = Arc::new((Mutex::new(false), Condvar::new()));
-        *self.current.lock().unwrap() = Some(Running { pid, stopping: Arc::clone(&stopping), done: Arc::clone(&done) });
-        self.log.line(&format!("--- harness started (pid {pid}) in {}", launch.workspace.display()));
+        let _ =
+            crate::settings::write_private(&self.paths.pid_file(), format!("{pid}\n").as_bytes());
+        self.log.line(&format!(
+            "--- harness started (pid {pid}) in {}",
+            launch.workspace.display()
+        ));
 
-        let ready = Arc::new(AtomicBool::new(false));
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
-        {
-            let (log, ready, notify) = (Arc::clone(&self.log), Arc::clone(&ready), Arc::clone(&notify));
-            std::thread::spawn(move || {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if !ready.load(Ordering::SeqCst) {
-                        if let Some(url) = open_address(&line) {
-                            ready.store(true, Ordering::SeqCst);
-                            notify(Event::Ready(url));
-                        }
+        let log = Arc::clone(&self.log);
+        std::thread::spawn(move || {
+            let mut ready = false;
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                log.line(&line);
+                if !ready {
+                    if let Some(url) = open_address(&line) {
+                        ready = true;
+                        let _ = readiness.send(Message::Ready(url));
                     }
-                    log.line(&line);
                 }
-            });
-        }
-        {
-            let log = Arc::clone(&self.log);
-            std::thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    log.line(&line);
-                }
-            });
-        }
-        {
-            let (ready, stopping, done, notify) = (Arc::clone(&ready), Arc::clone(&stopping), Arc::clone(&done), Arc::clone(&notify));
-            std::thread::spawn(move || {
-                let started = Instant::now();
-                while started.elapsed() < STARTUP_TIMEOUT {
-                    if ready.load(Ordering::SeqCst) || *done.0.lock().unwrap() {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                if !ready.load(Ordering::SeqCst) && !*done.0.lock().unwrap() {
-                    stopping.store(true, Ordering::SeqCst);
-                    unsafe { libc::kill(-pid, libc::SIGKILL) };
-                    notify(Event::Failed("The harness did not start within 60 seconds.".into()));
-                }
-            });
-        }
-
-        let status = child.wait();
-        let _ = std::fs::remove_file(self.paths.pid_file());
-        {
-            let (flag, signal) = &*done;
-            *flag.lock().unwrap() = true;
-            signal.notify_all();
-        }
-        let code = status.ok().and_then(|s| s.code());
-        self.log.line(&format!("--- harness exited ({})", code.map_or("signal".into(), |c| format!("code {c}"))));
-        if !stopping.load(Ordering::SeqCst) {
-            if ready.load(Ordering::SeqCst) {
-                notify(Event::Exited { code });
-            } else {
-                notify(Event::Failed("The harness stopped while starting.".into()));
             }
-        }
-    }
+        });
+        let log = Arc::clone(&self.log);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                log.line(&line);
+            }
+        });
 
-    /// Ask the harness to pause its work and stop; force it after STOP_TIMEOUT. Blocks.
-    pub fn stop(&self) {
-        let running = self.current.lock().unwrap().take();
-        let Some(running) = running else { return };
-        if *running.done.0.lock().unwrap() {
-            return;
-        }
-        running.stopping.store(true, Ordering::SeqCst);
-        unsafe { libc::kill(running.pid, libc::SIGTERM) };
-        let (flag, signal) = &*running.done;
-        let guard = flag.lock().unwrap();
-        let (guard, timeout) = signal.wait_timeout_while(guard, STOP_TIMEOUT, |done| !*done).unwrap();
-        drop(guard);
-        if timeout.timed_out() {
-            self.log.line("--- harness did not stop in time; forcing it");
-            unsafe { libc::kill(-running.pid, libc::SIGKILL) };
+        let start = Instant::now();
+        let mut ready = false;
+        let mut stopping = None;
+        let (status, startup_timeout) = loop {
+            let message = inbox.recv_timeout(Duration::from_millis(100));
+            match child.try_wait() {
+                Ok(Some(status)) => break (Some(status), false),
+                Ok(None) => {}
+                Err(error) => {
+                    self.log
+                        .line(&format!("--- could not check the harness: {error}"));
+                    unsafe { libc::kill(-pid, libc::SIGKILL) };
+                    break (child.wait().ok(), false);
+                }
+            }
+            match message {
+                Ok(Message::Ready(url)) if stopping.is_none() => {
+                    ready = true;
+                    notify(Event::Ready(url));
+                }
+                Ok(Message::Stop) if stopping.is_none() => {
+                    stopping = Some(Instant::now());
+                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                }
+                _ => {}
+            }
+            let startup_timeout =
+                !ready && stopping.is_none() && start.elapsed() >= STARTUP_TIMEOUT;
+            let stop_timeout = stopping.is_some_and(|time| time.elapsed() >= STOP_TIMEOUT);
+            if startup_timeout || stop_timeout {
+                if stop_timeout {
+                    self.log
+                        .line("--- harness did not stop in time; forcing it");
+                }
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                break (child.wait().ok(), startup_timeout);
+            }
+        };
+
+        let _ = std::fs::remove_file(self.paths.pid_file());
+        let code = status.and_then(|status| status.code());
+        self.log.line(&format!(
+            "--- harness exited ({})",
+            code.map_or("signal".into(), |code| format!("code {code}"))
+        ));
+        if stopping.is_some() {
+            Event::Stopped
+        } else if startup_timeout {
+            Event::Failed("The harness did not start within 60 seconds.".into())
+        } else if ready {
+            Event::Exited { code }
+        } else {
+            Event::Failed("The harness stopped while starting.".into())
         }
     }
 }
@@ -241,20 +299,26 @@ fn open_address(line: &str) -> Option<Url> {
 /// Stop a harness left behind by a previous launch, but only if the PID still belongs to our
 /// bundled interpreter running mathagent (a PID can be reused after a reboot).
 fn stop_orphan(paths: &Paths, log: &Log) {
-    let Ok(text) = std::fs::read_to_string(paths.pid_file()) else { return };
+    let Ok(text) = std::fs::read_to_string(paths.pid_file()) else {
+        return;
+    };
     let _ = std::fs::remove_file(paths.pid_file());
-    let Ok(pid) = text.trim().parse::<i32>() else { return };
+    let Ok(pid) = text.trim().parse::<i32>() else {
+        return;
+    };
     if pid <= 1 || unsafe { libc::kill(pid, 0) } != 0 {
         return;
     }
-    if !is_our_harness(pid, &paths.interpreter()) {
+    if !is_our_orphan(pid, &paths.interpreter()) {
         return;
     }
-    log.line(&format!("--- stopping a harness left running by a previous launch (pid {pid})"));
+    log.line(&format!(
+        "--- stopping a harness left running by a previous launch (pid {pid})"
+    ));
     unsafe { libc::kill(pid, libc::SIGTERM) };
     let started = Instant::now();
     while started.elapsed() < STOP_TIMEOUT {
-        if unsafe { libc::kill(pid, 0) } != 0 {
+        if !is_our_orphan(pid, &paths.interpreter()) {
             return;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -263,9 +327,29 @@ fn stop_orphan(paths: &Paths, log: &Log) {
     std::thread::sleep(Duration::from_millis(500));
 }
 
-fn is_our_harness(pid: i32, interpreter: &Path) -> bool {
-    let output = Command::new("ps").args(["-ww", "-o", "command=", "-p", &pid.to_string()]).output();
+fn is_our_orphan(pid: i32, interpreter: &Path) -> bool {
+    if unsafe { libc::getpgid(pid) } != pid {
+        return false;
+    }
+    let output = Command::new("ps")
+        .args([
+            "-ww",
+            "-o",
+            "ppid=",
+            "-o",
+            "command=",
+            "-p",
+            &pid.to_string(),
+        ])
+        .output();
     let Ok(output) = output else { return false };
     let command = String::from_utf8_lossy(&output.stdout);
-    command.contains(&*interpreter.to_string_lossy()) && command.contains("-m mathagent")
+    let Some((parent, command)) = command.trim_start().split_once(char::is_whitespace) else {
+        return false;
+    };
+    parent == "1"
+        && command
+            .trim_start()
+            .strip_prefix(&*interpreter.to_string_lossy())
+            .is_some_and(|args| args.starts_with(" -I -B -u -m mathagent --gui "))
 }
