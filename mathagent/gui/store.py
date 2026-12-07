@@ -1498,25 +1498,64 @@ def without_memory_lines(transcript):
                                                 and isinstance(item.get('memory'), dict) and item['memory'].get('action') != 'read')]
 
 
-@_locked_chat
-def claim_memory_review(root, chat_id):
-    """What the memory review of an Assistant conversation has not read yet, or None: the transcript items from
-    its cursor on, when a message of the user is among them. Nothing is written: the hub runs one review per
-    conversation at a time, and finish_memory_review moves the cursor."""
-    chat = load_chat(root, chat_id)
+REVIEW_ATTEMPTS = 2  # reviews of one same stretch that failed after spending output, before it is given up
+PAUSED = ('interrupted', 'running', 'incomplete')  # a turn that has not ended: it resumes or is set aside
+
+
+def _stretch(chat):
+    """What the memory review of a conversation has not read yet (claim_memory_review), or None."""
     review = chat.get('memory_review')
     if chat.get('mode') != 'free' or not isinstance(review, dict) or type(review.get('cursor')) is not int:
         return None
+    if (chat.get('assistant_state') or {}).get('status') in PAUSED:
+        # The turn is paused or running: its end, or the message that sets it aside, brings the review back.
+        return None
     cursor, end = review['cursor'], len(chat['transcript'])
-    items = chat['transcript'][cursor:end]
+    # A message sent while notes were switched off takes its whole turn with it: its reply, its cards and its tool
+    # results repeat what it said, and the review reads none of them, in the stretch or before it.
+    marked, off = [], False
+    for item in chat['transcript'][:end]:
+        if item.get('role') == 'user':
+            off = bool(item.get('notes_off'))
+        marked.append(off)
+    items = [{**copy.deepcopy(item), **({'notes_off': True} if marked[cursor + index] else {})}
+             for index, item in enumerate(chat['transcript'][cursor:end])]
     users = [item for item in items if item.get('role') == 'user' and not item.get('discarded')]
     if not users:
         return None
-    return {'cursor': cursor, 'end': end, 'items': copy.deepcopy(items), 'project_id': chat.get('project_id'),
+    return {'cursor': cursor, 'end': end, 'items': items, 'project_id': chat.get('project_id'),
             'model': users[-1].get('model'), 'reasoning_effort': users[-1].get('reasoning_effort'),
-            'earlier': copy.deepcopy(chat['transcript'][max(0, cursor - 2):cursor]),
+            'earlier': [copy.deepcopy(item) for index, item in enumerate(chat['transcript'][:cursor])
+                        if index >= cursor - 2 and not marked[index]],
             'removed': [copy.deepcopy(item) for item in chat['transcript'] if item.get('role') == 'notice'
                         and isinstance(item.get('memory'), dict) and item['memory'].get('undone')]}
+
+
+@_locked_chat
+def claim_memory_review(root, chat_id):
+    """What the memory review of an Assistant conversation has not read yet, or None: the transcript items from
+    its cursor on, when a message of the user is among them and its turn has ended. Every item of a turn whose
+    message was sent with notes off carries `notes_off`. Nothing is written: the hub runs one review per
+    conversation at a time, and finish_memory_review moves the cursor."""
+    return _stretch(load_chat(root, chat_id))
+
+
+def pending_memory_reviews(root):
+    """The conversations that hold a stretch no review has read (a review that failed, or the application stopped
+    before it ran), oldest change first: the hub reads them when it starts."""
+    base = _chats(root)
+    if base is None:
+        return []
+    found = []
+    for path in base.iterdir():
+        if not path.name.endswith('.json') or not _ID.fullmatch(path.name[:-5]) or path.is_symlink():
+            continue
+        try:
+            if _stretch(load_chat(root, path.name[:-5])) is not None:
+                found.append((path.lstat().st_mtime_ns, path.name[:-5]))
+        except (OSError, ValueError, NotFound):
+            continue
+    return [chat for _, chat in sorted(found)]
 
 
 @_locked_chat
@@ -1527,26 +1566,85 @@ def finish_memory_review(root, chat_id, end, usage=None):
     review = chat.setdefault('memory_review', {'cursor': end if end is not None else len(chat['transcript'])})
     if end is not None:
         review['cursor'] = max(review.get('cursor', 0), end)
+        review.pop('failed', None)
     for key, value in (usage or {}).items():
         review.setdefault('usage', {})[key] = review.get('usage', {}).get(key, 0) + value
     _save_chat(root, chat, touch=False)
 
 
 @_locked_chat
+def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True):
+    """Record a review that failed on the stretch [cursor, end), with what it cost, and return whether the stretch is
+    given up: REVIEW_ATTEMPTS counted failures on that same stretch move the cursor past it, so that a stretch no
+    review can read is not paid for without end. A stretch that grew since (the conversation went on) starts afresh.
+    `counted`: False for a failure that says nothing about the stretch (the provider did not answer)."""
+    chat = load_chat(root, chat_id)
+    review = chat.get('memory_review')
+    if not isinstance(review, dict) or review.get('cursor') != cursor:
+        return False
+    failed = review.get('failed') if isinstance(review.get('failed'), dict) else {}
+    count = (failed.get('count', 0) if failed.get('end') == end else 0) + (1 if counted else 0)
+    given_up = count >= REVIEW_ATTEMPTS
+    if given_up:
+        review['cursor'] = max(cursor, end)
+        review.pop('failed', None)
+    elif count:
+        review['failed'] = {'end': end, 'count': count}
+    for key, value in (usage or {}).items():
+        review.setdefault('usage', {})[key] = review.get('usage', {}).get(key, 0) + value
+    _save_chat(root, chat, touch=False)
+    return given_up
+
+
+def _note_change(item):
+    """The change of a note a conversation line announces, or None."""
+    change = item.get('memory') if isinstance(item, dict) and item.get('role') == 'notice' else None
+    return change if isinstance(change, dict) and change.get('action') in ('saved', 'updated', 'deleted') else None
+
+
+@_locked_chat
 def mark_memory_undone(root, chat_id, scope, project, name, revision=None):
     """Mark the conversation's lines of a change the user undid (`revision`: the version it left), or of every change
-    of a note the user deleted (None), so that the lines and the memory review know it."""
+    of a note the user deleted (None), with when, so that the lines and the memory review know it."""
     chat = load_chat(root, chat_id)
     marked = False
     for item in chat['transcript']:
-        change = item.get('memory') if item.get('role') == 'notice' else None
-        if (isinstance(change, dict) and change.get('action') != 'read' and change.get('scope') == scope
-                and change.get('project') == project and change.get('name') == name and not change.get('undone')
+        change = _note_change(item)
+        if (change and change.get('scope') == scope and change.get('project') == project
+                and change.get('name') == name and not change.get('undone')
                 and (revision is None or (change.get('revision') or '') == revision)):
-            change['undone'] = marked = True
+            change['undone'], change['undone_at'] = True, _now()
+            marked = True
     if marked:
         _save_chat(root, chat, touch=False)
     return marked
+
+
+def kept_memory_changes(transcript, *, shown=False):
+    """The changes of notes in a conversation whose Undo needs a text kept on disk: a note updated (the version it
+    replaced) or deleted (its text), not undone, and not yet erased (`expired`). `shown`: only the lines a reply of
+    the Assistant came after, which the user had before them when they wrote on."""
+    end = len(transcript)
+    if shown:
+        end = next((index for index in range(len(transcript) - 1, -1, -1)
+                    if transcript[index].get('role') == 'assistant' and not transcript[index].get('discarded')), 0)
+    return [change for change in map(_note_change, transcript[:end]) if change and change['action'] != 'saved'
+            and change.get('scope') in ('user', 'project') and not change.get('undone') and not change.get('expired')]
+
+
+@_locked_chat
+def mark_memory_expired(root, chat_id, scope=None, project=None, name=None, revision=None, *, shown=False):
+    """Mark the lines whose kept text was erased (all of kept_memory_changes, or those of one change): they no
+    longer offer Undo."""
+    chat = load_chat(root, chat_id)
+    changes = [change for change in kept_memory_changes(chat['transcript'], shown=shown) if name is None or (
+        change.get('scope') == scope and change.get('project') == project and change.get('name') == name
+        and (revision is None or (change.get('revision') or '') == revision))]
+    for change in changes:
+        change['expired'] = True
+    if changes:
+        _save_chat(root, chat, touch=False)
+    return bool(changes)
 
 
 @_locked_chat
@@ -2521,7 +2619,9 @@ def previous_writeup_source(root, chat, *, before=None):
         return None
     bibliography = ''
     origin = {'chat_id': chat['id']}
-    final = turn[-1][1] if answers and turn[-1][0] == answers[0][0] else {}
+    # The lines of the memory review come after the reply, in the background: they are not part of the turn.
+    last = next((i for i, item in reversed(turn) if _note_change(item) is None), None)
+    final = transcript[last] if answers and last == answers[0][0] else {}
     synthesis = final.get('synthesis')
     if final.get('investigation_id') and isinstance(synthesis, str) and synthesis.strip():
         # The final research answer is a single deliverable. Its child jobs and

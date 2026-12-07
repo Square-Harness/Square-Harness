@@ -1121,11 +1121,26 @@ class Orchestrator:
             for message in turn)
 
     def _model_messages(self):
-        # `notebook_source`: only in a turn saved before notebooks were read with the memory tool, which resumes with it.
-        return with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'),
-                                      self.state.get('history_prefix_count', 0))
+        # `notebook_source`: a turn saved before notebooks were read with the memory tool, which resumes with it, or
+        # a skill the user selected whose request names another project (mode_calls).
+        messages = with_notebook_evidence(copy.deepcopy(self.state['messages']), self.state.get('notebook_source'),
+                                          self.state.get('history_prefix_count', 0))
+        return _without_notes(messages) if self._notes_dropped() else messages
+
+    def _notes_dropped(self):
+        """Whether the user switched notes off while this turn runs. Memory refuses every later command; the notes
+        the turn already holds leave it too: the block of the standing context, the copy for its workers, and what
+        it read or wrote with the tool (_without_notes; a notebook, written by the user, stays)."""
+        notes = getattr(self.agent, 'memory', None)
+        if notes is None or not notes.switched_off():
+            return False
+        self.agent.standing_context = memory.standing(getattr(self.agent, 'personal_context', ''),
+                                                      getattr(self.agent, 'project_context', ''), notes.context(0))
+        self.agent.notes_context = ''
+        return True
 
     def _payload(self, tools, instruction='', output_cap=None, lead_input_limit=None):
+        self._notes_dropped()  # before the standing context is read below
         last = self.state.get('last_call') or {}
         partial = last.get('partial') or {}
         capped = (output_cap is None and not last.get('preparation')

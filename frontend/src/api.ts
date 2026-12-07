@@ -81,8 +81,9 @@ export type MemoryRef = { scope: 'user' | 'project'; project: string | null; nam
  * an earlier conversation (`chat`, of kind `kind`), which it can open. */
 export type MemoryChange = MemoryRef & { action: 'saved' | 'updated' | 'deleted' | 'read'; revision?: string; first?: boolean;
   chat?: string; kind?: 'critic' | 'explore' | 'free'
-  /** `undone`: the user undid this change, or deleted the note since. `review`: written by the review after the reply. */
-  undone?: boolean; review?: boolean }
+  /** `undone`: the user undid this change, or deleted the note since. `review`: written by the review after the reply.
+   * `expired`: the text this Undo needed was erased (the conversation went on). */
+  undone?: boolean; review?: boolean; expired?: boolean }
 /** A note proposed from another assistant's memory, which the user ticks to keep. */
 export type MemoryProposal = { description: string; type: MemoryType; text: string }
 export type MemoryOverview = { enabled: boolean; projects_off: string[]; user: MemoryNote[]; projects: { id: string; name: string; notes: MemoryNote[] }[] }

@@ -569,7 +569,13 @@ The source of truth for the machine-readable version is
   (`Workspace.notes`), to read a notebook the request names. The list of notes
   gives each note's text while it fits (`Memory.context`): a live run with
   descriptions only ignored a saved convention, because the note was never
-  opened. A turn the controller routes straight to a worker never calls the
+  opened. When the notes do not all fit, every note keeps its line and the
+  shortest texts are given first, whatever their age: giving the most recent
+  first left a preference saved 300 notes ago as a bare line, and it was not
+  applied (0 of 3 live, 3 of 3 after). A folder that reaches `MAX_NOTES` raises
+  `memory.Full`, final for the turn and that scope (`Memory._full`): told only
+  that the folder was full, the model deleted or rewrote other notes to make
+  room (3 of 5 live runs). A turn the controller routes straight to a worker never calls the
   Assistant model, so it could not save a note (seen live with "from now on …"
   beside a reference lookup). The routing decision therefore carries an optional
   `remember` flag, asked for only when the Assistant has its notes
@@ -643,7 +649,31 @@ The source of truth for the machine-readable version is
   reached workers and feedback bundles under another tool's name. A deletion
   leaves the revision `deleted:<hash of the removed version>`, so an Undo cannot
   restore a version deleted later; Delete and Move on the Memory page send the
-  revision the editor loaded. Every Assistant call carries the policy text and the
+  revision the editor loaded. The `.previous-<name>` copy is what an Undo
+  restores, and it is the removed text itself: it must not outlive the Undo it
+  serves. The Memory page erases at once (`remove(keep=False)`, `memory.erase`).
+  A change the Assistant or the review made keeps its copy until the user's next
+  message in that conversation (`Hub._erase_kept(shown=True)` at admission: only
+  lines a reply came after, so a review line added after the reply lasts one
+  message more), until the conversation is deleted, or until the application
+  starts (`Hub.start_memory`, `memory.erase_kept`); the conversation line then
+  carries `expired` and the interface offers no Undo. An erased deletion leaves
+  the marker `memory.ERASED` under the same name, with the deletion's time, so
+  `memory.removed` still tells the review not to save it again.
+  `Hub.delete_project` removes the project's notes (`memory.discard`) and its
+  switch (`memory.forget_project`). The first read of `projects/<x>` in a turn
+  whose request (`Memory(request=...)`) does not contain that project's name or
+  path as written is refused once with `memory.NOT_NAMED`, which states the two
+  cases and lets the model send the command again: a project the user describes
+  in other words is read on the second call, and "the project" said outside any
+  project is answered by a question. The wording alone, in `POLICY`, gave 3 of 8
+  right outside a project; the check gives 8 of 8, and 4 of 4 for a project named
+  loosely. It decides nothing from the words of the message beyond that exact
+  lookup: keep it so. A skill forced with its handle never calls the Assistant
+  model: `mode_calls` puts `Memory.named_notebooks(query)` in
+  `state['notebook_source']`, and `agent.py` gives it to the worker through
+  `prompts.with_notebook_evidence`. Switching notes off while a turn runs takes
+  them out of its next request (`Orchestrator._notes_dropped`). Every Assistant call carries the policy text and the
   tool description: keep both short (`tests/test_openrouter.py` fits the answer
   ceiling into a 64k context, which the fixed prompt nearly fills).
 - **Memory review and import** (`gui/memory_review.py`). After any task of an
@@ -658,9 +688,12 @@ The source of truth for the machine-readable version is
   `routing`, calls `_cancel_review` and compares transcripts without the lines of
   note changes (`store.without_memory_lines`), which a review adds and an undo
   marks with `touch=False` (the conversation does not move up the list). A user
-  message admitted while notes are off for its scope carries `notes_off: True`:
-  `memory_review._users` skips it, so switching notes on later never exposes it
-  (`reviewable(claim)` false moves the cursor without a call). Deleting or moving a
+  message admitted while notes are off for its scope carries `notes_off: True`,
+  and `store._stretch` marks every item of its turn the same way:
+  `memory_review.material` leaves the whole turn out (the reply repeats what the
+  user said), also as "previous exchange", so switching notes on later never
+  exposes it (`reviewable(claim)` false moves the cursor without a call). A turn
+  that is paused (`store.PAUSED`) is not reviewed until it ends. Deleting or moving a
   conversation, retiring a project and admission cancel its review;
   `Hub.restart_review` (every Memory-page save, delete, move, undo and import,
   and every change of the memory switches) cancels the running review and queues
@@ -683,24 +716,38 @@ The source of truth for the machine-readable version is
   create and str_replace, in `review_tool(claim['scopes'])`, which names only the
   note folders the conversation has; every write carries `user_words` that `memory.grounded`
   finds in a user message of the stretch as whole words pointing to one place
-  (or a whole message), typographic quotes folded; a create at a removed path is
-  refused. A code check cannot judge that the quote supports the note: it stops
+  (or a whole message), typographic quotes folded; a write at a removed path
+  (`memory.canonical`) is refused unless its quote is in a message sent after the
+  removal. A code check cannot judge that the quote supports the note: it stops
   degenerate quotes and copied replies, not a model that follows an injection.
-  At most `REVIEW_CALLS` calls (the first, one after a view, one to repair a refused
-  write); the output allowance is `(user messages + 1) × NOTE_CHARS`, doubled with
-  reasoning; `busy_patience(0)`. A call cut by its length or the allowance raises
-  `memory_review.Unfinished`; that, a provider failure and a cancellation keep the
-  cursor, an unreadable stretch (model withdrawn, conversation deleted) moves it,
-  and what any review spent is added through `finish_memory_review(end=None)`.
+  The calls are not counted: the review goes on while a round brought a view or a
+  new refusal, stops after a round of clean writes (one call in the usual case),
+  refuses a command it already sent (keyed by its raw arguments) and is bounded
+  by its output allowance, `(user messages + 1) × NOTE_CHARS`, doubled with
+  reasoning and measured from the usage; `busy_patience(0)`. A fixed count of
+  three calls stopped a review that had to read two notes before updating one.
+  A call cut by its length or the allowance raises
+  `memory_review.Unfinished`. A cancellation keeps the cursor. A failure is
+  recorded by `store.fail_memory_review`: one that spent no output and is an
+  `AgentError` or `OSError` (the provider never answered) costs nothing and is
+  tried again when another turn ends (`Hub._review_later`) or at start
+  (`store.pending_memory_reviews`); any other is counted, and
+  `store.REVIEW_ATTEMPTS` counted failures on the same stretch give it up, with a
+  log line, so a stretch that cannot be reviewed does not cost a call after every
+  turn. Before, a failed review was simply lost until the conversation's next
+  message. An unreadable stretch (model withdrawn, conversation deleted) moves
+  the cursor, and what any review spent is added through
+  `finish_memory_review(end=None)`.
   Reviews and imports publish no `task` events (`_engine` skips `update_wait` for
   kind `memory`). `gui_memory_review=False` (the
   scripted tests, the terminal investigation) turns reviews off. Notes record
   their author (`memory.AUTHORS`, header `by`); a note the user wrote stays
   `by: user` whoever edits it; `Memory(by='review')` refuses str_replace on a note
   by the user or of unknown author. `memory.write` refuses a credential
-  (`feedback.secret_in`: held keys and the precise shapes `feedback._KEYS`, which
-  `scrub` and reports remove first; the wider report patterns would refuse
-  ordinary notes). Undo from a
+  (`feedback.secret_in`, which returns the kind and never the text: held keys, the
+  precise shapes `feedback._KEYS` and a password inside an address; the scanners
+  are linear in the text. A `NAME=value` line is removed from reports but does
+  not refuse a note: it refused formulas and sentences). Undo from a
   conversation line sends `chat`, and a deletion on the Memory page uses the note's
   `chat`, to mark the lines `undone` (`store.mark_memory_undone`): the review's
   "removed by the user" list. Import: `POST /api/memory/import/propose`

@@ -590,6 +590,9 @@ class Hub:
         # The memory review (memory_review): one conversation at a time, after its turn, in the background.
         self._review = None
         self._review_queue = collections.OrderedDict()
+        # Conversations whose review failed: read again when the end of another turn brings the review back, not at
+        # once (a provider that is down would be called in a loop).
+        self._review_later = collections.OrderedDict()
         self.uploads = PendingUploads()
         # DS4 default reasoning effort for new work; the interface's Thinking picker sets it.
         self.thinking = thinking.load(self.base)
@@ -1024,6 +1027,8 @@ class Hub:
         with self._lock:
             if chat_id is not None:
                 self._review_queue[(str(self.root), chat_id)] = None
+                while self._review_later:
+                    self._review_queue.setdefault(self._review_later.popitem(last=False)[0], None)
             if self._closing or self._review is not None:
                 return
             claim = None
@@ -1082,21 +1087,29 @@ class Hub:
                     moved = True
             except KeyboardInterrupt:
                 pass
-            except (ValueError, store.NotFound) as exc:
-                # A stretch that cannot be read (its model withdrawn, the conversation deleted) is not tried again.
-                try:
-                    store.finish_memory_review(root, chat_id, claim['end'], spent())
-                    moved = True
-                except (OSError, ValueError, store.NotFound):
-                    pass
-                print(f'Memory review skipped for conversation {chat_id}: {exc}', file=sys.stderr, flush=True)
+            except store.NotFound:
+                moved = True  # the conversation was deleted meanwhile: nothing is left to read or to record
             except Exception as exc:
-                # Kept for the next stretch: a busy or failing provider, or an answer cut short, must not lose what the
-                # user said.
-                print(f'Memory review failed for conversation {chat_id}: {type(exc).__name__}: {exc}',
-                      file=sys.stderr, flush=True)
+                # The stretch is kept and read again when the review next comes (the end of a turn, the next start),
+                # so that a busy or failing provider, or an answer cut short, does not lose what the user said. A
+                # failure that cost output is counted, and so is one that is not the model's or the transport's:
+                # a stretch that fails again and again is given up (store.fail_memory_review) rather than paid
+                # for without end. A failure that cost nothing (the provider did not answer) is tried again freely.
+                counted = bool((outcome.get('usage') or {}).get('output_tokens')) or not isinstance(exc, (AgentError, OSError))
+                try:
+                    moved = store.fail_memory_review(root, chat_id, claim['cursor'], claim['end'], spent(), counted=counted)
+                    recorded = True
+                except (OSError, ValueError, store.NotFound):
+                    recorded = False
+                if not moved:
+                    with self._lock:
+                        self._review_later[(str(root), chat_id)] = None
+                print(f'Memory review failed for conversation {chat_id}: {type(exc).__name__}: {exc}'
+                      + (' (given up: this stretch failed before)' if moved else ''), file=sys.stderr, flush=True)
+                if recorded:
+                    outcome['recorded'] = True
             finally:
-                if not moved and spent():
+                if not moved and spent() and not outcome.get('recorded'):
                     try:  # what a review stopped on the way cost, with the stretch kept
                         store.finish_memory_review(root, chat_id, None, spent())
                     except (OSError, ValueError, store.NotFound):
@@ -1146,7 +1159,7 @@ class Hub:
 
         def changed(event):
             # Under the hub lock (execute): the line is saved here and announced once the review lets the lock go.
-            store.append_items(root, chat_id, [self._memory_notice(event, snapshot, review=True)], touch=False)
+            self._announce(root, chat_id, event, snapshot, review=True)
             publish.append(chat_id)
         notes = memory.Memory(self.base, root, (snapshot or {}).get('id'), chat_id=chat_id, on_change=changed,
                               instructions=personalization.load(self.base)['instructions'],
@@ -1340,8 +1353,9 @@ class Hub:
             belongs, busy = self._chat_tasks(chat_id, chat)
             if busy:
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
-            store.delete_chat(self.root, chat_id)
             self._cancel_review(chat_id)
+            self._erase_kept(self.root, chat['transcript'])  # its lines were the only way to the texts kept for an Undo
+            store.delete_chat(self.root, chat_id)
             for item in chat['transcript']:
                 if item.get('role') == 'route':
                     downloads = list(item.get('previous_downloads') or [])
@@ -1376,10 +1390,14 @@ class Hub:
             pending = list(self._tasks.values()) + list(self.queue)
             if any(chat in self.routing or any(t.origin_chat == chat or t.target == chat for t in pending) for chat in members):
                 raise Busy('A conversation in this project is still running or queued. Pause it or wait for it to finish first.')
+            for chat in members:
+                self._cancel_review(chat)
             projects.delete_project(self.root, project_id)
             for chat in members:
                 store.set_chat_project(self.root, chat, None)
-                self._cancel_review(chat)
+            # Its notes go with it: nothing reads them any more, and the Memory page no longer lists them to delete.
+            memory.discard(memory.project_notes(self.root, project_id))
+            memory.forget_project(self.base, project_id)
         for chat in members:
             self.bus.publish('chat_saved', chat=chat)
         self.bus.publish('projects')
@@ -1410,6 +1428,7 @@ class Hub:
                 self.folder_lock = lock
             self.root = target
             self.args.workspace = target
+        self.start_memory()
         store.remember_folder(self.base, target.relative_to(self.base).as_posix())
         return target
 
@@ -2053,7 +2072,7 @@ class Hub:
                 # Read-only here: this path keeps no notes, and reads another project's notebook when asked about it.
                 # The user's message is saved at the end of the turn: what was read is shown under it then.
                 agent.workspace.notes = self._memory(self.root, chat_id, project_snapshot, conversations=False,
-                                                     on_open=read.append)
+                                                     on_open=read.append, request=content)
                 agent.project_context = '\n\n'.join(part for part in (
                     projects.context(project_snapshot), agent.workspace.notes.others_context()) if part)
                 images.bind(agent, image_refs)
@@ -2486,6 +2505,10 @@ class Hub:
                                        images=None if local_conversion or compile_job else image_refs,
                                        assistant_state={**latest, 'status': 'set_aside'} if set_aside else None,
                                        review_from=True)
+                    if store.kept_memory_changes(current['transcript'], shown=True):
+                        # The conversation goes on: what its earlier lines kept for an Undo is erased.
+                        self._erase_kept(self.root, current['transcript'], shown=True)
+                        store.mark_memory_expired(self.root, chat_id, shown=True)
                 # A light Assistant task takes no worker slot. Register it in the admission that saved
                 # its message. A shutdown after this point pauses the accepted turn when it launches.
                 task = task or Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
@@ -2564,7 +2587,8 @@ class Hub:
             # The standing context: the user's instructions, the project notebook and the list of the
             # Assistant's notes, in one message frozen for the turn. A turn resumes with the message it started
             # with; one saved before that message existed resumes with the two separate ones it had, without notes.
-            main.memory = self._memory(root, chat_id, project_snapshot) if previous is None or previous.get('memory_tool') else None
+            main.memory = (self._memory(root, chat_id, project_snapshot, request=source_request)
+                           if previous is None or previous.get('memory_tool') else None)
             # Notes switched off while the turn was paused leave its standing context and its workers on resume.
             notes_on = main.memory is not None and main.memory.writable
             fresh_context = previous is None or (main.memory is not None and not notes_on)
@@ -2786,7 +2810,7 @@ class Hub:
             with self._lock:
                 self.routing.pop(chat_id, None)
 
-    def _memory(self, root, chat_id, project_snapshot, conversations=True, on_open=None):
+    def _memory(self, root, chat_id, project_snapshot, conversations=True, on_open=None, request=None):
         """The notes this turn may read and write. Each change is shown in the conversation as it happens,
         whatever becomes of the turn. With notes switched off (for everything or for this project) the turn reads
         only the other projects' notebooks (memory.Memory applies the switches). `conversations`: with the earlier
@@ -2795,7 +2819,7 @@ class Hub:
         project = (project_snapshot or {}).get('id')
 
         def changed(event):
-            store.append_items(root, chat_id, [self._memory_notice(event, project_snapshot)])
+            self._announce(root, chat_id, event, project_snapshot)
             self.bus.publish('chat_saved', chat=chat_id)
             self.bus.publish('memory')
         shown = set()
@@ -2827,7 +2851,7 @@ class Hub:
                              others=lambda: [other for other in projects.list_projects(self.root)
                                              if other['id'] != (project_snapshot or {}).get('id')],
                              conversations=SimpleNamespace(listing=listing, text=lambda chat: store.conversation_text(root, chat))
-                             if conversations else None)
+                             if conversations else None, request=request)
 
     def propose_import(self, text, model=None):
         """Notes proposed from another assistant's memory file (memory_review.propose), on the model chosen in the
@@ -2847,15 +2871,63 @@ class Hub:
             with self._lock:
                 self.inference.unregister(task.id)
 
+    def _notes_of(self, root, scope, project):
+        return memory.user_notes(self.base) if scope == 'user' else memory.project_notes(root, project)
+
+    def _announce(self, root, chat_id, event, project_snapshot, review=False):
+        """Save the line of a change of a note in its conversation. A change whose line cannot be saved (the
+        conversation deleted meanwhile, a full disk) is taken back: no note changes without the user being told."""
+        try:
+            store.append_items(root, chat_id, [self._memory_notice(event, project_snapshot, review)], touch=not review)
+        except Exception:
+            try:
+                memory.undo(self._notes_of(root, event['scope'], (project_snapshot or {}).get('id')), event['name'],
+                            event['revision'])
+            except (OSError, ValueError):
+                pass
+            raise
+
+    def _erase_kept(self, root, transcript, *, shown=False):
+        """Erase the texts kept on disk for the Undo of a conversation's note changes (store.kept_memory_changes):
+        what a note said before the user had it removed or replaced. Done when the conversation goes on (`shown`:
+        only the lines a reply came after, so that a line the review added after the reply keeps its Undo for one
+        more message), and when it is deleted."""
+        for change in store.kept_memory_changes(transcript, shown=shown):
+            try:
+                memory.erase(self._notes_of(root, change['scope'], change.get('project')), change.get('name'),
+                             change.get('revision') or None)
+            except (OSError, ValueError):
+                continue
+
+    def start_memory(self):
+        """When the application starts or opens another folder: erase every text kept for an Undo (what the user
+        removed or replaced does not stay on disk from one session to the next), and bring back the reviews that
+        did not run (a failed one, or the application stopped first). In the background: it reads every
+        conversation of the folder."""
+        root = self.root
+
+        def work():
+            try:
+                for folder in [memory.user_notes(self.base),
+                               *(memory.project_notes(root, project['id']) for project in projects.list_projects(root))]:
+                    memory.erase_kept(folder)
+                if not getattr(self.args, 'gui_memory_review', True):
+                    return
+                waiting = store.pending_memory_reviews(root)
+                with self._lock:
+                    for chat in waiting:
+                        self._review_queue.setdefault((str(root), chat), None)
+                self._schedule_review()
+            except Exception as exc:
+                print(f'Memory start-up failed: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+        threading.Thread(target=work, daemon=True, name='mathagent-memory-start').start()
+
     def _memory_notice(self, event, project_snapshot, review=False):
         """The line a conversation shows for a change of a note (Memory on_change), with what Undo needs. The first
         note ever saved carries the explanation of what the notes are, once. `review`: written by the review after the
         turn (memory_review)."""
         words = {'saved': 'Saved to memory', 'updated': 'Updated in memory', 'deleted': 'Removed from memory'}
-        current = memory.load_settings(self.base)
-        first = event['action'] == 'saved' and not current['explained']
-        if first:
-            memory.save_settings(self.base, enabled=current['enabled'], projects_off=current['projects_off'], explained=True)
+        first = event['action'] == 'saved' and memory.mark_explained(self.base)
         return {'role': 'notice', 'content': f'{words[event["action"]]}' + (' after the reply' if review else '')
                 + f': {event["description"]}', 'time': store._now(),
                 'memory': {'action': event['action'], 'scope': event['scope'], 'name': event['name'], 'first': first,

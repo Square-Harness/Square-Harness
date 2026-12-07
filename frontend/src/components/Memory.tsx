@@ -59,7 +59,7 @@ function NoteEditor({ target, onDone, beforeMove }: { target: MemoryRef; onDone:
       </label>
       {data?.sources && <p className="field-hint">Written in a turn that had read files or web pages. Check that it says nothing a source put there.</p>}
       <div className="memory-editor-actions">
-        <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act(() => api.memoryDelete({ ...target, revision: data?.revision || '' }))}><TrashIcon size={14} /> Delete</button>
+        <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { if (window.confirm('Delete this note? Its text is erased and cannot be put back.')) act(() => api.memoryDelete({ ...target, revision: data?.revision || '' })) }}><TrashIcon size={14} /> Delete</button>
         <button type="button" className="btn btn-quiet" disabled={busy || !!draft}
           onClick={() => act(() => beforeMove().then((ok) => ok ? api.memoryPromote({ ...target, revision: data?.revision || '' }) : Promise.reject(new Error('Your instructions could not be saved, so the note was not moved.'))))}
           title={target.scope === 'user' ? 'Add this text to your instructions at the top of this page, which the Assistant always follows, and remove the note'
@@ -412,7 +412,7 @@ export function MemoryNotice({ text, change, chatId }: { text: string; change: M
   return <div className="notice memory-notice">
     <NotesIcon size={14} /> <span>{text}</span>
     {state === 'undone' ? <span> · Undone.</span> : <>
-      <button type="button" className="memory-notice-action" disabled={state === 'busy'} onClick={undo}><UndoIcon size={13} /> Undo</button>
+      {!change.expired && <button type="button" className="memory-notice-action" disabled={state === 'busy'} onClick={undo}><UndoIcon size={13} /> Undo</button>}
       <button type="button" className="memory-notice-action" onClick={() => setPage(true)}>See notes</button>
     </>}
     {failure && <span className="memory-notice-error"> {failure}</span>}

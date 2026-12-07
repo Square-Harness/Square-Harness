@@ -1033,7 +1033,8 @@ def _mark_removed(hub, body, chat, revision=None):
 def memory_delete(h, body):
     hub = h.server.hub
     note = _note(memory.read, hub, body)
-    _note(lambda folder, name: memory.remove(folder, name, revision=_revision(body)), hub, body)
+    # The user's own Delete erases the text at once: nothing of it is kept for an undo.
+    _note(lambda folder, name: memory.remove(folder, name, revision=_revision(body), keep=False), hub, body)
     _mark_removed(hub, body, note['chat'])
     hub.restart_review()
     hub.bus.publish('memory')
@@ -1063,7 +1064,7 @@ def memory_promote(h, body):
         hub.update_project(project, revision=current['revision'],
                            notes='\n\n'.join(part for part in (current['notes'].rstrip(), note['text'].strip()) if part))
         hub.bus.publish('projects')
-    memory.remove(folder, body.get('name'), revision=note['revision'])
+    memory.remove(folder, body.get('name'), revision=note['revision'], keep=False)  # its text is in the user's file now
     hub.restart_review()
     hub.bus.publish('memory')
     return {'moved': True}
@@ -1076,6 +1077,16 @@ def memory_undo(h, body):
     try:
         exists = memory.undo(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'), _revision(body))
     except FileNotFoundError as exc:
+        # What this Undo needed was erased (the conversation went on, or the application started again): the line
+        # stops offering it.
+        chat = body.get('chat')
+        try:
+            if isinstance(chat, str) and chat and store.mark_memory_expired(
+                    hub.root, chat, body.get('scope'), body.get('project') if body.get('scope') == 'project' else None,
+                    body.get('name'), _revision(body)):
+                hub.bus.publish('chat_saved', chat=chat)
+        except (OSError, ValueError, store.NotFound):
+            pass
         raise store.NotFound(str(exc)) from None
     _mark_removed(hub, body, body.get('chat'), _revision(body))
     hub.restart_review()
@@ -1978,6 +1989,7 @@ def serve(args):
     token = workspace_token(base)
     hub = Hub(args)
     hub.folder_lock = folder_lock(root)
+    hub.start_memory()
     server = bind(args.gui_host, args.gui_port, hub, token)
     port = server.server_address[1]
     if args.gui_port and port != args.gui_port:

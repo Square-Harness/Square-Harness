@@ -13,6 +13,8 @@ and the stretch is read again with the next one.
 The import. The user pastes or uploads a memory file of another assistant (CLAUDE.md, AGENTS.md, a memory export).
 Its credentials are removed, the model proposes notes from it, and nothing is saved until the user ticks them.
 """
+from datetime import datetime
+import hashlib
 import json
 
 from .. import memory
@@ -27,9 +29,6 @@ REVIEW_COMMANDS = ('view', 'create', 'str_replace')
 
 class Unfinished(RuntimeError):
     """The review ran out of output before it answered: the hub keeps the stretch for the next review."""
-# The calls of one review: the first; one more after it read a note (view), to write what it prepared; one more after
-# a write was refused, to correct it. Each is taken once.
-REVIEW_CALLS = 3
 
 
 def review_tool(scopes=('user', 'project')):
@@ -48,7 +47,7 @@ def review_tool(scopes=('user', 'project')):
             'command': {'type': 'string', 'enum': list(REVIEW_COMMANDS)},
             'path': string, 'description': string, 'type': {'type': 'string', 'enum': list(memory.TYPES)},
             'text': string, 'old_str': string, 'new_str': string, 'user_words': string,
-            'start_line': integer, 'end_line': integer}}}}
+            'start_line': integer, 'end_line': integer, 'start_column': integer}}}}
 
 
 def import_tool():
@@ -111,8 +110,17 @@ def _path(change):
     return f'{memory.ROOT}/{change["scope"]}/notes/{change.get("name", "")}'
 
 
+def _seconds(stamp):
+    """An ISO time of the transcript in seconds, or None."""
+    try:
+        return datetime.fromisoformat(stamp).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
 def _changes(items, *, undone):
-    """{path: line} of the notes changed in `items` (saved or updated), done or undone, without those deleted after."""
+    """{path: (line, when it was undone in seconds or None)} of the notes changed in `items` (saved or updated), done
+    or undone, without those deleted after."""
     lines = {}
     for item in items:
         change = item.get('memory') if item.get('role') == 'notice' else None
@@ -121,17 +129,19 @@ def _changes(items, *, undone):
         if change.get('action') == 'deleted':
             lines.pop(_path(change), None)
         elif change.get('action') in ('saved', 'updated') and bool(change.get('undone')) is undone:
-            lines[_path(change)] = f'- {_path(change)} — {item.get("content", "")}'
+            lines[_path(change)] = (f'- {_path(change)} — {item.get("content", "")}', _seconds(change.get('undone_at')))
     return lines
 
 
 def removed(claim):
-    """{path: line} of what the user removed: the changes of this conversation they undid, and the notes deleted since
-    the stretch began (claim['deleted'], from the hub), whoever deleted them at their request."""
+    """{path: (line, when in seconds or None)} of what the user removed: the changes of this conversation they undid,
+    and the notes deleted since the stretch began (claim['deleted'], from the hub), whoever deleted them at their
+    request. A note erased since is listed by its path alone."""
     lines = _changes(claim.get('removed', ()), undone=True)
     for note in claim.get('deleted', ()):
         path = f'{memory.ROOT}/{note["scope"]}/notes/{note["name"]}'
-        lines.setdefault(path, f'- {path} — deleted: {note["description"]}')
+        lines.setdefault(path, (f'- {path} — deleted' + (f': {note["description"]}' if note.get('description') else ''),
+                                note.get('at')))
     return lines
 
 
@@ -139,37 +149,41 @@ def material(claim, standing, chars):
     """The message the review reads: the standing context (instructions, notebook, notes), what the stretch saved and
     what the user removed, the end of the exchange before it, and the stretch, within `chars` for the stretch. Every
     text of the stretch shares that room, the longest cut first, so a short message of the user is never cut for a
-    reply; a reply, context only, is never given more than the length of a note. A message sent while notes were
-    switched off is left out."""
+    reply; a reply, context only, is never given more than the length of a note. A turn whose message was sent while
+    notes were switched off is left out whole (store.claim_memory_review marks its items)."""
     items = [item for item in claim['items'] if not item.get('discarded')]
     users = _users(items)
     replies = [item for item in items if item.get('role') == 'assistant' and isinstance(item.get('content'), str)
-               and item['content'].strip()]
+               and item['content'].strip() and not item.get('notes_off')]
     said, answered = {id(item) for item in users}, {id(item) for item in replies}
-    cards = [item for item in items if item.get('role') == 'route' and isinstance(item.get('request'), str)]
+    cards = [item for item in items if item.get('role') == 'route' and isinstance(item.get('request'), str)
+             and not item.get('notes_off')]
     card_lines = {id(item): f"[Skill {store.ROUTE_NAMES.get(item.get('mode'), item.get('mode'))}, {item.get('status')}: "
                             f"{store.one_line(item['request'], 400)}]" for item in cards}
     level = _fair([len(item['content']) for item in users] + [min(len(item['content']), memory.NOTE_CHARS) for item in replies]
                   + [len(line) for line in card_lines.values()], chars)
+    user, assistant = '## USER', '## ASSISTANT'
     blocks = []
     for item in items:
         if id(item) in said:
             files = [name for name in item.get('attached_files') or item.get('files') or [] if isinstance(name, str)]
-            blocks.append('## USER' + (f' (attached: {", ".join(files)})' if files else '') + '\n'
+            blocks.append(user + (f' (attached: {", ".join(files)})' if files else '') + '\n'
                           + _cut(item['content'], level))
         elif id(item) in answered:
-            blocks.append('## ASSISTANT\n' + _cut(item['content'], min(level, memory.NOTE_CHARS)))
+            blocks.append(assistant + '\n' + _cut(item['content'], min(level, memory.NOTE_CHARS)))
         elif id(item) in card_lines:
             blocks.append(_cut(card_lines[id(item)], level))
         elif item.get('role') == 'user' and item.get('notes_off'):
-            blocks.append('## USER\n[Sent while notes were switched off: left out.]')
-    earlier = [f"## {'USER' if item['role'] == 'user' else 'ASSISTANT'}\n{_cut(item['content'], memory.NOTE_CHARS)}"
+            blocks.append('[A message sent while notes were switched off, and its reply: left out.]')
+    earlier = [f"{user if item['role'] == 'user' else assistant}\n{_cut(item['content'], memory.NOTE_CHARS)}"
                for item in claim.get('earlier', ()) if item.get('role') in ('user', 'assistant') and not item.get('discarded')
-               and isinstance(item.get('content'), str) and item['content'].strip()]
+               and not item.get('notes_off') and isinstance(item.get('content'), str) and item['content'].strip()]
     saved, gone = _changes(claim['items'], undone=False), removed(claim)
     parts = [standing or '(No instructions, notebook or notes yet.)',
-             'SAVED DURING THE STRETCH (do not save again):\n' + ('\n'.join(saved.values()) if saved else '(nothing)'),
-             'REMOVED BY THE USER (never save again):\n' + ('\n'.join(gone.values()) if gone else '(nothing)')]
+             'SAVED DURING THE STRETCH (do not save again):\n'
+             + ('\n'.join(line for line, _ in saved.values()) if saved else '(nothing)'),
+             'REMOVED BY THE USER (not to be saved again, unless a later message of the user asks for it):\n'
+             + ('\n'.join(line for line, _ in gone.values()) if gone else '(nothing)')]
     if earlier:
         parts.append('BEFORE THE STRETCH (already read; context only):\n' + '\n\n'.join(earlier))
     parts.append('THE STRETCH TO READ:\n' + '\n\n'.join(blocks))
@@ -177,12 +191,11 @@ def material(claim, standing, chars):
 
 
 def _arguments(call):
+    """The arguments of a tool call as a dictionary; None when they are not one, and ValueError when they are not
+    valid JSON (an answer cut short)."""
     arguments = (call.get('function') or {}).get('arguments') or {}
     if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        except ValueError:
-            return None
+        arguments = json.loads(arguments)
     return arguments if isinstance(arguments, dict) else None
 
 
@@ -215,29 +228,36 @@ def review(agent, claim, standing, execute, done=None):
     with what it did and cost, also when it stops on an error. Raises Unfinished when the model ran out of output
     before it answered."""
     done = {} if done is None else done
-    users = [item['content'] for item in _users(claim['items'])]
-    gone = removed(claim)
+    users = [(item['content'], _seconds(item.get('time'))) for item in _users(claim['items'])]
+    gone = {path: when for path, (_, when) in removed(claim).items()}
     # A note is at most NOTE_CHARS long; a stretch rarely holds more than one per message. The output allowance is
-    # that much text per message and one more, twice over when the model reasons first. It bounds the review.
+    # that much text per message and one more, twice over when the model reasons first. It bounds the review, with
+    # the time of one call per message and of two more (one to read notes, one to correct a refused write).
     output = (len(users) + 1) * memory.NOTE_CHARS * (2 if agent.think else 1)
-    client = _budget(agent, REVIEW_CALLS, output)
+    # The client holds that allowance twice: a call the provider accepted and never answered keeps what was reserved
+    # for it (assistant_budget), and the call that replaces it must still find room. What the review may spend stays
+    # `output` (_calls).
+    client = _budget(agent, len(users) + 2, 2 * output)
     tool = review_tool(claim.get('scopes') or ('user', 'project'))
     messages = [{'role': 'system', 'content': memory.REVIEW},
                 {'role': 'user', 'content': material(claim, standing, result_budget(agent.ctx))}]
     done.update(calls=0, writes=0, refused=0, reasons=[], usage=store._turn_usage(client.snapshot()))
     try:
         with busy_patience(0):  # in the background: a busy provider is not waited for; the next stretch brings it back
-            _calls(agent, client, messages, tool, users, gone, execute, done)
+            _calls(agent, client, messages, tool, users, gone, execute, done, output)
     finally:
         done['usage'] = store._turn_usage(client.snapshot())
     return done
 
 
-def _calls(agent, client, messages, tool, users, gone, execute, done):
-    """The calls of one review: the first, one more after a view, one more to correct a refused write."""
-    viewed = repaired = False
-    while done['calls'] < REVIEW_CALLS:
-        cap = int(min(client.remaining_tokens, agent.predict))
+def _calls(agent, client, messages, tool, users, gone, execute, done, output):
+    """The calls of one review. It goes on while a round gives the model something to act on that it has not had
+    before (a note it read, a write that was refused) and stops when it calls no tool, when a round only wrote, or
+    when a round only repeats earlier commands. The output allowance (`output` tokens) and the time bound it
+    (review)."""
+    asked = {}  # each command sent, by its arguments: the command's name
+    while True:
+        cap = int(min(output - store._turn_usage(client.snapshot())['output_tokens'], client.remaining_tokens, agent.predict))
         if cap <= 0:
             raise Unfinished('the review used its output allowance before it finished')
         payload = {'model': agent.model, 'stream': True, 'think': agent.think, 'messages': messages,
@@ -252,36 +272,53 @@ def _calls(agent, client, messages, tool, users, gone, execute, done):
             break
         messages.append({'role': 'assistant', 'content': content, **({'thinking': thinking} if thinking else {}),
                          'tool_calls': calls})
-        reads = refused = False
+        pending = False  # whether this round leaves the model something new to act on
         for call in calls:
-            args = _arguments(call)
+            args, reason = None, ''
+            # The same call sent again brings nothing new, whatever it is: a round of such calls ends the review.
+            key = hashlib.sha256(json.dumps((call.get('function') or {}).get('arguments'), ensure_ascii=False,
+                                            sort_keys=True, default=str).encode()).hexdigest()
+            known = key in asked
+            asked.setdefault(key, None)
             try:
+                if known:
+                    reason = 'the same command again'
+                    raise ValueError('You already sent this exact command, and its result is above.')
+                try:
+                    args = _arguments(call)
+                except ValueError:
+                    reason = 'arguments that are not valid JSON'
+                    raise ValueError('The arguments of this call were not valid JSON. Send the call again, whole.') from None
                 if args is None or args.get('command') not in REVIEW_COMMANDS:
+                    reason = 'not a command of the review'
                     raise ValueError('The commands here are ' + ', '.join(REVIEW_COMMANDS))
-                args = dict(args)
+                args, asked[key] = dict(args), args['command']
                 words = args.pop('user_words', None)
-                if args['command'] != 'view' and not memory.grounded(words, users):
-                    raise ValueError(f'user_words {json.dumps(words, ensure_ascii=False)} must be copied exactly from '
-                                     'one of the user\'s messages of the stretch, enough of them to point to one place. '
-                                     'Keep only what the user said.')
-                if args['command'] == 'create' and args.get('path') in gone:
-                    raise ValueError(f'The user removed {args["path"]}: do not save it again')
+                if args['command'] != 'view':
+                    path = memory.canonical(args.get('path'))
+                    if not memory.grounded(words, [text for text, _ in users]):
+                        reason = 'user_words that are in no message of the stretch'  # the words stay out of the log
+                        raise ValueError(f'user_words {json.dumps(words, ensure_ascii=False)} must be copied exactly from '
+                                         'one of the user\'s messages of the stretch. Keep only what the user said.')
+                    if path in gone and not memory.grounded(words, [text for text, sent in users if gone[path] is not None
+                                                                     and sent is not None and sent > gone[path]]):
+                        reason = f'{path}, which the user removed'
+                        raise ValueError(f'The user removed {path}. Write there again only when a message the user '
+                                         'sent after removing it asks for it, quoted in user_words.')
                 result = execute(args)
                 if args['command'] == 'view':
-                    reads = True
+                    pending = True
                 else:
                     done['writes'] += 1
+                    # What a note holds changed: reading it again is a new question.
+                    asked = {sent: command for sent, command in asked.items() if command != 'view'}
             except ValueError as exc:
-                refused = True
+                pending = pending or not known
                 done['refused'] += 1
-                done['reasons'].append(f'{(args or {}).get("command")}: {exc}')
+                done['reasons'].append(f'{(args or {}).get("command")}: {reason or exc}')
                 result = {'error': str(exc)}
             messages.append({'role': 'tool', 'tool_name': 'memory', 'content': json.dumps(result, ensure_ascii=False)})
-        if refused and not repaired:
-            repaired = True
-        elif reads and not viewed:
-            viewed = True
-        else:
+        if not pending:
             break
 
 
@@ -317,8 +354,8 @@ def propose(agent, text):
                                                           'temperature': agent.temperature, 'top_p': agent.top_p}}
         _, _, calls, _ = _call(client, payload)
         for call in calls:
-            args = _arguments(call) if (call.get('function') or {}).get('name') == 'propose_note' else None
             try:
+                args = _arguments(call) if (call.get('function') or {}).get('name') == 'propose_note' else None
                 if args is None or not memory.grounded(args.get('source_words'), [part]):
                     raise ValueError('not quoted from the file')
                 memory._checked(args.get('description'), args.get('type'), args.get('text'))

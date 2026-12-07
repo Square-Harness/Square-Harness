@@ -278,8 +278,11 @@ conversations need; most turns write none. Each change shows a line in the
 conversation (**Saved to memory**, **Updated in memory** or **Removed from memory**,
 with the note's description) and an **Undo**; the first one also explains what the
 notes are. A new conversation receives the notes, each with its text while there
-is room (otherwise its one-line description, and the Assistant opens it when it
-looks relevant). When a message holds something to keep and its work goes straight
+is room. When they do not all fit, every note keeps its one-line description, the
+shortest notes keep their text, and the Assistant opens a longer one when it looks
+relevant: a short preference saved long ago is still applied however many notes
+came after it. A folder holds at most 500 notes; when it is full the Assistant says
+so and changes no other note to make room, which is yours to do on the Memory page. When a message holds something to keep and its work goes straight
 to a skill (a reference lookup, an explanation, a proof), the Assistant writes the
 note first, then the work starts. An explanation written by Explore or Explain
 follows the notes as the Assistant does; the reference check, Proof and the
@@ -289,15 +292,25 @@ holds, at the top, what you write yourself: your standing instructions and your
 LaTeX macros, which every answer follows. Below, the notes are in two blocks: **About you**
 (your general notes), then **About your projects**, one line per project, which
 opens on its notes. There you can read, edit and
-delete a note, move it into the text you write yourself (**Move to my instructions**
+delete a note (**Delete** asks first, then erases its text at once), move it into the text you write yourself (**Move to my instructions**
 adds it to your instructions, **Move to project notes** to the project's
 notes), and switch notes off, for everything or for one project: nothing is then
 saved or given to the Assistant, and the existing notes are kept. A conversation of
 a project switched off neither keeps nor receives notes, not even those about you,
 and the other projects see neither its notes nor its earlier conversations. Project
 notebooks stay readable when you name the project, notes on or off: they are text you
-wrote. A switch takes effect at once: a turn already running saves nothing more,
-and one resumed afterwards loses the notes it was given. A note is a
+wrote. A switch takes effect at once: a turn already running saves nothing more and
+loses the notes it was given, as does one resumed afterwards.
+
+**Forgetting.** "Forget that I …" deletes the note, with a **Removed from memory**
+line. Its **Undo**, like the Undo of an update, needs the earlier text, which is kept
+only for as long as you may want it back: it is erased when you send your next
+message in that conversation (the one after, for a line added after the reply),
+when you delete the conversation, and when the application starts; the line then
+stops offering Undo. A note deleted on the Memory page is erased at once. Deleting
+a project erases the notes the Assistant kept for it. Nothing of a forgotten note
+then remains on this installation except its name, which keeps the review after
+the reply from saving it again. A note is a
 reminder written by a model. It is never evidence for a mathematical statement, and
 the Assistant cannot change your instructions or your project notes, which only you
 write. A note written in a turn that had read files or web pages is marked
@@ -311,13 +324,18 @@ conversation is idle after a turn, a short review reads what you said since the 
 review and keeps what the turn did not, with the same notes; its lines read **Saved
 to memory after the reply** and have the same **Undo**. It keeps only what you said
 (a quoted or pasted text, and the Assistant's own replies, give it nothing to keep),
-quotes your words for each note, never changes a note you wrote yourself on the Memory
-page, never saves again a note you undid or deleted (in this conversation or another),
-and never keeps what you said while notes were off, even once you switch them back on. It runs on the model and
+quotes your words for each note (the quote shows that you said something on the subject,
+not that the note says it rightly: read the line), never changes a note you wrote yourself on the Memory
+page, never saves again a note you undid or deleted (in this conversation or another)
+unless you ask for it again afterwards,
+and never reads a message you sent while notes were off, nor its reply, even once you switch them back on. It runs on the model and
 reasoning level of the conversation, one conversation at a time, waits while the
 model provider is busy with your work, and stops the moment you write in that
 conversation again or change your notes on the Memory page; what it had not read is
-read with the next turn. Its cost is
+read with the next turn. A review that fails (the provider did not answer, the answer
+was cut short) keeps what it had to read and comes back with the next review, or when
+the application next starts; one that fails twice on the same messages after spending
+output gives them up, and says so in the server log. Its cost is
 counted in the conversation's usage. It reads Assistant conversations only, not
 Explore or direct chats, and it does nothing while notes are off for the conversation.
 
@@ -330,8 +348,10 @@ another tool or a code base, and you tick those to keep, about you or in a proje
 They are marked **imported**. Import is unavailable while notes are off, and a
 project whose notes are off is not offered. **Export** downloads every note, your instructions and
 your project notes as Markdown files (one note per file, with its header), which you
-can read or give to another assistant. A note that holds what looks like a password
-or a key is refused, whoever writes it. The list says who wrote each note when it was
+can read or give to another assistant. A note that holds a key (one this application
+uses, a key with a provider's prefix, a signed token, a private key, a password inside
+an address) is refused, whoever writes it, with the kind of key and never its text;
+a formula or a sentence that merely contains the word "token" or "secret" is not. The list says who wrote each note when it was
 not the Assistant in a conversation: **written by you**, **noted after a reply** or
 **imported**.
 
@@ -348,7 +368,14 @@ then handed to the skill with what was found. Write-Up is the exception: it work
 from files and from the current conversation, so for an earlier conversation the
 Assistant gives the LaTeX in its reply.
 The Assistant opens no earlier conversation for a request that does not refer to
-one, and it says so when it finds nothing. What it reads is a record of what was
+one, and it says so when it finds nothing. In the same way it opens another project
+only when your message points to it: named as it is written, the project is read at
+once; described otherwise ("my RMT project", its name in another language), it is
+read after one more step; and "the project" or "the project notes", said with no
+name, mean the project of the conversation. Outside any project the Assistant then
+says that the conversation is in no project and asks which one you mean. A skill
+started with its handle (`@explore`, `@explain` …) receives the notebook of another
+project when the request contains that project's name or path. What it reads is a record of what was
 said, not a checked result: an unfinished or unreviewed proof is reported as such.
 Earlier conversations are read-only and follow the notes' switch: off for
 everything, or for one project, whose conversations are then closed to the others
@@ -393,7 +420,8 @@ lists what the project's folder holds; **Attach** adds a file to your next
 message, and **Add files** saves files from your device in the folder at once. The folder picker shows a project's folder by the project's name and
 does not open it as a separate folder. **Delete project…** in **Project notes**
 removes the project from the list after a confirmation: its conversations move
-to *No project* with their messages, and its files stay in its folder. A project
+to *No project* with their messages, its files stay in its folder, and the notes
+the Assistant kept for it are erased. A project
 with running or queued work cannot be deleted.
 
 Projects organize a single user's existing workspace. They do not add a new

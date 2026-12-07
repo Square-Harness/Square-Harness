@@ -9,9 +9,10 @@ PROJECT_SCOPE = ("Only the active project notebook supplied for this turn sets p
 
 
 def with_notebook_evidence(messages, source, user_index):
-    """A notebook an earlier version looked up for a turn, placed after its request as a tool result. Only a
-    turn saved by that version carries one (`notebook_source` in its state); new turns read notebooks with the
-    memory tool."""
+    """A notebook looked up for a turn, placed after its request as a tool result: the notebook of another project
+    named by the request of a skill the user started with its handle (mode_calls: such a turn starts without the
+    Assistant, which otherwise reads notebooks with the memory tool), or the one an earlier version looked up for a
+    turn it saved (`notebook_source` in its state)."""
     if not source:
         return messages
     name = 'inspect_project_notebook'

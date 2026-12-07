@@ -12,7 +12,7 @@ from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 
-from .prompts import SYSTEM, MODES, PROJECT_SCOPE
+from .prompts import SYSTEM, MODES, PROJECT_SCOPE, with_notebook_evidence
 from .model_limits import DEFAULT_TEMPERATURE, input_limit, is_ds4
 
 
@@ -204,7 +204,7 @@ class Agent:
         if desired < minimum:
             return False
         prior = [{key: value for key, value in row.items() if key not in ('thinking', 'reasoning', 'reasoning_content')} for row in history]
-        turn = [*prior, message]
+        turn = with_notebook_evidence([*prior, message], getattr(self, 'notebook_source', ''), len(prior))
         schemas = self.workspace.schemas() if tools else []
         if tools and self.mode == 'explore':
             from .explore_tasks import ExploreTasks
@@ -243,6 +243,7 @@ class Agent:
         self.last_stop_reason = ''
         recovery_notes = ''
         system, context, message = self._turn_messages(query, instruction)
+        user_index = len(messages)
         messages.append(message)
         schemas = self.workspace.schemas()
         if tasks is not None:
@@ -281,7 +282,10 @@ class Agent:
                 if tools and tool_reasoning:
                     visible = [dict(item, thinking=tool_reasoning[i]) if i in tool_reasoning else item
                                for i, item in enumerate(visible)]
-                payload['messages'] = [system, *context, *visible]
+                # `notebook_source`: the notebook of another project that the request of a skill names (a worker
+                # cannot read notebooks itself), given as a tool result after the request.
+                payload['messages'] = [system, *context,
+                                       *with_notebook_evidence(visible, getattr(self, 'notebook_source', ''), user_index)]
                 if repetition_retry:
                     prefer_different_upstream(payload, repeated_provider)
                     payload['messages'][0] = dict(system, content=system['content'] + '\n\n' + REPETITION_RECOVERY)

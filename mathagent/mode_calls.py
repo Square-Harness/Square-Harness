@@ -998,6 +998,13 @@ class ModeOrchestrator(Orchestrator):
         if self.required_mode == 'referee' and getattr(self.agent, 'review_reference', None):
             self.state['review_reference'] = copy.deepcopy(self.agent.review_reference)
         if self.required_mode is not None:
+            notes = getattr(self.agent, 'memory', None)
+            if notes is not None and not self.state.get('notebook_source'):
+                # A skill the user selected starts without the Assistant, which alone reads the notebooks of the
+                # other projects: one the request names by its full name or its path goes to the worker as a source.
+                named = notes.named_notebooks(query)
+                if named:
+                    self.state['notebook_source'] = named
             action = {'mode': self.required_mode, 'request': query, 'files': list(files),
                       'effort': effort_for(self.required_mode, self.required_effort or 'high'),
                       'reason': 'User explicitly selected @' + call_handle(self.required_mode) + '.'}
