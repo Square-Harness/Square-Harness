@@ -521,6 +521,38 @@ def _needs_input(value):
     return isinstance(value, dict) and value.get('status') == 'needs_input'
 
 
+def _without_notes(messages):
+    """A worker's copy of the conversation, without the Assistant's exchanges about its notes.
+
+    The notes describe the user beyond this conversation: a worker has no use for the list of them or for a
+    note being written, and its saved requests go into feedback reports as plain text, where nothing removes
+    them (found by hand: a reference check's request held the notes of the user). A file the user wrote and
+    the Assistant read with the same tool (another project's notebook) stays: work delegated from it needs it."""
+    dropped = set()
+    for message in messages:
+        if message.get('role') == 'tool' and message.get('tool_name') == 'memory':
+            try:
+                result = loads(message.get('content', ''))
+            except (TypeError, ValueError):
+                result = None
+            if not (isinstance(result, dict) and 'written_by' in result):
+                dropped.add(message.get('tool_call_id'))
+    kept = []
+    for message in messages:
+        if message.get('role') == 'tool' and message.get('tool_name') == 'memory' and message.get('tool_call_id') in dropped:
+            continue
+        calls = message.get('tool_calls')
+        if calls and any(call.get('id') in dropped for call in calls):
+            calls = [call for call in calls if call.get('id') not in dropped]
+            if not calls and not (message.get('content') or '').strip():
+                continue
+            message = {key: value for key, value in message.items() if key != 'tool_calls'}
+            if calls:
+                message['tool_calls'] = calls
+        kept.append(message)
+    return kept
+
+
 def _delegate_schema():
     return {'type': 'function', 'function': {
         'name': 'delegate',
@@ -1898,9 +1930,10 @@ class Orchestrator:
             'action': copy.deepcopy(args), 'result': None, 'turn_id': self.state['id'],
             'batch_id': pending.get('batch_id') or f"{self.state['id']}-b{self.state['main_calls']}",
             'source_key': source_key,
-            'context': {'query': self.state['query'], 'history': copy.deepcopy(self.state['history']),
+            'context': {'query': self.state['query'], 'history': _without_notes(copy.deepcopy(self.state['history'])),
                         'files': copy.deepcopy(self.state['files']),
-                        'messages': copy.deepcopy(self.state['messages'][self.state.get('history_prefix_count', 0):-1]),
+                        'messages': _without_notes(copy.deepcopy(
+                            self.state['messages'][self.state.get('history_prefix_count', 0):-1])),
                         'messages_scope': 'current_turn',
                         'images': copy.deepcopy(self.state.get('images', []))},
         }

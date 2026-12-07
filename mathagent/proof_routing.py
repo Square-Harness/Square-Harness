@@ -46,6 +46,7 @@ SCHEMA = {
             'required': ['mode', 'request'], 'additionalProperties': False}},
         'reason': {'type': 'string', 'minLength': 1},
         'open_problem': {'type': 'boolean'},
+        'remember': {'type': 'boolean'},
         'inspect': {'type': 'array', 'items': {
             'type': 'object', 'properties': {
                 'tool': {'type': 'string', 'enum': ['search_text', 'read_file']},
@@ -58,6 +59,26 @@ SCHEMA = {
     'required': ['route', 'effort', 'tasks', 'reason'],
     'additionalProperties': False,
 }
+
+# Sent with the request only when the Assistant keeps notes (route_request, keeps_notes).
+REMEMBER = ('The Assistant keeps short notes for later conversations with this user. Besides the route, say whether '
+            'the current message holds something to keep. Add "remember": true when the user asks to remember, note '
+            'or keep something for later, and also when the message, even in passing and while asking for something '
+            'else, tells something about the user or their work that would still matter in another conversation: who '
+            'they are, their field or current project, a constraint they work under, a standing preference or '
+            'convention ("from now on", "always", "I write"), a correction of how the Assistant works, a decision '
+            'they have taken. Leave the field out when the message only asks a question or gives a task, and for '
+            'what holds only for this conversation or this question. The field never changes the route or the '
+            'tasks: route the work of the message exactly as you would without it, and keep in each task\'s request '
+            'any preference of the message that applies to that task.')
+
+# Sent with REMEMBER: what only the Assistant can read. Without it the routing step sent "what does the Fourier
+# series notebook say about its open question?" to an Explore worker, which has no such notebook (live, 2 of 4).
+NOTEBOOKS = ('Each project of the user has notes (its notebook). They are not workspace files: only the Assistant can '
+             'read them, with its own tool, for the current project and for the others (other_projects gives their '
+             'names); workers cannot. A request about what the notes or the notebook of a project say, or that must '
+             'use them (their conventions, decisions or open questions), is route direct: the Assistant reads them and '
+             'starts any further work itself.')
 
 POLICY = """Classify the CURRENT USER REQUEST for a mathematical research assistant.
 Return only the requested JSON decision. Do not solve the problem, write a
@@ -713,7 +734,8 @@ def _inspection(inspect, request):
 
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
-                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False):
+                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
+                  other_projects=()):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -724,6 +746,9 @@ Assistant can still delegate, and the routing is tried again if the turn resumes
 `overview` lists the workspace's files (tools.workspace_overview) and `known_files` their paths, which a task
 may name like attachments. `inspect(tool, arguments)` runs search_text or read_file for the routing step when
 it asks to look at files before deciding (route "inspect"), while inspections supply new evidence.
+`keeps_notes`: the Assistant has its notes this turn; the decision then also says whether the message holds
+something to keep ("remember"), which the controller needs when it starts the work without the Assistant, and
+is told that the Assistant alone reads the notebooks of the user's projects (`other_projects`: their names).
 """
     timeout = getattr(client, 'timeout', None)
     if (timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
@@ -750,6 +775,10 @@ it asks to look at files before deciding (route "inspect"), while inspections su
                                     'Line-based routing inspection does not read DOCX or XLSX. '
                                     'Keep genuine proof, manuscript review, scholarly checks and numerical tasks '
                                     'routed to their usual specialists when also requested.')
+    if keeps_notes:
+        material['assistant_notes'] = REMEMBER
+        material['project_notebooks'] = NOTEBOOKS
+        material['other_projects'] = [name for name in other_projects if isinstance(name, str)]
     if prior_objective := previous_web_objective(history):
         material['previous_public_objective'] = prior_objective
     if notebook_inspection:
@@ -865,6 +894,8 @@ it asks to look at files before deciding (route "inspect"), while inspections su
             decision = {**decision, 'route': 'workers', 'reason': 'The user requested a new text file.',
                         'tasks': [{'mode': 'document', 'format': fmt, 'request': query, 'files': []}]}
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}
+    if keeps_notes and decision.get('remember') is True:
+        flags['remember'] = True
     return {'route': decision['route'], **_validated_tasks(decision, query, files, reading, known_files), 'effort': decision['effort'], 'reason': decision['reason'].strip(), **flags, 'stats': stats, 'allocation': allocation,
             'model': model, 'policy_version': POLICY_VERSION,
             **({'inspected': inspected} if inspected else {}),

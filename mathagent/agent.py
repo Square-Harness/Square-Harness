@@ -192,7 +192,8 @@ class Agent:
             instruction = getattr(self, 'instruction', None) or MODES[self.mode]
         system = {'role': 'system', 'content': SYSTEM + '\n' + PROJECT_SCOPE + ('\nMODE: ' + instruction if instruction else '')}
         context = [{'role': 'user', 'content': value} for value in
-                   (getattr(self, 'personal_context', ''), getattr(self, 'project_context', '')) if value]
+                   (getattr(self, 'personal_context', ''), getattr(self, 'project_context', ''),
+                    getattr(self, 'notes_context', '')) if value]
         return system, context, message
 
     def source_fits(self, query, *, tools, minimum=128, history=()):

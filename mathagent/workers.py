@@ -511,6 +511,11 @@ def run_worker(host, parent, budget, action, child, save):
     if kind in ('explore', 'writeup', 'document', 'revise', 'tikz') or whole_review:
         # A write-up keeps the user's Personalization (standing instructions, macros) in its saved state.
         agent.personal_context = getattr(parent.agent, 'personal_context', '')
+    if kind == 'explore' or whole_review:
+        # The Assistant's notes (memory.WORKER) for the workers whose answer the user reads as the reply: a
+        # convention saved in an earlier conversation holds there too (live: an Explore ignored it). The writers,
+        # the reference check and Proof build their own prompts and do not receive the notes.
+        agent.notes_context = getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
     local_files = [f for f in files if f not in docs]
     selected_only = (parent.agent.workspace.selected_files_only or

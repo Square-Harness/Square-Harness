@@ -2216,6 +2216,7 @@ class Hub:
 
         personal_context = (saved.get('personal_context', '') if resume else
                             personalization.context(personalization.load(self.base)))
+        saved_notes = saved.get('notes_context', '') if resume else None
         review_reference = (copy.deepcopy(saved.get('review_reference')) if resume else
                             self._review_reference(chat, content, files) if required_mode == 'referee' else None)
         previous_markdown = saved.get('previous_markdown') if resume else None
@@ -2391,6 +2392,9 @@ class Hub:
             main.standing_context = previous.get('standing_context', '') if previous is not None else memory.standing(
                 personal_context, main.project_context,
                 main.memory.context(memory.context_chars(main.workspace.result_chars)) if main.memory is not None else '')
+            # The same notes for the workers that receive the user's instructions (workers.run_worker), frozen like them.
+            main.notes_context = saved_notes if saved_notes is not None else (
+                main.memory.context(memory.context_chars(main.workspace.result_chars), worker=True) if main.memory is not None else '')
             images.bind(main, image_refs)
             main.turn_image_refs = attached_images
             text_files = [name for name in files if not images.is_image(name)]
@@ -2433,6 +2437,8 @@ class Hub:
                         state['personal_context'] = personal_context
                     if main.standing_context:
                         state['standing_context'], state['memory_tool'] = main.standing_context, main.memory is not None
+                    if main.notes_context:
+                        state['notes_context'] = main.notes_context
                     if state.get('investigation'):
                         task.investigation_id = state['investigation']['id']
                         task.investigation_phase = state['investigation']['phase']
@@ -2623,7 +2629,19 @@ class Hub:
                            'revision': event['revision'], 'project': project if event['scope'] == 'project' else None}}])
             self.bus.publish('chat_saved', chat=chat_id)
             self.bus.publish('memory')
-        return memory.Memory(self.base, root, project, chat_id=chat_id, on_change=changed,
+        shown = set()
+
+        def opened(other):
+            # Once per project and turn: the reply reports the notes of another project in the Assistant's words,
+            # and this line opens them as the user wrote them.
+            if other['id'] in shown:
+                return
+            shown.add(other['id'])
+            store.append_items(root, chat_id, [{
+                'role': 'notice', 'content': f'Read the notes of the project “{other["name"]}”', 'time': store._now(),
+                'memory': {'action': 'read', 'scope': 'project', 'name': memory.OWN['project'], 'project': other['id']}}])
+            self.bus.publish('chat_saved', chat=chat_id)
+        return memory.Memory(self.base, root, project, chat_id=chat_id, on_change=changed, on_open=opened,
                              instructions=personalization.load(self.base)['instructions'],
                              notebook=(project_snapshot or {}).get('notes', ''),
                              others=lambda: [other for other in projects.list_projects(self.root)

@@ -11,7 +11,8 @@ from .agent import AgentError
 from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
-from .orchestrator import TURN_BUTTONS, WORKER_SUCCESS, Orchestrator
+from . import memory
+from .orchestrator import MAIN_PREDICT, TURN_BUTTONS, WORKER_SUCCESS, Orchestrator
 from .proof_routing import route_request, writer_needs_proof, writer_proof_objective
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
@@ -22,7 +23,7 @@ from .source_tasks import (access_check_source, automatic_source_action, decline
                            requests_literature_position, simple_manuscript_review, _source_text)
 from .refcheck import standalone_reference_request
 from .writeup import ATTACHED_REQUEST, SUMMARY_REQUEST
-from .model_limits import HOSTED_DS4
+from .model_limits import HOSTED_DS4, output_limit
 from .web_research import allowed as web_allowed
 
 # Seconds the routing call waits for a busy provider before the message is answered directly.
@@ -54,6 +55,7 @@ USER_MODES = ('python_lab', 'sanity_check')
 RETIRED_CALLS = {'sanity_check': '@sanity_check is no longer a command: ask Explore to test the claim numerically.',
                  'summarize': '@summarize is no longer a command: use @writeup with nothing after it, or ask for a summary.'}
 PROOF_PREP_OUTPUT = 2048
+NOTE_FIRST_CALLS = 3  # a view, the write it prepares, a second note
 PROOF_PREP_CALLS = 2
 PROOF_PREP_INPUT = 16384
 PROOF_PREP_TOTAL_INPUT = 32768
@@ -672,7 +674,7 @@ class ModeOrchestrator(Orchestrator):
         if prep is None:
             last = self.state.get('last_call') or {}
             # A resumed pre-fix preparation must not receive another large call.
-            calls = self.state.get('main_calls', 0)
+            calls = self.state.get('main_calls', 0) - (self.state.get('note_first') or {}).get('calls', 0)
             oversized = calls > 0 and last.get('output_limit', 0) > PROOF_PREP_OUTPUT
             prep = {'calls': PROOF_PREP_CALLS if oversized else calls,
                     'tokens': PROOF_PREP_CALLS * PROOF_PREP_OUTPUT if oversized else calls * PROOF_PREP_OUTPUT,
@@ -736,6 +738,10 @@ class ModeOrchestrator(Orchestrator):
         if self.state.get('open_problem_suggestion'):
             return super()._payload([], instruction=OPEN_PROBLEM_NOTE)
         payload = self._mode_payload(tools)
+        if ((self.state.get('proof_routing') or {}).get('remember') and not self.state.get('note_first')
+                and not self.state.get('main_calls')
+                and any(tool['function']['name'] == 'memory' for tool in payload.get('tools') or ())):
+            payload['messages'][0]['content'] += memory.NOTE_REMINDER
         prepare = self.state.get('write_prepare')
         if prepare and 'messages' in payload and not any(c['action']['mode'] == prepare['mode'] for c in self.state['children']):
             # Until the writer is delegated: what other workers must produce first, and a revision's file.
@@ -1113,6 +1119,48 @@ class ModeOrchestrator(Orchestrator):
             {'id': call_id, 'type': 'function', 'function': {'name': 'delegate', 'arguments': args}}]})
         super()._complete_pending()
 
+    def _note_first(self):
+        """Give the Assistant its notes before work the controller starts without it.
+
+        A message can state something to keep ("from now on, give the arXiv number too") beside work that goes
+        straight to a worker, whose result is the reply: the Assistant, which alone writes notes, would never
+        see the message (live: nothing was saved). When the routing decision says the message holds something
+        to keep, the Assistant gets a short call first, with the memory tool only and the instruction to
+        write the note or decline. It runs once per turn; a failure costs the note, never the turn."""
+        state = self.state
+        if state.get('note_first') or getattr(self.agent, 'memory', None) is None:
+            return
+        state['note_first'] = {'status': 'running', 'calls': 0}
+        self._save()
+        tools = [tool for tool in self._tools() if tool['function']['name'] == 'memory']
+        try:
+            # A view and the write it prepares, or two notes: each call's writes are run before the next call.
+            while tools and state['note_first']['calls'] < NOTE_FIRST_CALLS and self._action_room() and self._call_room():
+                payload = Orchestrator._payload(self, tools, instruction=memory.NOTE_FIRST,
+                                                output_cap=output_limit(self.agent, 'assistant', MAIN_PREDICT))
+                state['note_first']['calls'] += 1
+                self._save()
+                try:
+                    assistant, warning = Orchestrator._stream(self, payload)
+                finally:
+                    # Like Proof preparation, this call is not an answer: a later call takes nothing from its
+                    # length, and its words are not shown as the reply.
+                    state['last_call']['preparation'] = True
+                    self.emit('discard', '')
+                calls = [call for call in assistant.get('tool_calls') or []
+                         if isinstance(call, dict) and (call.get('function') or {}).get('name') == 'memory']
+                if warning or not calls:
+                    break
+                self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': calls})
+                Orchestrator._complete_pending(self)
+                if all((call['function'].get('arguments') or {}).get('command') in memory.WRITES for call in calls):
+                    break  # Written. Another call follows only a read, which prepares a write.
+            state['note_first']['status'] = 'complete'
+        except AgentError as exc:
+            state['note_first'].update(status='failed', error=str(exc)[:300])
+            self._warning('A note for later conversations could not be saved in this turn; say it again to have it kept.')
+        self._save()
+
     def _complete_routing(self, allow_tools):
         """Finish native transactions, then enforce the DS4 routing decision.
 
@@ -1162,7 +1210,9 @@ class ModeOrchestrator(Orchestrator):
                                              known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
                                              web_context={'as_of_utc': state.get('as_of'),
                                                           'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
-                                             **({'office_context': True} if office is not None and office.offered else {}))
+                                             **({'office_context': True} if office is not None and office.offered else {}),
+                                             **({'keeps_notes': True, 'other_projects': self.agent.memory.other_names()}
+                                                if getattr(self.agent, 'memory', None) is not None else {}))
             except AgentError as exc:
                 if not provider_busy(exc):
                     state['proof_routing'] = {'status': 'error', 'error': str(exc)}
@@ -1179,6 +1229,10 @@ class ModeOrchestrator(Orchestrator):
                 self.emit('progress', '')
             state['proof_routing'] = decision = {'status': 'complete', **decision}
             self._save()
+        if decision.get('remember') and decision['route'] in ('web_lookup', 'suggested', 'workers', 'prove') and allow_tools:
+            # On the other routes the Assistant's own first call has the memory tool (an investigation has
+            # its own controller and takes no note).
+            self._note_first()
         if decision['route'] == 'web_lookup':
             call_id = state['id'] + '_web_lookup'
             if not any(m.get('tool_call_id') == call_id for m in state['messages']):
