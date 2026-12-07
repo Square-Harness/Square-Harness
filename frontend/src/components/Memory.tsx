@@ -94,7 +94,9 @@ function Notes({ notes, scope, project, open, onOpen, onDone, beforeMove }: {
   </ul>
 }
 
-/** One scope of notes (the user, or a project): a row that opens on its notes. */
+const counted = (count: number) => count === 0 ? 'No notes' : count === 1 ? '1 note' : `${count} notes`
+
+/** One set of notes (the general ones, or a project's): a row that opens on them. */
 function Group({ name, count, off, open, onToggle, children }: {
   name: string; count: number; off?: boolean; open: boolean; onToggle: () => void; children: ReactNode
 }) {
@@ -104,7 +106,7 @@ function Group({ name, count, off, open, onToggle, children }: {
       <button type="button" aria-expanded={open} aria-controls={body} onClick={onToggle}>
         <ChevronIcon size={14} />
         <span className="memory-group-name">{name}</span>
-        <span className="field-hint">{off ? 'Notes off · ' : ''}{count === 0 ? 'No notes' : count === 1 ? '1 note' : `${count} notes`}</span>
+        <span className="field-hint">{off ? 'Notes off · ' : ''}{counted(count)}</span>
       </button>
     </h4>
     {open && <div id={body} className="memory-group-body">{children}</div>}
@@ -267,7 +269,7 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
   const own = useInstructions()
   // Leaving saves what was typed first; if that fails the page stays open with the text and the reason.
   const leave = () => { void own.persist().then((ok) => { if (ok) onClose() }) }
-  // The scopes shown open: the user's own at first, or the one of the note this page was opened on.
+  // The rows shown open: the general notes at first, or the project of the note this page was opened on.
   const [opened, setOpened] = useState<string[]>([initial?.scope === 'project' && initial.project ? initial.project : 'user'])
   const flip = (key: string) => setOpened((keys) => keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key])
   const [notebook, setNotebook] = useState<string | null>(null)
@@ -320,24 +322,39 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
           {data && current && <>
             <Toggle label="Let the Assistant keep and use notes" checked={current.enabled} onChange={(enabled) => set(enabled, current.projects_off)}
               hint="Off: nothing is saved and no note is given to the Assistant. Existing notes stay here. Your projects' notes stay readable when you name one." />
-            <div className="memory-groups">
-              <Group name="About you" count={data.user.length} open={opened.includes('user')} onToggle={() => flip('user')}>
-                <Notes notes={data.user} scope="user" project={null} open={open} onOpen={setOpen} onDone={() => setOpen(null)} beforeMove={own.persist} />
-              </Group>
-              {data.projects.map((project) => {
-                const off = current.projects_off.includes(project.id)
-                return <Group key={project.id} name={project.name} count={project.notes.length} off={off} open={opened.includes(project.id)} onToggle={() => flip(project.id)}>
-                  <div className="memory-group-tools">
-                    <Toggle label="Keep and use notes in this project" checked={!off} disabled={!current.enabled}
-                      hint={off ? 'Off: its conversations keep and receive no notes, and the other projects do not see its notes or conversations.' : undefined}
-                      onChange={(on) => set(current.enabled, on ? current.projects_off.filter((id) => id !== project.id) : [...current.projects_off, project.id])} />
-                    <button type="button" className="link-btn" onClick={() => setNotebook(project.id)}
-                      title="The project notes are yours: the Assistant always reads them in this project and never changes them">Read the project notes you wrote</button>
-                  </div>
-                  <Notes notes={project.notes} scope="project" project={project.id} open={open} onOpen={setOpen} onDone={() => setOpen(null)} beforeMove={own.persist} />
+            <section className="memory-scope">
+              <header className="memory-scope-head">
+                <h4>About you</h4>
+                <span className="field-hint">Used in every conversation, in all your projects.</span>
+              </header>
+              <div className="memory-groups">
+                <Group name="General notes" count={data.user.length} open={opened.includes('user')} onToggle={() => flip('user')}>
+                  <Notes notes={data.user} scope="user" project={null} open={open} onOpen={setOpen} onDone={() => setOpen(null)} beforeMove={own.persist} />
                 </Group>
-              })}
-            </div>
+              </div>
+            </section>
+            <section className="memory-scope">
+              <header className="memory-scope-head">
+                <h4>About your projects</h4>
+                <span className="field-hint">Each project's notes are used only in its own conversations.</span>
+              </header>
+              {!data.projects.length ? <div className="memory-scope-box"><p className="field-hint memory-empty">No project yet.</p></div>
+                : <div className="memory-groups">
+                  {data.projects.map((project) => {
+                    const off = current.projects_off.includes(project.id)
+                    return <Group key={project.id} name={project.name} count={project.notes.length} off={off} open={opened.includes(project.id)} onToggle={() => flip(project.id)}>
+                      <div className="memory-group-tools">
+                        <Toggle label="Keep and use notes in this project" checked={!off} disabled={!current.enabled}
+                          hint={off ? 'Off: its conversations keep and receive no notes, and the other projects do not see its notes or conversations.' : undefined}
+                          onChange={(on) => set(current.enabled, on ? current.projects_off.filter((id) => id !== project.id) : [...current.projects_off, project.id])} />
+                        <button type="button" className="link-btn" onClick={() => setNotebook(project.id)}
+                          title="The project notes are yours: the Assistant always reads them in this project and never changes them">Read the project notes you wrote</button>
+                      </div>
+                      <Notes notes={project.notes} scope="project" project={project.id} open={open} onOpen={setOpen} onDone={() => setOpen(null)} beforeMove={own.persist} />
+                    </Group>
+                  })}
+                </div>}
+            </section>
           </>}
         </section>
       </div>

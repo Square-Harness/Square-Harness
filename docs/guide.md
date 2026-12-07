@@ -286,8 +286,9 @@ follows the notes as the Assistant does; the reference check, Proof and the
 writing skills do not receive them, so repeat there a convention that matters, or
 put it in your instructions. **Memory** in the side menu
 holds, at the top, what you write yourself: your standing instructions and your
-LaTeX macros, which every answer follows. Below, it lists every note: **About you**,
-then one line per project, which opens on its notes. There you can read, edit and
+LaTeX macros, which every answer follows. Below, the notes are in two blocks: **About you**
+(your general notes), then **About your projects**, one line per project, which
+opens on its notes. There you can read, edit and
 delete a note, move it into the text you write yourself (**Move to my instructions**
 adds it to your instructions, **Move to project notes** to the project's
 notes), and switch notes off, for everything or for one project: nothing is then

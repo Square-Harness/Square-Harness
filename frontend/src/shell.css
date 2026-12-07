@@ -157,9 +157,12 @@
 .model-dot { width: 10px; height: 10px; border-radius: 2px; flex: none; }
 .model-ok { background: var(--green); }
 .model-bad { background: var(--red); }
-/* Four labelled rows, ruled like the grid: Parallel work, Personalization, Memory, About. One column: four labels
-   do not fit two by two in the side pane, and three cells out of four left a hole. */
-.side-menu { display: grid; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--line); border-radius: 10px; background: var(--paper-2); overflow: hidden; }
+/* Three ruled rows: Parallel work across, Personalization and Memory side by side (the two settings of the same
+   kind), About across. A rule separates every item from its neighbours, the two side by side included. The first
+   column takes the width of its label, the longer of the two, so that neither is cut in the side pane. */
+.side-menu { display: grid; grid-template-columns: auto minmax(0, 1fr); border: 1px solid var(--line); border-radius: 10px; background: var(--paper-2); overflow: hidden; }
+.side-menu-item:first-child, .side-menu-item:last-child { grid-column: 1 / -1; }
+.side-menu-item:nth-child(3) { border-left: 1px solid var(--line); }
 .side-menu-item {
   display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 34px; padding: 0 9px; border: 0; background: none;
   color: var(--text-2); font: inherit; font-size: 12px; text-align: left; text-decoration: none; cursor: pointer;
@@ -786,6 +789,15 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .memory-own textarea { width: 100%; }
 .memory-part > .personal-style { margin-bottom: 0; }
 .memory-own-status { margin-left: auto; }
+/* The notes in two blocks that cannot be confused: those about the user, then one row per project. Each block has
+   its own heading and frame, and every row folds. */
+.memory-scope { display: grid; gap: 8px; min-width: 0; }
+.memory-scope + .memory-scope { margin-top: 14px; }
+.memory-scope-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.memory-scope-head > h4 { margin: 0; font: inherit; font-size: 14px; font-weight: 700; }
+.memory-scope-head > .field-hint { margin: 0; }
+.memory-scope-box { padding: 4px; border: 1px solid var(--line); border-radius: var(--r-control); }
+.memory-scope-box > .memory-empty { padding: 8px 10px; }
 .memory-groups { border: 1px solid var(--line); border-radius: var(--r-control); overflow: hidden; }
 .memory-group + .memory-group { border-top: 1px solid var(--line); }
 .memory-group-head { margin: 0; font: inherit; }
