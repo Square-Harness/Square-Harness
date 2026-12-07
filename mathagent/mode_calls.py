@@ -1141,8 +1141,15 @@ class ModeOrchestrator(Orchestrator):
         tools = [tool for tool in self._tools() if tool['function']['name'] == 'memory']
 
         def written():
+            # A write that succeeded: its result names the change (Memory._changed); a refused one is an error.
+            def change(content):
+                try:
+                    value = json.loads(content) if isinstance(content, str) else content
+                except ValueError:
+                    return False
+                return isinstance(value, dict) and value.get('status') in ('saved', 'updated', 'deleted')
             return any(message.get('role') == 'tool' and message.get('tool_call_id') in note.get('ids', ())
-                       and '"status"' in str(message.get('content')) for message in state['messages'])
+                       and change(message.get('content')) for message in state['messages'])
         try:
             # A view and the write it prepares, or two notes: each call's writes are run before the next call.
             while (tools and not written() and note['calls'] < NOTE_FIRST_CALLS and self._action_room()
@@ -1167,8 +1174,8 @@ class ModeOrchestrator(Orchestrator):
                 note.setdefault('ids', []).extend(call['id'] for call in calls)
                 self._save()
                 Orchestrator._complete_pending(self)
-                if all((call['function'].get('arguments') or {}).get('command') in memory.WRITES for call in calls):
-                    break  # Written. Another call follows only a read, which prepares a write.
+                if written():
+                    break  # Written. Another call follows a read, which prepares a write, or a refused write.
             note['status'] = 'complete'
             if resumed and not written() and not note.get('declined'):
                 self._warning('A note for later conversations could not be saved in this turn; say it again to have it kept.')
