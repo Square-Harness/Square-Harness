@@ -748,6 +748,8 @@ class Hub:
             task = Task(kind, target, label, title, on_update, model=self.selected_model(model),
                         reasoning_effort=self._reasoning_effort(reasoning_effort))
             task.origin_chat = origin_chat
+            # The card or page run this Task carries: its on_update maps the Task's states to the run.
+            task.run = getattr(on_update, '_run', None)
             task.live, task.work = live, prepare_work() if prepare_work else work
             if queued:
                 task.state, task.queued_at = 'queued', time.time()
@@ -755,6 +757,8 @@ class Hub:
             else:
                 task.slot = True
                 self._register(task)
+            if task.run:
+                self.runs.attach_task(task)
         # Promotion may happen immediately after releasing the lock. Only the
         # scheduler launches an enqueued task, even if it already started.
         if queued:
@@ -834,7 +838,7 @@ class Hub:
 
     def _advance(self, finished=None):
         """Fill available task slots in FIFO order, after all final writes."""
-        launch, changed, followup = [], False, None
+        launch, changed, followup, deferred = [], False, None, None
         with self._lock:
             if finished is not None:
                 self._tasks.pop(finished.id, None)
@@ -849,7 +853,12 @@ class Hub:
                 # A turn the user stopped for good is over too: nothing is left to resume before the follow-up.
                 ended = (finished.state in ('done', 'error') or finished.killed
                          or finished.state == 'paused' and not finished.cancel.is_set())
-                if (chat in self.followups and ended and not self._closing
+                idle = chat and chat not in self.routing and not any(
+                    t.origin_chat == chat or t.target == chat for t in [*self._tasks.values(), *self.queue])
+                if idle and not self._closing and self.runs.deferred(chat):
+                    # Card runs that waited for the turn to end start first, one at a time; the follow-up after them.
+                    deferred = chat
+                elif (chat in self.followups and ended and not self._closing
                         and chat not in self.routing
                         and not any(t.origin_chat == chat or t.target == chat for t in [*self._tasks.values(), *self.queue])):
                     followup = self.followups.pop(chat)
@@ -871,6 +880,9 @@ class Hub:
         if followup is not None:
             threading.Thread(target=self._start_followup, args=(followup,), daemon=True,
                              name='square-followup').start()
+        if deferred is not None:
+            threading.Thread(target=self.runs.start_deferred, args=(deferred,), daemon=True,
+                             name='square-deferred').start()
         if finished is not None and finished.origin_chat and finished.state == 'done':
             self._schedule_title(self.root, finished.origin_chat)
         if finished is not None and finished.origin_chat and (followup is None or followup.target != finished.origin_chat):
@@ -1433,7 +1445,7 @@ class Hub:
         with self._lock:
             chat = store.load_chat(self.root, chat_id)
             belongs, busy = self._chat_tasks(chat_id, chat)
-            if busy:
+            if busy or self.runs.deferred(chat_id):
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
             self._cancel_review(chat_id)
             self._erase_kept(self.root, chat['transcript'])  # its lines were the only way to the texts kept for an Undo
@@ -1851,19 +1863,18 @@ class Hub:
             self._publish_queue()
         return task
 
-    def _proof_owner(self, proof_id):
-        """The running conversation whose Proof worker is running this job, if any (summary of its task)."""
-        with self._lock:
-            tasks = [t for t in self._tasks.values() if t.kind == 'chat' and t.state in RUNNING]
-        for task in tasks:
-            try:
-                chat = store.load_chat(self.root, task.target)
-            except (ValueError, OSError, store.NotFound):
-                continue
-            if any(c.get('job_id') == proof_id and c.get('status') == 'running'
-                   for c in (chat.get('assistant_state') or {}).get('children', [])):
-                return task
-        return None
+    def _job_owner_refusal(self, job_id, on_update, noun):
+        """Refuse a second execution of a job that a live run of a conversation carries (one run per job), unless
+        `on_update` belongs to that very run (Resume all, or a job page's Resume through the conversation)."""
+        owner = self.runs.job_owner(job_id)
+        if owner is None or getattr(on_update, '_run', None) == owner[:2]:
+            return
+        try:
+            title = store.load_chat(self.root, owner[0]).get('title') or ''
+        except (ValueError, OSError, store.NotFound):
+            title = ''
+        raise Busy(f'A conversation is running this {noun} ({one_line(title or "untitled", 60)}). '
+                   f'Pause that conversation, or wait for it, before resuming the {noun} here.')
 
     def _saved_job_model(self, state):
         settings = state.get('settings') or {}
@@ -1871,15 +1882,12 @@ class Hub:
             return settings.get('model')
         return None
 
-    def resume_proof(self, proof_id, queue=False, *, add_tokens=0, add_seconds=0, add_rounds=0):
+    def resume_proof(self, proof_id, queue=False, *, add_tokens=0, add_seconds=0, add_rounds=0, on_update=None):
+        self._job_owner_refusal(proof_id, on_update, 'proof')  # one run per job: never beside the conversation's
         state = ProofStore.load(self.root, proof_id).state
         if state['version'] != 2:
             raise ValueError('This proof was made by the earlier v0.4 engine. It stays readable here, '
                              'but v0.5 cannot resume it: start a new proof instead.')
-        owner = self._proof_owner(proof_id)
-        if owner is not None:
-            raise Busy(f'A conversation is running this proof ({one_line(owner.title, 60)}). '
-                       'Pause that conversation, or wait for it, before resuming the proof here.')
         additions = {k: v for k, v in (('tokens', add_tokens), ('seconds', add_seconds), ('rounds', add_rounds)) if v}
         if state['status'] in PROOF_TERMINAL:
             if not budget_stop(state):
@@ -1898,7 +1906,7 @@ class Hub:
             runner.emit = self._job_emit(task, runner, 'proof')
             result = runner.resume(proof_id, add_tokens=add_tokens, add_seconds=add_seconds, add_rounds=add_rounds)
             return complete_proof_evidence(runner, result)
-        task = self._begin('proof', proof_id, 'Proof', state['goal'], work, queue=queue,
+        task = self._begin('proof', proof_id, 'Proof', state['goal'], work, queue=queue, on_update=on_update,
                            model=self._saved_job_model(state))
         task.ready.set()
         return task
@@ -1910,7 +1918,7 @@ class Hub:
             pending = list(self._tasks.values()) + list(self.queue)
             if any(t.kind == 'proof' and t.target == proof_id for t in pending):
                 raise Busy('This proof is running or queued. Pause it, or cancel its queued work, before deleting it.')
-        if self._proof_owner(proof_id) is not None or store.locked(directory):
+        if self.runs.job_owner(proof_id) is not None or store.locked(directory):
             raise Busy('This proof is being run by a conversation or another process. Pause it before deleting it.')
         try:
             store.trash_proof(self.root, proof_id)
@@ -2044,7 +2052,8 @@ class Hub:
             return runner.start(goal, name=name, source_files=list(source_files), template_files=list(template_files), **budgets)
         return self._started(self._begin('research', None, LABELS['style'], goal or name, work, queue=queue, on_update=on_update, model=model))
 
-    def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0):
+    def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0, *, on_update=None):
+        self._job_owner_refusal(job_id, on_update, 'job')  # one run per job: never beside the conversation's
         state = store.research_state(self.root, job_id)
         # Old reading lists go to ReviewRunner too: it keeps them readable and refuses to resume them.
         runner_class = (WriteupRunner if state['kind'] == 'writeup' else StyleRunner if state['kind'] == 'style' else
@@ -2066,7 +2075,7 @@ class Hub:
             return runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
         label = (LABELS['summarize'] if state.get('variant') == 'summary' else
                  VARIANT_LABELS.get(store._variant(state)) or LABELS.get(state['kind'], LABELS['writeup']))
-        task = self._begin('research', job_id, label, state['goal'], work, queue=queue,
+        task = self._begin('research', job_id, label, state['goal'], work, queue=queue, on_update=on_update,
                            model=self._saved_job_model(state))
         task.ready.set()
         return task
@@ -2074,7 +2083,7 @@ class Hub:
     def writeup_needs(self, job_id, action):
         """The author's answer, on its page, to a write-up waiting for material: write it anyway, or stop it."""
         WriteupRunner.decide_needs(self.root, job_id, action)
-        return self.resume_research(job_id) if action == 'waive' else None
+        return self._resume_research_job(job_id) if action == 'waive' else None
 
     def writeup_review(self, job_id, action):
         """The author's answer to the review offered with a delivered write-up: run it now, or leave the document."""
@@ -2092,7 +2101,19 @@ class Hub:
         if settings.get('max_tokens') is not None:
             used = state.get('tokens_charged') or 0
             tokens = int(max(0, used - max(0, settings['max_tokens'] - used)))
-        return self.resume_research(job_id, additional_seconds=seconds, additional_tokens=tokens)
+        return self._resume_research_job(job_id, additional_seconds=seconds, additional_tokens=tokens)
+
+    def _resume_research_job(self, job_id, additional_seconds=0, additional_tokens=0):
+        """Resume a research job from its page's own buttons: through its conversation's run when one owns it (a new
+        page run once that run has ended), on its own otherwise."""
+        found = self.job_run('research', job_id, scan=True)
+        if found is None:
+            return self.resume_research(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
+        chat_id, record = found
+        if record.get('state') not in runs.FINAL:
+            self._job_owner_refusal(job_id, None, 'job')
+            raise Busy('This job belongs to a conversation where it is paused: use Resume all there, or on this page.')
+        return self._continue_job(chat_id, record, {'seconds': additional_seconds, 'tokens': additional_tokens})
 
     # -- conversational modes -----------------------------------------
 
@@ -3133,71 +3154,85 @@ class Hub:
             raise ValueError('The request cannot be empty')
         files = self.check_files(list(files), model=model)
         root = self.root
-
-        def on_update(task):
-            fields = {'task': task.id}
-            if task.target and task.kind != 'chat':
-                fields.update(job_id=task.target, status='started')
-            elif task.kind == 'chat' and task.state in RUNNING + ('done',):
-                fields['status'] = 'started'
-            if task.state == 'queued':
-                fields['status'] = 'queued'
-            elif task.state == 'cancelled':
-                fields['status'] = 'cancelled'
-            elif task.state == 'paused':
-                fields['status'] = 'stopped'  # kept: a job resumes from its own page
-            elif task.state == 'error' and not task.target:
-                fields.update(status='failed', error=task.error)
-            if task.state == 'done' and mode in ('writeup', 'summarize', 'literature') and task.target:
-                try:
-                    fields['outputs'] = store.research_state(root, task.target).get('outputs') or {}
-                except (store.NotFound, OSError, ValueError):
-                    pass
-            store.update_item(root, chat_id, index, **fields)
-            self.bus.publish('chat_saved', chat=chat_id)
-
-        limits = dict(limits or {})
-        on_update._origin_chat = chat_id
         item = chat['transcript'][index]
         downloads = list(item.get('previous_downloads') or [])
         if item.get('mode') in ('writeup', 'summarize') and item.get('job_id') and item['job_id'] not in downloads:
             downloads.append(item['job_id'])
-        store.update_item(root, chat_id, index, mode=mode, request=request, files=files, status='starting', error=None,
-                          effort='high',
-                          previous_downloads=downloads, job_id=None, outputs=None, outcome='')
+        # One write: the run record (waiting for a slot) and its card, which names it from now on.
+        _, record = store.create_run(root, chat_id, {
+            'kind': 'card', 'skill': mode, 'request': request, 'effort': 'high', 'files': files, 'model': model,
+            'origin': {'by': 'button', 'card': True}, 'for': None, 'job': {'kind': runs.job_kind(mode), 'id': None}},
+            card=(index, dict(mode=mode, request=request, files=files, status='starting', error=None, effort='high',
+                              previous_downloads=downloads, job_id=None, outputs=None, outcome='')),
+            live=self.runs.live_check, on_id=lambda rid: self.runs.starting(chat_id, rid))
+        rid = record['id']
+        on_update = self.runs.card_update(chat_id, rid, mode, origin_chat=chat_id)
         try:
-            if mode == 'prove':
-                task = self.start_proof(request, source_files=files, queue=True, on_update=on_update, model=model,
-                                        **{k: v for k, v in limits.items()
-                                           if k in ('rounds', 'tokens', 'seconds', 'solve_tokens', 'verify_tokens')})
-            elif mode == 'literature' or mode in REVIEW_MODES:
-                task = self.start_research('literature' if mode == 'literature' else 'referee', request, source_files=files,
-                                           variant=REVIEW_MODES.get(mode), queue=True, on_update=on_update, model=model,
-                                           **{k: v for k, v in limits.items() if k in ('rounds', 'tokens', 'input_tokens', 'seconds', 'requests', 'chars')})
-            elif mode == 'check':
-                task = self.check(chat_id, request, files=files, effort='high',
-                                  queue=True, on_update=on_update, model=model)
-            elif mode in ('writeup', 'summarize'):
-                task = self.start_writeup(request, source_files=files,
-                                          reference_records=store.conversation_references(root, chat_id, before=index),
-                                          conversation=store.conversation_record(root, chat_id, before=index),
-                                          experiment_ids=store.conversation_experiments(root, chat_id, before=index),
-                                          variant='summary' if mode == 'summarize' else None, scoped=True, deliver='download',
-                                          queue=True, on_update=on_update, model=model,
-                                          **{k: v for k, v in limits.items() if k in ('tokens', 'input_tokens', 'seconds')})
-            else:
-                task = self.chat(chat_id, request, files=files, mode=mode, echo_user=False, on_update=on_update, model=model, queue=True)
+            task = self._start_card_job(chat_id, mode, request, files, dict(limits or {}), model, on_update, rid)
         except (Busy, ValueError, OSError, AgentError) as exc:
-            store.update_item(root, chat_id, index, status='failed', error=str(exc))
+            try:
+                store.apply_run(root, chat_id, rid, 'fail', live=self.runs.live_check, card={'status': 'failed', 'error': str(exc)},
+                                error={'code': 'start_refused', 'message': str(exc), 'retryable': False})
+            except runs.Refused:
+                pass
             self.bus.publish('chat_saved', chat=chat_id)
+            self._publish_runs(chat_id)
             raise
+        finally:
+            self.runs.started(chat_id, rid)
+        self.bus.publish('chat_saved', chat=chat_id)
         return task
 
+    def _start_card_job(self, chat_id, mode, request, files, limits, model, on_update, run_id):
+        """Start the job of a card run (Start, or again from its request) with the call the mode needs."""
+        root = self.root
+        if mode == 'prove':
+            return self.start_proof(request, source_files=files, queue=True, on_update=on_update, model=model,
+                                    **{k: v for k, v in limits.items()
+                                       if k in ('rounds', 'tokens', 'seconds', 'solve_tokens', 'verify_tokens')})
+        if mode == 'literature' or mode in REVIEW_MODES:
+            return self.start_research('literature' if mode == 'literature' else 'referee', request, source_files=files,
+                                       variant=REVIEW_MODES.get(mode), queue=True, on_update=on_update, model=model,
+                                       **{k: v for k, v in limits.items() if k in ('rounds', 'tokens', 'input_tokens', 'seconds', 'requests', 'chars')})
+        if mode == 'check':
+            return self.check(chat_id, request, files=files, effort='high', queue=True, on_update=on_update, model=model)
+        if mode in ('writeup', 'summarize'):
+            index, _ = store._run_card(store.load_chat(root, chat_id), run_id)
+            before = index if index is not None else None
+            return self.start_writeup(request, source_files=files,
+                                      reference_records=store.conversation_references(root, chat_id, before=before),
+                                      conversation=store.conversation_record(root, chat_id, before=before),
+                                      experiment_ids=store.conversation_experiments(root, chat_id, before=before),
+                                      variant='summary' if mode == 'summarize' else None, scoped=True, deliver='download',
+                                      queue=True, on_update=on_update, model=model,
+                                      **{k: v for k, v in limits.items() if k in ('tokens', 'input_tokens', 'seconds')})
+        return self.chat(chat_id, request, files=files, mode=mode, echo_user=False, on_update=on_update, model=model, queue=True)
+
     def cancel_route(self, chat_id, index):
-        """Cancel what a card started: remove it from the queue, or pause it if it is running."""
+        """Cancel what a card started. A card with a run keeps Cancel only while its run waits (queued for a slot, or
+        deferred until the turn ends): Pause all, Resume all and Stop all control it otherwise. A card without a run
+        (saved by an earlier version): remove it from the queue, or pause it if it is running."""
         chat = store.load_chat(self.root, chat_id)
         if type(index) is not int or not 0 <= index < len(chat['transcript']) or chat['transcript'][index].get('role') != 'route':
             raise store.NotFound('Unknown suggestion')
+        rid = chat['transcript'][index].get('run')
+        if rid:
+            raw = store.run_records(chat).get(rid)
+            record = runs.effective(raw, store.BOOT, self.runs.live_check(chat, raw)) if raw else None
+            if record is None or record.get('state') != 'waiting':
+                raise Busy('This job is controlled with Pause all, Resume all and Stop all, under the text box.')
+            task = self.runs.task_of(chat_id, rid)
+            with self._lock:
+                queued = task is not None and task in self.queue
+            if queued:
+                return self.cancel_queued(task.id)  # its on_update stops the run and marks the card cancelled
+            if self.runs.withdraw_deferred(chat_id, rid):
+                saved, record, _ = store.apply_run(self.root, chat_id, rid, 'stop', live=self.runs.live_check,
+                                                   card={'status': 'cancelled'})
+                self.bus.publish('chat_saved', chat=chat_id)
+                self._publish_runs(chat_id, saved)
+                return SimpleNamespace(summary=lambda: {'run': [chat_id, rid], 'state': 'cancelled'})
+            raise Busy('This job is starting; wait a moment, or use Stop all under the text box.')
         task_id = chat['transcript'][index].get('task')
         with self._lock:
             queued = any(t.id == task_id for t in self.queue)
@@ -3205,6 +3240,77 @@ class Hub:
         if not task_id or not (queued or running):
             raise ValueError('This job is no longer running or waiting')
         return self.cancel_queued(task_id) if queued else self.pause(task_id)
+
+    # -- which conversation owns a job, and starting an ended job again ----------------------------------------------
+
+    def job_run(self, kind, job_id, chat_hint=None, scan=False):
+        """(chat id, latest run record) of the conversation whose runs own a job, or None for a standalone job. First
+        match wins: the live run, the conversation the page names, the in-memory map, and (resume and delete only) a
+        scan of the chat files that name the job."""
+        candidates = []
+        owner = self.runs.job_owner(job_id)
+        if owner is not None:
+            candidates.append(owner[0])
+        if isinstance(chat_hint, str) and chat_hint:
+            candidates.append(chat_hint)
+        if job_id in self._job_chats:
+            candidates.append(self._job_chats[job_id])
+        for chat_id in dict.fromkeys(candidates):
+            found = self._latest_job_run(chat_id, job_id)
+            if found is not None:
+                return found
+        if scan:
+            chat_id = store.find_job_chat(self.root, job_id)
+            if chat_id is not None:
+                return self._latest_job_run(chat_id, job_id)
+        return None
+
+    def _latest_job_run(self, chat_id, job_id):
+        try:
+            chat = store.load_chat(self.root, chat_id)
+        except (ValueError, OSError, store.NotFound):
+            return None
+        found = [r for r in store.run_records(chat).values() if (r.get('job') or {}).get('id') == job_id]
+        if not found:
+            return None
+        record = max(found, key=lambda r: int(str(r.get('id', 'r0'))[1:] or 0))
+        self._job_chats[job_id] = chat_id
+        return chat_id, runs.effective(record, store.BOOT, self.runs.live_check(chat, record))
+
+    def job_can_continue(self, record):
+        """Whether the job of an ended run can go on: a proof stopped on its allowance or with work left, a research
+        job not finished (its runner says the rest when it resumes)."""
+        job = (record.get('job') or {}).get('id')
+        skill = record.get('skill')
+        if not job or record.get('state') not in runs.FINAL:
+            return False
+        try:
+            if skill == 'prove':
+                state = ProofStore.load(self.root, job).state
+                return state.get('version') == 2 and (state['status'] not in PROOF_TERMINAL or budget_stop(state))
+            if skill in runs.RESEARCH_MODES:
+                state = store.research_state(self.root, job)
+                return state.get('status') not in ('complete', 'reviewed')
+        except (ValueError, OSError, LedgerError, store.NotFound):
+            return False
+        return False
+
+    def _continue_job(self, chat_id, record, additions=None):
+        """A job page's Resume of a conversation job whose run has ended: a new page run for the same job, its card
+        repointed to it, resumed with the page's additions (one write for the record and the card)."""
+        _, page = store.create_run(self.root, chat_id, {
+            'kind': 'page', 'skill': record.get('skill'), 'request': record.get('request') or '',
+            'effort': record.get('effort'), 'files': list(record.get('files') or []), 'model': record.get('model'),
+            'origin': {'by': 'page', 'previous': record['id']}, 'for': record.get('for'),
+            'job': copy.deepcopy(record.get('job'))}, repoint=record['id'], live=self.runs.live_check,
+            on_id=lambda rid: self.runs.starting(chat_id, rid))
+        try:
+            task = self.runs.resume_card(chat_id, page, {k: v for k, v in (additions or {}).items() if v})
+        finally:
+            self.runs.started(chat_id, page['id'])
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+        return task
 
     def dismiss_route(self, chat_id, index):
         chat = store.load_chat(self.root, chat_id)

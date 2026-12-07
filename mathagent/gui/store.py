@@ -1878,10 +1878,12 @@ def _apply(chat, run_id, event, kwargs):
 
 
 @_locked_chat
-def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None):
+def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_id=None):
     """Create a run record (state waiting) and, in the same write, point its card at it. `card`: (index, fields) of
     the card a Start button started (the index is checked as the start route checks it). `repoint`: the id of an
-    earlier run whose card now names this one (a job page started an ended job again). Returns (chat, record)."""
+    earlier run whose card now names this one (a job page started an ended job again). `on_id(run_id)`: called
+    before the write, so that the caller marks the run as carried before any other write can read it. Returns
+    (chat, record)."""
     chat = load_chat(root, chat_id)
     records = _ensure_runs(chat, live)
     job = (fields.get('job') or {}).get('id')
@@ -1898,6 +1900,8 @@ def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None):
             and key not in ('state', 'reason', 'error', 'stop_requested')}
     base['id'] = rid
     record, _ = runs.transition(base, 'create', reason=fields.get('reason'), now=_now(), boot=BOOT)
+    if on_id is not None:
+        on_id(rid)
     records[rid] = record
     chat['run_seq'] = sequence
     if card is not None:

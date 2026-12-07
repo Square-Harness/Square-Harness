@@ -741,3 +741,212 @@ class RunExecutor:
         for handle in handles:
             handle.reason = 'interrupted'
             handle.cancel.set()
+
+    # -- card and page runs: carried by hub Tasks (Start on a card, Resume all on a card or page run, a job
+    # page's Resume of an ended job); the Task's on_update maps its state to the run ---------------------------
+
+    def card_update(self, chat_id, run_id, mode, *, origin_chat):
+        """The on_update of the Task that carries a card or page run: it maps the Task's state to a run event and
+        writes the record and the card in one write."""
+        def on_update(task):
+            self._task_update(chat_id, run_id, mode, task)
+        on_update._origin_chat = origin_chat
+        on_update._run = (chat_id, run_id)
+        return on_update
+
+    def starting(self, chat_id, run_id):
+        with self._lock:
+            self._starting.add((chat_id, run_id))
+
+    def started(self, chat_id, run_id):
+        with self._lock:
+            self._starting.discard((chat_id, run_id))
+
+    def attach_task(self, task):
+        """Hub._begin registered the Task of a card or page run (called with the hub lock; this lock is a leaf)."""
+        with self._lock:
+            self._tasks[task.run] = task
+            self._starting.discard(task.run)
+            if task.target and task.kind != 'chat':
+                self._jobs[task.target] = task.run
+
+    def _detach(self, task):
+        with self._lock:
+            if self._tasks.get(task.run) is task:
+                del self._tasks[task.run]
+            for job, found in list(self._jobs.items()):
+                if found == task.run and found not in self._live:
+                    del self._jobs[job]
+
+    def _task_update(self, chat_id, run_id, mode, task):
+        from . import store
+        try:
+            chat = store.load_chat(self.hub.root, chat_id)
+        except (OSError, ValueError, store.NotFound):
+            return
+        raw = run_records(chat).get(run_id)
+        if raw is None:
+            return
+        record = effective(raw, BOOT, self.live_check(chat, raw))
+        rs, ts = record.get('state'), task.state
+        job = task.target if task.target and task.kind != 'chat' else None
+        card, event, kwargs = {'task': task.id}, None, {}
+        final = ts in ('paused', 'done', 'error', 'cancelled')
+        if job:
+            card['job_id'] = job
+            with self._lock:
+                self._jobs[job] = (chat_id, run_id)
+        if ts == 'queued':
+            card['status'] = 'queued'
+        elif ts in ('starting', 'running'):
+            card['status'] = 'started'
+            if rs == 'waiting':
+                event = 'admit'
+        elif ts == 'pausing':
+            card = {key: value for key, value in card.items() if key != 'task'}
+        elif ts == 'paused':
+            card['status'] = 'stopped'
+            if rs in ('running', 'pausing'):
+                event, kwargs = 'interrupted', {'reason': 'interrupted' if self.hub._closing else 'user'}
+            elif rs == 'waiting':
+                event, kwargs = 'pause', {'reason': 'interrupted'}
+        elif ts == 'done':
+            if task.result_status == 'paused':
+                card['status'] = 'stopped'
+                event, kwargs = 'pause_by_itself', {'error': {
+                    'code': 'job_paused', 'message': 'The job paused by itself; Resume all continues it.', 'retryable': True}}
+            else:
+                card['status'] = 'done'
+                event = 'finish'
+                kwargs = {'result': {'status': task.result_status, 'outcome': '', 'answer_id': None}}
+                if mode in ('writeup', 'summarize', 'literature') and job:
+                    try:
+                        card['outputs'] = store.research_state(self.hub.root, job).get('outputs') or {}
+                    except (store.NotFound, OSError, ValueError):
+                        pass
+        elif ts == 'error':
+            card.update(status='failed', error=task.error)
+            event, kwargs = 'fail', {'error': {'code': 'job_failed', 'message': task.error or 'The job failed.', 'retryable': False}}
+        elif ts == 'cancelled':
+            if rs == 'waiting' and self.hub._closing:
+                card['status'] = 'stopped'
+                event, kwargs = 'pause', {'reason': 'interrupted'}
+            elif rs == 'waiting':
+                card['status'] = 'cancelled'
+                event = 'stop'
+            else:
+                card['status'] = 'cancelled' if rs == 'stopped' else 'stopped'
+        try:
+            if event is not None:
+                if event in ('finish', 'pause_by_itself') and rs == 'waiting':  # it ended before its start was seen
+                    store.apply_run(self.hub.root, chat_id, run_id, 'admit', live=self.live_check)
+                if event == 'interrupted' and task.killed and not record.get('stop_requested'):
+                    # Stopped through the Task itself (an old endpoint): the run ends stopped, as after Stop all.
+                    store.apply_run(self.hub.root, chat_id, run_id, 'stop', live=self.live_check)
+                saved, _, _ = store.apply_run(self.hub.root, chat_id, run_id, event, card=card, job=job,
+                                              live=self.live_check, **kwargs)
+            else:
+                saved = store.update_run_card(self.hub.root, chat_id, run_id, card, job=job)
+        except Refused:
+            saved = store.update_run_card(self.hub.root, chat_id, run_id, card, job=job)
+        except (OSError, ValueError, store.NotFound):
+            saved = None
+        finally:
+            if final:  # after the write: until then the Task still carries the run
+                self._detach(task)
+        if saved is None:
+            return
+        self.hub.bus.publish('chat_saved', chat=chat_id)
+        self.hub._publish_runs(chat_id, saved)
+
+    def resume_card(self, chat_id, record, additions=None):
+        """The runtime side of resuming a card or page run (Resume all, or a job page's Resume): resume its job, or
+        start it again from its request. Returns the Task, or None when it waits for the conversation's turn."""
+        from . import store
+        rid, skill = record['id'], record.get('skill')
+        job = (record.get('job') or {}).get('id')
+        additions = additions or {}
+        self.starting(chat_id, rid)
+        try:
+            on_update = self.card_update(chat_id, rid, skill, origin_chat=None)
+            if skill == 'prove' and job:
+                return self.hub.resume_proof(job, queue=True, on_update=on_update, add_tokens=additions.get('tokens', 0),
+                                             add_seconds=additions.get('seconds', 0), add_rounds=additions.get('rounds', 0))
+            if skill in RESEARCH_MODES and job:
+                return self.hub.resume_research(job, queue=True, on_update=on_update,
+                                                additional_seconds=additions.get('seconds', 0),
+                                                additional_tokens=additions.get('tokens', 0))
+            return self._restart(chat_id, record)
+        except Exception as exc:  # noqa: BLE001 - the run cannot resume: it fails with the reason, the others go on
+            message = str(exc) or type(exc).__name__
+            try:
+                saved, _, _ = store.apply_run(self.hub.root, chat_id, rid, 'fail', live=self.live_check,
+                                              card={'status': 'failed', 'error': message},
+                                              error={'code': 'resume_refused', 'message': message, 'retryable': False})
+                self.hub._publish_runs(chat_id, saved)
+                self.hub.bus.publish('chat_saved', chat=chat_id)
+            except (Refused, OSError, ValueError, store.NotFound):
+                pass
+            return None
+        finally:
+            self.started(chat_id, rid)
+
+    def _restart(self, chat_id, record):
+        """Start a card run again from its request; it waits for the turn when the conversation is busy (4.13)."""
+        from . import store
+        rid = record['id']
+        on_update = self.card_update(chat_id, rid, record.get('skill'), origin_chat=chat_id)
+        try:
+            return self.hub._start_card_job(chat_id, record.get('skill'), record.get('request') or '',
+                                            list(record.get('files') or []), {}, record.get('model'), on_update, rid)
+        except Busy:
+            if self.hub._closing:
+                raise
+            with self._lock:
+                queue = self._deferred.setdefault(chat_id, [])
+                if rid not in queue:
+                    queue.append(rid)
+            saved, _, _ = store.apply_run(self.hub.root, chat_id, rid, 'defer', live=self.live_check)
+            self.hub._publish_runs(chat_id, saved)
+            return None
+
+    def start_deferred(self, chat_id):
+        """The conversation's turn ended: start its first deferred run (the next waits for that one's end)."""
+        from . import store
+        while True:
+            with self._lock:
+                queue = self._deferred.get(chat_id) or []
+                if not queue:
+                    self._deferred.pop(chat_id, None)
+                    return None
+                rid = queue.pop(0)
+                self._starting.add((chat_id, rid))
+            try:
+                chat = store.load_chat(self.hub.root, chat_id)
+                record = run_records(chat).get(rid)
+                if record is None or record.get('state') != 'waiting':
+                    continue
+                try:
+                    return self._restart(chat_id, record)
+                except Exception as exc:  # noqa: BLE001
+                    try:
+                        store.apply_run(self.hub.root, chat_id, rid, 'fail', live=self.live_check,
+                                        card={'status': 'failed', 'error': str(exc)},
+                                        error={'code': 'resume_refused', 'message': str(exc), 'retryable': False})
+                    except (Refused, OSError, ValueError, store.NotFound):
+                        pass
+                    self.hub._publish_runs(chat_id)
+            finally:
+                self.started(chat_id, rid)
+
+    def withdraw_deferred(self, chat_id, run_id):
+        with self._lock:
+            queue = self._deferred.get(chat_id) or []
+            if run_id in queue:
+                queue.remove(run_id)
+                return True
+            return False
+
+    def task_of(self, chat_id, run_id):
+        with self._lock:
+            return self._tasks.get((chat_id, run_id))
