@@ -28,28 +28,108 @@ MAX_TRACE_BYTES = 32 * 1024 * 1024
 _CATEGORIES = {'bug', 'suggestion', 'math'}
 _ARTIFACT = re.compile(r'^\d{4,}-[A-Za-z0-9][A-Za-z0-9_.-]{0,120}\.(?:md|json|jsonl)$')
 _SECRET_KEYS = re.compile(r'(?:apikey|authorization|cookie|password|credential|webhook|privatekey|accesstoken|guitoken|cfaccessjwtassertion|secret)', re.I)
-# A value that could be a password or key: no space, letters and digits, eight characters or more.
-_SECRET_VALUE = r'''(?=[^\s"'`,;]*[0-9])(?=[^\s"'`,;]*[A-Za-z])[^\s"'`,;]{8,}'''
 # Credentials by their shape alone, precise enough that a note holding one is refused (secret_in), and removed first
-# from a report and from an imported memory file (_text).
+# from a report and from an imported memory file (_text): (pattern, replacement, the name secret_in gives it, and a
+# check of the match or None). The name never holds a part of the match: it goes into an error and a log.
+_RUN = re.compile(r'[A-Za-z0-9]{16,}')
+
+
+def _key_body(match):
+    """Whether what follows a provider's prefix is a key, not a name that merely starts like one
+    (hf_hub_download_timeout, sk-learn-contrib-imbalanced-learn, which refused ordinary notes): a key holds a long
+    unbroken run of letters and digits with a digit in it."""
+    return any(any(char.isdigit() for char in run) for run in _RUN.findall(match.group(1)))
+
+
 _KEYS = (
     # Keys whose prefix names their provider.
     (re.compile(r'\b(?:sk-(?:di-|or-|proj-|ant-)?|hf_|r8_|fw_|gh[pousr]_|github_pat_|glpat-|npm_|xox[abposr]-|xapp-'
-                r'|xoxe\.xox[bp]-|[sr]k_(?:live|test)_|AIza)[A-Za-z0-9._-]{16,}'), '[REDACTED KEY]'),
-    (re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'), '[REDACTED KEY]'),
-    (re.compile(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '[REDACTED JWT]'),
+                r'|xoxe\.xox[bp]-|[sr]k_(?:live|test)_|AIza)([A-Za-z0-9._-]{16,})'), '[REDACTED KEY]',
+     'a key with a provider\'s prefix', _key_body),
+    (re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'), '[REDACTED KEY]', 'an AWS access key', None),
+    (re.compile(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '[REDACTED JWT]', 'a signed token (JWT)', None),
     (re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)'),
-     '[REDACTED PRIVATE KEY]'),
-    # A password inside an address: scheme://user:password@host.
-    (re.compile(r'(\b[a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+(@)', re.I), r'\1[REDACTED]\2'),
-    # NAME = value, when a part of the name says it holds a credential: GITHUB_TOKEN=..., "api_key": "...".
-    (re.compile(r'''((?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*_?(?:token|secret|password|passwd|pwd|apikey|api[_-]key|'''
-                r'''access[_-]?key|private[_-]?key|authtoken|auth|authorization|credentials?)(?:[_.-][A-Za-z0-9]+)*'''
-                r'''["']?\s*[:=]\s*(?:Bearer\s+)?["']?)''' + _SECRET_VALUE, re.I), r'\1[REDACTED]'),
-    # "the password is ...".
-    (re.compile(r'''(\b(?:password|passphrase|passcode)\s+(?:is|was|=|:)\s+["'\u201c]?)''' + _SECRET_VALUE, re.I),
-     r'\1[REDACTED]'),
+     '[REDACTED PRIVATE KEY]', 'a private key', None),
 )
+
+# The two shapes below are found by walking the text once, from the mark that anchors them ("://", ":" or "="). As
+# single patterns they were quadratic or worse on long unbroken text (6,000 characters of "token_token_…" took 29
+# seconds, 12,000 took 233, with every other thread of the server held meanwhile).
+_ADDRESS_SECRET = re.compile(r'[^\s:/@]+:([^\s@/]+)@')
+_SCHEME = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-')
+
+
+def _address_passwords(text):
+    """The spans of the passwords inside addresses: scheme://user:password@host."""
+    spans, at = [], text.find('://')
+    while at >= 0:
+        start = at
+        while start > 0 and text[start - 1] in _SCHEME:
+            start -= 1
+        found = _ADDRESS_SECRET.match(text, at + 3) if any(char.isalpha() for char in text[start:at]) else None
+        if found:
+            spans.append(found.span(1))
+        at = text.find('://', at + 3)
+    return spans
+
+
+_NAME = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-')
+_NAME_WORDS = frozenset(('token', 'secret', 'password', 'passwd', 'pwd', 'apikey', 'accesskey', 'privatekey', 'authtoken',
+                         'auth', 'authorization', 'credential', 'credentials'))
+_NAME_PAIRS = frozenset((('api', 'key'), ('access', 'key'), ('private', 'key')))
+_ASSIGNED = re.compile(r'''\s*(?:Bearer\s+)?["']?([^\s"'`,;]{8,})''', re.I)
+
+
+def _credential_name(name):
+    """Whether a name says it holds a credential: one of its parts, between _ . -, is such a word (GITHUB_TOKEN,
+    db.password, api_key), and every part after it is a word too."""
+    parts = name.lower().split('_')
+    parts = [piece for part in parts for dotted in part.split('.') for piece in dotted.split('-')]
+    for index, part in enumerate(parts):
+        rest = index + (2 if (part, parts[index + 1] if index + 1 < len(parts) else '') in _NAME_PAIRS else 1)
+        if (part in _NAME_WORDS or rest == index + 2) and all(parts[rest:]):
+            return True
+    return False
+
+
+def _named_values(text):
+    """The spans of the values in NAME = value and "name": "value" whose name says it holds a credential, when the
+    value could be one: no space, eight characters or more, letters and digits. A report and an imported file lose
+    them; a note is not refused for one (a recurrence written `token: T_{n+1}=2T_n+1` was)."""
+    spans, done, at = [], 0, -1
+    while True:
+        at = min((found for found in (text.find(':', at + 1), text.find('=', at + 1)) if found >= 0), default=-1)
+        if at < 0:
+            return spans
+        if at < done:
+            continue
+        end = at
+        while end > 0 and text[end - 1].isspace():
+            end -= 1
+        if end > 0 and text[end - 1] in '"\'':
+            end -= 1
+        start = end
+        while start > 0 and text[start - 1] in _NAME:
+            start -= 1
+        if start == end or not _credential_name(text[start:end]):
+            continue
+        value = _ASSIGNED.match(text, at + 1)
+        if value:
+            # A value without a digit or a letter holds no shorter one that has both: nothing in it is looked at again.
+            done = value.end()
+            if any(char.isdigit() for char in value.group(1)) and any(char.isascii() and char.isalpha() for char in value.group(1)):
+                spans.append(value.span(1))
+
+
+def _without(text, spans):
+    for start, end in reversed(spans):
+        text = text[:start] + '[REDACTED]' + text[end:]
+    return text
+
+
+# "the password is ...": only where a report or an import is cleaned.
+_SPOKEN = (re.compile(r"""(\b(?:password|passphrase|passcode)\s+(?:is|was|=|:)\s+["'\u201c]?)"""
+                      r"""(?=[^\s"'`,;]*[0-9])(?=[^\s"'`,;]*[A-Za-z])[^\s"'`,;]{8,}""", re.I), r'\1[REDACTED]')
 _PATTERNS = (
     (re.compile(r'https://hooks\.slack\.com/[^\s<>"\']+', re.I), '[REDACTED WEBHOOK]'),
     (re.compile(r'\bBearer\s+[A-Za-z0-9._~+/-]+=*', re.I), 'Bearer [REDACTED]'),
@@ -179,7 +259,12 @@ def _text(value):
     held = _HELD.get()
     for secret in _held_secrets() if held is None else held:
         value = value.replace(secret, '[REDACTED]')
-    for pattern, replacement in _KEYS + _PATTERNS:
+    for pattern, replacement, _, real in _KEYS:
+        value = pattern.sub(replacement if real is None else
+                            lambda match: replacement if real(match) else match.group(0), value)
+    value = _without(value, _address_passwords(value))
+    value = _without(value, _named_values(value))
+    for pattern, replacement in (_SPOKEN, *_PATTERNS):
         value = pattern.sub(replacement, value)
     return value
 
@@ -190,16 +275,17 @@ def scrub(text):
 
 
 def secret_in(text):
-    """The start of the first credential in `text`, or '': a key this server holds, or a credential by its shape
-    (_KEYS). A note of the Assistant's memory refuses it (mathagent.memory.secret). The wider patterns of a report,
-    which also take long identifiers and digests after a word like "key", would refuse ordinary notes."""
+    """What kind of credential `text` holds, or '': a key this server holds, or a credential by a precise shape (_KEYS,
+    a password inside an address). A note of the Assistant's memory refuses it (mathagent.memory.secret). The answer
+    names the kind and never quotes the match: it goes to the model, to a conversation line and to the server's log.
+    The wider patterns of a report (a value after a name such as token or key, a long identifier after such a word)
+    stay out: they refused ordinary mathematical notes."""
     if any(held in text for held in _held_secrets()):
         return 'a key this application uses'
-    for pattern, _ in _KEYS:
-        found = pattern.search(text)
-        if found:
-            return '“' + ' '.join(found.group(0).split())[:24] + '…”'
-    return ''
+    for pattern, _, kind, real in _KEYS:
+        if any(real is None or real(found) for found in pattern.finditer(text)):
+            return kind
+    return 'a password inside an address' if _address_passwords(text) else ''
 
 
 def _redact(value):
