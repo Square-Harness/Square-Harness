@@ -457,3 +457,95 @@ queued turn keeping its model. On macOS the key is stored through
 `/usr/bin/security`, so the keychain item trusts that tool rather than the app
 signature; an ad-hoc signed update should not prompt again, and any process
 of the same user can read the item, as with an unlocked Secret Service.
+
+## Task 3: TinyTeX provisioning and real document compiles on 2026-12-08
+
+**Source:** started at `cd1bb63` on `desktop-linux`; the ending revision is the
+commit containing this record. **Environment:** the Ubuntu 24.04.5 development
+host of task 2 (kernel 7.0.0-44-generic, Rust 1.93.1), with an older system TeX
+Live in `/usr/bin` (including `biber`, `latexmk`, `tlmgr`) that the checks must
+not use. No credential, no provider call.
+
+### Facts checked first
+
+- TinyTeX `v2026.12.04` (latest release on 2026-12-08). `TinyTeX-1` assets are
+  `.tar.xz`; the GitHub-published SHA-256 of the Linux x86_64, Linux arm64 and
+  darwin archives is pinned in `desktop/src-tauri/src/tex.rs`. The Linux archive
+  re-hashed locally to the same value. It has one top folder `.TinyTeX/`,
+  6,411 files, 661 folders, 53 relative symbolic links that stay inside the
+  tree, no hard links. Unpacked: 187 MB; after the seed packages: 242–252 MB.
+- Package server `https://tlnet.yihui.org`, signature-checked by tlmgr with the
+  system `gpg` ("verified"). Without network tlmgr reports
+  `TLPDB::from_file could not get texlive.tlpdb` or uses a cached index and
+  then `download_file failed` while **exiting 0**; the resolver therefore
+  checks the file itself after an installation.
+- Error forms seen on a bare TinyTeX: `File 'x.cls' not found` (beamer,
+  standalone), `File 'x.sty' not found` (biblatex), `Package babel Error:
+  Unknown option 'english'` (resolved through `english.ldf`), and biblatex's
+  `Please (re)run Biber` with no `biber` in the tree. `tlmgr search --global
+  --file /name` resolves each in under 2 s; `article.cls` also matches
+  `latex-base-dev`, so `-dev` packages are skipped.
+
+### Changes
+
+- **Rust (`desktop/src-tauri/src/tex.rs`, `main.rs`, `harness.rs`,
+  `settings.rs`, `selftest.rs`):** background preparation of the pinned
+  TinyTeX-1 in `<app data>/tinytex`: download with `ureq` (rustls with ring;
+  trust roots = CA setting, else inherited `SSL_CERT_FILE`, else certifi;
+  proxies from the environment), SHA-256 check, verified archive kept in
+  `downloads/` until ready; unpack with `lzma-rust2` + `tar` into
+  `tinytex.staging` with every entry checked (one top folder, no absolute or
+  `..` path, links that stay inside, no hard links or devices); Perl preflight;
+  seed packages with tlmgr (with `update --self` and, after TeX Live's yearly
+  change, the frozen `tlnet-final` of the tree's year as fallbacks); swap with
+  the previous tree, test compile in place, then the `.square-ready` marker;
+  an interrupted swap is finished or undone at the next start. One lock,
+  `tinytex.lock`, shared with the harness. The harness child gets
+  `tinytex/bin/<platform>` first on PATH and `SQUARE_TEX_AUTOINSTALL=1`, or
+  neither when `settings.json` has `"tex": "system"`. Workspace menu: **LaTeX
+  Status**, **Install LaTeX Again**; the folder page shows the state and offers
+  the system-LaTeX choice; the start page shows the state while preparing.
+  `.deb` depends on `perl`.
+- **Python (`mathagent/texlive.py`, `mathagent/writeup.py`):**
+  `compile_latex` now retries after installing the package of the first
+  missing file (class, package, font metric, Babel language, BibTeX style, or
+  Biber), within the caller's deadline, in a new scratch folder, at most once
+  per file, under the shared lock, cancellable. A failed or impossible
+  installation adds one sentence to the compile errors. Off unless
+  `SQUARE_TEX_AUTOINSTALL=1` and `tlmgr` belongs to a tree the user can write:
+  the system `/usr/bin/tlmgr` is never used.
+- Docs: guide (desktop LaTeX, menu, uninstall; also fixed task-2 leftovers:
+  DeepInfra in the privacy line, macOS 13 → 14, the old menu name),
+  llm-install (files, troubleshooting), llm-development (module table, desktop
+  row), changelog.
+
+### Commands and results
+
+| Check | Command or fixture | Result |
+| --- | --- | --- |
+| Format and unit tests | `cargo fmt --all -- --check`; `cargo test --workspace --locked` | Clean; 18 + 3 passed, 2 live tests ignored by default. New: unpack accepts a normal tree and refuses `..`, absolute, escaping-link, absolute-link, hard-link and two-top-folder archives; recovery restores the last working tree or finishes a swap; the lock is exclusive and cancellable. |
+| Live preparation | `TINYTEX_TEST_CERTS=<certifi> cargo test -p square-harness-desktop prepares_the_pinned_tinytex -- --ignored` | Passed in 26 s: download, check, unpack, 16 seed packages including biber, swap, test compile, marker; staging, old tree and archive removed; a second call does nothing. |
+| Interruptions and offline | same, `interruptions_and_offline_keep_the_last_working_tree --test-threads 1` | Passed in 70 s: interrupted download leaves no tree and no partial file; interrupted package install keeps the verified archive; the retry reuses it; an upgrade interrupted during its packages keeps the working tree and its marker; offline (unreachable proxy) with the archive cached fails at the packages with "the TeX Live package server could not be reached", without it at the download, the working tree kept both times; a ready tree needs no network. |
+| Fixtures, managed TeX with seeds | `latexmk -norc -pdf` on copies of `fixtures/latex/` with the TinyTeX `bin` first and `/usr/bin/biber` present | `article.tex` with SyncTeX (25,676-byte PDF, `article.synctex.gz`), `slides.tex` (28,407), `fig.tex` (1,149), `bib.tex` + `r.bib` (30,856, bibliography resolved by TinyTeX's biber). |
+| Fixtures from bare TinyTeX | `compile_latex` with `SQUARE_TEX_AUTOINSTALL=1` | All four compile. The article installed 12 packages in 38 s (babel-english, babel-french, mathtools, enumitem, needspace, listings, ulem, bbm-macros, pgf, tikz-cd, cleveref, bbm); slides installed beamer, the figure standalone, the bibliography biblatex then biber. A second run installs nothing (1 s each). |
+| Resolver edge cases | fresh bare tree, `compile_latex` | Off: no installation. System TeX only: `/usr/bin/tlmgr` ignored. Unknown package: one sentence, no installation. Offline: "could not be reached", no false "Installed". Lock held by another process: waits, then "did not finish in time" at the 25 s deadline. Cancel during `tlmgr install`: `KeyboardInterrupt` in 0.6 s, no tlmgr left, the next install works. |
+| In-app compile, harness server | bundled Python rebuilt with `cargo xtask python x86_64-unknown-linux-gnu`; harness started with the contract arguments, bare TinyTeX first on PATH; `POST /api/files/compile` | `article.tex` 40 s (installs), `bib.tex` 8 s, `slides.tex` 3 s, `edit me.tex` (space in the name) 1 s, all with PDFs; an edited source rebuilds its PDF; a source with a nonexistent package keeps the previous PDF and the source, with the reason; SyncTeX forward search answers; the harness exits 0. |
+| Package build | `cargo xtask package x86_64-unknown-linux-gnu` (4 min 40 s) | `Square-Harness-1.1.0-Linux-x86_64.deb` 165,251,486 bytes, SHA-256 `8c73c562573c4e12b17586bd3126100afa33da4bcd504f0ea79db2e4a9ed34e3`; AppImage 232,524,280 bytes, SHA-256 `9a4bbdf765bdb09124d28a4c5170fbe01b7186fb22480ecc3bbd2d25ff853eab` (development-host artifacts, built before the last two text fixes below). `dpkg-deb -I`: `Depends: perl, libwebkit2gtk-4.1-0, libgtk-3-0`. Extracted package: `--self-test` passed. |
+| Desktop window | extracted `.deb` binary on a nested Xephyr display, disposable profiles, private D-Bus session | Fresh profile: the folder page showed "Unpacking LaTeX: 28%" at 4 s and "LaTeX is ready (TinyTeX v2026.12.04, 242 MB)" at 22 s. Saved workspace and key: the interface opened at 6 s while LaTeX was still preparing; the harness had the TinyTeX `bin` first on PATH and `SQUARE_TEX_AUTOINSTALL=1`; after "LaTeX is ready", **Compile** in the file viewer built the Beamer PDF and showed it. Workspace menu and the LaTeX Status dialog read correctly. |
+| Shared checks | Python suite; `cargo xtask notices` (cargo-about 0.9.3); `cargo xtask check`; `git diff --check` | 17 run, 1 skipped; notices regenerated with the new crates; bundled interpreter check passed; clean. Frontend untouched. |
+
+Two text fixes after the package build, checked by `cargo test` and
+`node --check` only: a full stop after the percentage on the pages, and the log
+prefix of tlmgr lines (`LaTeX setup:` instead of a doubled `tlmgr:`).
+
+### Remaining and handoff
+
+- Not run: the write-up entry point (needs a model and a funded key); a
+  network that inspects TLS with its own CA (tlmgr gets `SSL_CERT_FILE`, not
+  observed); macOS (the darwin pin and `universal-darwin` folder name are not
+  yet confirmed on a Mac or Mac CI; macOS has no `gpg`, so tlmgr there reports
+  "not verified" unless one is installed); Ubuntu 22.04 and a clean install;
+  the AppImage on a system without Perl; TeX Live's yearly change (frozen
+  repository fallback written, test once around April).
+- **Checkpoint:** the plan asks for Louis's review here, before task 4
+  (Python Lab on Linux).

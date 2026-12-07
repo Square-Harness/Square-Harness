@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The desktop app prepares its own LaTeX (a pinned TinyTeX) in the background at its first start and installs a
+  missing LaTeX package while compiling; a failed install keeps the source and the previous PDF. The folder page can
+  switch to the LaTeX already installed on the computer, and the Workspace menu shows LaTeX's status.
 - The desktop app connects to OpenRouter via PKCE OAuth or a pasted key, stores keys in the OS keychain (with a private mode-0600 fallback), shares its launch contract in `mathagent/desktop_launch.json`, and supports an offline `--self-test`.
 - The desktop app starts one harness per session and can safely close or switch folders while it starts.
 - On Linux, desktop downloads open a Save As dialog and leave the app responsive.

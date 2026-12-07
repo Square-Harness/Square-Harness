@@ -439,8 +439,8 @@ mkdir -p ~/research/my-paper
 
 The desktop app is the API trial packaged for people who don't use a terminal.
 It contains its own Python, the harness, and the libraries for Word and Excel
-files. Your prompts and the source text you select go to DeepInfra for model
-requests.
+files, and prepares its own LaTeX. Your prompts and the source text you select
+go through OpenRouter to the model provider you choose.
 Web research contacts arXiv, zbMATH and similar sources with public queries.
 The Python Lab is not included.
 
@@ -454,7 +454,7 @@ Download it from the
 | Ubuntu, Debian and similar Linux (x86_64) | `Square-Harness-<version>-Linux-x86_64.deb` |
 | Other Linux (x86_64) | `Square-Harness-<version>-Linux-x86_64.AppImage` |
 
-It needs macOS 13 or later, or a Linux as recent as Ubuntu 22.04. Each file has
+It needs macOS 14 or later, or a Linux as recent as Ubuntu 22.04. Each file has
 a `.sha256` checksum next to it.
 
 **On a Mac.** The app is not signed with a paid Apple certificate, so macOS
@@ -503,6 +503,19 @@ The app then opens the usual web interface in its own window. Closing it pauses
 running work, which you can resume at the next launch. You can close the app
 or change folders while the workspace is opening.
 
+**LaTeX.** At its first start the app prepares its own LaTeX (TinyTeX) in the
+background: about 55 MB downloaded once, about 250 MB in the app's data folder.
+The interface opens meanwhile, and documents compile once LaTeX is ready
+(**Workspace → LaTeX Status** shows the progress). When a document needs a
+package that is not installed yet, the app installs it from TeX Live while
+compiling, which needs the network. A failed preparation, for example offline,
+is tried again at the next start or with **Workspace → Install LaTeX Again**;
+your work is not affected. To use the LaTeX already installed on your computer
+instead, choose it on the folder page under **Advanced: which LaTeX to use**; then
+nothing is installed automatically. On Linux, LaTeX needs Perl: the `.deb`
+installs it; for the AppImage, install it with `sudo apt install perl` if the app
+says it is missing.
+
 **The Workspace menu.**
 
 - **Change Folder…** switches to another work folder, keeping your connection.
@@ -512,6 +525,8 @@ or change folders while the workspace is opening.
 - **Show Credit and Usage** reads back the current key's limit, usage and
   remaining account credit from OpenRouter.
 - **Forget OpenRouter Access** removes the saved key from this computer.
+- **LaTeX Status** says whether the app's LaTeX is ready, being prepared or
+  failed, and why. **Install LaTeX Again** prepares it again.
 - **Show Log** shows the app's log file, to attach to a bug report. The app
   hides the interface's access token in it.
 - **Releases and Updates** opens the Releases page. The app does not update
@@ -534,7 +549,8 @@ open in your browser. Linked workspace attachments open in the app.
 
 **Uninstalling.** Delete the app (on a Mac, from Applications; on Linux, with
 your software manager or by deleting the AppImage). Your work folder stays. To
-also remove the saved token and settings, use **Forget API Access** first, or
+also remove the saved key, the app's LaTeX and the settings, use **Forget
+OpenRouter Access** first, then
 delete `~/Library/Application Support/org.squareharness.desktop` (macOS) or
 `~/.local/share/org.squareharness.desktop` (Linux).
 

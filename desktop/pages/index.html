@@ -14,6 +14,7 @@
       <div class="spinner" aria-hidden="true"></div>
       <h2>Starting…</h2>
       <p class="muted">Opening your workspace. The first start after an install can take a little longer.</p>
+      <p class="muted small tex-line" hidden></p>
     </section>
 
     <section data-view="pausing" hidden>
@@ -42,6 +43,19 @@
         <button id="choose-folder">Choose…</button>
       </div>
       <p id="folder-warning" class="warning" hidden></p>
+      <h2>LaTeX</h2>
+      <p class="muted small tex-line"></p>
+      <details id="tex-box">
+        <summary>Advanced: which LaTeX to use</summary>
+        <p class="muted small">The app prepares its own LaTeX (TinyTeX) once, in the background: about 55 MB downloaded, about 250 MB on disk. A package a document needs is then installed when the document is compiled.</p>
+        <form id="tex-form">
+          <label class="choice"><input type="radio" name="tex" value="managed"> The app's own LaTeX (recommended)</label>
+          <label class="choice"><input type="radio" name="tex" value="system"> The LaTeX already installed on this computer (no automatic package installation)</label>
+        </form>
+        <div class="actions">
+          <button id="tex-again" type="button">Install LaTeX again</button>
+        </div>
+      </details>
       <details>
         <summary>Advanced: custom CA certificate</summary>
         <p class="muted">Only if your university or company network inspects secure connections with its own certificate. Choose the PEM file your IT department provides.</p>

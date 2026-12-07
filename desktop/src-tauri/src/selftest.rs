@@ -125,6 +125,7 @@ fn run_against(python: PathBuf) -> Result<(), String> {
                 ssl_cert_file,
                 api_key: Some(FAKE_KEY.into()),
                 port: Some(0),
+                tex_bin: crate::tex::bin_dir(&paths),
             },
             move |event| {
                 let _ = tx.send(event);
@@ -307,6 +308,7 @@ mod tests {
                     ssl_cert_file: None,
                     api_key: Some(FAKE_KEY.into()),
                     port: Some(0),
+                    tex_bin: None,
                 },
                 move |e| {
                     let _ = tx.send(e);

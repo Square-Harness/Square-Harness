@@ -49,6 +49,9 @@ pub struct Settings {
     pub ca_file: Option<PathBuf>,
     #[serde(default)]
     pub openrouter: Option<OpenRouterInfo>,
+    /// The app's own TinyTeX (default) or the LaTeX already installed on the computer.
+    #[serde(default)]
+    pub tex: crate::tex::Choice,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

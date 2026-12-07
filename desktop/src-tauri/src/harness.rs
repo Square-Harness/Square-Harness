@@ -44,6 +44,9 @@ pub struct Launch {
     pub api_key: Option<String>,
     /// Port to pass to `--gui-port` (`None` uses `PREFERRED_PORT`; `Some(0)` picks any free port).
     pub port: Option<u16>,
+    /// The app's TinyTeX binaries, put first on PATH with automatic package installation
+    /// (None: the LaTeX already on the computer, if any).
+    pub tex_bin: Option<PathBuf>,
 }
 
 enum Message {
@@ -159,7 +162,16 @@ impl Harness {
         for name in contract.scrubbed_vars() {
             command.env_remove(name);
         }
-        command.env("PATH", path_env);
+        match &launch.tex_bin {
+            Some(bin) => {
+                command.env("PATH", format!("{}:{path_env}", bin.display()));
+                command.env("SQUARE_TEX_AUTOINSTALL", "1");
+            }
+            None => {
+                command.env("PATH", path_env);
+                command.env_remove("SQUARE_TEX_AUTOINSTALL");
+            }
+        }
         for (name, value) in &contract.desktop_environment {
             command.env(name, value);
         }

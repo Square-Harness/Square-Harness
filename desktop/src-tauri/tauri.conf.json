@@ -62,7 +62,10 @@
     "linux": {
       "deb": {
         "section": "science",
-        "priority": "optional"
+        "priority": "optional",
+        "depends": [
+          "perl"
+        ]
       },
       "appimage": {
         "bundleMediaFramework": false

@@ -19,6 +19,7 @@ import copy
 from difflib import SequenceMatcher
 from functools import cache
 from . import images
+from . import texlive
 import hashlib
 from html import unescape
 from importlib.resources import files
@@ -1123,7 +1124,33 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
 
     `files` are template texts, written under their base names; `assets` are (relative path, bytes)
     pairs such as figures, written at that path so that \\includegraphics{figures/x} finds them.
-    With `synctex`, the result also has the SyncTeX data ('synctex', gzip bytes) of a successful compile."""
+    With `synctex`, the result also has the SyncTeX data ('synctex', gzip bytes) of a successful compile.
+    In the desktop app's own TinyTeX (texlive.py), a package the log says is missing is installed
+    and the compile starts again in a new scratch folder, within the same `timeout`."""
+    deadline = time.monotonic() + max(0.1, timeout)
+    tried, installed, notes = set(), [], []
+    while True:
+        result = _compile_once(tex, files, max(0.1, deadline - time.monotonic()), assets, cancel, synctex)
+        bibliography_log = result.pop('bibliography_log', '')
+        if result['ok'] or not result['available']:
+            break
+        step = texlive.install_missing(result['log'], tried, deadline, cancel, bibliography_log)
+        if step is None:
+            break
+        package, note = step
+        notes.append(note)
+        if package is None:
+            break
+        installed.append(package)
+    if installed:
+        result['tex_installed'] = installed
+    if notes and not result['ok']:
+        result['errors'] = [*result['errors'], *({'file': None, 'line': None, 'message': n} for n in notes)][-20:]
+    return result
+
+
+def _compile_once(tex, files, timeout, assets, cancel, synctex):
+    """One latexmk run of compile_latex in a new scratch folder."""
     exe = shutil.which('latexmk')
     if exe is None:
         return {'available': False, 'ok': False, 'errors': [], 'log': '', 'pdf': None}
@@ -1166,6 +1193,8 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
         # The page of each label (\newlabel{key}{{number}{page}...}): how long each section runs.
         pages = {m.group(1): int(m.group(2)) for m in re.finditer(r'\\newlabel\{([^{}]*)\}\{\{[^{}]*\}\{(\d+)\}', aux)}
         log = log_path.read_text(encoding='utf-8', errors='replace') if log_path.exists() else ''
+        blg_path = Path(folder, 'document.blg')
+        bibliography_log = blg_path.read_text(encoding='utf-8', errors='replace')[-20000:] if blg_path.is_file() else ''
         # Packages are listed at the start of the log, which is cut to its end below.
         hyperref = bool(re.search(r'[/(]hyperref\.sty\b', log))
         written = re.search(r'Output written on document\.pdf \((\d+) pages?', log)
@@ -1193,6 +1222,7 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
     if not errors and pdf is None:
         errors = [{'file': None, 'line': None, 'message': 'LaTeX produced no PDF; see the log'}]
     return {'available': True, 'ok': pdf is not None, 'errors': errors[:20], 'log': log, 'pdf': pdf,
+            'bibliography_log': bibliography_log,
             'references': reference_diagnostics(log) if pdf else {}, 'hyperref': hyperref,
             'pages': dict(list(pages.items())[:500]), 'page_count': int(written.group(1)) if written else None,
             **({'synctex': sync, 'input_digests': inputs if sync else {}} if synctex else {})}

@@ -66,6 +66,32 @@ function renderAccess(state) {
     'Your saved conversations, proofs and reports stay readable. New questions to the model will fail until OpenRouter is connected.';
 }
 
+function describeTex(tex) {
+  switch (tex?.state) {
+    case 'system': return 'Using the LaTeX already installed on this computer.';
+    case 'missing': return 'LaTeX is not prepared yet; it is prepared in the background when the app starts.';
+    case 'preparing': return `${tex.step}${typeof tex.percent === 'number' ? `: ${tex.percent}%.` : '…'} You can keep working meanwhile.`;
+    case 'ready': return `LaTeX is ready (TinyTeX ${tex.release}, ${tex.megabytes} MB).`;
+    case 'failed': return `LaTeX could not be prepared: ${tex.reason}`;
+    default: return '';
+  }
+}
+
+let texTimer = null;
+function renderTex(state) {
+  for (const line of document.querySelectorAll('.tex-line')) {
+    line.textContent = describeTex(state.tex);
+    line.hidden = !line.textContent;
+    line.classList.toggle('warning', state.tex?.state === 'failed');
+  }
+  for (const input of document.querySelectorAll('input[name="tex"]')) input.checked = input.value === state.tex_choice;
+  $('tex-again').hidden = state.tex_choice !== 'managed';
+  clearTimeout(texTimer);
+  if (state.tex?.state === 'preparing') {
+    texTimer = setTimeout(async () => renderTex(await invoke('launcher_state')), 1000);
+  }
+}
+
 async function render() {
   const state = await invoke('launcher_state');
   showView(view);
@@ -73,6 +99,7 @@ async function render() {
     $('failure').textContent = state.failure || 'The harness is not running.';
     $('log-tail').textContent = (state.log_tail || []).join('\n') || '(no output)';
   }
+  renderTex(state);
   if (view === 'setup') {
     $('workspace').textContent = state.workspace;
     setWarning(state.folder_warning);
@@ -104,6 +131,16 @@ $('choose-folder').addEventListener('click', (e) => guarded(e.target, async () =
 }));
 $('choose-ca').addEventListener('click', (e) => guarded(e.target, async () => setCa(await invoke('choose_ca_file', { clear: false }))));
 $('clear-ca').addEventListener('click', (e) => guarded(e.target, async () => setCa(await invoke('choose_ca_file', { clear: true }))));
+for (const input of document.querySelectorAll('input[name="tex"]')) {
+  input.addEventListener('change', async () => {
+    try { await invoke('set_tex_choice', { choice: input.value }); } catch (error) { alert(String(error)); }
+    renderTex(await invoke('launcher_state'));
+  });
+}
+$('tex-again').addEventListener('click', (e) => guarded(e.target, async () => {
+  await invoke('install_tex_again');
+  renderTex(await invoke('launcher_state'));
+}));
 $('setup-continue').addEventListener('click', () => { location.search = '?view=access'; });
 $('access-setup').addEventListener('click', () => { location.search = '?view=setup'; });
 

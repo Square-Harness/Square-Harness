@@ -12,6 +12,7 @@ mod secret;
 mod selftest;
 mod settings;
 mod shellpath;
+mod tex;
 mod webview;
 
 use harness::{Event, Harness, Launch, Running};
@@ -77,6 +78,7 @@ struct Launcher {
     phase: Mutex<Phase>,
     failure: Mutex<Option<String>>,
     oauth_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    tex: Arc<tex::Progress>,
     _profile_lock: std::fs::File,
 }
 
@@ -93,6 +95,43 @@ impl Launcher {
             || std::env::var_os("SSL_CERT_DIR").is_some();
         let certifi = self.paths.certifi();
         (!inherited && certifi.is_file()).then_some(certifi)
+    }
+
+    /// Trust roots for downloads made by the launcher itself (TinyTeX): the CA setting, an
+    /// inherited SSL_CERT_FILE, else the bundled certifi file.
+    fn trust_file(&self, settings: &Settings) -> Option<PathBuf> {
+        self.ssl_cert_file(settings)
+            .or_else(|| std::env::var_os("SSL_CERT_FILE").map(PathBuf::from))
+            .or_else(|| self.paths.certifi().is_file().then(|| self.paths.certifi()))
+    }
+
+    /// Prepare the app's TinyTeX in the background unless it is current or the user chose system LaTeX.
+    fn prepare_tex(&self, force: bool) {
+        let settings = Settings::load(&self.paths);
+        if settings.tex != tex::Choice::Managed || (!force && tex::current(&self.paths)) {
+            return;
+        }
+        tex::spawn(
+            tex::Inputs {
+                paths: self.paths.clone(),
+                trust: self.trust_file(&settings),
+                path_env: Arc::clone(&self.path_env),
+                log: Arc::clone(&self.harness.log),
+            },
+            Arc::clone(&self.tex),
+        );
+    }
+
+    fn tex_status(&self) -> tex::Status {
+        let settings = Settings::load(&self.paths);
+        if settings.tex == tex::Choice::System {
+            return tex::Status::System;
+        }
+        let current = self.tex.status.lock().unwrap().clone();
+        match current {
+            tex::Status::Preparing { .. } | tex::Status::Failed { .. } => current,
+            _ => tex::status(&self.paths, tex::Choice::Managed),
+        }
     }
 
     fn cancel_pending_oauth(&self) {
@@ -132,6 +171,10 @@ fn start_harness(app: &AppHandle<Wry>, remember_workspace: bool) -> Result<(), S
         ssl_cert_file: launcher.ssl_cert_file(&settings),
         api_key,
         port: None,
+        tex_bin: match settings.tex {
+            tex::Choice::Managed => tex::bin_dir(&launcher.paths),
+            tex::Choice::System => None,
+        },
     };
     let handle = app.clone();
     let running = launcher
@@ -304,6 +347,8 @@ fn launcher_state(launcher: State<Launcher>) -> Value {
         "access": access,
         "openrouter": openrouter,
         "running": !matches!(*launcher.phase.lock().unwrap(), Phase::Idle),
+        "tex": launcher.tex_status(),
+        "tex_choice": settings.tex,
         "failure": *launcher.failure.lock().unwrap(),
         "log_tail": launcher.harness.log.tail(),
     })
@@ -459,6 +504,40 @@ fn forget_openrouter(launcher: State<Launcher>) {
     let _ = settings.save(&launcher.paths);
 }
 
+/// Use the app's TinyTeX (prepared now if needed) or the LaTeX already installed on the computer.
+/// The harness picks the change up at its next start.
+#[tauri::command]
+fn set_tex_choice(launcher: State<Launcher>, choice: tex::Choice) -> Result<tex::Status, String> {
+    let mut settings = Settings::load(&launcher.paths);
+    settings.tex = choice;
+    settings.save(&launcher.paths).map_err(|e| e.to_string())?;
+    launcher.prepare_tex(false);
+    Ok(launcher.tex_status())
+}
+
+#[tauri::command]
+fn install_tex_again(launcher: State<Launcher>) -> tex::Status {
+    launcher.prepare_tex(true);
+    launcher.tex_status()
+}
+
+fn describe_tex(status: &tex::Status) -> String {
+    match status {
+        tex::Status::System => "Square Harness uses the LaTeX already installed on this computer (set in Settings).".into(),
+        tex::Status::Missing => "LaTeX is not prepared yet. Choose Install LaTeX Again to prepare it.".into(),
+        tex::Status::Preparing { step, percent } => match percent {
+            Some(p) => format!("{step}: {p}%. You can keep working; documents compile once it is ready."),
+            None => format!("{step}… You can keep working; documents compile once it is ready."),
+        },
+        tex::Status::Ready { release, megabytes } => format!(
+            "LaTeX is ready: TinyTeX {release}, {megabytes} MB in the app's data folder. Missing packages are installed when a document needs them."
+        ),
+        tex::Status::Failed { reason } => format!(
+            "LaTeX could not be prepared: {reason}\n\nYour work is safe; documents cannot be compiled until LaTeX is ready."
+        ),
+    }
+}
+
 #[tauri::command]
 fn show_log(app: AppHandle<Wry>) -> Result<(), String> {
     let launcher = app.state::<Launcher>();
@@ -496,6 +575,9 @@ fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         .item(&MenuItemBuilder::with_id("reconnect", "Connect / Reconnect OpenRouter…").build(app)?)
         .item(&MenuItemBuilder::with_id("credit", "Show Credit and Usage").build(app)?)
         .item(&MenuItemBuilder::with_id("forget", "Forget OpenRouter Access").build(app)?)
+        .item(&PredefinedMenuItem::separator(app)?)
+        .item(&MenuItemBuilder::with_id("tex_status", "LaTeX Status").build(app)?)
+        .item(&MenuItemBuilder::with_id("tex_again", "Install LaTeX Again").build(app)?)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&MenuItemBuilder::with_id("show_log", "Show Log").build(app)?)
         .item(&MenuItemBuilder::with_id("releases", "Releases and Updates").build(app)?)
@@ -536,6 +618,17 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
                 .title("OpenRouter access forgotten")
                 .show(|_| {});
             stop_then_show(app, "access");
+        }
+        "tex_status" | "tex_again" => {
+            let launcher = app.state::<Launcher>();
+            if id == "tex_again" {
+                launcher.prepare_tex(true);
+            }
+            app.dialog()
+                .message(describe_tex(&launcher.tex_status()))
+                .kind(MessageDialogKind::Info)
+                .title("LaTeX")
+                .show(|_| {});
         }
         "show_log" => {
             let _ = show_log(app.clone());
@@ -585,6 +678,7 @@ fn main() {
                 python: resources.join("python"),
             };
             secret::cleanup_stale_runtime_files(&paths);
+            let tex_choice = Settings::load(&paths).tex;
             let origin: HarnessOrigin = Arc::new(RwLock::new(None));
             app.manage(Launcher {
                 harness: Arc::new(Harness::new(paths.clone())),
@@ -594,8 +688,11 @@ fn main() {
                 phase: Mutex::new(Phase::Idle),
                 failure: Mutex::new(None),
                 oauth_cancel: Mutex::new(None),
+                tex: Arc::new(tex::Progress::new(tex::status(&paths, tex_choice))),
                 _profile_lock: profile_lock,
             });
+            // LaTeX is prepared in the background; the interface opens meanwhile.
+            app.state::<Launcher>().prepare_tex(false);
             let handle = app.handle().clone();
             wait_for_termination(handle.clone());
             app.set_menu(menu(&handle)?)?;
@@ -646,6 +743,8 @@ fn main() {
             save_openrouter_key,
             refresh_openrouter_info,
             forget_openrouter,
+            set_tex_choice,
+            install_tex_again,
             show_log,
             open_link,
             quit_app
@@ -664,6 +763,7 @@ fn main() {
                 // Last resort: never leave the harness running behind the app.
                 let launcher = app.state::<Launcher>();
                 launcher.cancel_pending_oauth();
+                launcher.tex.cancel.store(true, Ordering::SeqCst);
                 let phase = std::mem::replace(&mut *launcher.phase.lock().unwrap(), Phase::Exiting);
                 match phase {
                     Phase::Active(running)
