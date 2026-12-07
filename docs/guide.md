@@ -280,8 +280,11 @@ with the note's description) and an **Undo**; the first one also explains what t
 notes are. A new conversation receives the notes, each with its text while there
 is room. When they do not all fit, every note keeps its one-line description, the
 shortest notes keep their text, and the Assistant opens a longer one when it looks
-relevant: a short preference saved long ago is still applied however many notes
-came after it. A folder holds at most 500 notes; when it is full the Assistant says
+relevant: a short preference saved long ago does not lose its text because newer
+notes arrived. With hundreds of notes, or a model with a small context, not even
+the lines all fit: the shortest notes are then given whole first, the most recent
+of the others keep a line, and the rest are only found when the Assistant searches
+its notes, so merge or delete notes that no longer matter. A folder holds at most 500 notes; when it is full the Assistant says
 so and changes no other note to make room, which is yours to do on the Memory page. When a message holds something to keep and its work goes straight
 to a skill (a reference lookup, an explanation, a proof), the Assistant writes the
 note first, then the work starts. An explanation written by Explore or Explain
@@ -300,17 +303,23 @@ a project switched off neither keeps nor receives notes, not even those about yo
 and the other projects see neither its notes nor its earlier conversations. Project
 notebooks stay readable when you name the project, notes on or off: they are text you
 wrote. A switch takes effect at once: a turn already running saves nothing more and
-loses the notes it was given, as does one resumed afterwards.
+loses the notes it was given at its next request to the model, as do the skills it
+started and a turn resumed afterwards.
 
 **Forgetting.** "Forget that I …" deletes the note, with a **Removed from memory**
 line. Its **Undo**, like the Undo of an update, needs the earlier text, which is kept
 only for as long as you may want it back: it is erased when you send your next
-message in that conversation (the one after, for a line added after the reply),
-when you delete the conversation, and when the application starts; the line then
-stops offering Undo. A note deleted on the Memory page is erased at once. Deleting
-a project erases the notes the Assistant kept for it. Nothing of a forgotten note
-then remains on this installation except its name, which keeps the review after
-the reply from saving it again. A note is a
+message in that conversation (the one after, for a line added after the reply, and
+for a message you had queued while the Assistant was still working),
+when you delete the conversation, and when the application starts or opens another
+folder; the line then
+stops offering Undo. A note deleted on the Memory page is erased at once, and an edit
+there keeps no earlier version. Deleting
+a project erases the notes the Assistant kept for it. The memory then keeps nothing
+of a forgotten note except its name, which keeps the review after
+the reply from saving it again. The conversations in which you said it, or in which
+the Assistant read or wrote the note, still hold what was said there, like any
+message, until you delete them. A note is a
 reminder written by a model. It is never evidence for a mathematical statement, and
 the Assistant cannot change your instructions or your project notes, which only you
 write. A note written in a turn that had read files or web pages is marked
@@ -334,8 +343,9 @@ model provider is busy with your work, and stops the moment you write in that
 conversation again or change your notes on the Memory page; what it had not read is
 read with the next turn. A review that fails (the provider did not answer, the answer
 was cut short) keeps what it had to read and comes back with the next review, or when
-the application next starts; one that fails twice on the same messages after spending
-output gives them up, and says so in the server log. Its cost is
+the application next starts; after two failures that produced output it gives up what
+it had to read, and says so in the server log. Messages sent while notes were on and
+not yet read when you switch them off wait, and are read once notes are back on. Its cost is
 counted in the conversation's usage. It reads Assistant conversations only, not
 Explore or direct chats, and it does nothing while notes are off for the conversation.
 
@@ -370,7 +380,8 @@ Assistant gives the LaTeX in its reply.
 The Assistant opens no earlier conversation for a request that does not refer to
 one, and it says so when it finds nothing. In the same way it opens another project
 only when your message points to it: named as it is written, the project is read at
-once; described otherwise ("my RMT project", its name in another language), it is
+once (a project whose name is an everyday word, such as "Notes" or "Analysis", counts
+as named whenever that word appears); described otherwise ("my RMT project", its name in another language), it is
 read after one more step; and "the project" or "the project notes", said with no
 name, mean the project of the conversation. Outside any project the Assistant then
 says that the conversation is in no project and asks which one you mean. A skill

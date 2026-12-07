@@ -1004,9 +1004,15 @@ def memory_read(h, body):
 def memory_save(h, body):
     """The user's own edit of a note, or a note they write themselves (`revision` '' for a new one)."""
     hub = h.server.hub
-    value = memory.write(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'),
+    folder = _notes_folder(hub, body.get('scope'), body.get('project'))
+    value = memory.write(folder, body.get('name'),
                          description=body.get('description'), kind=body.get('type'), text=body.get('text'),
                          revision=body.get('revision') if isinstance(body.get('revision'), str) else '', by='user')
+    # The user's own edit has no Undo here: the version it replaced, which may be what they just took out, is not kept.
+    try:
+        memory.erase(folder, body.get('name'), value.get('revision'))
+    except (OSError, ValueError):
+        pass  # kept until the application starts again (Hub.start_memory)
     hub.restart_review()
     hub.bus.publish('memory')
     return value
@@ -1076,17 +1082,19 @@ def memory_undo(h, body):
     hub = h.server.hub
     try:
         exists = memory.undo(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'), _revision(body))
-    except FileNotFoundError as exc:
-        # What this Undo needed was erased (the conversation went on, or the application started again): the line
-        # stops offering it.
+    except (FileNotFoundError, store.NotFound, memory.StaleNote) as exc:
+        # This Undo is no longer possible: what it needed was erased (the conversation went on, or the application
+        # started again), the note changed again since, or its project was deleted. The line stops offering it.
         chat = body.get('chat')
         try:
-            if isinstance(chat, str) and chat and store.mark_memory_expired(
-                    hub.root, chat, body.get('scope'), body.get('project') if body.get('scope') == 'project' else None,
-                    body.get('name'), _revision(body)):
+            if isinstance(chat, str) and chat and store.mark_memory_expired(hub.root, chat, [(
+                    body.get('scope'), body.get('project') if body.get('scope') == 'project' else None,
+                    body.get('name'), _revision(body))]):
                 hub.bus.publish('chat_saved', chat=chat)
         except (OSError, ValueError, store.NotFound):
             pass
+        if isinstance(exc, memory.StaleNote):
+            raise
         raise store.NotFound(str(exc)) from None
     _mark_removed(hub, body, body.get('chat'), _revision(body))
     hub.restart_review()

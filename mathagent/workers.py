@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import bibcheck, briefs, documents, images, revisions, texcheck, tikz
+from . import bibcheck, briefs, documents, images, memory, revisions, texcheck, tikz
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -515,7 +515,12 @@ def run_worker(host, parent, budget, action, child, save):
         # The Assistant's notes (memory.WORKER) for the workers whose answer the user reads as the reply: a
         # convention saved in an earlier conversation holds there too (live: an Explore ignored it). The writers,
         # the reference check and Proof build their own prompts and do not receive the notes.
-        agent.notes_context = getattr(parent.agent, 'notes_context', '')
+        # Notes switched off leave a worker as well: one started in the round of the switch (the Assistant drops its
+        # own copy only at its next request), and one already running, which asks again before each request (agent.py).
+        notes = getattr(parent.agent, 'memory', None)
+        if notes is not None and notes.notes:
+            agent.notes_gate = lambda base=notes.base, project=notes.project_id: memory.switched_off(base, project)
+        agent.notes_context = '' if notes is not None and notes.notes_off() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
     local_files = [f for f in files if f not in docs]
     selected_only = (parent.agent.workspace.selected_files_only or
