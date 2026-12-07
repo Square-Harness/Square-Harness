@@ -1,5 +1,6 @@
-//! The harness log: private (0600), rotated at 5 MB with 3 old files kept, session tokens
-//! redacted, and the last lines kept in memory for the crash page.
+//! The harness log: private (0600), rotated at 5 MB with 3 old files kept, credentials,
+//! authorization codes and workspace pairing URLs redacted, and the last lines kept in memory
+//! for the crash page.
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -38,7 +39,7 @@ impl Log {
         &self.path
     }
 
-    /// Append one line, after redacting `token=` values.
+    /// Append one line, after redacting secrets, authorization codes and pairing tokens.
     pub fn line(&self, text: &str) {
         let clean = redact(text);
         let mut inner = self.inner.lock().unwrap();
@@ -95,28 +96,66 @@ impl Log {
     }
 }
 
-/// Replace the value of every `token=` parameter with `[redacted]`.
-pub fn redact(text: &str) -> String {
+fn is_url_value_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '%')
+}
+
+fn redact_prefix(text: &str, prefix: &str, keep_prefix: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find("token=") {
-        let (before, after) = rest.split_at(at + "token=".len());
+    while let Some(at) = rest.find(prefix) {
+        let (before, after_start) = rest.split_at(at);
         out.push_str(before);
+        let after = &after_start[prefix.len()..];
         let end = after
-            .find(|c: char| {
-                !(c.is_ascii_alphanumeric()
-                    || c == '-'
-                    || c == '_'
-                    || c == '.'
-                    || c == '~'
-                    || c == '%')
-            })
+            .find(|c: char| !is_url_value_char(c))
             .unwrap_or(after.len());
         if end > 0 {
+            if keep_prefix {
+                out.push_str(prefix);
+            }
             out.push_str("[redacted]");
+        } else {
+            out.push_str(prefix);
         }
         rest = &after[end..];
     }
     out.push_str(rest);
     out
+}
+
+/// Redact workspace pairing tokens, OAuth authorization codes/verifiers, Bearer headers,
+/// and OpenRouter API keys.
+pub fn redact(text: &str) -> String {
+    let mut out = text.to_string();
+    for prefix in ["token=", "code=", "code_verifier=", "Bearer ", "bearer "] {
+        out = redact_prefix(&out, prefix, true);
+    }
+    out = redact_prefix(&out, "sk-or-", false);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_tokens_codes_and_keys() {
+        let line = "Open: http://127.0.0.1:8790/?token=abc_123-XYZ&code=oauth_code_99&code_verifier=ver_42 Bearer sk-or-v1-secretkey1234567890";
+        let clean = redact(line);
+        assert!(!clean.contains("abc_123-XYZ"));
+        assert!(!clean.contains("oauth_code_99"));
+        assert!(!clean.contains("ver_42"));
+        assert!(!clean.contains("secretkey1234567890"));
+        assert!(clean.contains("token=[redacted]"));
+        assert!(clean.contains("code=[redacted]"));
+        assert!(clean.contains("code_verifier=[redacted]"));
+    }
+
+    #[test]
+    fn redacts_bare_openrouter_key() {
+        let line = "key=sk-or-v1-0123456789abcdef0123456789abcdef";
+        let clean = redact(line);
+        assert_eq!(clean, "key=[redacted]");
+    }
 }

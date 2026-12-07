@@ -1,4 +1,4 @@
-//! Starts and supervises the bundled harness (`python3.12 -I -B -u -m mathagent --gui`).
+//! Starts and supervises the bundled harness (`python3.12 -I -B -u -m mathagent --gui …`).
 //!
 //! - Python is spawned from one long-lived supervisor thread. On Linux, PR_SET_PDEATHSIG fires
 //!   when the *spawning thread* exits, so that thread waits for the child for its whole life.
@@ -6,7 +6,11 @@
 //!   buffer would fill, Python would block on its next print, and the interface would freeze.
 //! - A PID file lets the next launch stop a harness left behind by a crash or force-quit, which
 //!   would otherwise keep the port and the workspace lock.
+//! - The API key is passed only through a per-launch private runtime file (mode 0600) that is
+//!   removed when the supervisor finishes.
+use crate::contract::LaunchContract;
 use crate::logfile::Log;
+use crate::secret::{self, RuntimeKeyFile};
 use crate::settings::Paths;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
@@ -21,21 +25,6 @@ pub const PREFERRED_PORT: u16 = 8790;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// `Hub.shutdown(wait=20)` in mathagent/gui/hub.py, plus margin for the server to finish.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(25);
-
-/// Inherited variables that must not reach the harness (the maintained launcher,
-/// scripts/start-deepinfra.py, removes the same ones). Keep the two lists in sync.
-pub const SCRUBBED: &[&str] = &[
-    "DEEPINFRA_API_KEY",
-    "DEEPINFRA_API_KEY_FILE",
-    "DEEPINFRA_ALLOW_LOOPBACK",
-    "SH_DEEPINFRA_SERVICE_TIER",
-    "OPENROUTER_API_KEY",
-    "OPENROUTER_API_KEY_FILE",
-    "OPENROUTER_ALLOW_LOOPBACK",
-    "SQUARE_OPENAI_THINKING_FRACTION",
-    "SQUARE_OPENAI_STRUCTURED_THINKING_FRACTION",
-    "SQUARE_OPENAI_PROFILE",
-];
 
 pub enum Event {
     /// The interface is ready at this authenticated address (contains the session token).
@@ -52,6 +41,9 @@ pub struct Launch {
     pub workspace: PathBuf,
     pub path_env: Arc<OnceLock<String>>,
     pub ssl_cert_file: Option<PathBuf>,
+    pub api_key: Option<String>,
+    /// Port to pass to `--gui-port` (`None` uses `PREFERRED_PORT`; `Some(0)` picks any free port).
+    pub port: Option<u16>,
 }
 
 enum Message {
@@ -112,6 +104,7 @@ impl Harness {
         notify: &impl Fn(Event),
     ) -> Event {
         self.log.clear_tail();
+        secret::cleanup_stale_runtime_files(&self.paths);
         if matches!(inbox.try_recv(), Ok(Message::Stop)) {
             return Event::Stopped;
         }
@@ -127,6 +120,10 @@ impl Harness {
                 interpreter.display()
             ));
         }
+        let contract = match LaunchContract::load(&self.paths.launch_contract()) {
+            Ok(contract) => contract,
+            Err(error) => return Event::Failed(error),
+        };
         if let Err(error) = std::fs::create_dir_all(&launch.workspace) {
             return Event::Failed(format!(
                 "Cannot create the workspace folder {}: {error}",
@@ -136,46 +133,41 @@ impl Harness {
         if matches!(inbox.try_recv(), Ok(Message::Stop)) {
             return Event::Stopped;
         }
+        let _runtime_key = match launch.api_key.as_deref() {
+            Some(key) => match RuntimeKeyFile::create(&self.paths, key) {
+                Ok(file) => Some(file),
+                Err(error) => {
+                    return Event::Failed(format!(
+                        "Cannot write the private runtime key file: {error}"
+                    ));
+                }
+            },
+            None => None,
+        };
+        let port = launch.port.unwrap_or(PREFERRED_PORT);
         let mut command = Command::new(&interpreter);
         command
-            .args([
-                "-I",
-                "-B",
-                "-u",
-                "-m",
-                "mathagent",
-                "--gui",
-                "--no-browser",
-                "--gui-host",
-                "127.0.0.1",
-            ])
-            .args(["--gui-port", &PREFERRED_PORT.to_string()])
+            .args(["-I", "-B", "-u", "-m", "mathagent"])
+            .args(&contract.harness_arguments)
+            .args(["--gui-port", &port.to_string()])
             .arg("--workspace")
             .arg(&launch.workspace)
-            .args([
-                "--backend",
-                "openai",
-                "--api-profile",
-                "deepinfra",
-                "--allow-remote-model",
-            ])
-            .args(["--assistant-concurrency", "5"])
             .current_dir(&launch.workspace)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for name in SCRUBBED {
+        for name in contract.scrubbed_vars() {
             command.env_remove(name);
         }
-        command
-            .env("PATH", path_env)
-            .env("DEEPINFRA_API_KEY_FILE", self.paths.credential())
-            .env("SH_DEEPINFRA_SERVICE_TIER", "standard");
-        match &launch.ssl_cert_file {
-            Some(file) => {
-                command.env("SSL_CERT_FILE", file);
-            }
-            None => {}
+        command.env("PATH", path_env);
+        for (name, value) in &contract.desktop_environment {
+            command.env(name, value);
+        }
+        if let Some(ref key_file) = _runtime_key {
+            command.env(&contract.key_file_env, key_file.path());
+        }
+        if let Some(file) = &launch.ssl_cert_file {
+            command.env("SSL_CERT_FILE", file);
         }
         unsafe {
             command.pre_exec(|| {
@@ -213,12 +205,14 @@ impl Harness {
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         let log = Arc::clone(&self.log);
+        let ready_prefix = contract.ready_prefix.clone();
+        let bind_host = contract.bind_host.clone();
         std::thread::spawn(move || {
             let mut ready = false;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 log.line(&line);
                 if !ready {
-                    if let Some(url) = open_address(&line) {
+                    if let Some(url) = open_address(&line, &ready_prefix, &bind_host) {
                         ready = true;
                         let _ = readiness.send(Message::Ready(url));
                     }
@@ -290,10 +284,11 @@ impl Harness {
 }
 
 /// The authenticated address from the `│ Open: http://127.0.0.1:PORT/?token=…` line.
-fn open_address(line: &str) -> Option<Url> {
-    let start = line.find("Open: http://")? + "Open: ".len();
-    let url = Url::parse(line[start..].trim()).ok()?;
-    (url.host_str() == Some("127.0.0.1")).then_some(url)
+fn open_address(line: &str, ready_prefix: &str, bind_host: &str) -> Option<Url> {
+    let at = line.find(ready_prefix)?;
+    let http_at = ready_prefix.find("http://")?;
+    let url = Url::parse(line[at + http_at..].trim()).ok()?;
+    (url.host_str() == Some(bind_host)).then_some(url)
 }
 
 /// Stop a harness left behind by a previous launch, but only if the PID still belongs to our

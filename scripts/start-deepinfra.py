@@ -67,34 +67,37 @@ def main():
         info = credential.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
             parser.error(f'{credential} must be your own regular file with mode 600 (run python3 {setup} --replace)')
+    # Share the OpenRouter launch contract with the desktop app (mathagent/desktop_launch.json),
+    # while preserving this script's DeepInfra, local Qwen and explicit CLI overrides.
+    sys.path.insert(0, str(ROOT))
+    from mathagent.desktop_launch import load as load_desktop_launch
+    contract = load_desktop_launch()
     if ds4 and options.provider == 'openrouter':
-        sys.path.insert(0, str(ROOT))
         from mathagent.agent import AgentError
         from mathagent.openrouter import routing
         try:
             providers = routing()['order']  # SH_OPENROUTER_PROVIDERS is checked before the server starts
         except AgentError as error:
             parser.error(str(error))
+    bind_host = contract['bind_host']
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            probe.bind(('127.0.0.1', options.port))
+            probe.bind((bind_host, options.port))
         except OSError:
             parser.error(f'port {options.port} is occupied; inspect it before starting another GUI')
     runtime.mkdir(parents=True, exist_ok=True)
     workspace = options.workspace.expanduser().resolve() if options.workspace else runtime / 'workspace'
     workspace.mkdir(parents=True, exist_ok=True)
-    # The desktop launcher (desktop/src-tauri/src/harness.rs) starts DS4 on DeepInfra with the
-    # same arguments and removes the same variables: keep the two in sync.
     environment = os.environ.copy()
     environment['PYTHONPATH'] = str(ROOT)
-    for name in ('DEEPINFRA_API_KEY', 'DEEPINFRA_API_KEY_FILE', 'DEEPINFRA_ALLOW_LOOPBACK', 'SH_DEEPINFRA_SERVICE_TIER',
-                 'OPENROUTER_API_KEY', 'OPENROUTER_API_KEY_FILE', 'OPENROUTER_ALLOW_LOOPBACK'):
+    for name in contract['credential_environment']:
         environment.pop(name, None)
     if ds4:
-        environment[key_env] = str(credential)
-        environment['SH_DEEPINFRA_SERVICE_TIER'] = options.service_tier or 'standard'
-        for name in ('SQUARE_OPENAI_THINKING_FRACTION', 'SQUARE_OPENAI_STRUCTURED_THINKING_FRACTION'):
+        environment[contract['key_file_env'] if options.provider == 'openrouter' else key_env] = str(credential)
+        if options.provider == 'deepinfra':
+            environment['SH_DEEPINFRA_SERVICE_TIER'] = options.service_tier or 'standard'
+        for name in contract['hosted_environment']:
             environment.pop(name, None)
     else:
         environment.setdefault('SQUARE_OPENAI_THINKING_FRACTION', '0.75')
@@ -107,15 +110,19 @@ def main():
     if feedback_bot.is_file() and feedback_channel.is_file():
         environment.setdefault('SH_FEEDBACK_SLACK_TOKEN_FILE', str(feedback_bot))
         environment.setdefault('SH_FEEDBACK_SLACK_CHANNEL', feedback_channel.read_text().strip())
-    environment.setdefault('SH_FEEDBACK_REPORT_BASE_URL', f'http://127.0.0.1:{options.port}/api/feedback')
-    command = [sys.executable, '-m', 'mathagent', '--gui', '--no-browser',
-               '--gui-host', '127.0.0.1', '--gui-port', str(options.port),
-               '--workspace', str(workspace), '--backend', 'openai',
-               '--api-profile', options.provider if ds4 else 'default',
-               '--assistant-concurrency', '5' if ds4 else '1']
+    environment.setdefault('SH_FEEDBACK_REPORT_BASE_URL', f'http://{bind_host}:{options.port}/api/feedback')
+    if ds4 and options.provider == 'openrouter':
+        command = [sys.executable, '-m', 'mathagent', *contract['harness_arguments'],
+                   '--gui-port', str(options.port), '--workspace', str(workspace)]
+    else:
+        command = [sys.executable, '-m', 'mathagent', '--gui', '--no-browser',
+                   '--gui-host', bind_host, '--gui-port', str(options.port),
+                   '--workspace', str(workspace), '--backend', 'openai',
+                   '--api-profile', options.provider if ds4 else 'default',
+                   '--assistant-concurrency', '5' if ds4 else '1']
+        if ds4 or options.allow_remote_model:
+            command.append('--allow-remote-model')
     model = 'deepseek-ai/DeepSeek-V4.1-Flash-1017' if ds4 else options.model or 'qwen3.8-27b'
-    if ds4 or options.allow_remote_model:
-        command.append('--allow-remote-model')
     if ds4 and options.proof_call_seconds is not None:
         command += ['--proof-call-seconds', str(options.proof_call_seconds)]
     if not ds4:

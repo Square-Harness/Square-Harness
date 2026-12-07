@@ -248,6 +248,9 @@ from matplotlib import pyplot
 from importlib.metadata import distribution
 for package in ('pypdf','openpyxl','python-docx','xlsxwriter','defusedxml'):
     assert distribution(package).version
+assert files('mathagent').joinpath('desktop_launch.json').is_file()
+from mathagent.desktop_launch import load as load_desktop_launch
+assert load_desktop_launch()['schema_version'] == 1
 assert files('mathagent').joinpath('numerics/docker/runner.py').is_file()
 assert files('mathagent').joinpath('gui/static/THIRD-PARTY-NOTICES.txt').is_file()
 assert round(scipy.linalg.det(numpy.eye(2))) == 1
@@ -343,15 +346,8 @@ pub fn build(desktop: &Path, target: &str) -> Result<()> {
     let relocated = stage.path().join("relocated");
     fs::rename(&runtime, &relocated)?;
     check(&relocated)?;
-    let helper = stage.path().join("helper");
-    fs::create_dir(&helper)?;
-    fs::copy(
-        repo.join("scripts/setup-deepinfra.py"),
-        helper.join("setup-deepinfra.py"),
-    )?;
-    fs::copy(desktop.join("helper/mint.py"), helper.join("mint.py"))?;
+    remove(&resources.join("helper"))?;
     super::replace(&relocated, &resources.join("python"))?;
-    super::replace(&helper, &resources.join("helper"))?;
     Ok(())
 }
 

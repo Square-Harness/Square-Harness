@@ -486,19 +486,18 @@ missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or run it with
    home folder. On a Mac, avoid Documents, Desktop, Downloads and iCloud Drive:
    macOS would ask for permission again after each update, and iCloud may move
    files off the disk.
-2. Set up DeepInfra access. Create an account at
-   [deepinfra.com](https://deepinfra.com/login), add credit under Billing (leave
-   automatic top-up off), and create a key named `square-harness-local` at
-   [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys) with
-   `inference`, `models:read` and `account_scoped_jwt` enabled. Paste the key
-   into the app and choose a spending cap ($1–$500, default $10) and a
-   duration (30–365 days, default 90).
+2. Connect OpenRouter. Click **Connect OpenRouter** (with a suggested $10
+   spending limit and 90-day lifetime) to sign in through your browser and
+   create a key for this computer, or paste an OpenRouter API key from
+   [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys). You need
+   an OpenRouter account with credit at
+   [openrouter.ai/settings/credits](https://openrouter.ai/settings/credits).
 
-The app does not keep your account key. It uses it once to create a limited
-token that works only with the harness's model, stops at your spending cap and
-expires at the end of the duration. Only that token is saved, in a file only
-you can read. Renewing creates a new token but does not cancel the old one; to
-cancel every token, delete or rotate the key in DeepInfra.
+The key is stored in your system keychain (or a private mode-0600 file if no
+keychain is available) and passed to the harness only through a temporary
+private key file. Square Harness routes OpenRouter requests with Zero Data
+Retention enabled. A failed reconnection leaves any working prior key intact;
+to revoke a key, delete it in your OpenRouter dashboard.
 
 The app then opens the usual web interface in its own window. Closing it pauses
 running work, which you can resume at the next launch. You can close the app
@@ -506,12 +505,13 @@ or change folders while the workspace is opening.
 
 **The Workspace menu.**
 
-- **Change Folder…** switches to another work folder, keeping your access.
-- **Renew API Access…** creates a new token: when the old one expires, when the
-  spending cap is reached, or when an update of the app uses a newer model.
-  When access has expired, **Open my work without the model** still shows your
-  saved conversations, proofs and reports.
-- **Forget API Access** deletes the saved token.
+- **Change Folder…** switches to another work folder, keeping your connection.
+- **Connect / Reconnect OpenRouter…** connects a new OpenRouter key or pastes
+  one. Without a key, **Open my work without the model** still shows your saved
+  conversations, proofs and reports.
+- **Show Credit and Usage** reads back the current key's limit, usage and
+  remaining account credit from OpenRouter.
+- **Forget OpenRouter Access** removes the saved key from this computer.
 - **Show Log** shows the app's log file, to attach to a bug report. The app
   hides the interface's access token in it.
 - **Releases and Updates** opens the Releases page. The app does not update

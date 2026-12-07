@@ -27,8 +27,8 @@ frontend/node_modules/
 /desktop/src-tauri/target
 /desktop/.cache/
 /desktop/src-tauri/resources/python/
-/desktop/src-tauri/resources/helper/
 /desktop/src-tauri/resources/legal/
+/desktop/src-tauri/gen/schemas/linux-schema.json
 /desktop/target/
 /desktop/dist/
 /desktop/src-tauri/resources/.tmp*/

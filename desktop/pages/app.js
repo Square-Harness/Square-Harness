@@ -8,19 +8,62 @@ function showView(name) {
   for (const section of document.querySelectorAll('[data-view]')) section.hidden = section.dataset.view !== name;
 }
 
-function formatDate(seconds) {
-  return new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+function money(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return `$${value.toFixed(2)}`;
 }
 
-function accessText(state) {
-  const token = state.token;
-  switch (state.access) {
-    case 'ok': return token ? `API access is set up until ${formatDate(token.expires_at)}.` : 'API access is set up.';
-    case 'expiring': return `API access expires on ${formatDate(token.expires_at)}. Renew it soon from Workspace → Renew API Access….`;
-    case 'expired': return `API access expired on ${formatDate(token.expires_at)}.`;
-    case 'model_changed': return 'This version of Square Harness uses a newer model, so the saved access needs to be renewed.';
-    default: return 'API access is not set up on this computer yet.';
+function formatExpiry(iso) {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+}
+
+function describeAccount(state) {
+  const info = state.openrouter;
+  if (state.access !== 'connected') {
+    return {
+      status: 'OpenRouter is not connected on this computer yet.',
+      details: '',
+      warnings: [],
+    };
   }
+  const parts = [];
+  if (info?.label) parts.push(`Key: ${info.label}`);
+  if (money(info?.limit_remaining) !== null && money(info?.limit) !== null) {
+    parts.push(`Key limit remaining: ${money(info.limit_remaining)} of ${money(info.limit)}`);
+  } else if (money(info?.limit) !== null) {
+    parts.push(`Key limit: ${money(info.limit)}`);
+  }
+  if (money(info?.usage) !== null) parts.push(`Key usage: ${money(info.usage)}`);
+  if (money(info?.credits_remaining) !== null) parts.push(`Account credit remaining: ${money(info.credits_remaining)}`);
+  if (formatExpiry(info?.expires_at)) parts.push(`Expires: ${formatExpiry(info.expires_at)}`);
+  if (info?.storage === 'keychain') parts.push('Saved in system keychain.');
+  else if (info?.storage === 'file') parts.push('Saved in a private local file (mode 0600).');
+  return {
+    status: 'Connected to OpenRouter.',
+    details: parts.join(' · '),
+    warnings: Array.isArray(info?.warnings) ? info.warnings : [],
+  };
+}
+
+function renderAccess(state) {
+  const connected = state.access === 'connected';
+  const summary = describeAccount(state);
+  $('access-status').textContent = summary.status;
+  $('access-details').textContent = summary.details;
+  $('access-details').hidden = !summary.details;
+  $('access-warning').textContent = summary.warnings.join(' ');
+  $('access-warning').hidden = summary.warnings.length === 0;
+  $('connect-openrouter').textContent = connected ? 'Reconnect OpenRouter' : 'Connect OpenRouter';
+  $('connect-openrouter').classList.toggle('primary', !connected);
+  $('check-credit').hidden = !connected;
+  $('forget-access').hidden = !connected;
+  $('open-work').textContent = connected ? 'Open my work' : 'Open my work without the model';
+  $('open-work').classList.toggle('primary', connected);
+  $('open-work-note').textContent = connected ? '' :
+    'Your saved conversations, proofs and reports stay readable. New questions to the model will fail until OpenRouter is connected.';
 }
 
 async function render() {
@@ -36,17 +79,7 @@ async function render() {
     setCa(state.ca_file);
   }
   if (view === 'access') {
-    $('access-status').textContent = accessText(state);
-    const usable = state.access === 'ok' || state.access === 'expiring';
-    const box = $('access-setup-box');
-    box.open = !usable;
-    $('access-summary').textContent = state.access === 'none'
-      ? 'Set up access with your DeepInfra account' : 'Renew access with your DeepInfra account';
-    $('open-work').textContent = usable ? 'Open my work' : 'Open my work without the model';
-    $('open-work').classList.toggle('primary', usable);
-    $('open-work-note').textContent = usable ? '' :
-      'Your saved conversations, proofs and reports stay readable. New questions to the model will fail until access is set up.';
-    if (!usable) $('key').focus();
+    renderAccess(state);
   }
 }
 
@@ -73,6 +106,7 @@ $('choose-ca').addEventListener('click', (e) => guarded(e.target, async () => se
 $('clear-ca').addEventListener('click', (e) => guarded(e.target, async () => setCa(await invoke('choose_ca_file', { clear: true }))));
 $('setup-continue').addEventListener('click', () => { location.search = '?view=access'; });
 $('access-setup').addEventListener('click', () => { location.search = '?view=setup'; });
+
 async function requestStart(button) {
   button.disabled = true;
   try {
@@ -92,25 +126,70 @@ for (const link of document.querySelectorAll('a[data-link]')) {
   link.addEventListener('click', (event) => { event.preventDefault(); invoke('open_link', { url: link.href }); });
 }
 
-$('mint-form').addEventListener('submit', async (event) => {
+$('oauth-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  const button = $('mint');
-  const error = $('mint-error');
+  const button = $('connect-openrouter');
+  const cancelBtn = $('cancel-oauth');
+  const status = $('oauth-status');
+  const error = $('oauth-error');
+  error.hidden = true;
+  status.textContent = 'Waiting for OpenRouter in your browser…';
+  status.hidden = false;
+  button.disabled = true;
+  cancelBtn.hidden = false;
+  cancelBtn.disabled = false;
+  const rawLimit = $('oauth-limit').value.trim();
+  const limit = rawLimit ? Number(rawLimit) : null;
+  const expiration = $('oauth-expiration').value || null;
+  try {
+    await invoke('connect_openrouter', { limit, expiration });
+    status.hidden = true;
+    cancelBtn.hidden = true;
+    renderAccess(await invoke('launcher_state'));
+  } catch (failure) {
+    status.hidden = true;
+    cancelBtn.hidden = true;
+    error.textContent = String(failure);
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('cancel-oauth').addEventListener('click', async () => {
+  $('cancel-oauth').disabled = true;
+  await invoke('cancel_openrouter_connect');
+});
+
+$('check-credit').addEventListener('click', (e) => guarded(e.currentTarget, async () => {
+  $('oauth-error').hidden = true;
+  await invoke('refresh_openrouter_info');
+  renderAccess(await invoke('launcher_state'));
+}));
+
+$('forget-access').addEventListener('click', (e) => guarded(e.currentTarget, async () => {
+  await invoke('forget_openrouter');
+  renderAccess(await invoke('launcher_state'));
+}));
+
+$('paste-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $('paste-save');
+  const error = $('paste-error');
   error.hidden = true;
   button.disabled = true;
-  button.textContent = 'Contacting DeepInfra…';
+  button.textContent = 'Validating with OpenRouter…';
   try {
-    await invoke('mint_access', {
-      key: $('key').value, keyName: $('key-name').value,
-      limit: Number($('limit').value), days: Number($('days').value),
-    });
-    $('key').value = '';
-    await invoke('start');
+    await invoke('save_openrouter_key', { key: $('paste-key').value });
+    $('paste-key').value = '';
+    $('paste-box').open = false;
+    renderAccess(await invoke('launcher_state'));
   } catch (failure) {
     error.textContent = String(failure);
     error.hidden = false;
+  } finally {
     button.disabled = false;
-    button.textContent = 'Set up access and open my work';
+    button.textContent = 'Validate and save key';
   }
 });
 

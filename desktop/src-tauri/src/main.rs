@@ -2,19 +2,23 @@
 //! Square Harness desktop launcher: starts the bundled harness and shows its interface.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod contract;
 mod harness;
 #[cfg(target_os = "linux")]
 mod linux_download;
 mod logfile;
-mod mint;
+mod openrouter;
+mod secret;
+mod selftest;
 mod settings;
 mod shellpath;
 mod webview;
 
 use harness::{Event, Harness, Launch, Running};
 use serde_json::{json, Value};
-use settings::{Access, Paths, Settings};
+use settings::{Access, OpenRouterInfo, Paths, Settings};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WindowEvent, Wry};
@@ -72,6 +76,7 @@ struct Launcher {
     /// Start, stop and navigation transitions run on the GUI thread.
     phase: Mutex<Phase>,
     failure: Mutex<Option<String>>,
+    oauth_cancel: Mutex<Option<Arc<AtomicBool>>>,
     _profile_lock: std::fs::File,
 }
 
@@ -88,6 +93,12 @@ impl Launcher {
             || std::env::var_os("SSL_CERT_DIR").is_some();
         let certifi = self.paths.certifi();
         (!inherited && certifi.is_file()).then_some(certifi)
+    }
+
+    fn cancel_pending_oauth(&self) {
+        if let Some(flag) = self.oauth_cancel.lock().unwrap().take() {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -114,10 +125,13 @@ fn start_harness(app: &AppHandle<Wry>, remember_workspace: bool) -> Result<(), S
             .save(&launcher.paths)
             .map_err(|error| format!("Cannot save the settings: {error}"))?;
     }
+    let api_key = secret::load_key(&launcher.paths).map(|(key, _)| key);
     let launch = Launch {
         workspace,
         path_env: Arc::clone(&launcher.path_env),
         ssl_cert_file: launcher.ssl_cert_file(&settings),
+        api_key,
+        port: None,
     };
     let handle = app.clone();
     let running = launcher
@@ -181,6 +195,7 @@ fn harness_event(app: &AppHandle<Wry>, event: Event) {
 
 fn stop_then_show(app: &AppHandle<Wry>, view: &'static str) {
     let launcher = app.state::<Launcher>();
+    launcher.cancel_pending_oauth();
     let mut phase = launcher.phase.lock().unwrap();
     match std::mem::replace(&mut *phase, Phase::Idle) {
         Phase::Active(running) => {
@@ -200,6 +215,7 @@ fn stop_then_show(app: &AppHandle<Wry>, view: &'static str) {
 
 fn quit(app: &AppHandle<Wry>) {
     let launcher = app.state::<Launcher>();
+    launcher.cancel_pending_oauth();
     let mut phase = launcher.phase.lock().unwrap();
     match std::mem::replace(&mut *phase, Phase::Exiting) {
         Phase::Active(running) | Phase::Pausing(running, _) => {
@@ -216,21 +232,77 @@ fn quit(app: &AppHandle<Wry>) {
     }
 }
 
+fn persist_openrouter(
+    paths: &Paths,
+    key: &str,
+    mut info: OpenRouterInfo,
+) -> Result<OpenRouterInfo, String> {
+    let storage = secret::store_key(paths, key)?;
+    info.storage = Some(storage);
+    let mut settings = Settings::load(paths);
+    settings.openrouter = Some(info.clone());
+    if settings.workspace.is_none() {
+        settings.workspace = Some(Settings::default_workspace());
+    }
+    settings
+        .save(paths)
+        .map_err(|e| format!("The key was saved, but the settings could not be: {e}"))?;
+    Ok(info)
+}
+
+fn format_credit_summary(info: &OpenRouterInfo) -> String {
+    let mut lines = Vec::new();
+    if let Some(label) = &info.label {
+        lines.push(format!("Key: {label}"));
+    }
+    if let (Some(rem), Some(lim)) = (info.limit_remaining, info.limit) {
+        lines.push(format!("Key limit remaining: ${rem:.2} of ${lim:.2}"));
+    } else if let Some(lim) = info.limit {
+        lines.push(format!("Key limit: ${lim:.2}"));
+    }
+    if let Some(usage) = info.usage {
+        lines.push(format!("Key usage: ${usage:.2}"));
+    }
+    if let Some(credits) = info.credits_remaining {
+        lines.push(format!("Account credit remaining: ${credits:.2}"));
+    }
+    if let Some(exp) = &info.expires_at {
+        lines.push(format!("Expires: {exp}"));
+    }
+    for warning in &info.warnings {
+        lines.push(format!("Note: {warning}"));
+    }
+    if lines.is_empty() {
+        "Connected to OpenRouter (no limit or balance details reported).".into()
+    } else {
+        lines.join("\n")
+    }
+}
+
 // ---- Commands for the bundled launcher pages (the harness origin has no IPC) ----
 
 #[tauri::command]
 fn launcher_state(launcher: State<Launcher>) -> Value {
     let settings = Settings::load(&launcher.paths);
     let workspace = settings.workspace_or_default();
+    let stored = secret::load_key(&launcher.paths);
+    let access = if stored.is_some() {
+        Access::Connected
+    } else {
+        Access::None
+    };
+    let mut openrouter = settings.openrouter;
+    if let (Some(ref mut info), Some((_, storage))) = (&mut openrouter, &stored) {
+        info.storage = Some(*storage);
+    }
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "workspace": workspace,
         "workspace_chosen": settings.workspace.is_some(),
         "folder_warning": settings::folder_warning(&workspace),
         "ca_file": settings.ca_file,
-        "access": settings.access(&launcher.paths),
-        "token": settings.token,
-        "bundled_model": settings::BUNDLED_MODEL,
+        "access": access,
+        "openrouter": openrouter,
         "running": !matches!(*launcher.phase.lock().unwrap(), Phase::Idle),
         "failure": *launcher.failure.lock().unwrap(),
         "log_tail": launcher.harness.log.tail(),
@@ -284,39 +356,107 @@ fn start(app: AppHandle<Wry>) -> Result<(), String> {
     start_harness(&app, true)
 }
 
-/// Create the scoped DeepInfra token from the account key typed on the access page, then start.
+/// Bind a loopback callback listener, launch the system browser to OpenRouter PKCE auth,
+/// exchange the one-use code over HTTPS, and save the key only after validation succeeds.
 #[tauri::command]
-async fn mint_access(
+async fn connect_openrouter(
     app: AppHandle<Wry>,
-    key: String,
-    key_name: String,
-    limit: f64,
-    days: u32,
-) -> Result<Value, String> {
+    limit: Option<f64>,
+    expiration: Option<String>,
+) -> Result<OpenRouterInfo, String> {
     let launcher = app.state::<Launcher>();
     if !matches!(*launcher.phase.lock().unwrap(), Phase::Idle) {
         return Err("Square Harness is still running; wait for it to pause and try again.".into());
     }
-    let mut settings = Settings::load(&launcher.paths);
+    launcher.cancel_pending_oauth();
+    let prepared = openrouter::prepare_oauth(limit, expiration.as_deref())?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    *launcher.oauth_cancel.lock().unwrap() = Some(Arc::clone(&cancel));
+
+    app.opener()
+        .open_url(prepared.auth_url.as_str(), None::<&str>)
+        .map_err(|e| {
+            launcher.cancel_pending_oauth();
+            format!("Could not open the browser for OpenRouter sign-in: {e}")
+        })?;
+
+    let settings = Settings::load(&launcher.paths);
     let ssl = launcher.ssl_cert_file(&settings);
     let path_env = launcher.path_env();
     let paths = launcher.paths.clone();
-    let minted = tauri::async_runtime::spawn_blocking(move || {
-        mint::mint(&paths, &path_env, ssl, key, &key_name, limit, days)
+    let cancel_bg = Arc::clone(&cancel);
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let code = openrouter::wait_for_callback(
+            prepared.listener,
+            &prepared.pkce.state,
+            &cancel_bg,
+            openrouter::OAUTH_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())?;
+        let (key, info) =
+            openrouter::exchange_code(&paths, &path_env, ssl, &code, &prepared.pkce.verifier)?;
+        persist_openrouter(&paths, &key, info)
     })
     .await
-    .map_err(|e| e.to_string())??;
-    settings.token = Some(settings::TokenInfo {
-        model: minted.model,
-        expires_at: minted.expires_at,
-    });
-    if settings.workspace.is_none() {
-        settings.workspace = Some(Settings::default_workspace());
+    .map_err(|e| e.to_string())?;
+
+    launcher.cancel_pending_oauth();
+    result
+}
+
+#[tauri::command]
+fn cancel_openrouter_connect(launcher: State<Launcher>) {
+    launcher.cancel_pending_oauth();
+}
+
+/// Paste-and-validate fallback: validates with OpenRouter before replacing any prior key.
+#[tauri::command]
+async fn save_openrouter_key(app: AppHandle<Wry>, key: String) -> Result<OpenRouterInfo, String> {
+    let launcher = app.state::<Launcher>();
+    if !matches!(*launcher.phase.lock().unwrap(), Phase::Idle) {
+        return Err("Square Harness is still running; wait for it to pause and try again.".into());
     }
-    settings
-        .save(&launcher.paths)
-        .map_err(|e| format!("The token was saved, but the settings could not be: {e}"))?;
-    Ok(json!({ "expires_at": settings.token.as_ref().map(|t| t.expires_at) }))
+    let settings = Settings::load(&launcher.paths);
+    let ssl = launcher.ssl_cert_file(&settings);
+    let path_env = launcher.path_env();
+    let paths = launcher.paths.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let info = openrouter::validate_key(&paths, &path_env, ssl, &key)?;
+        persist_openrouter(&paths, &key, info)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn refresh_openrouter_info(app: AppHandle<Wry>) -> Result<OpenRouterInfo, String> {
+    let launcher = app.state::<Launcher>();
+    let Some((key, storage)) = secret::load_key(&launcher.paths) else {
+        return Err("OpenRouter is not connected on this computer.".into());
+    };
+    let settings = Settings::load(&launcher.paths);
+    let ssl = launcher.ssl_cert_file(&settings);
+    let path_env = launcher.path_env();
+    let paths = launcher.paths.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut info = openrouter::validate_key(&paths, &path_env, ssl, &key)?;
+        info.storage = Some(storage);
+        let mut current = Settings::load(&paths);
+        current.openrouter = Some(info.clone());
+        let _ = current.save(&paths);
+        Ok(info)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn forget_openrouter(launcher: State<Launcher>) {
+    secret::delete_key(&launcher.paths);
+    let mut settings = Settings::load(&launcher.paths);
+    settings.openrouter = None;
+    let _ = settings.save(&launcher.paths);
 }
 
 #[tauri::command]
@@ -353,8 +493,9 @@ fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
     let workspace = SubmenuBuilder::new(app, "Workspace")
         .item(&MenuItemBuilder::with_id("change_folder", "Change Folder…").build(app)?)
-        .item(&MenuItemBuilder::with_id("renew", "Renew API Access…").build(app)?)
-        .item(&MenuItemBuilder::with_id("forget", "Forget API Access").build(app)?)
+        .item(&MenuItemBuilder::with_id("reconnect", "Connect / Reconnect OpenRouter…").build(app)?)
+        .item(&MenuItemBuilder::with_id("credit", "Show Credit and Usage").build(app)?)
+        .item(&MenuItemBuilder::with_id("forget", "Forget OpenRouter Access").build(app)?)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&MenuItemBuilder::with_id("show_log", "Show Log").build(app)?)
         .item(&MenuItemBuilder::with_id("releases", "Releases and Updates").build(app)?)
@@ -367,19 +508,34 @@ fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
 fn on_menu(app: &AppHandle<Wry>, id: &str) {
     match id {
         "change_folder" => stop_then_show(app, "setup"),
-        "renew" => stop_then_show(app, "access"),
+        "reconnect" => stop_then_show(app, "access"),
+        "credit" => {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let message = match refresh_openrouter_info(handle.clone()).await {
+                    Ok(info) => format_credit_summary(&info),
+                    Err(error) => error,
+                };
+                handle
+                    .dialog()
+                    .message(message)
+                    .kind(MessageDialogKind::Info)
+                    .title("OpenRouter credit and usage")
+                    .show(|_| {});
+            });
+        }
         "forget" => {
             let launcher = app.state::<Launcher>();
-            let _ = std::fs::remove_file(launcher.paths.credential());
+            secret::delete_key(&launcher.paths);
             let mut settings = Settings::load(&launcher.paths);
-            settings.token = None;
+            settings.openrouter = None;
             let _ = settings.save(&launcher.paths);
             app.dialog()
-                .message("The saved API access was deleted from this computer. To cancel the token itself, delete or rotate the key in your DeepInfra dashboard.")
+                .message("The saved OpenRouter key was removed from this computer. To revoke the key itself, delete it at openrouter.ai/settings/keys.")
                 .kind(MessageDialogKind::Info)
-                .title("API access forgotten")
+                .title("OpenRouter access forgotten")
                 .show(|_| {});
-            stop_then_show(app, "setup");
+            stop_then_show(app, "access");
         }
         "show_log" => {
             let _ = show_log(app.clone());
@@ -399,6 +555,9 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
 }
 
 fn main() {
+    if std::env::args().skip(1).any(|arg| arg == "--self-test") {
+        std::process::exit(selftest::run());
+    }
     block_termination_signals();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -410,14 +569,22 @@ fn main() {
         }))
         // The native WebView handlers own navigation, including links on the harness
         // origin where opener IPC is intentionally unavailable.
-        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             settings::private_dir(&data)?;
             let profile_lock = settings::lock_profile(&data)?;
             let resources = app.path().resource_dir()?;
-            let paths = Paths { data, python: resources.join("python"), helper: resources.join("helper") };
+            let paths = Paths {
+                data,
+                python: resources.join("python"),
+            };
+            secret::cleanup_stale_runtime_files(&paths);
             let origin: HarnessOrigin = Arc::new(RwLock::new(None));
             app.manage(Launcher {
                 harness: Arc::new(Harness::new(paths.clone())),
@@ -426,6 +593,7 @@ fn main() {
                 path_env: Arc::new(OnceLock::new()),
                 phase: Mutex::new(Phase::Idle),
                 failure: Mutex::new(None),
+                oauth_cancel: Mutex::new(None),
                 _profile_lock: profile_lock,
             });
             let handle = app.handle().clone();
@@ -434,10 +602,22 @@ fn main() {
             app.on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
 
             let settings = Settings::load(&paths);
-            let access = settings.access(&paths);
-            let autostart = settings.workspace.is_some() && matches!(access, Access::Ok | Access::Expiring);
-            let first = if autostart { "starting" } else if settings.workspace.is_some() { "access" } else { "setup" };
-            let window = webview::build(&handle, "main", WebviewUrl::App(format!("index.html?view={first}").into()), origin).build()?;
+            let has_key = secret::load_key(&paths).is_some();
+            let autostart = settings.workspace.is_some() && has_key;
+            let first = if autostart {
+                "starting"
+            } else if settings.workspace.is_some() {
+                "access"
+            } else {
+                "setup"
+            };
+            let window = webview::build(
+                &handle,
+                "main",
+                WebviewUrl::App(format!("index.html?view={first}").into()),
+                origin,
+            )
+            .build()?;
             #[cfg(target_os = "linux")]
             linux_download::install(&window)?;
             window.on_window_event({
@@ -454,19 +634,21 @@ fn main() {
                     show_failure(&handle, message);
                 }
             }
-            if access == Access::Expiring {
-                if let Some(token) = &settings.token {
-                    let days = token.expires_at.saturating_sub(settings::now()) / 86_400;
-                    app.dialog()
-                        .message(format!("Your DeepInfra access for Square Harness expires in {days} day(s). Renew it from Workspace → Renew API Access…"))
-                        .title("API access expires soon")
-                        .show(|_| {});
-                }
-            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            launcher_state, choose_folder, choose_ca_file, start, mint_access, show_log, open_link, quit_app
+            launcher_state,
+            choose_folder,
+            choose_ca_file,
+            start,
+            connect_openrouter,
+            cancel_openrouter_connect,
+            save_openrouter_key,
+            refresh_openrouter_info,
+            forget_openrouter,
+            show_log,
+            open_link,
+            quit_app
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Square Harness launcher")
@@ -481,14 +663,18 @@ fn main() {
             RunEvent::Exit => {
                 // Last resort: never leave the harness running behind the app.
                 let launcher = app.state::<Launcher>();
+                launcher.cancel_pending_oauth();
                 let phase = std::mem::replace(&mut *launcher.phase.lock().unwrap(), Phase::Exiting);
                 match phase {
-                    Phase::Active(running) | Phase::Pausing(running, _) | Phase::Quitting(running) => {
+                    Phase::Active(running)
+                    | Phase::Pausing(running, _)
+                    | Phase::Quitting(running) => {
                         running.request_stop();
                         running.wait();
                     }
                     _ => {}
                 }
+                secret::cleanup_stale_runtime_files(&launcher.paths);
             }
             _ => {}
         });

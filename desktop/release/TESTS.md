@@ -357,3 +357,77 @@ the clean-install qualification.
   extras. macOS CI status is not yet available.
 - Next: task 2, **Connect OpenRouter and define the launch contract**, in
   [PLAN.md](PLAN.md#2-connect-openrouter-and-define-the-launch-contract).
+
+## Task 2: OpenRouter connection, launch contract and offline self-test on 2026-12-08
+
+**Source:** started at `b23f6da` on `desktop-linux`. The ending revision is the
+commit containing this record.
+
+**Environment:** Ubuntu 24.04.5 LTS development host, x86_64, kernel
+7.0.0-44-generic, glibc 2.39, WebKitGTK 2.52.6, Rust/Cargo 1.93.1, Node 22.23.2,
+npm 10.9.8. Prebuilt `cargo-about` 0.9.3 and `cargo-tauri` 2.12.6 on `PATH`.
+No live provider credential or funded account was used.
+
+### Changes
+
+- **Launch contract (`mathagent/desktop_launch.json`, `mathagent/desktop_launch.py`):**
+  added schema v1 contract defining `127.0.0.1`, `Open: http://`, OpenRouter
+  harness arguments (`--gui --no-browser --gui-host 127.0.0.1 --backend openai
+  --api-profile openrouter --allow-remote-model --assistant-concurrency 5`),
+  `OPENROUTER_API_KEY_FILE`, scrubbed credential/hosted variables and
+  desktop-only switches. Included in wheel (`pyproject.toml`) and sdist
+  (`MANIFEST.in`), validated by `cargo xtask check`, loaded by Rust
+  (`desktop/src-tauri/src/contract.rs`), and shared with
+  `scripts/start-deepinfra.py` for its OpenRouter route while keeping DeepInfra,
+  local Qwen and CLI overrides intact.
+- **OpenRouter PKCE & paste-key connect (`desktop/src-tauri/src/openrouter.rs`,
+  `desktop/pages/{index.html,app.js,app.css}`):** binds `127.0.0.1:0` first,
+  generates fresh PKCE S256 verifier + `state`, opens `https://openrouter.ai/auth`
+  with suggested `$10` limit and `90-days` lifetime, ignores unrelated loopback
+  requests, validates `/callback` and `state`, closes the listener on completion,
+  cancel, refusal or timeout, and exchanges the one-use code over HTTPS via
+  `python -m mathagent.desktop_launch` (stdin/stdout JSON, respecting
+  `SSL_CERT_FILE`). Includes paste-and-validate fallback, credit/usage readout,
+  reconnect, forget and offline workspace access. A failed replacement leaves
+  any working prior connection intact.
+- **Key storage, runtime key file, redaction & DeepInfra cleanup
+  (`desktop/src-tauri/src/{secret,settings,logfile,harness,main}.rs`,
+  `desktop/src-tauri/build.rs`, `desktop/src-tauri/tauri.conf.json`,
+  `desktop/xtask/src/python.rs`):** stores keys in Linux Secret Service (`zbus`)
+  or macOS Keychain (`/usr/bin/security -i` via stdin), falling back to an atomic
+  mode-0600 file inside a mode-0700 directory. Passes only a per-launch mode-0600
+  runtime key file (`OPENROUTER_API_KEY_FILE`) that is unlinked on stop/drop and
+  cleaned up when stale. Redacts `token=`, `code=`, `code_verifier=`, `Bearer`
+  and `sk-or-` keys in `logfile.rs`. Preserves `workspace` and `ca_file` from
+  older `settings.json` files while refusing legacy DeepInfra credentials.
+  Removed `desktop/src-tauri/src/mint.rs`, `desktop/helper/mint.py`,
+  `resources/helper/` packaging and build-time `mathagent/deepinfra.py` parsing.
+  Added `/desktop/src-tauri/gen/schemas/linux-schema.json` to `.gitignore`.
+- **Packaged offline `--self-test` (`desktop/src-tauri/src/selftest.rs`):** runs
+  before GUI window startup in a disposable profile and workspace with a fake
+  OpenRouter key, verifies 401 unauthenticated rejection, authenticated
+  `/api/status` (`openrouter` profile, non-empty `model_choices`, workspace match)
+  and `/api/settings`, private log permissions and redaction, clean shutdown, and
+  PID/runtime-key/scratch cleanup.
+
+### Commands and results
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Format | `cargo fmt --all -- --check` from `desktop/` | Clean. |
+| Workspace tests | `cargo test --workspace --locked` from `desktop/` | Pass: 13 launcher tests (contract, redaction, PKCE URL, loopback callback success/unrelated-path/bad-state/refusal/cancel/timeout, legacy settings migration, fallback `0700`/`0600` file, failed replacement preservation, reconnect across restart, runtime-key/stale cleanup, startup-failure cleanup) + 3 `xtask` tests. |
+| Bundled Python & notices | `cargo xtask python x86_64-unknown-linux-gnu`; `cargo xtask notices`; `cargo xtask check` | Passed; verified installed `desktop_launch.json` resource and relocated numerical + Office + Agg plot checks; removed `resources/helper/`. |
+| Packaged offline self-test | `cargo build --locked -p square-harness-desktop && ./target/debug/square-harness-desktop --self-test` | Passed with zero provider charges (openrouter contract, 401 unauth, `/api/status`, `/api/settings`, log redaction, shutdown, cleanup). |
+| OpenRouter provider mocks | Bundled `python3.12 -I -B` mock suite against `mathagent.desktop_launch` | Passed: exchange + key/credits readout, expired/reused code refusal, invalid key format + 401 rejection, empty balance and exhausted key-limit warnings. |
+| Shared Python suite | `python -B -m unittest discover -s tests -v` | 17 run, 16 passed, 1 skipped (optional gateway test dependency), including `test_openrouter` and `test_gui`. |
+| Frontend | `npm test` and `npm run build` in `frontend/` | 8 passed; typecheck, production build and 123-package notices clean; `mathagent/gui/static/` unchanged. |
+| Diff hygiene | `git diff --check` | Clean. |
+
+### Remaining and handoff
+
+- Pending GUI / live checks: interactive browser OAuth sign-in with a separately
+  authorized, low-credit OpenRouter account; macOS Keychain test on macOS 14+;
+  rebuilding `.deb`/`.AppImage` bundles on Ubuntu 22.04 and running `--self-test`
+  on installed packages (CI wiring in task 6).
+- Next: task 3, **Provision TinyTeX and compile real documents**, in
+  [PLAN.md](PLAN.md#3-provision-tinytex-and-compile-real-documents).

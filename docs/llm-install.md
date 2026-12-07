@@ -565,10 +565,11 @@ app bundles Python and the Office file libraries. It needs no repository or
   `xattr -dr com.apple.quarantine "/Applications/Square Harness.app"`.
 - **Wrong architecture:** `lipo -archs "/Applications/Square Harness.app/Contents/MacOS/square-harness-desktop"`
   must print `arm64` on Apple silicon.
-- **Files:** settings, the token (`deepinfra/credential`, mode 0600) and
-  `logs/harness.log` are in `~/Library/Application Support/org.squareharness.desktop/`
-  (macOS) or `~/.local/share/org.squareharness.desktop/` (Linux). Never print the
-  credential file. The default work folder is `~/Square Harness`.
+- **Files:** settings, fallback key (`openrouter/credential`, mode 0600 when
+  no OS keychain is available) and `logs/harness.log` are in
+  `~/Library/Application Support/org.squareharness.desktop/` (macOS) or
+  `~/.local/share/org.squareharness.desktop/` (Linux). Never print any
+  credential or runtime key file. The default work folder is `~/Square Harness`.
 - **AppImage:** reports that FUSE is missing: `libfuse2` (`libfuse2t64` on
   Ubuntu 24.04) needs `sudo`, so ask, or run it with `--appimage-extract-and-run`.
   Blank window under Wayland: `WEBKIT_DISABLE_DMABUF_RENDERER=1`.

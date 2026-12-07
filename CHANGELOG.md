@@ -2,13 +2,13 @@
 
 ## Unreleased
 
+- The desktop app connects to OpenRouter via PKCE OAuth or a pasted key, stores keys in the OS keychain (with a private mode-0600 fallback), shares its launch contract in `mathagent/desktop_launch.json`, and supports an offline `--self-test`.
 - The desktop app starts one harness per session and can safely close or switch folders while it starts.
 - On Linux, desktop downloads open a Save As dialog and leave the app responsive.
 - In the desktop app, external conversation links open in the system browser.
 - Desktop app for macOS (Apple silicon and Intel) and Linux (`desktop/`), built by the
   Desktop app workflow and attached to releases. It bundles its own Python, so users need
-  no separate Python setup. It includes the Word and Excel file libraries. It creates a
-  capped, expiring DeepInfra token from the user's key without keeping the key, starts
+  no separate Python setup. It includes the Word and Excel file libraries, starts
   the web interface in its own window and pauses running
   work when it is closed. The guide's new "The desktop app" section covers installation,
   the first macOS open and uninstalling.
