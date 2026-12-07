@@ -2070,6 +2070,7 @@ class Orchestrator:
             if child['status'] != 'complete':
                 with self._state_lock:
                     child['status'] = 'running'
+                    child.setdefault('call_id', pending['call'].get('id'))  # the delegate call that started it
                     self._save()
                 # Operational worker failures are resumable exceptions, not
                 # evidence that the model chose malformed tool arguments.

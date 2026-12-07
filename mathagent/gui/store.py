@@ -1893,10 +1893,11 @@ def _apply(chat, run_id, event, kwargs):
 
 
 @_locked_chat
-def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_id=None):
+def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_id=None, new_card=None):
     """Create a run record (state waiting) and, in the same write, point its card at it. `card`: (index, fields) of
     the card a Start button started (the index is checked as the start route checks it). `repoint`: the id of an
-    earlier run whose card now names this one (a job page started an ended job again). `on_id(run_id)`: called
+    earlier run whose card now names this one (a job page started an ended job again). `new_card`: a card item
+    appended with `run` (a step's delegation, W2); its index is put on the record's checkpoint. `on_id(run_id)`: called
     before the write, so that the caller marks the run as carried before any other write can read it. Returns
     (chat, record)."""
     chat = load_chat(root, chat_id)
@@ -1921,6 +1922,11 @@ def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_
     chat['run_seq'] = sequence
     if card is not None:
         _update_card(chat['transcript'][index], {**card_fields, 'run': rid})
+    if new_card is not None:
+        chat['transcript'].append({**new_card, 'run': rid})
+        if isinstance(record.get('checkpoint'), dict):
+            record['checkpoint']['card_index'] = len(chat['transcript']) - 1
+            record['checkpoint']['run'] = rid
     if repoint is not None:
         _, item = _run_card(chat, repoint)
         if item is not None:
@@ -1957,12 +1963,15 @@ def apply_runs(root, chat_id, changes, *, live=None, touch=False):
 
 
 @_locked_chat
-def apply_run(root, chat_id, run_id, event, *, card=None, job=None, live=None, **kwargs):
-    """One transition and its card's fields in one write. Returns (chat, record, actions) or raises runs.Refused."""
+def apply_run(root, chat_id, run_id, event, *, card=None, job=None, live=None, usage=None, **kwargs):
+    """One transition and its card's fields in one write. Returns (chat, record, actions) or raises runs.Refused.
+    `usage`: the run pool's usage, written with its end (W7)."""
     chat = load_chat(root, chat_id)
     _ensure_runs(chat, live)
     before = chat['runs'].get(run_id)
     record, actions = _apply(chat, run_id, event, kwargs)
+    if isinstance(usage, dict) and record is not before:
+        record['usage'] = dict(usage)
     if job and record.get('job') is not None:
         record['job'] = {**record['job'], 'id': job}
     if card:
@@ -1975,9 +1984,11 @@ def apply_run(root, chat_id, run_id, event, *, card=None, job=None, live=None, *
     return chat, record, actions
 
 
-def end_run(root, chat_id, run_id, event, *, value=None, result=None, card=None, error=None, live=None, **kwargs):
-    """The executor's end of a run: its transition, its value and its card's final fields, in one write."""
-    return apply_run(root, chat_id, run_id, event, card=card, live=live, value=value, result=result, error=error, **kwargs)
+def end_run(root, chat_id, run_id, event, *, value=None, result=None, card=None, error=None, live=None, usage=None,
+            **kwargs):
+    """The executor's end of a run: its transition, its value, its usage and its card's final fields, in one write."""
+    return apply_run(root, chat_id, run_id, event, card=card, live=live, value=value, result=result, error=error,
+                     usage=usage, **kwargs)
 
 
 @_locked_chat
@@ -1995,6 +2006,36 @@ def update_run_card(root, chat_id, run_id, fields, *, job=None):
         _update_card(item, fields)
     _save_chat(root, chat)
     return chat
+
+
+@_locked_chat
+def adopt_run_work(root, chat_id, run_id, checkpoint, frozen):
+    """A run saved before stage 2 (no checkpoint: its child holds its work) continues as a stage-2 run: the child
+    and the frozen view move into its record. Nothing is changed when it already has them."""
+    chat = load_chat(root, chat_id)
+    _ensure_runs(chat)
+    record = chat['runs'].get(run_id)
+    if record is None:
+        raise NotFound('Unknown run')
+    if record.get('checkpoint') is None:
+        record['checkpoint'] = copy.deepcopy(checkpoint)
+    if record.get('frozen') is None:
+        record['frozen'] = copy.deepcopy(frozen)
+    _save_chat(root, chat, touch=False)
+    return copy.deepcopy(record)
+
+
+@_locked_chat
+def save_run_checkpoint(root, chat_id, run_id, child):
+    """A run's worker saves its child into the record (4.2). Refused (False) once the record ended and the chain
+    took the checkpoint back, or when the record is gone."""
+    chat = load_chat(root, chat_id)
+    record = (chat.get('runs') or {}).get(run_id) if isinstance(chat.get('runs'), dict) else None
+    if record is None or record.get('checkpoint') is None:
+        return False
+    record['checkpoint'] = child
+    _save_chat(root, chat, touch=False)
+    return True
 
 
 def run_for_child(root, chat_id, child_id):
@@ -2219,8 +2260,10 @@ def child_view(chat, child):
     checkpoint = (record or {}).get('checkpoint')
     if not isinstance(checkpoint, dict):
         return child
-    return {**checkpoint, **{key: child[key] for key in ('id', 'status', 'action', 'job_id', 'batch_id', 'turn_id',
-                                                          'card_index', 'run', 'files_left_out') if key in child}}
+    # The stub's transaction state wins; the worker's own fields (job id, card index, progress…) are newer in the
+    # checkpoint.
+    return {**child, **checkpoint, **{key: child[key] for key in ('id', 'status', 'action', 'batch_id', 'turn_id', 'run')
+                                      if key in child}}
 
 
 def _archive_chain(chat, previous):

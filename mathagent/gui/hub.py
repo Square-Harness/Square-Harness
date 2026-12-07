@@ -117,7 +117,7 @@ class _ChatWorkerHost:
         return self.hub.sandbox
 
     def previous_writeup(self):
-        return self.hub._previous_writeup(self.root, self.chat_id)
+        return self.hub._previous_writeup(self.root, self.chat_id, getattr(self, 'child', {}).get('turn_id'))
 
     def document_folder(self):
         """Where a Document worker saves its file, relative to the open folder: where the conversation's uploads go
@@ -127,8 +127,9 @@ class _ChatWorkerHost:
 
     def writeup_inputs(self, state, previous, material_files):
         root, chat = self.root, self.chat_id
-        transcript = store.load_chat(root, chat)['transcript']
-        start = self.hub._turn_start(root, chat, transcript=transcript)
+        saved = store.load_chat(root, chat)
+        transcript = saved['transcript']
+        start = store.chain_user_index(saved, state.get('id'))  # the request this chain answers
         # A selected workspace file can come from a filename in the request or a delegate.
         # Only user attachments (including one selected again on a later turn) have this provenance.
         attached = {Path(name) for item in transcript[:start + 1] if item.get('role') == 'user' and not item.get('discarded')
@@ -143,7 +144,7 @@ class _ChatWorkerHost:
                     conversation='' if previous else store.conversation_record(root, chat, skip=start),
                     experiment_ids=[] if previous else state.get('previous_experiments') or store.conversation_experiments(root, chat),
                     style_choice={'mode': state['conversion_style_mode']} if state.get('conversion_style_mode') else load_choice(self.base),
-                    waive_needs=self.hub._handed_back(root, chat))
+                    waive_needs=self.hub._handed_back(root, chat, state.get('id')))
 
     def start_card(self, child, action, files, image_refs):
         stamp = store._now()
@@ -435,6 +436,11 @@ class InterruptibleLlamaCpp(Interruptible, LlamaCpp):
 
 
 INTERRUPTIBLE = {'ollama': InterruptibleOllama, 'openai': InterruptibleOpenAI, 'llamacpp': InterruptibleLlamaCpp}
+
+
+def _works_on(task, chat_id):
+    """Whether a Task (not a run's carrier: runs never block a conversation) works on a conversation."""
+    return task.kind != 'run' and (task.origin_chat == chat_id or task.target == chat_id)
 
 
 def _card_tag(task):
@@ -744,8 +750,8 @@ class Hub:
                 store.load_chat(self.root, origin_chat)
             pending = list(self._tasks.values()) + list(self.queue)
             if (origin_chat and origin_chat in self.routing
-                    or any((origin_chat and t.origin_chat == origin_chat)
-                           or (target is not None and t.kind == kind and t.target == target)
+                    or any(t.kind != 'run' and ((origin_chat and t.origin_chat == origin_chat)
+                           or (target is not None and t.kind == kind and t.target == target))
                            for t in pending)):
                 raise Busy('This conversation or job already has running or queued work.')
             queued = self._held() >= TASK_SLOTS or bool(self.queue)
@@ -860,13 +866,13 @@ class Hub:
                 ended = (finished.state in ('done', 'error') or finished.killed
                          or finished.state == 'paused' and not finished.cancel.is_set())
                 idle = chat and chat not in self.routing and not any(
-                    t.origin_chat == chat or t.target == chat for t in [*self._tasks.values(), *self.queue])
+                    _works_on(t, chat) for t in [*self._tasks.values(), *self.queue])
                 if idle and not self._closing and self.runs.deferred(chat):
                     # Card runs that waited for the turn to end start first, one at a time; the follow-up after them.
                     deferred = chat
                 elif (chat in self.followups and ended and not self._closing
                         and chat not in self.routing
-                        and not any(t.origin_chat == chat or t.target == chat for t in [*self._tasks.values(), *self.queue])):
+                        and not any(_works_on(t, chat) for t in [*self._tasks.values(), *self.queue])):
                     followup = self.followups.pop(chat)
                     changed = True
             while not self._closing and self._held() < TASK_SLOTS and self.queue:
@@ -874,7 +880,9 @@ class Hub:
                 changed = True
                 task.slot = True
                 if task.thread is not None:
-                    task.granted.set()  # a running Assistant turn about to start its first worker
+                    if task.kind == 'run':
+                        self._register(task)  # a run's carrier: counted, and its model calls owned, from now on
+                    task.granted.set()  # a running Assistant turn about to start its first worker, or a run
                     continue
                 task.state = 'starting'
                 self._register(task)
@@ -889,6 +897,8 @@ class Hub:
         if deferred is not None:
             threading.Thread(target=self.runs.start_deferred, args=(deferred,), daemon=True,
                              name='square-deferred').start()
+        if finished is not None and finished.kind == 'run':
+            return
         if finished is not None and finished.origin_chat and finished.state == 'done':
             self._schedule_title(self.root, finished.origin_chat)
         if finished is not None and finished.origin_chat and (followup is None or followup.target != finished.origin_chat):
@@ -907,7 +917,7 @@ class Hub:
                 raise Busy('The interface is shutting down.')
             if chat_id in self.followups:
                 raise Busy('A follow-up message is already queued for this conversation. Cancel it to send another.')
-            if not (chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id
+            if not (chat_id in self.routing or any(_works_on(t, chat_id)
                                                    for t in [*self._tasks.values(), *self.queue])):
                 return None
             task = Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
@@ -977,6 +987,37 @@ class Hub:
                     if withdrawn:
                         self._publish_queue()
                     raise KeyboardInterrupt
+
+    def _hold_run_slot(self, handle):
+        """A run's task slot (4.5): held from its admission to its end, FIFO with other work, a resumed run ahead of
+        new work. The handle is registered when it gets the slot. Pause or stop while waiting withdraws it."""
+        with self._lock:
+            if handle.slot:
+                return
+            if handle.cancel.is_set() or self._closing:
+                raise KeyboardInterrupt
+            if self._held() < TASK_SLOTS and not self.queue:
+                handle.slot = True
+                self._register(handle)
+                handle.granted.set()
+                return
+            handle.queued_at = time.time()
+            self.queue.insert(next((i for i, t in enumerate(self.queue) if handle.resumed and not t.resumed),
+                                   len(self.queue)), handle)
+        self._publish_queue()
+        self._publish_task(handle)
+        while not handle.granted.wait(0.1):
+            if handle.cancel.is_set() or self._closing:
+                with self._lock:
+                    withdrawn = handle in self.queue
+                    if withdrawn:
+                        self.queue.remove(handle)
+                if withdrawn:
+                    self._publish_queue()
+                raise KeyboardInterrupt
+
+    def run_ended(self, handle):
+        """A run's thread ended (after its slot was freed)."""
 
     def _schedule_title(self, root=None, chat_id=None):
         """One small cosmetic call at the lowest priority; failure keeps the prompt preview."""
@@ -1060,7 +1101,7 @@ class Hub:
     def _chat_busy(self, chat_id):
         """Whether a turn, a job or a queued message of this conversation is pending (call with self._lock)."""
         return (chat_id in self.routing or chat_id in self.followups
-                or any(t.origin_chat == chat_id or t.target == chat_id for t in [*self._tasks.values(), *self.queue]))
+                or any(_works_on(t, chat_id) for t in [*self._tasks.values(), *self.queue]))
 
     def _schedule_review(self, chat_id=None):
         """Read what an idle Assistant conversation said since its last review, for notes its turns did not save
@@ -1269,8 +1310,12 @@ class Hub:
                 if (task.kind != 'chat' or task.target != chat_id or task.investigation_id != investigation_id
                         or task.investigation_phase not in ('frame', 'planned', 'approval', 'running')):
                     raise Busy('The active task does not belong to this investigation.')
-            task.cancel.set()
-            task.state = 'pausing'
+            if task.kind != 'run':
+                task.cancel.set()
+                task.state = 'pausing'
+        if task.kind == 'run':  # an old task endpoint on a run's carrier: the run pauses (its record first)
+            self.runs.control_handle(task, kill=False)
+            return task
         self._publish_task(task)
         self._live_change(task)
         return task
@@ -1294,9 +1339,13 @@ class Hub:
             task = self._tasks.get(task_id)
             if task is None or task.state not in RUNNING:
                 raise ValueError('That task is no longer running.')
-            task.killed = True
-            task.cancel.set()
-            task.state = 'pausing'
+            if task.kind != 'run':
+                task.killed = True
+                task.cancel.set()
+                task.state = 'pausing'
+        if task.kind == 'run':
+            self.runs.control_handle(task, kill=True)
+            return task
         self._publish_task(task)
         self._live_change(task)
         return task
@@ -2689,7 +2738,7 @@ class Hub:
             # only for the conversation snapshot that supplied them.
             pending = list(self._tasks.values()) + list(self.queue)
             if (self._closing or chat_id in self.routing
-                    or any(t.origin_chat == chat_id or t.target == chat_id for t in pending)):
+                    or any(_works_on(t, chat_id) for t in pending)):
                 raise Busy('The Assistant is still working on this conversation.')
             current = store.load_chat(self.root, chat_id)
             latest = current.get('assistant_state') or {}
@@ -2963,15 +3012,8 @@ class Hub:
                     self.bus.publish('chat_saved', chat=chat_id)
 
             concurrency = getattr(self.args, 'assistant_concurrency', 2) if self.args.backend == 'openai' else 1
-            configured = {key: getattr(self.model_args(task.model), argument, None) for key, argument in (
-                ('max_tokens', 'assistant_tokens'), ('max_input_tokens', 'assistant_input_tokens'),
-                ('max_seconds', 'assistant_seconds'))}
-            adaptive_seconds = max(effort.level(mode, 'high', self.args)['minutes'] * 60 for mode in JOB_MODES) + 300
-            investigation_seconds = 6 * adaptive_seconds + 600
-            if selected_mode == 'investigate':
-                adaptive_seconds = investigation_seconds
-            initial_seconds = configured['max_seconds'] or (PROOF_CALL_SECONDS if is_ds4(main) else 900)
-            adaptive = {'max_seconds': max(initial_seconds, adaptive_seconds)} if configured['max_seconds'] is None else {}
+            configured, initial_seconds, adaptive, investigation_seconds = self._assistant_limits(
+                task.model, main, investigate=selected_mode == 'investigate')
             budget = BudgetClient(main.client, state=store.assistant_accounting(root, previous) if previous else None,
                                   max_tokens=configured['max_tokens'],
                                   max_input_tokens=configured['max_input_tokens'],
@@ -3002,10 +3044,17 @@ class Hub:
                     if kind == 'end' and parent is not None and capture.calls:
                         capture.calls[-1]['discarded'] = (parent.state.get('last_call') or {}).get('status') == 'invalid_tool_call'
             def delegate(action, child, save):
-                # The run executor creates or re-attaches to the child's run, admits it with the turn's slot, executes
-                # the worker in its own thread with its own cancel, and blocks until it ends (runs.RunExecutor).
-                # `parent` is read late, so the investigation hand-off below keeps working.
-                return self.runs.delegate(
+                # A step's delegation starts the child's run in its own thread, with its own slot, pool and frozen
+                # view of the chain (runs.RunExecutor.start_delegated); the turn still waits for it here.
+                # `parent` is read late, so the investigation hand-off below keeps working: an investigation's
+                # workers keep the blocking adapter (their child stays in its state, the turn holds the slot).
+                if not parent.state.get('investigation'):
+                    return self._delegate_run(task, chat_id, parent, budget, action, child, save, frozen=lambda: {
+                        'personal_context': personal_context,
+                        'notes_context': '' if parent._notes_dropped() else main.notes_context,
+                        'selected_only': selected_only, 'source_request': source_request,
+                        'reasoning_effort': task.reasoning_effort, 'concurrency': concurrency})
+                return self.runs.delegate_blocking(
                     task, chat_id, action, child,
                     hold=lambda: self._hold_slot(task, budget, lambda: capture.emit(
                         'progress', 'Waiting for a free task slot to start a worker…'), resumed=resume),
@@ -3279,6 +3328,97 @@ class Hub:
             raise
         return task
 
+    def _assistant_limits(self, model, agent, *, investigate=False):
+        """The Assistant's configured limits and time allowance (no new caps): (configured, initial seconds,
+        adaptive limits, investigation seconds)."""
+        configured = {key: getattr(self.model_args(model), argument, None) for key, argument in (
+            ('max_tokens', 'assistant_tokens'), ('max_input_tokens', 'assistant_input_tokens'),
+            ('max_seconds', 'assistant_seconds'))}
+        adaptive_seconds = max(effort.level(mode, 'high', self.args)['minutes'] * 60 for mode in JOB_MODES) + 300
+        investigation_seconds = 6 * adaptive_seconds + 600
+        if investigate:
+            adaptive_seconds = investigation_seconds
+        initial_seconds = configured['max_seconds'] or (PROOF_CALL_SECONDS if is_ds4(agent) else 900)
+        adaptive = {'max_seconds': max(initial_seconds, adaptive_seconds)} if configured['max_seconds'] is None else {}
+        return configured, initial_seconds, adaptive, investigation_seconds
+
+    def _delegate_run(self, step, chat_id, parent, budget, action, child, save, *, frozen):
+        """Start a step's delegated run (runs.start_delegated) and, until steps stop waiting, wait for its end. The
+        chain keeps the child's stub while the run is open; the run's checkpoint comes back into it at the end."""
+        with parent._state_lock:
+            chain = _copy(parent.state)
+            child.setdefault('turn_id', chain.get('id'))
+            child.setdefault('batch_id', child['turn_id'])
+            call_id = child.get('call_id')
+        kind, value = self.runs.start_delegated(
+            step, chat_id, action, child, call_id, chain=chain,
+            frozen=lambda: {'parent': runs.frozen_parent(chain, child['id']), **frozen()},
+            work=lambda handle, record: self._run_delegated(handle, record))
+        if kind == 'value':
+            return value
+        handle = value
+        with parent._state_lock:
+            kept = runs.stub(child)
+            child.clear()
+            child.update(kept, run=handle.run_id)
+            save()
+        try:
+            with budget.waiting():  # the step makes no model call while it waits: its time does not run
+                return self.runs.wait_run(step, handle)
+        finally:
+            self._take_back(chat_id, handle.run_id, child, parent)
+
+    def _take_back(self, chat_id, run_id, child, parent):
+        """Copy a run's saved checkpoint back into the chain's child (the chain records it in its next write)."""
+        try:
+            record = (store.load_chat(self.root, chat_id).get('runs') or {}).get(run_id) or {}
+        except (OSError, ValueError, store.NotFound):
+            return
+        saved = record.get('checkpoint')
+        if isinstance(saved, dict):
+            with parent._state_lock:
+                child.update({key: copy.deepcopy(value) for key, value in saved.items()
+                              if key not in ('status', 'budget', 'result')})
+
+    def _run_delegated(self, handle, record):
+        """The worker of a step's delegated run, on its own thread: a RunContext as its parent (the chain frozen at
+        delegation), its own agent and pool, the handle as its carrier (4.2, 4.4, 4.10)."""
+        chat_id = handle.chat_id
+        frozen = record.get('frozen') or {}
+        view = frozen.get('parent') or {}
+        child = copy.deepcopy(record.get('checkpoint') or {})
+        if not child.get('action'):
+            raise ValueError('This run has no saved work to continue.')
+        agent, _ = self._engine(handle, mode='explore', think=False, source_request=frozen.get('source_request') or '')
+        agent.personal_context = frozen.get('personal_context', '')
+        agent.notes_context = frozen.get('notes_context', '')
+        agent.scope_chat_id = chat_id
+        agent.index_view = view.get('index_view')
+        if agent.index_view and (view.get('project_snapshot') or agent.index_view.get('entries')
+                                 or agent.index_view.get('pages')):
+            agent.workspace.index = briefs.IndexReader(self.root, agent.index_view)
+        agent.workspace.pin_files([name for name in view.get('files') or [] if not images.is_image(name)],
+                                  selected_only=bool(frozen.get('selected_only')))
+        context = runs.RunContext(self, handle, record, child, agent)
+        configured, initial_seconds, adaptive, _ = self._assistant_limits(handle.model, agent)
+        budget = BudgetClient(agent.client, state=child.pop('budget', None),
+                              max_tokens=configured['max_tokens'], max_input_tokens=configured['max_input_tokens'],
+                              max_seconds=initial_seconds, adaptive_limits=adaptive, checkpoint=context.save,
+                              concurrency=frozen.get('concurrency') or 1)
+        context.budget = budget
+        agent.client = budget
+        if agent.workspace.literature is not None:
+            agent.workspace.literature.deadline = time.monotonic() + budget.remaining_seconds
+        host = _ChatWorkerHost(self, handle, self.root, chat_id, frozen.get('source_request') or '', run=handle)
+        host.bind_child(child)
+        try:
+            return run_worker(host, context, budget, copy.deepcopy(child['action']), child, context.save)
+        finally:
+            context.save()
+            usage = budget.snapshot()
+            handle.usage = {'input_tokens': usage.get('input_tokens', 0), 'output_tokens': usage.get('measured_tokens', 0),
+                            'seconds': round(usage.get('seconds', 0), 1)}
+
     def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock,
                           run=None):
         host = _ChatWorkerHost(self, task, root, chat_id, source_request, run=run)
@@ -3286,11 +3426,15 @@ class Hub:
         return run_worker(host, parent, budget, action, child, save)
 
     @staticmethod
-    def _handed_back(root, chat_id):
-        """Whether a write-up of this turn already stopped before writing for missing material."""
-        transcript = store.load_chat(root, chat_id)['transcript']
-        start = next((i for i in range(len(transcript) - 1, -1, -1) if transcript[i].get('role') == 'user'), len(transcript))
+    def _handed_back(root, chat_id, chain=None):
+        """Whether a write-up of this chain already stopped before writing for missing material. Items of other
+        chains written after this chain's request are skipped (untagged items belong to the only chain of their time)."""
+        chat = store.load_chat(root, chat_id)
+        transcript = chat['transcript']
+        start = store.chain_user_index(chat, chain)
         for item in transcript[start:]:
+            if item.get('chain') not in (None, chain):
+                continue
             if item.get('role') == 'route' and item.get('mode') == 'writeup' and item.get('job_id'):
                 try:
                     if store.research_state(root, item['job_id']).get('needs_input'):
@@ -3300,10 +3444,10 @@ class Hub:
         return False
 
     @staticmethod
-    def _previous_writeup(root, chat_id):
+    def _previous_writeup(root, chat_id, chain=None):
         chat = store.load_chat(root, chat_id)
         transcript = chat['transcript']
-        start = next((i for i in range(len(transcript) - 1, -1, -1) if transcript[i].get('role') == 'user'), 0)
+        start = store.chain_user_index(chat, chain) if transcript else 0
         try:
             return store.previous_writeup_for_compile(root, chat, before=start)
         except (ValueError, store.NotFound):

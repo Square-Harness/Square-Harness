@@ -8,11 +8,14 @@ has ended, and which job it owns. The record is the truth for a run's state: car
 conversation's controls (Pause all, Resume all, Stop all) read it. Only ``transition`` changes ``state``,
 ``reason``, ``error`` and ``stop_requested``; the store functions call it under the chat lock.
 
-A record never holds the conversation's context, its notes or any tool result: the worker's checkpoint stays in
-the Assistant turn's child (``assistant_state.children``).
+A step's delegated run keeps its worker's child in ``checkpoint`` while it is open (the chain keeps a stub, 2.4 of
+the stage-2 specification) and what it needs from its chain in ``frozen``; both leave the record when the chain
+records the run. ``summary`` never shows them. An investigation's workers keep their child in its state.
 """
+import collections
 import copy
 from datetime import datetime
+import time
 import uuid
 
 
@@ -360,15 +363,20 @@ def owner(task):
 
 
 class RunHandle:
-    """Carrier of one executing delegated run. Passed where a Task was passed for cancellation and approvals."""
+    """Carrier of one executing delegated run. It is Task-like (the hub registers it when it holds a task slot, so
+    ``_held``, the inference pool, ``snapshot`` and approvals see it) and owns its model calls and approvals, except
+    for an investigation's workers, whose owner is the investigation's carrier (``owner_task``)."""
     kind = 'run'
+    label = 'Run'
 
-    def __init__(self, chat_id, child_id, turn):
+    def __init__(self, chat_id, child_id, owner_task=None, *, model=None, reasoning_effort=None, title=''):
         self.chat_id, self.child_id, self.run_id = chat_id, child_id, None
         self.id = f'run@{chat_id[:8]}-{child_id[-8:]}'
-        self.owner_task = turn                    # the turn Task: inference owner, approvals, activity
-        self.model, self.reasoning_effort = turn.model, turn.reasoning_effort
+        self.owner_task = owner_task              # an investigation's carrier for its workers, else None
+        self.model = owner_task.model if owner_task is not None else model
+        self.reasoning_effort = owner_task.reasoning_effort if owner_task is not None else reasoning_effort
         self.target, self.origin_chat = chat_id, chat_id
+        self.title = title or ''
         self.cancel = threading.Event()           # this run only
         self.killed = False
         self.reason = 'user'                      # reason of the pause in progress
@@ -380,13 +388,92 @@ class RunHandle:
         self.state = 'waiting'                    # mirror for summaries; the record is the truth
         self.waiting_model_calls = 0
         self.live = None
+        # Task attributes the hub reads (slots, queue, snapshot).
+        self.slot = False
+        self.granted = threading.Event()
+        self.queued_at = None
+        self.resumed = False
+        self.started = time.time()
+        self.finished = None
+        self.activity = collections.deque(maxlen=200)
+        self.on_update = None
+        self.followup = None
+        self.run = None                           # (a card run's pair on Tasks; a handle names its run by run_id)
+        self.error = None
+        self.result_status = None
+        self.investigation_id = None
+        self.investigation_phase = None
+        self.ready = self.done
 
     def name(self, run_id):
         self.run_id = run_id
         self.id = f'{run_id}@{self.chat_id[:8]}'
 
     def summary(self):
-        return owner(self).summary()
+        if self.owner_task is not None:
+            return self.owner_task.summary()
+        return {'id': self.id, 'kind': self.kind, 'target': self.target, 'label': self.label, 'model': self.model,
+                'title': self.title[:500], 'state': self.state, 'error': self.error, 'result_status': None,
+                'started': self.started, 'finished': self.finished, 'origin_chat': self.origin_chat,
+                'waiting_model_calls': self.waiting_model_calls, 'queued_at': self.queued_at, 'slot': self.slot,
+                'run': [self.chat_id, self.run_id] if self.run_id else None, **({'killed': True} if self.killed else {})}
+
+
+# The keys of a chain's child kept in the chain while its run is open (2.4); the rest lives in the record's checkpoint.
+STUB_KEYS = ('id', 'native_id', 'status', 'action', 'job_id', 'batch_id', 'turn_id', 'card_index', 'run', 'call_id',
+             'files_left_out', 'source_key', 'result')
+# The chain state keys a run's worker reads from its parent (4.2).
+PARENT_KEYS = ('id', 'query', 'images', 'files', 'required_mode', 'required_effort', 'resumed_checkpoint', 'high_effort',
+               'workspace_paths', 'proof_routing', 'index_view', 'as_of', 'previous_markdown', 'compile_job',
+               'conversion_style_mode', 'previous_experiments', 'project_snapshot')
+
+
+def talk_design(action):
+    """Whether a delegation is the design step of a talk (its card gets the Yes button)."""
+    from ..orchestrator import TALK_DESIGN, talk_step
+    return talk_step(action) == TALK_DESIGN
+
+
+def stub(child):
+    return {key: copy.deepcopy(child[key]) for key in STUB_KEYS if key in child}
+
+
+def frozen_parent(state, child_id):
+    """The chain view a run's worker reads, frozen when it is delegated: the chain's keys and its other children as
+    stubs (``allocation: None`` so that the worker's allocation skips them; their count and outcomes stay)."""
+    view = {key: copy.deepcopy(state[key]) for key in PARENT_KEYS if key in state}
+    view['siblings'] = [{'id': c.get('id'), 'action': copy.deepcopy(c.get('action')), 'status': c.get('status'),
+                         'job_id': c.get('job_id'), 'batch_id': c.get('batch_id'), 'allocation': None}
+                        for c in state.get('children') or [] if isinstance(c, dict) and c.get('id') != child_id]
+    return view
+
+
+class RunContext:
+    """The parent a run's worker sees (``run_worker``'s ``parent``): a frozen view of the chain that delegated it,
+    with its own lock and agent. ``save`` writes the child (with the run pool's snapshot) into the record."""
+
+    def __init__(self, hub, handle, record, child, agent):
+        self._state_lock = threading.RLock()
+        self.hub, self.handle, self.chat_id, self.run_id = hub, handle, handle.chat_id, record['id']
+        frozen = record.get('frozen') or {}
+        parent = frozen.get('parent') or {}
+        self.child = child
+        self.state = {**{k: copy.deepcopy(v) for k, v in parent.items() if k != 'siblings'},
+                      'children': [*copy.deepcopy(parent.get('siblings') or []), child]}
+        self.agent = agent
+        self.budget = None
+
+    def save(self, *unused, **unused_kwargs):
+        from . import store
+        with self._state_lock:
+            saved = copy.deepcopy(self.child)
+            if self.budget is not None:
+                with self.budget.pool.lock:
+                    saved['budget'] = self.budget.snapshot()
+        try:
+            store.save_run_checkpoint(self.hub.root, self.chat_id, self.run_id, saved)
+        except (OSError, ValueError, store.NotFound) as exc:
+            print(f'Run {self.run_id}: checkpoint not saved: {exc}', file=sys.stderr, flush=True)
 
 
 class RunExecutor:
@@ -484,9 +571,11 @@ class RunExecutor:
 
     # -- delegated runs (the adapter of the hub's delegate closure) --------------------------------------------------
 
-    def delegate(self, turn, chat_id, action, child, *, hold, work):
+    def delegate_blocking(self, turn, chat_id, action, child, *, hold, work):
         """Create or re-attach to the run of a turn's child, admit it, execute it in its own thread and block until it
-        ends. Returns the worker's value, or raises KeyboardInterrupt (paused or stopped) or the worker's exception."""
+        ends. Returns the worker's value, or raises KeyboardInterrupt (paused or stopped) or the worker's exception.
+        Kept for an investigation's workers (their owner is the investigation's carrier, their child stays in its
+        state); a step's delegation starts its run with ``start_delegated``."""
         from . import store
         key = (chat_id, child['id'])
         with self._lock:
@@ -571,6 +660,137 @@ class RunExecutor:
             raise
         return self._wait(turn, handle)
 
+    def start_delegated(self, step, chat_id, action, child, call_id, *, chain, frozen, work):
+        """Create (or find) the run of a step's child and start it in its own thread; never waits for it (4.3).
+        Returns ('started', handle), or ('value', value) when the record already ended before the chain recorded
+        it (its value, or the stopped value): nothing runs twice. ``chain``: the chain state (read under the
+        caller's state lock); ``frozen()``: the record's frozen block (4.2); ``work(handle, record)``: the worker body."""
+        from . import store
+        key = (chat_id, child['id'])
+        with self._lock:
+            handle = self._by_child.get(key)
+        if handle is not None:
+            return 'started', handle
+        record = store.run_for_child(self.hub.root, chat_id, child['id'])
+        if record is not None and record.get('state') in FINAL:
+            if record['state'] in ('finished', 'failed') and record.get('value') is not None:
+                return 'value', copy.deepcopy(record['value'])
+            if record['state'] == 'stopped':
+                return 'value', {**copy.deepcopy(STOPPED_VALUE), 'job_id': child.get('job_id')}
+            record = None  # ended without its value (corrupt data): run again under a new record
+        handle = RunHandle(chat_id, child['id'], model=step.model, reasoning_effort=step.reasoning_effort,
+                           title=action.get('request') or '')
+        with self._lock:
+            if key in self._by_child:
+                return 'started', self._by_child[key]
+            self._by_child[key] = handle
+        try:
+            mode = action.get('mode') or (child.get('action') or {}).get('mode') or 'explore'
+            if record is None:
+                chain_id = chain.get('id')
+                checkpoint = copy.deepcopy(child)
+                if 'evidence_jobs' not in checkpoint and mode in ('explore', 'prove'):
+                    # What the chain had obtained when it delegated: the results of its earlier batches.
+                    checkpoint['evidence_jobs'] = [c['job_id'] for c in chain.get('children') or []
+                                                   if c.get('status') == 'complete' and c.get('job_id')
+                                                   and c.get('batch_id') != child.get('batch_id')]
+                checkpoint['call_id'] = call_id
+                stamp = store._now()
+                card = dict(role='route', status='queued', mode=mode, request=action.get('request') or '',
+                            child_id=child['id'], turn_id=child.get('turn_id') or chain_id,
+                            batch_id=child.get('batch_id'), started_at=stamp, status_time=stamp,
+                            files=list(action.get('files') or []), images=[], effort=action.get('effort'),
+                            reason=action.get('reason'), orchestrated=True, task=handle.id, time=stamp, chain=chain_id)
+                if talk_design(action):
+                    card['talk_design'] = True
+                _, record = store.create_run(self.hub.root, chat_id, {
+                    'kind': 'delegated', 'skill': mode, 'request': action.get('request') or '',
+                    'effort': action.get('effort'), 'files': list(action.get('files') or []), 'model': step.model,
+                    'origin': {'by': 'step', 'chain': chain_id, 'child': child['id'], 'call': call_id},
+                    'for': chain_id, 'job': {'kind': job_kind(mode), 'id': child.get('job_id') or child.get('native_id')},
+                    'checkpoint': checkpoint, 'frozen': frozen()}, new_card=card, live=self.live_check,
+                    on_id=lambda rid: self._carry(handle, rid))
+            else:
+                with self._lock:
+                    expected = self._expected.pop((chat_id, record['id']), None)
+                self._carry(handle, record['id'])
+                if record.get('checkpoint') is None or record.get('frozen') is None:
+                    # A run saved before stage 2: its child (in the chain) holds its work; it moves into the record.
+                    checkpoint = {**copy.deepcopy(child), 'call_id': call_id}
+                    record = store.adopt_run_work(self.hub.root, chat_id, record['id'], checkpoint, frozen())
+                if not (record.get('state') == 'waiting' and record.get('boot') == BOOT and expected is not None):
+                    # Paused (by the user, a retryable error, a restart) or carried by nothing any more: resume it.
+                    record = self._apply(chat_id, record['id'], 'resume', live=self._live_except(record['id'])) or record
+                handle.resumed = True
+            handle.name(record['id'])
+            self.hub._publish_runs(chat_id)
+            handle.thread = threading.Thread(target=self._run_thread, args=(handle, work),
+                                             name='square-run-' + record['id'], daemon=True)
+            handle.thread.start()
+        except BaseException:
+            if handle.thread is None:
+                self._forget(handle)
+            raise
+        return 'started', handle
+
+    def _carry(self, handle, run_id):
+        with self._lock:
+            handle.run_id = run_id
+            self._live[(handle.chat_id, run_id)] = handle
+
+    def _run_thread(self, handle, work):
+        """A delegated run's own thread: its task slot, its admission, its worker, its end (4.4)."""
+        from . import store
+        chat_id, run_id = handle.chat_id, handle.run_id
+        started = False
+        try:
+            try:
+                self.hub._hold_run_slot(handle)
+            except KeyboardInterrupt:
+                self._stopped_before_start(handle, handle)
+                return
+            if handle.cancel.is_set():
+                self._stopped_before_start(handle, handle)
+                return
+            record = (store.load_chat(self.hub.root, chat_id).get('runs') or {}).get(run_id) or {}
+            job = (record.get('job') or {}).get('id')
+            with self._lock:
+                holder = self._jobs.get(job) if job else None
+                in_use = holder is not None and holder != (chat_id, run_id) and (
+                    holder in self._live or holder in self._tasks or holder in self._starting)
+                if job and not in_use:
+                    self._jobs[job] = (chat_id, run_id)
+            if in_use:
+                value = {**copy.deepcopy(JOB_IN_USE_VALUE), 'job_id': (record.get('checkpoint') or {}).get('job_id')}
+                handle.outcome = ('value', value)
+                self._end(chat_id, run_id, 'fail', error=value['error'], value=value,
+                          result={'status': 'failed', 'outcome': value['error']['message'], 'answer_id': None})
+                return
+            admitted = self._apply(chat_id, run_id, 'admit')
+            if admitted is None or admitted.get('state') != 'running':
+                return  # paused or stopped between its creation and its admission
+            handle.state = 'running'
+            started = True
+            self._execute(handle, lambda carrier: work(carrier, admitted))
+        except BaseException as exc:  # noqa: BLE001 - the record then reads paused (no carrier)
+            print(f'Run {run_id}: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+        finally:
+            if not started:
+                handle.state = 'ended'
+                if handle.outcome is None:
+                    handle.outcome = ('interrupt', None)
+                self._forget(handle)
+                handle.done.set()
+            handle.finished = time.time()
+            self.hub._advance(handle)
+            self.hub._publish_runs(chat_id)
+            self.hub.run_ended(handle)
+
+    def wait_run(self, turn, handle):
+        """Block until a run ends (the blocking delegation of a turn, until steps stop waiting). The turn's pause
+        or stop follows into the run."""
+        return self._wait(turn, handle)
+
     def hub_state(self, chat_id):
         from . import store
         try:
@@ -579,7 +799,7 @@ class RunExecutor:
             return {}
 
     def _stopped_before_start(self, turn, handle):
-        event = 'stop' if turn.killed else 'pause'
+        event = 'stop' if turn.killed or handle.killed else 'pause'
         reason = 'interrupted' if self.hub._closing else 'user'
         if handle.run_id:
             self._apply(handle.chat_id, handle.run_id, event, **({} if event == 'stop' else {'reason': reason}))
@@ -629,6 +849,16 @@ class RunExecutor:
         handle.cancel.set()
         return True
 
+    def control_handle(self, handle, *, kill=False, reason='user'):
+        """Pause (or stop) one run's carrier: the record first, then its cancel."""
+        if handle.run_id:
+            self._apply(handle.chat_id, handle.run_id, 'stop' if kill else 'pause',
+                        **({} if kill else {'reason': reason}))
+            handle.state = 'pausing'
+        handle.killed = handle.killed or kill
+        handle.reason = reason
+        handle.cancel.set()
+
     def _execute(self, handle, work):
         from . import store
         from .agent_views import FAILED
@@ -670,7 +900,11 @@ class RunExecutor:
         try:
             if reason is not None:
                 kwargs['reason'] = reason
-            chat, _, _ = store.end_run(self.hub.root, chat_id, run_id, event, card=card, live=self.live_check, **kwargs)
+            with self._lock:
+                handle = self._live.get((chat_id, run_id))
+            usage = getattr(handle, 'usage', None)
+            chat, _, _ = store.end_run(self.hub.root, chat_id, run_id, event, card=card, live=self.live_check,
+                                       usage=usage, **kwargs)
             self.hub.bus.publish('chat_saved', chat=chat_id)
         except Refused:
             pass
