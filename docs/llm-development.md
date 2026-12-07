@@ -1291,7 +1291,10 @@ It registers once on the main WebKit context, shared by related windows.
 Handle WebKitGTK's asynchronous destination signal before Wry's default
 handler so the GTK main loop can deliver the save dialog's response. Cancel
 the transfer if the dialog closes without a choice. Leave overwrite disabled
-unless GTK confirmed the selected destination.
+unless GTK confirmed the selected destination. The opener plugin's injected
+JavaScript click handler is disabled. The native navigation and new-window
+handlers decide which links stay inside the app. The opener plugin is still
+used for native browser and file-manager commands.
 
 ### How a skill runs
 

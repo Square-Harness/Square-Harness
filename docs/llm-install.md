@@ -574,6 +574,8 @@ app bundles Python and the Office file libraries. It needs no repository or
   Blank window under Wayland: `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 - **Linux downloads:** in the desktop app, **Download** opens **Save As**. Choose
   a local destination, then check that the copy opens and matches the original.
+- **Links:** a conversation link to an external site opens in the default browser.
+  A link to an attachment from the current workspace opens inside the app.
 - **Network:** like the scripts, the app ignores proxy settings. Behind a
   TLS-inspecting network, the user selects the network's root certificate
   under "Advanced: custom CA certificate" on the folder page.

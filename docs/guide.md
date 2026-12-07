@@ -517,7 +517,8 @@ running work, which you can resume at the next launch.
   itself: download the new version and replace the old one.
 
 On Linux, **Download** opens a **Save As** dialog. Choose a destination or cancel.
-The dialog asks before replacing an existing file.
+The dialog asks before replacing an existing file. External links in conversations
+open in your browser. Linked workspace attachments open in the app.
 
 **Limits.**
 
