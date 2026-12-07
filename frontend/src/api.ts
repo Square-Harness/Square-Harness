@@ -767,10 +767,10 @@ export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'mar
   compilable?: boolean }
 export type CompileError = { file: string | null; line: number | null; message: string }
 /** `ok`: the PDF is now a build of the saved source; `needs_rebuild`: a PDF not compiled here awaits confirmation. */
-export type FileCompile = { pdf: string; ok: boolean; compiled: boolean; errors: CompileError[]; note: string; needs_rebuild: boolean }
+export type FileCompile = { pdf: string; ok: boolean; compiled: boolean; errors: CompileError[]; note: string; needs_rebuild: boolean; pdf_sha?: string }
 /** Where a line of a LaTeX source is in its PDF (SyncTeX: page, point and box in PDF points from the page's top left),
  * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
-export type ForwardSync = { pdf: string; compiled: boolean; needs_rebuild?: boolean; note: string; page?: number; x?: number; y?: number
+export type ForwardSync = { pdf: string; compiled: boolean; needs_rebuild?: boolean; pdf_sha?: string; note: string; page?: number; x?: number; y?: number
   h?: number; v?: number; W?: number; H?: number; fraction?: number }
 export type InverseSync = { tex: string; line: number; approximate: boolean }
 export type WorkspaceFolder = { name: string; path: string; project: boolean; items: number }
@@ -956,9 +956,10 @@ export const api = {
   officeView: (url: string, page: { sheet?: string; offset: number }) => get<{ office: OfficePreview }>(
     url + '/view?' + new URLSearchParams({ offset: String(page.offset), ...(page.sheet && { sheet: page.sheet }) })),
   /** A LaTeX source's line in its PDF; the saved source is compiled first when needed, unless `unsaved`. */
-  /** Compile a saved LaTeX source into the PDF beside it; `rebuild` replaces a PDF not compiled here. */
-  compileFile: (path: string, rebuild = false) => post<FileCompile>('/api/files/compile', { path, rebuild }),
-  syncForward: (path: string, line: number, unsaved: boolean, rebuild = false) => post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved, rebuild }),
+  /** A replacement confirmation names the exact PDF shown when the viewer asked. */
+  compileFile: (path: string, pdf_sha?: string) => post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha }),
+  syncForward: (path: string, line: number, unsaved: boolean, pdf_sha?: string) =>
+    post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved, rebuild: !!pdf_sha, pdf_sha }),
   /** The source line at a point of a PDF's page; `fraction` (the point's place in the document) when no SyncTeX data. */
   syncInverse: (path: string, page: number, x: number, y: number, fraction: number) =>
     post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),

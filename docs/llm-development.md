@@ -910,7 +910,9 @@ The source of truth for the machine-readable version is
     input change can trigger a rebuild of a recognized PDF. The default
     forward lookup preserves an unrecognized or externally replaced PDF and
     returns an approximate position. The viewer offers **Recompile PDF** and
-    passes `rebuild: true` only after confirmation. Unsaved source drafts
+    passes `rebuild: true` only after confirmation. Both replacement paths
+    check the `pdf_sha` returned with `needs_rebuild` against the PDF on disk
+    before compiling. A stale confirmation is refused. Unsaved source drafts
     stay in the editor. A failed build keeps the existing PDF. Source and
     input digests are rechecked before replacing a PDF after a build.
     `compile_source` (`POST /api/files/compile`, the viewer's **Compile** and
@@ -920,7 +922,9 @@ The source of truth for the machine-readable version is
     the same rules hold; it skips the build when the recorded map is current,
     asks `rebuild` for a PDF not built here, and returns every error with its
     file named from the interface root. The viewer saves a draft before
-    compiling and, after a successful build, switches to the PDF through the
+    compiling. Saves continue during a build, with only the latest requested
+    build waiting. If the draft still matches and the editor is in front,
+    a successful build switches to the PDF through the
     forward lookup (whose map is then current, so it does not build again). `COMPILE_SLOTS` bounds builds to two at once per server.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached

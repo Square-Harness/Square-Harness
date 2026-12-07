@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Saving a LaTeX file again during compilation now saves the edits and queues the latest build.
+  A PDF that changes while you confirm its replacement is kept.
 - A LaTeX source can be compiled from the file viewer: **Compile** (Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘+S on a
   Mac) saves your changes, builds the PDF of the same name beside it (even when there is none yet) and shows it at
   the place you were editing. A failed build lists its errors; each opens its line, marked in red in the margin.

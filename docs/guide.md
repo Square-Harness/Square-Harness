@@ -633,11 +633,14 @@ one with a message.
   without a PDF beside it: **Compile** (or Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘S
   on a Mac) saves
   your changes, then builds the PDF of the same name in the same folder, creating
-  it the first time, and shows it at the place you were editing. If the build fails,
+  it the first time, and shows it at the place you were editing. If you keep typing,
+  the editor stays open. Saving again with the shortcut during a build saves
+  your edits and queues one build of the latest saved version. If the build fails,
   the viewer lists the errors: click one to go to its line (in an `\input` file,
   that file opens), and the line is marked in red in the margin. A PDF already
   beside the source that was not compiled here is replaced only after you
-  confirm (the dialog offers to download it first). Nothing is rebuilt when neither the source nor its inputs changed.
+  confirm (the dialog offers to download it first). If that PDF changes before
+  you confirm, the new version is kept. Nothing is rebuilt when neither the source nor its inputs changed.
   **View PDF** uses SyncTeX to match a source line to its page. For a PDF
   previously built here, changing the saved source or a local input triggers
   a new compile. An imported or externally replaced PDF opens as it stands,

@@ -1031,7 +1031,8 @@ def files_sync_forward(h, body):
     SyncTeX) when needed, unless the viewer holds unsaved changes."""
     hub = h.server.hub
     result = texsync.forward(hub.base, hub.root, body.get('path'), body.get('line'),
-                             unsaved=body.get('unsaved') is True, rebuild=body.get('rebuild') is True)
+                             unsaved=body.get('unsaved') is True, rebuild=body.get('rebuild') is True,
+                             confirmed_sha=body.get('pdf_sha'))
     if result['compiled']:
         hub.bus.publish('files', path=result['pdf'])
     return result
@@ -1042,7 +1043,8 @@ def files_compile(h, body):
     """Compile a saved LaTeX source into the PDF of the same name beside it (created when there is none); a PDF not
     built here is replaced only with `rebuild`."""
     hub = h.server.hub
-    result = texsync.compile_source(hub.base, hub.root, body.get('path'), rebuild=body.get('rebuild') is True)
+    result = texsync.compile_source(hub.base, hub.root, body.get('path'), rebuild=body.get('rebuild') is True,
+                                    confirmed_sha=body.get('pdf_sha'))
     if result['compiled']:
         hub.bus.publish('files', path=result['pdf'])
     return result

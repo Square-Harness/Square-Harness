@@ -239,9 +239,15 @@ def _located(errors, tex):
              else folder + error['file'].removeprefix('./')} for error in errors]
 
 
-def compile_source(base, root, tex, rebuild=False):
+def _check_confirmation(rebuild, confirmed_sha, pdf_sha):
+    """A confirmation refers to the PDF seen before the dialog opened, even if a newer PDF is now ours."""
+    if rebuild and (pdf_sha is None or confirmed_sha != pdf_sha):
+        raise FileExistsError('The PDF changed or its version could not be verified. Check it again before replacing it.')
+
+
+def compile_source(base, root, tex, rebuild=False, confirmed_sha=None):
     """Compile a saved LaTeX source that starts a document into the PDF of the same name beside it, created when there
-    is none. A PDF not built here (or replaced since) is replaced only with `rebuild`; nothing is compiled when the
+    is none. Replacing an external PDF requires confirmation of its digest. Nothing is compiled when the
     PDF was built here from this source and these inputs. Returns {'pdf', 'ok' (the PDF is a build of the saved
     source), 'compiled', 'errors' ([{'file', 'line', 'message'}]), 'note', 'needs_rebuild'}."""
     pdf_rel = target_pdf(base, tex)
@@ -263,9 +269,10 @@ def compile_source(base, root, tex, rebuild=False):
             if existing.stat().st_size > VIEW_RAW_BYTES:
                 raise ValueError('The PDF beside this source exceeds the viewer file size limit.')
             pdf_sha = _sha(existing.read_bytes())
+        _check_confirmation(rebuild, confirmed_sha, pdf_sha)
         owned = pdf_sha is not None and meta is not None and meta.get('pdf_sha') == pdf_sha
         if pdf_sha is not None and not owned and not rebuild:
-            return {**answer, 'needs_rebuild': True,
+            return {**answer, 'needs_rebuild': True, 'pdf_sha': pdf_sha,
                     'note': f'{pdf.name} was not compiled here. Confirm to replace it with a new build.'}
         if owned and meta.get('tex_sha') == _sha(text) and _inputs_current(source, meta.get('inputs')):
             return {**answer, 'ok': True, 'note': 'The PDF is already up to date.'}
@@ -278,7 +285,7 @@ def compile_source(base, root, tex, rebuild=False):
             'errors': [] if result.get('ok') else _located(result.get('errors') or [], tex)}
 
 
-def forward(base, root, tex, line, unsaved=False, rebuild=False):
+def forward(base, root, tex, line, unsaved=False, rebuild=False, confirmed_sha=None):
     """The PDF of a source and where line `line` is in it. The saved source is compiled first when its SyncTeX data
     does not describe the PDF and that source, unless `unsaved` (the editor holds changes not saved): then nothing is
     compiled. Returns {'pdf', 'compiled', 'note', and either 'page', 'x', 'y', 'h', 'v', 'W', 'H' or 'fraction'}."""
@@ -295,6 +302,7 @@ def forward(base, root, tex, line, unsaved=False, rebuild=False):
         text = source.read_bytes()
         meta, data = _record(root, tex)
         pdf_sha = _sha(pdf.read_bytes())
+        _check_confirmation(rebuild, confirmed_sha, pdf_sha)
         owned = meta is not None and meta.get('pdf_sha') == pdf_sha
         known = (owned and meta.get('tex_sha') == _sha(text) and _inputs_current(source, meta.get('inputs')))
         needs_rebuild = not owned and not unsaved
@@ -316,6 +324,7 @@ def forward(base, root, tex, line, unsaved=False, rebuild=False):
     if known and place is None and not note:
         note = 'This line has no place in the PDF (it is in the preamble or produces no output).'
     return {'pdf': pdf_rel, 'compiled': compiled, 'note': note, 'needs_rebuild': needs_rebuild,
+            **({'pdf_sha': pdf_sha} if needs_rebuild else {}),
             **(place or {'fraction': (min(line, count) - 1) / max(1, count - 1)})}
 
 
