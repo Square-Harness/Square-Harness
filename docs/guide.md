@@ -629,6 +629,11 @@ address that carries the access token. One interface serves a folder: a second
 one on the same folder refuses to start, and a busy port moves to the next free
 one with a message.
 
+After a restart, work that was running in a conversation comes back paused (a card
+says "Paused when the interface stopped"); **Resume all** continues it. If another
+tab changed the conversation meanwhile, a button pressed on the outdated page is
+refused with a short message and the buttons redraw to the current state.
+
 - **Conversations** are the entry point (the sidebar title is "Square Harness").
   A new conversation opens on the start page: "What are you working on?", the
   message box, then the skills. When the first message is sent the box glides
@@ -671,8 +676,12 @@ one with a message.
   a project's page does not show it.
 - **Send a message** with Enter (Shift+Enter starts a new line) or the Enter
   symbol at the end of the field, which turns to the ink when there is
-  something to send. While work runs, **Pause** and **Stop** take its place;
-  a paused conversation shows **Resume**. The start page and a project's page
+  something to send. It stays while work runs: a message sent then waits for
+  the turn, as before. Under the text box of a conversation with the Assistant
+  there are always three buttons, **Pause all**, **Resume all** and **Stop all**,
+  which act on everything the conversation runs (its turn and every job it or
+  its cards started); each is greyed out when it has nothing to act on. An
+  Explore conversation keeps its own **Stop**. The start page and a project's page
   keep a **Send** button beside the chips.
 - **Your workspace** is shown above the text box: the agent has access to the
   files in the active workspace. Click it to select another workspace, a folder
@@ -790,11 +799,18 @@ one with a message.
   **Resume with more budget…** lets you add output tokens, working time and (for
   a proof) attempts; the page says what will be added, and the addition is
   recorded in the job and its report. **Delete…** on a proof page moves an idle
-  proof to the workspace trash after a confirmation. A paused conversation shows **Resume** while the text box
-  is empty; type a new message instead to set the paused turn aside. **Stop**, beside
-  **Pause** while a turn runs and beside **Resume** once it is paused, ends the turn
-  for good: it cannot be resumed, the conversation is ready for a new message, and
-  the jobs the turn started keep their saved work on their own pages. Stopping an
+  proof to the workspace trash after a confirmation. A job started by a
+  conversation belongs to it: **Pause all** and **Stop all** on its page pause or
+  stop the whole conversation, and **Resume all** resumes the whole conversation
+  (the button says **Resume** when only this job can go on: it had ended while its
+  work could continue, for example after Stop all or on its allowance, and it
+  continues in its conversation). **Resume with more budget…** is offered for such
+  a job once it has ended. A job never runs twice at once (from its page and from
+  its conversation). Jobs started from the New forms keep their own controls. A
+  paused conversation can also take a new message instead: it sets the paused
+  turn aside. **Stop all** ends the conversation's work for good: a paused or
+  running turn cannot be resumed, the conversation is ready for a new message, and
+  the jobs keep their saved work on their own pages. Stopping an
   investigation finishes it with a report on the evidence collected so far. While a turn
   is running you can queue one follow-up message: it starts when the turn ends
   (after a turn you paused, only once you resume or stop it), and you can cancel it in
@@ -880,12 +896,16 @@ the same child job; cancelled queued turns leave a clear notice in the chat.
 
 Each skill the assistant delegates shows as a card in the conversation: its
 icon, its name, one status line with its state square and **Open in notebook**
-(and a write-up's document buttons). **Open in notebook** opens the skill's own
+(and a write-up's document buttons). Cards have no buttons of their own while
+they work: **Pause all**, **Resume all** and **Stop all** under the text box control
+them. A card you started with **Start** keeps **Cancel** while it waits for a free
+slot or for the conversation's turn to end. **Open in notebook** opens the skill's own
 tab at once. Every skill's tab has the same layout. Its head is one line with
 the state square (while the skill works, the square fills, empties by half,
 fills again, empties, and turns a quarter before it starts over), the state in a short sentence and, on the right, the one
-action that state calls for (**Resume** when paused, **Download** when
-finished, none while it works) and a **⋯** button for the others (**Resume with
+action that state calls for (**Resume** when paused, which is **Resume all** for
+a job of the conversation, or **Resume** when only that job can continue;
+**Download** when finished, none while it works) and a **⋯** button for the others (**Resume with
 more budget…**, **Delete…**, **Pause** while it works); under it, one quiet line
 with the progress in squares (attempt 1 of 5, review round 2 of 3) and the
 working time. Then the same five views, always in this order, each shown only
@@ -1535,7 +1555,8 @@ first refusal and then at most every 45 seconds. A few short side calls (a conve
 the position of a result in the literature) wait the same way without a notice.
 The other calls of the server wait out that pause too, and that wait counts in the five
 minutes. Only if the model is still busy after five minutes does the turn or job pause;
-**Resume** then goes on with the saved work and the remaining budget. An HTTP 500 may come
+**Resume all** (or **Resume** on the page of a job started on its own) then goes on with the
+saved work and the remaining budget. An HTTP 500 may come
 from the request itself, so it is retried only four times, as before. Choosing a workflow
 for a message waits at most about 20 seconds: if DeepInfra is still busy, the message is
 answered directly (the Assistant can still start a workflow itself) and a notice says so. A request the provider

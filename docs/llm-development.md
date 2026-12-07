@@ -606,7 +606,8 @@ The source of truth for the machine-readable version is
   older installation is migrated on first load. Feedback bundles
   (`feedback._redact`) and shared pages (`chat_share`) leave out the notes, their
   names, the standing context, the workers' `notes_context` and the memory tool's
-  results: check both by hand
+  results; feedback bundles also drop `personal_context`, `memory_tool` and `frozen` at any depth,
+  and run records never hold any context (shared pages never show raw `runs`): check both by hand
   after changing what a transcript or a saved state holds. No unit test covers
   the memory (decision of 2026-12-06); verify a change with a live run.
   Each scope also has a read-only `conversations` folder: `user/conversations`
@@ -1348,23 +1349,71 @@ the conversation's last task ends by itself (done, error, or a pause the user di
 not request), through `_assistant_turn(task=...)` so the queued task keeps its ID.
 A turn the user paused keeps it waiting; `/api/queue/<task>/cancel` removes it.
 
-Stop ends an Assistant turn for good without touching any job's saved state.
-`POST /api/task/kill` (`Hub.kill`) cancels a running task exactly as a pause does
-and marks it (`killed` in its summary); when the turn has saved its checkpoint,
-`Hub._run` closes it with `Hub._close_turn`: the saved turn becomes `set_aside`
-(the status a new message gives a paused turn) with one notice, and an
-investigation closes through `stop_state` with its report, as **Stop and report**
-does. `POST /api/chats/<id>/assistant/stop` (`Hub.stop_assistant`) does the same
-to a turn that is already paused, and is refused with 409 while the conversation
-has running or queued work. A stopped turn counts as ended for the queued
-follow-up. The worker jobs keep their own paused state and resume from their
-pages. On a job that runs without a conversation, kill is only a pause: Stop is
-offered on Assistant turns alone, and a job's engine state has no "stopped by
-the user" status. The message box recalls sent messages with the arrow keys
+Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
+(`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,
+`effective`, `summary`, `controls`, `derive_runs`) and the store's run writes (`store.create_run`,
+`apply_runs`, `apply_run`, `end_run`, `close_turn`). A run is `delegated` (a worker the turn started),
+`card` (a card's **Start**) or `page` (a job page's Resume of a job whose run had ended). `transition` is the
+only code that changes a run's state:
+
+| # | From | Event | To | Actions |
+|---|---|---|---|---|
+| T1 | — | `create` | `waiting`, reason `slot` (or `after_turn`) | `admit` |
+| T2 | `waiting` | `admit` | `running` | — |
+| T3 | `waiting` | `pause` | `paused`, reason `user` or `interrupted` | `withdraw` |
+| T4 | `running` | `pause` | `pausing`, same reason | `cancel` |
+| T5 | `running`, `pausing` | `stop` | `pausing`, `stop_requested`, reason `user` | `kill` |
+| T6 | `waiting`, `paused` | `stop` | `stopped`, reason `user` | `withdraw` |
+| T7 | `pausing` | `interrupted` | `paused` with the T4 reason, or `stopped` if `stop_requested` | — |
+| T8 | `running` | `interrupted` | `paused`, reason `interrupted` (`stopped` if `stop_requested`) | — |
+| T9 | `running`, `pausing` | `finish` | `finished`; `value`, `result` saved | — |
+| T10 | `waiting`, `running`, `pausing` | `fail` | `failed`, reason `error`, `error` set | — |
+| T11 | `running`, `pausing` | `pause_by_itself` | `paused`, reason `retryable_error`, `error` set | — |
+| T12 | `paused` | `resume` | `waiting`, reason `resume`; `error`, `value` cleared | `resume_carrier` |
+| T13 | `waiting`, `paused` | `set_aside` | `stopped`, reason `set_aside` (`user` from Stop all) | `withdraw` |
+| T14 | `waiting`, `running`, `pausing` of another boot or with no live carrier | (read) | `paused`, reason `interrupted` (`stopped` if `stop_requested`) | — |
+| T15 | `waiting`, `running`, `pausing` | `orphaned` | as T14 | — |
+
+Internal events: `defer` (a card run restarted from its request while the conversation's turn runs waits,
+reason `after_turn`) and `reconcile` (`turn_ended` closes a run the checkpoint recorded complete when its end
+was never saved). Reasons: `slot`, `resume`, `after_turn` (waiting); `user`, `interrupted` (pausing, paused);
+`retryable_error` (paused); `user`, `set_aside` (stopped); `error` (failed). Every run write that changes a
+control bumps `state_version` and publishes a `runs` event with the page state (`Hub.conversation_state`:
+turn, runs not ended with their effective states, `controls`, `version`). Conversations saved before runs read
+derived records (`runs.derive_runs`) until their first run write; a read never writes.
+
+`RunExecutor` (`Hub.runs`, its lock is a leaf: never take another lock under it) carries runs: the turn's
+`delegate` goes through `RunExecutor.delegate`, which creates the run or re-attaches to it, executes
+`run_worker` in its own thread (`square-run-<id>`) with its own cancel (`RunHandle`; the turn task stays the
+owner for inference and approvals) and returns the run's saved `value` when it already finished (no second
+execution). Card and page runs are carried by ordinary hub Tasks whose `on_update` (`card_update`) maps the
+Task's state to run events. `RunExecutor.live_check` tells the store which runs this process still carries
+(T14 reads the others as paused). A job has at most one live run (`job_owner`): `resume_proof` and
+`resume_research` refuse a job a conversation is running with the owner message, so a job never runs twice.
+Task slots are still taken per turn (`_hold_slot`).
+
+`Hub.control(chat, action, version)` runs **Pause all**, **Resume all** and **Stop all** under the
+conversation's control lock (`POST /api/chats/<id>/pause-all|resume-all|stop-all`, page state at
+`GET /api/chats/<id>/state`). A stale Stop all (`version` older than `state_version`) is refused with 409 and
+the current state; a stale Pause all or Resume all acts if the current state still allows it; nothing to act on
+is 409 too. Pause all pauses the live turn and every waiting or running run; Resume all resumes a paused turn
+(`resume_assistant`; its refusal goes back unchanged), registers the turn's paused delegated runs as expected
+for it, and resumes paused card and page runs (`resume_card`: resume the job, or start it again from its
+request, deferred until the turn ends when the conversation is busy); Stop all kills a live turn (its runs stop
+through their adapters and `Hub._run` closes the turn with `_close_turn`) or closes a paused one
+(`store.close_turn`: `set_aside`, the Stop notice and the turn's runs stopped in one write; an investigation
+closes through `stop_state` with its report), and stops card and page runs. A stopped turn counts as ended for
+the queued follow-up. `POST /api/chats/<id>/assistant/resume` and `/assistant/stop` are aliases with an
+optional version. A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
+hint; `Hub.job_run` finds the conversation): Pause and Stop there are the conversation's; Resume
+(`Hub.resume_job`) is Resume all, and continues an ended job that can go on as a new `page` run
+(`_continue_job`, the only place budget additions apply). A card with a run keeps **Cancel** only while its
+run waits (`cancel_route`). On a job that runs without a conversation, kill is only a pause: a job's engine
+state has no "stopped by the user" status. The message box recalls sent messages with the arrow keys
 (`frontend/src/recall.ts`): from the conversation's saved user messages, with
 the `@` skill of an explicit call put back in front, or from the tab's own
 memory in a new conversation; recall stores nothing in the browser. Esc in the
-box pauses the running turn (`ChatView` `boxKeys`). Unsent drafts are kept per
+box only closes a menu (`ChatView` `boxKeys`). Unsent drafts are kept per
 conversation in `sessionStorage` (`frontend/src/drafts.ts`: text only, this tab
 only, cleared on send, on deletion of the conversation and on sign-out or account
 change); do not move them to `localStorage` or to the server. While the tab is
@@ -1896,6 +1945,13 @@ saved when that child finishes. The tool results are appended in call order
 once the batch has returned, and a paused or interrupted batch reuses its
 finished children. In the hub, publish on the event bus after releasing
 `Hub._lock`: every other path takes the bus lock first.
+
+In the GUI the turn's `delegate` callback is `RunExecutor.delegate` (`gui/runs.py`): for each child it
+creates the run record (or re-attaches to the child's existing run on resume) and executes the worker in the
+run's own thread. The child stays the turn's checkpoint, as above; the record copies no context (no history,
+messages, brief, personal or standing context, notes or memory tool results). The run keeps the worker's
+returned `value` until the turn's checkpoint records the child complete, so a crash between the two never
+runs the worker again.
 
 Conversational Proof preparation uses the existing main-agent tool loop and
 native `delegate` transaction for both Qwen and DeepInfra. Explicit `@prove`
@@ -2569,7 +2625,8 @@ Keep the old call roles renderable for saved jobs.
   styles (state, `report.md`, artifacts); a write-up made in a conversation is
   deleted with it;
 - `checks/<id>/`: literature checks;
-- `chats/`: conversations and Assistant checkpoints;
+- `chats/`: conversations and Assistant checkpoints; an Assistant conversation also holds
+  its runs (`runs`, `run_seq`, `state_version`), and each route card of a run names it (`run`);
 - `experiments/`: sandbox runs (256 MB of native artifacts, oldest healthy directories rotated; complete newly returned numerical evidence persists in `index/experiments/`);
 - `literature/`: source cache.
 

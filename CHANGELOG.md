@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **One set of controls per conversation.** Under the text box, **Pause all**, **Resume all** and **Stop all**
+  are always there and act on everything the conversation runs. On the page of a job a conversation started,
+  Pause, Resume and Stop act on the whole conversation too, and a job can no longer run twice (once from its page
+  and once from the conversation). After a restart, work that was running comes back paused; Resume all
+  continues it. A button pressed on an outdated page is refused and the buttons redraw.
 - **Ask about Square Harness.** A question about the product ("what can you do?", "how does the review work?") is
   answered from the matching section of the guide, which the Assistant reads with a new tool. A turn that calls a
   skill with `@` does not get that tool.
