@@ -438,8 +438,9 @@ mkdir -p ~/research/my-paper
 ### The desktop app
 
 The desktop app is the API trial packaged for people who don't use a terminal.
-It contains its own Python and the harness. It sends model requests to
-DeepInfra, so your prompts and the source text you select go to that provider.
+It contains its own Python, the harness, and the libraries for Word and Excel
+files. Your prompts and the source text you select go to DeepInfra for model
+requests.
 Web research contacts arXiv, zbMATH and similar sources with public queries.
 The Python Lab is not included.
 

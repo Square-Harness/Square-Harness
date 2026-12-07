@@ -54,7 +54,7 @@ py="$staging/python/bin/python3.12"
 
 echo "Installing Square Harness into the portable Python"
 "$py" -I -m pip install --quiet --no-compile --no-cache-dir --disable-pip-version-check \
-  "$repo[research]" "certifi==$CERTIFI_VERSION"
+  "$repo[research,office]" "certifi==$CERTIFI_VERSION"
 
 lib="$staging/python/lib/python3.12"
 # Not needed at run time: test suites, Tcl/Tk, IDLE, C headers and build configuration, and
@@ -86,7 +86,7 @@ if [[ "$os" == Darwin ]]; then
   done < <(find "$staging/python" -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) -print0)
 fi
 
-"$py" -I -B -c 'import certifi, mathagent, pypdf, ssl, sys; print("Bundled", sys.version.split()[0], "mathagent", mathagent.__version__, "|", ssl.OPENSSL_VERSION)'
+"$py" -I -B -c 'import certifi, defusedxml, docx, mathagent, openpyxl, pypdf, ssl, sys, xlsxwriter; print("Bundled", sys.version.split()[0], "mathagent", mathagent.__version__, "|", ssl.OPENSSL_VERSION)'
 "$py" -I -B -m mathagent --help >/dev/null
 
 rm -rf "$out"

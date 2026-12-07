@@ -555,8 +555,8 @@ request and, when the delegated objective differs, Prepared task.
 If the user wants no terminal setup at all, point them to the desktop app
 instead: the "The desktop app" section of [guide.md](guide.md#the-desktop-app)
 describes the download, the first macOS open and the DeepInfra setup, and the
-app needs no repository, Python or `scripts/setup-deepinfra.py`. Pick the file
-from `uname -m` (`arm64`: `macOS-Apple-silicon`; `x86_64` on macOS:
+app bundles Python and the Office file libraries. It needs no repository or
+`scripts/setup-deepinfra.py`. Pick the file from `uname -m` (`arm64`: `macOS-Apple-silicon`; `x86_64` on macOS:
 `macOS-Intel`). When asked to help with an installed app:
 
 - **macOS blocks it** (*"Apple could not verify…"*): the user clicks Open
