@@ -601,11 +601,11 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
           <span className="side-menu-label">Parallel work</span>
           <span className="side-menu-value">{active}/{limits.chats}{queued > 0 && ` +${queued}`}</span>
         </button>
-        <button type="button" className="side-menu-item" title="Standing instructions and LaTeX macros for every conversation" onClick={() => setPersonalization(true)}>
+        <button type="button" className="side-menu-item" title="How the interface looks: theme, ink and background" onClick={() => setPersonalization(true)}>
           <SlidersIcon size={16} />
           <span className="side-menu-label">Personalization</span>
         </button>
-        <button type="button" className="side-menu-item" title="What the Assistant has noted about you and your projects" onClick={() => setMemory(true)}>
+        <button type="button" className="side-menu-item" title="Your instructions and LaTeX macros, and what the Assistant has noted about you and your projects" onClick={() => setMemory(true)}>
           <NotesIcon size={16} />
           <span className="side-menu-label">Memory</span>
         </button>

@@ -285,9 +285,11 @@ note first, then the work starts. An explanation written by Explore or Explain
 follows the notes as the Assistant does; the reference check, Proof and the
 writing skills do not receive them, so repeat there a convention that matters, or
 put it in your instructions. **Memory** in the side menu
-lists every note, about you and by project. There you can read, edit and delete a
-note, move it into the text you write yourself (**Move to my instructions** adds it
-to the instructions of Personalization, **Move to project notes** to the project's
+holds, at the top, what you write yourself: your standing instructions and your
+LaTeX macros, which every answer follows. Below, it lists every note: **About you**,
+then one line per project, which opens on its notes. There you can read, edit and
+delete a note, move it into the text you write yourself (**Move to my instructions**
+adds it to your instructions, **Move to project notes** to the project's
 notes), and switch notes off, for everything or for one project: nothing is then
 saved or given to the Assistant, and the existing notes are kept. A conversation of
 a project switched off neither keeps nor receives notes, not even those about you,
@@ -747,7 +749,7 @@ one with a message.
   if none is present. Changing a declaration to `utf8` also converts the saved
   bytes; characters unavailable in the requested encoding are refused before
   the file changes. Saved template copies use UTF-8, including UTF-16 originals.
-- **Learn my writing style**, at the top of **Personalization**, teaches write-ups how you
+- **Learn my writing style**, under your instructions in **Memory**, teaches write-ups how you
   write (see [Writing styles](#writing-styles)).
 - **Job pages** show live output, every attempt and review, sources, budgets and
   saved files. **Pause** saves at the next checkpoint and **Resume** continues with
@@ -830,10 +832,10 @@ page asks. To compose a document, ask for a write-up or a document; to change a
 file, ask for the change (see **Revise**). When approving
 a file edit, SH refuses the write if the file changed since the displayed diff.
 Chat mathematics and sidebar previews use supported macros from your requests,
-attachments, Personalization, selected writing style and an unambiguous saved
+attachments, your LaTeX macros (under **Memory**), selected writing style and an unambiguous saved
 template. Request and attachment notation outrank personal defaults. Use
 `\newcommand{\RR}{\mathbb{R}}` or a command with a declared number of arguments
-in Personalization. KaTeX's rendering and expansion limits still apply.
+there. KaTeX's rendering and expansion limits still apply.
 You can reuse a PDF from an earlier turn in a review or write-up by referring to
 it as the earlier PDF or by giving its filename. If several uploads could match,
 give the filename you want to use.
@@ -1657,8 +1659,8 @@ What it uses:
   write from a draft, attach it without `\begin{document}`, or as `.md` or `.pdf`.
   `.sty`, `.cls` and `.bib` files are templates too.
 - **Notation**: `\newcommand` definitions you type in the request win; then your
-  template's macros and theorem environments; then your Personalization macros;
-  then those of your saved style. Your Personalization's standing instructions
+  template's macros and theorem environments; then your own macros (under **Memory**);
+  then those of your saved style. Your standing instructions
   reach the planner, the writer and the reviewers too, after the request.
 - **References**: with a `.bib` attached, only its keys are cited, and any other
   work becomes a `% TODO: reference` comment. Without one, the document cites only

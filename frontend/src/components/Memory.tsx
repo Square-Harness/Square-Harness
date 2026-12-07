@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, type MemoryChange, type MemoryNote, type MemoryProposal, type MemoryRef, type MemoryType } from '../api'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { api, type MemoryChange, type MemoryNote, type MemoryProposal, type MemoryRef, type MemoryType, type Personalization } from '../api'
 import { href } from '../router'
 import { useApp, useTick } from '../store'
 import { ErrorNote, Loading, Modal, Toggle, useLoad } from './common'
-import { NotesIcon, TrashIcon, UndoIcon } from './Icons'
+import { Glyph } from './Glyph'
+import { ChevronIcon, NotesIcon, TrashIcon, UndoIcon } from './Icons'
 
 const TYPES: { id: MemoryType; name: string }[] = [
   { id: 'user', name: 'About you' },
@@ -20,7 +21,7 @@ type Switches = { enabled: boolean; projects_off: string[] }
 
 /** One note, open for reading and editing. Saving sends the version that was loaded, so that a note the Assistant
  * changed meanwhile is not replaced unseen. */
-function NoteEditor({ target, onDone }: { target: MemoryRef; onDone: () => void }) {
+function NoteEditor({ target, onDone, beforeMove }: { target: MemoryRef; onDone: () => void; beforeMove: () => Promise<boolean> }) {
   const { data, error } = useLoad(() => api.memoryRead(target), [target.scope, target.project, target.name])
   const [draft, setDraft] = useState<{ description: string; type: MemoryType; text: string } | null>(null)
   const [failure, setFailure] = useState('')
@@ -59,8 +60,9 @@ function NoteEditor({ target, onDone }: { target: MemoryRef; onDone: () => void 
       {data?.sources && <p className="field-hint">Written in a turn that had read files or web pages. Check that it says nothing a source put there.</p>}
       <div className="memory-editor-actions">
         <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act(() => api.memoryDelete({ ...target, revision: data?.revision || '' }))}><TrashIcon size={14} /> Delete</button>
-        <button type="button" className="btn btn-quiet" disabled={busy || !!draft} onClick={() => act(() => api.memoryPromote({ ...target, revision: data?.revision || '' }))}
-          title={target.scope === 'user' ? 'Add this text to your instructions in Personalization, which the Assistant always follows, and remove the note'
+        <button type="button" className="btn btn-quiet" disabled={busy || !!draft}
+          onClick={() => act(() => beforeMove().then((ok) => ok ? api.memoryPromote({ ...target, revision: data?.revision || '' }) : Promise.reject(new Error('Your instructions could not be saved, so the note was not moved.'))))}
+          title={target.scope === 'user' ? 'Add this text to your instructions at the top of this page, which the Assistant always follows, and remove the note'
             : 'Add this text to the project notes, which the Assistant always reads in this project, and remove the note'}>
           {target.scope === 'user' ? 'Move to my instructions' : 'Move to project notes'}</button>
         <button type="button" className="btn" disabled={busy} onClick={onDone}>Cancel</button>
@@ -70,24 +72,95 @@ function NoteEditor({ target, onDone }: { target: MemoryRef; onDone: () => void 
   )
 }
 
-function Notes({ notes, scope, project, open, onOpen, onDone }: {
+function Notes({ notes, scope, project, open, onOpen, onDone, beforeMove }: {
   notes: MemoryNote[]; scope: 'user' | 'project'; project: string | null; open: MemoryRef | null
-  onOpen: (target: MemoryRef) => void; onDone: () => void
+  onOpen: (target: MemoryRef) => void; onDone: () => void; beforeMove: () => Promise<boolean>
 }) {
-  if (!notes.length) return <p className="field-hint">No notes yet.</p>
+  if (!notes.length) return <p className="field-hint memory-empty">No notes yet.</p>
   return <ul className="memory-notes">
     {notes.map((note) => {
       const target = { scope, project, name: note.name + '.md' }
       const shown = !!open && open.scope === scope && open.project === project && open.name === target.name
+      const facts = [TYPES.find((type) => type.id === note.type)?.name, note.modified.slice(0, 10), AUTHORS[note.by],
+        note.sources && note.by !== 'import' ? 'sources read' : ''].filter(Boolean)
       return <li key={note.name}>
         <button type="button" className="memory-note" aria-expanded={shown} onClick={() => shown ? onDone() : onOpen(target)}>
           <span className="memory-note-text">{note.description || note.name}</span>
-          <span className="field-hint">{TYPES.find((type) => type.id === note.type)?.name}{note.modified ? ' · ' + note.modified.slice(0, 10) : ''}{AUTHORS[note.by] ? ' · ' + AUTHORS[note.by] : ''}{note.sources && note.by !== 'import' ? ' · sources read' : ''}</span>
+          <span className="field-hint">{facts.join(' · ')}</span>
         </button>
-        {shown && <NoteEditor target={target} onDone={onDone} />}
+        {shown && <NoteEditor target={target} onDone={onDone} beforeMove={beforeMove} />}
       </li>
     })}
   </ul>
+}
+
+/** One scope of notes (the user, or a project): a row that opens on its notes. */
+function Group({ name, count, off, open, onToggle, children }: {
+  name: string; count: number; off?: boolean; open: boolean; onToggle: () => void; children: ReactNode
+}) {
+  const body = useId()
+  return <section className="memory-group">
+    <h4 className="memory-group-head">
+      <button type="button" aria-expanded={open} aria-controls={body} onClick={onToggle}>
+        <ChevronIcon size={14} />
+        <span className="memory-group-name">{name}</span>
+        <span className="field-hint">{off ? 'Notes off · ' : ''}{count === 0 ? 'No notes' : count === 1 ? '1 note' : `${count} notes`}</span>
+      </button>
+    </h4>
+    {open && <div id={body} className="memory-group-body">{children}</div>}
+  </section>
+}
+
+/** The user's own standing text (instructions and LaTeX macros), typed here and saved when a field is left and when
+ * the page closes. A reload (a note moved into the instructions, another window) replaces what is shown only while
+ * nothing is typed. */
+function useInstructions() {
+  const tick = useTick('personalization')
+  const { data, error } = useLoad(api.personalization, [], tick)
+  const [base, setBase] = useState<Personalization | null>(null)
+  const [draft, setDraft] = useState<Personalization | null>(null)
+  const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle')
+  const [saveError, setSaveError] = useState('')
+  // What is saved and what is typed, read at the moment of saving (a field's blur and the page's close can come in
+  // the same click, before React has drawn the first save's result).
+  const busy = useRef<Promise<boolean> | null>(null)
+  const savedNow = useRef<Personalization | null>(null)
+  const typedNow = useRef<Personalization | null>(null)
+  useEffect(() => {
+    if (!data || typedNow.current || busy.current) return
+    savedNow.current = data
+    setBase(data)
+  }, [data])
+  function persist(): Promise<boolean> {
+    if (busy.current) return busy.current.then((ok) => ok ? persist() : false)
+    const typed = typedNow.current, last = savedNow.current
+    if (!typed || !last || (typed.instructions === last.instructions && typed.macros === last.macros)) return Promise.resolve(true)
+    setState('saving')
+    setSaveError('')
+    busy.current = api.savePersonalization({ ...typed, revision: last.revision }).then((saved) => {
+      savedNow.current = saved
+      setBase(saved)
+      if (typedNow.current === typed) { typedNow.current = null; setDraft(null) }  // nothing typed meanwhile
+      setState('saved')
+      return true
+    }, (reason) => {
+      setSaveError(message(reason))
+      setState('idle')
+      return false
+    }).finally(() => { busy.current = null })
+    return busy.current
+  }
+  const value = draft || base
+  const edit = (change: Partial<Personalization>) => {
+    if (!value) return
+    const next = { ...value, ...change }
+    typedNow.current = next
+    setDraft(next)
+    setState('idle')
+  }
+  const changed = !!draft && !!base && (draft.instructions !== base.instructions || draft.macros !== base.macros)
+  return { value, error, saveError, edit, persist,
+    status: state === 'saving' ? 'Saving…' : changed ? 'Saved when you leave a field or close.' : state === 'saved' ? 'Saved.' : '' }
 }
 
 /** Notes from another assistant's memory (Claude Code, Codex, ChatGPT…): the user pastes or picks the file, the model
@@ -161,7 +234,8 @@ function ImportMemory({ projects, onClose }: { projects: { id: string; name: str
   )
 }
 
-/** Everything the Assistant has noted, by scope, with the switches that stop it. */
+/** What the Assistant carries from one conversation to the next: the user's own instructions and macros, then
+ * everything it has noted, by scope, with the switches that stop it. */
 export function MemorySettings({ onClose, initial = null }: { onClose: () => void; initial?: MemoryRef | null }) {
   const tick = useTick('memory')
   const { data, error } = useLoad(api.memory, [], tick)
@@ -190,27 +264,84 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
     api.memorySettings(next).then((saved) => { if (pending.current === next) { pending.current = null; setShown(saved) } },
       (reason) => { if (pending.current === next) { pending.current = null; setShown(null) }; setFailure(message(reason)) })
   }
+  const own = useInstructions()
+  // Leaving saves what was typed first; if that fails the page stays open with the text and the reason.
+  const leave = () => { void own.persist().then((ok) => { if (ok) onClose() }) }
+  // The scopes shown open: the user's own at first, or the one of the note this page was opened on.
+  const [opened, setOpened] = useState<string[]>([initial?.scope === 'project' && initial.project ? initial.project : 'user'])
+  const flip = (key: string) => setOpened((keys) => keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key])
+  const [notebook, setNotebook] = useState<string | null>(null)
   return (
-    <Modal title="Memory" icon={<NotesIcon />} wide onClose={onClose}>
-      <ErrorNote>{error || failure}</ErrorNote>
-      {!data && !error && <Loading />}
-      {data && current && <div className="memory-page">
-        <p className="field-hint">The Assistant keeps short notes about you and your projects, to use in later conversations. It writes them itself; you can read, change and delete each one. A note is a reminder, never a proof of anything. What the Assistant must follow every time belongs in your instructions (Personalization) or in a project's notes, which only you write: open a note to move it there.</p>
-        <Toggle label="Let the Assistant keep and use notes" checked={current.enabled} onChange={(enabled) => set(enabled, current.projects_off)}
-          hint="Off: nothing is saved and no note is given to the Assistant. Existing notes stay here. Your projects' notes stay readable when you name one." />
-        <h3 className="appearance-title">About you</h3>
-        <Notes notes={data.user} scope="user" project={null} open={open} onOpen={setOpen} onDone={() => setOpen(null)} />
-        {data.projects.map((project) => {
-          const off = current.projects_off.includes(project.id)
-          return <section key={project.id}>
-            <h3 className="appearance-title">{project.name}</h3>
-            <Toggle label="Notes for this project" checked={!off} disabled={!current.enabled}
-              hint={off ? 'Off: its conversations keep and receive no notes, and the other projects do not see its notes or conversations.' : undefined}
-              onChange={(on) => set(current.enabled, on ? current.projects_off.filter((id) => id !== project.id) : [...current.projects_off, project.id])} />
-            <Notes notes={project.notes} scope="project" project={project.id} open={open} onOpen={setOpen} onDone={() => setOpen(null)} />
-          </section>
-        })}
-      </div>}
+    <Modal title="Memory" icon={<NotesIcon />} wide onClose={leave}>
+      <ErrorNote>{error || failure || own.error || own.saveError}</ErrorNote>
+      <div className="memory-page">
+        <section className="memory-part">
+          <header className="memory-part-head">
+            <h3 className="appearance-title">Your instructions</h3>
+            <p className="field-hint">You write these. Every new message follows them, in all your folders; they add to the request and to any project notes.</p>
+          </header>
+          {!own.value && !own.error && <Loading />}
+          {own.value && <>
+            <div className="memory-own">
+              <label className="field">
+                <span className="field-label">Standing instructions</span>
+                <span className="field-hint">How you like answers: language, level of detail, conventions, what to avoid.</span>
+                <textarea rows={5} maxLength={4000} value={own.value.instructions} onBlur={() => { void own.persist() }}
+                  placeholder={'For example: answer in French; state every hypothesis; prefer short proofs with the key idea first.'}
+                  onChange={(event) => own.edit({ instructions: event.target.value })} />
+              </label>
+              <label className="field">
+                <span className="field-label">LaTeX macros</span>
+                <span className="field-hint">Declarations such as <code>{String.raw`\newcommand{\RR}{\mathbb{R}}`}</code>, one per line. The model may use them and the chat displays them.</span>
+                <textarea className="mono-input" rows={5} maxLength={4000} spellCheck={false} value={own.value.macros} onBlur={() => { void own.persist() }}
+                  placeholder={String.raw`\newcommand{\RR}{\mathbb{R}}` + '\n' + String.raw`\DeclareMathOperator{\supp}{supp}`}
+                  onChange={(event) => own.edit({ macros: event.target.value })} />
+              </label>
+            </div>
+            <div className="field personal-style">
+              <a className="btn" href={href('style')} onClick={(event) => {
+                // The page changes only once the text is saved.
+                event.preventDefault()
+                void own.persist().then((ok) => { if (ok) { onClose(); window.location.hash = href('style') } })
+              }}>
+                <span className="history-mark mode-style" aria-hidden="true"><Glyph mode="style" /></span> Learn my writing style
+              </a>
+              <span className="field-hint">Your own articles teach write-ups how you write.</span>
+              <span className="field-hint memory-own-status" role="status">{own.status}</span>
+            </div>
+          </>}
+        </section>
+        <section className="memory-part">
+          <header className="memory-part-head">
+            <h3 className="appearance-title">Notes the Assistant keeps</h3>
+            <p className="field-hint">The Assistant writes these short notes about you and your projects, to use in later conversations. You can read, change and delete each one. A note is a reminder, never a proof of anything. To make one binding, open it and move it to your instructions or to its project's notes.</p>
+          </header>
+          {!data && !error && <Loading />}
+          {data && current && <>
+            <Toggle label="Let the Assistant keep and use notes" checked={current.enabled} onChange={(enabled) => set(enabled, current.projects_off)}
+              hint="Off: nothing is saved and no note is given to the Assistant. Existing notes stay here. Your projects' notes stay readable when you name one." />
+            <div className="memory-groups">
+              <Group name="About you" count={data.user.length} open={opened.includes('user')} onToggle={() => flip('user')}>
+                <Notes notes={data.user} scope="user" project={null} open={open} onOpen={setOpen} onDone={() => setOpen(null)} beforeMove={own.persist} />
+              </Group>
+              {data.projects.map((project) => {
+                const off = current.projects_off.includes(project.id)
+                return <Group key={project.id} name={project.name} count={project.notes.length} off={off} open={opened.includes(project.id)} onToggle={() => flip(project.id)}>
+                  <div className="memory-group-tools">
+                    <Toggle label="Keep and use notes in this project" checked={!off} disabled={!current.enabled}
+                      hint={off ? 'Off: its conversations keep and receive no notes, and the other projects do not see its notes or conversations.' : undefined}
+                      onChange={(on) => set(current.enabled, on ? current.projects_off.filter((id) => id !== project.id) : [...current.projects_off, project.id])} />
+                    <button type="button" className="link-btn" onClick={() => setNotebook(project.id)}
+                      title="The project notes are yours: the Assistant always reads them in this project and never changes them">Read the project notes you wrote</button>
+                  </div>
+                  <Notes notes={project.notes} scope="project" project={project.id} open={open} onOpen={setOpen} onDone={() => setOpen(null)} beforeMove={own.persist} />
+                </Group>
+              })}
+            </div>
+          </>}
+        </section>
+      </div>
+      {notebook && <ProjectNotes id={notebook} onClose={() => setNotebook(null)} />}
       {importing && data && current && <ImportMemory projects={data.projects.filter((project) => !current.projects_off.includes(project.id))}
         onClose={() => setImporting(false)} />}
       <div className="modal-actions">
@@ -218,7 +349,7 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
           title={current?.enabled === false ? 'Notes are switched off' : 'Bring in what another assistant (Claude Code, Codex, ChatGPT…) keeps about you'}>Import…</button>
         <button type="button" className="btn btn-quiet" disabled={!data} onClick={download}
           title="Download every note, your instructions and your project notes as Markdown files">Export</button>
-        <button type="button" className="btn btn-primary" onClick={onClose}>Done</button>
+        <button type="button" className="btn btn-primary" onClick={leave}>Done</button>
       </div>
     </Modal>
   )

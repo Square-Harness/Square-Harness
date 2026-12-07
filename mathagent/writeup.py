@@ -6227,7 +6227,7 @@ class WriteupRunner(ResearchRunner):
         for name in list(wanted):  # a used macro brings the personal macros its definition uses
             wanted |= {n for n in macros if n != name and uses(macros[name], n)}
         lines = [grouped(d) for n, d in macros.items() if n in wanted]
-        return ('\n% Your personal macros (Personalization)\n' + '\n'.join(lines)) if lines else ''
+        return ('\n% Your personal macros (Memory)\n' + '\n'.join(lines)) if lines else ''
 
     def _style_preamble(self, preamble, body):
         """The saved style's macros that the document uses (or that their definitions use) and the preamble

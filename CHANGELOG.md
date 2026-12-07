@@ -13,6 +13,11 @@
   project notes. Notes are left out of feedback reports and shared conversations. A note is also written when the
   work of the message goes straight to a skill ("from now on … ; find a reference for …"), and an explanation
   written by Explore follows the notes.
+- **Memory holds everything the Assistant carries between conversations.** Your standing instructions, your LaTeX
+  macros and **Learn my writing style** moved from Personalization to the top of **Memory**; Personalization is now
+  only how the interface looks. Under them, the notes are one list: **About you**, then one line per project with
+  its number of notes, which opens on its switch, your own project notes and its notes. A note shows its
+  description, then its kind, date and who wrote it on a second line. The side menu is four full rows.
 - **Memory after the reply.** Once an Assistant conversation is idle after a turn, a short review reads what you
   said since the last one and keeps what the turn let go: a fact, a preference or a decision said in passing. Its
   lines read "Saved to memory after the reply", with **Undo**. It keeps only your own words (not a quoted text or
