@@ -31,14 +31,15 @@ _SECRET_KEYS = re.compile(r'(?:apikey|authorization|cookie|password|credential|w
 # Credentials by their shape alone, precise enough that a note holding one is refused (secret_in), and removed first
 # from a report and from an imported memory file (_text): (pattern, replacement, the name secret_in gives it, and a
 # check of the match or None). The name never holds a part of the match: it goes into an error and a log.
-_RUN = re.compile(r'[A-Za-z0-9]{16,}')
-
-
 def _key_body(match):
     """Whether what follows a provider's prefix is a key, not a name that merely starts like one
-    (hf_hub_download_timeout, sk-learn-contrib-imbalanced-learn, which refused ordinary notes): a key holds a long
-    unbroken run of letters and digits with a digit in it."""
-    return any(any(char.isdigit() for char in run) for run in _RUN.findall(match.group(1)))
+    (hf_hub_download_timeout, sk-learn-contrib-imbalanced-learn, npm_config_registry, which refused ordinary notes).
+    Such a name is lower-case words; a key, taken whole, holds a digit or mixes the two cases. Asking for an
+    unbroken run of sixteen letters and digits with a digit in it let real keys through, in reports as in notes:
+    those whose body is cut by - or _ (a third of GitLab's) and those made of letters only."""
+    body = match.group(1)
+    return any(char.isdigit() for char in body) or (any(char.islower() for char in body)
+                                                    and any(char.isupper() for char in body))
 
 
 _KEYS = (
@@ -47,7 +48,10 @@ _KEYS = (
                 r'|xoxe\.xox[bp]-|[sr]k_(?:live|test)_|AIza)([A-Za-z0-9._-]{16,})'), '[REDACTED KEY]',
      'a key with a provider\'s prefix', _key_body),
     (re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'), '[REDACTED KEY]', 'an AWS access key', None),
-    (re.compile(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '[REDACTED JWT]', 'a signed token (JWT)', None),
+    # Not \b before eyJ: every -eyJ of a long run was then a new start that read the run to its end (250,000
+    # characters of "eyJ-" held the whole server for six seconds).
+    (re.compile(r'(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '[REDACTED JWT]',
+     'a signed token (JWT)', None),
     (re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)'),
      '[REDACTED PRIVATE KEY]', 'a private key', None),
 )
@@ -85,9 +89,14 @@ def _credential_name(name):
     db.password, api_key), and every part after it is a word too."""
     parts = name.lower().split('_')
     parts = [piece for part in parts for dotted in part.split('.') for piece in dotted.split('-')]
+    # words[i]: every part from i on is a word. Computed once: asked again for each part, a long name made of such
+    # words and ending in a separator was read whole each time.
+    words = [True] * (len(parts) + 2)
+    for index in range(len(parts) - 1, -1, -1):
+        words[index] = words[index + 1] and bool(parts[index])
     for index, part in enumerate(parts):
         rest = index + (2 if (part, parts[index + 1] if index + 1 < len(parts) else '') in _NAME_PAIRS else 1)
-        if (part in _NAME_WORDS or rest == index + 2) and all(parts[rest:]):
+        if (part in _NAME_WORDS or rest == index + 2) and words[rest]:
             return True
     return False
 
@@ -96,11 +105,17 @@ def _named_values(text):
     """The spans of the values in NAME = value and "name": "value" whose name says it holds a credential, when the
     value could be one: no space, eight characters or more, letters and digits. A report and an imported file lose
     them; a note is not refused for one (a recurrence written `token: T_{n+1}=2T_n+1` was)."""
-    spans, done, at = [], 0, -1
+    spans, done = [], 0
+    # The next of each mark is looked for only once the last one was used: looked for at every step, the mark a text
+    # does not hold was searched to its end each time (a megabyte of "a:" took four seconds).
+    colon, equal = text.find(':'), text.find('=')
     while True:
-        at = min((found for found in (text.find(':', at + 1), text.find('=', at + 1)) if found >= 0), default=-1)
-        if at < 0:
+        if colon < 0 and equal < 0:
             return spans
+        if equal < 0 or 0 <= colon < equal:
+            at, colon = colon, text.find(':', colon + 1)
+        else:
+            at, equal = equal, text.find('=', equal + 1)
         if at < done:
             continue
         end = at
@@ -115,8 +130,9 @@ def _named_values(text):
             continue
         value = _ASSIGNED.match(text, at + 1)
         if value:
-            # A value without a digit or a letter holds no shorter one that has both: nothing in it is looked at again.
-            done = value.end()
+            # A value without a digit or a letter holds no shorter one that has both: nothing in it is looked at
+            # again, except a mark that ends it, whose own value comes after (secret:refresh_token: abc12345).
+            done = value.end() - 1
             if any(char.isdigit() for char in value.group(1)) and any(char.isascii() and char.isalpha() for char in value.group(1)):
                 spans.append(value.span(1))
 
@@ -135,7 +151,7 @@ _PATTERNS = (
     (re.compile(r'\bBearer\s+[A-Za-z0-9._~+/-]+=*', re.I), 'Bearer [REDACTED]'),
     (re.compile(r'\b(?:sk-(?:di-)?|hf_)[A-Za-z0-9._-]{8,}'), '[REDACTED KEY]'),
     (re.compile(r'\b(?:xox[bp]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9.-]{8,}'), '[REDACTED SLACK TOKEN]'),
-    (re.compile(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '[REDACTED JWT]'),
+    (re.compile(r'(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '[REDACTED JWT]'),
     (re.compile(r'(?<![A-Fa-f0-9])[A-Fa-f0-9]{64}(?![A-Fa-f0-9])'), '[REDACTED TOKEN OR DIGEST]'),
     (re.compile(r'([?&#](?:token|key|api_key|access_token)=)[^\s&#"\']+', re.I), r'\1[REDACTED]'),
     # Prefix-less provider keys and interface tokens: a long key-shaped string after a credential word.
