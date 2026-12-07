@@ -271,14 +271,18 @@ evade it. Use an available independent capability or explain the blocker.
 # Keys the conversation loop puts on messages (2.6, 3.5 of the stage-2 specification); never sent to a model.
 LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call')
 
-# A step of the interface's conversation loop: delegated work runs in the background (stage 2). The sentence on the
-# pause_run and stop_run tools is added with those tools.
+# A step of the interface's conversation loop: delegated work runs in the background (stage 2).
 POLICY_BACKGROUND = """
 Delegated work runs in the background. `delegate` returns at once with a run id; the work's card is shown to the user.
 After starting work, end your reply without writing anything: the user sees the card. When a run ends, its result
 reaches you as a read_result call and a delegate result; then report it, or start the next work. Do not wait, poll or
-repeat a run that is still working; the work status line lists them.
+repeat a run that is still working; the work status line lists them. Pause or stop runs only when the user asks in
+words, with pause_run or stop_run.
 """
+
+# The Assistant's controls on the user's words (7.3 of the stage-2 specification): offered only in a step that answers
+# a message of the user, never with an @skill; the interface acts (run_controls) and the result is a short fact.
+RUN_CONTROLS = {'pause_run': 'pause', 'stop_run': 'stop'}
 
 # Where the interface draws an ```email block as a letter (frontend/src/email.ts reads the same format).
 POLICY_EMAIL = """
@@ -617,7 +621,8 @@ class WorkerInterrupted(AgentError):
 
 # Tools that read only the conversation and its saved records: a turn that used no other has read no source
 # (Orchestrator._read_sources, gui.memory_review).
-RECORD_TOOLS = frozenset({'memory', 'read_conversation', 'read_result', 'file_changes', 'list_index', 'read_index'})
+RECORD_TOOLS = frozenset({'memory', 'read_conversation', 'read_result', 'file_changes', 'list_index', 'read_index',
+                          'pause_run', 'stop_run'})
 
 
 class Orchestrator:
@@ -1011,6 +1016,12 @@ class Orchestrator:
         guide = self._guide_schema()
         if guide is not None and not self.state.get('required_mode'):
             tools.append(guide)
+        if callable(getattr(self, 'run_controls', None)) and not self.state.get('required_mode'):
+            run = {'run': {'type': 'string', 'description': 'A run id from the work status line, such as r5, or all.'}}
+            tools.append(schema('pause_run', 'Pause running or waiting work of this conversation. Only when the user '
+                                'asks for it.', run, ['run']))
+            tools.append(schema('stop_run', 'Stop work of this conversation for good. Only when the user asks for it.',
+                                copy.deepcopy(run), ['run']))
         if self._slides_design() and self._slides_designed_now() is None and not self.state.get('required_mode'):
             tools[0]['function']['parameters']['properties']['talk'] = {
                 'type': 'string', 'enum': list(TALK_CHOICES), 'description':
@@ -2189,6 +2200,17 @@ class Orchestrator:
                 if isinstance(pending.get('result'), dict):
                     return copy.deepcopy(pending['result'])  # Resumed: never write the same note twice.
                 result = notes.execute(args, sources=self._read_sources())
+                with self._state_lock:
+                    pending['result'] = copy.deepcopy(result)
+                    self._save()
+                return result
+            if name in RUN_CONTROLS:
+                if (set(args) != {'run'} or not isinstance(args['run'], str) or not args['run'].strip()
+                        or name not in {item['function']['name'] for item in self._tools()}):
+                    raise ValueError(name + ' requires the run id, or all, and only when the user asks for it')
+                if isinstance(pending.get('result'), dict):
+                    return copy.deepcopy(pending['result'])  # Resumed: never act twice.
+                result = self.run_controls(args['run'].strip(), RUN_CONTROLS[name])
                 with self._state_lock:
                     pending['result'] = copy.deepcopy(result)
                     self._save()

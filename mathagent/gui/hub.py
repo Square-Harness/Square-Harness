@@ -1444,18 +1444,85 @@ class Hub:
                 except (ValueError, store.NotFound, Busy):
                     pass  # it ended meanwhile: its own end is recorded by its carrier
 
-    def _pause_all(self, chat_id, state):
-        """Pause every waiting or running run, hold every open chain (one write), pause the live step (7.1)."""
+    def control_run(self, chat_id, run, action):
+        """The Assistant's pause_run / stop_run (7.3), called from its live step: `run` a run id or 'all'. 'all' is
+        Pause all / Stop all without a version, except that the calling step itself goes on; one run gets the same
+        transition alone. Returns a short fact for the model; a refusal raises ValueError (a tool error)."""
+        if action not in ('pause', 'stop'):
+            raise ValueError('Unknown run action')
+        with self._lock:
+            if self._closing:
+                raise ValueError('The interface is shutting down.')
+        with self._control_lock(chat_id):
+            if run == 'all':
+                state = self.conversation_state(chat_id)
+                if not self._controllable(chat_id, action):
+                    raise ValueError(self.NOTHING[action])
+                getattr(self, '_' + action + '_all')(chat_id, state, step=False)
+                fact = {'run': 'all', 'state': 'pausing' if action == 'pause' else 'stopping'}
+            else:
+                fact = self._control_one(chat_id, run, action)
+            try:
+                saved = store.bump_state_version(self.root, chat_id)
+            except (OSError, ValueError, store.NotFound):
+                saved = None
+            state = self.conversation_state(chat_id, saved)
+        self.bus.publish('runs', chat=chat_id, state=state)
+        self.bus.publish('chat_saved', chat=chat_id)
+        return fact
+
+    def _controllable(self, chat_id, action):
+        """Whether 'all' has something to act on besides the calling step: a run to pause, or a run or chain to stop."""
+        chat, seen = self._seen_runs(chat_id)
+        if action == 'pause':
+            return any(r.get('state') in ('waiting', 'running') for r in seen.values())
+        step = self.loop.step_task(chat_id)
+        live_chain = getattr(step, 'chain', None) if step is not None else None
+        return (any(r.get('state') not in runs.FINAL and not (r.get('state') == 'pausing' and r.get('stop_requested'))
+                    for r in seen.values())
+                or any(c.get('status') in store.PAUSED and c['id'] != live_chain for c in store.open_chains(chat)))
+
+    def _control_one(self, chat_id, run, action):
+        """pause_run / stop_run on one run of the conversation: one write, then its carrier is cancelled or killed."""
+        chat, seen = self._seen_runs(chat_id)
+        record = seen.get(run)
+        if record is None:
+            raise ValueError(f'There is no run {run} in this conversation.')
+        current = record.get('state')
+        if current in runs.FINAL:
+            raise ValueError(f'Run {run} has already ended ({current}).')
+        if action == 'stop' and current == 'pausing' and record.get('stop_requested'):
+            raise ValueError(f'Run {run} is already stopping.')
+        delegated = record.get('kind') == 'delegated'
+        if action == 'pause':
+            if current not in ('waiting', 'running'):
+                raise ValueError(f'Run {run} is not running ({current}).')
+            change = (run, 'pause', {'reason': 'user'},
+                      {'status': 'stopped'} if not delegated and current == 'waiting' else None)
+        else:
+            card = None
+            if not delegated and current in ('waiting', 'paused'):
+                card = {'status': 'cancelled' if current == 'waiting' else 'stopped'}
+            change = (run, 'stop', {}, card)
+        _, applied, refused = store.apply_runs(self.root, chat_id, [change], live=self.runs.live_check)
+        if refused or not applied:
+            raise ValueError(f'Run {run} cannot be {"paused" if action == "pause" else "stopped"} now.')
+        self._run_actions(chat_id, applied)
+        return {'run': run, 'state': applied[0][1].get('state')}
+
+    def _pause_all(self, chat_id, state, step=True):
+        """Pause every waiting or running run, hold every open chain (one write), pause the live step (7.1). `step`
+        false: the live step goes on (the Assistant's pause_run all, 7.3)."""
         chat, seen = self._seen_runs(chat_id)
         changes = [(rid, 'pause', {'reason': 'user'}, {'status': 'stopped'} if r.get('kind') != 'delegated'
                     and r.get('state') == 'waiting' else None)
                    for rid, r in seen.items() if r.get('state') in ('waiting', 'running')]
         held = {chain['id']: {'held': True} for chain in store.open_chains(chat)}
         _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held)
-        step = self.loop.step_task(chat_id)
-        if step is not None and step.state in ('starting', 'running'):
+        live = self.loop.step_task(chat_id) if step else None
+        if live is not None and live.state in ('starting', 'running'):
             try:
-                self.pause(step.id)
+                self.pause(live.id)
             except ValueError:
                 pass
         self._run_actions(chat_id, applied)
@@ -1519,10 +1586,12 @@ class Hub:
 
     STOP_NOTICE = 'Not added to the conversation: you stopped this reply. Jobs it started keep their saved work.'
 
-    def _stop_all(self, chat_id, state):
+    def _stop_all(self, chat_id, state, step=True):
         """W8: every run not ended is stopped, every chain paused during a step closes `stopped` with the Stop notice
-        and loses its events, in one write; the live step is killed. Messages waiting in the inbox stay (7.1)."""
+        and loses its events, in one write; the live step is killed. Messages waiting in the inbox stay (7.1). `step`
+        false: the live step goes on and its chain stays open (the Assistant's stop_run all, 7.3)."""
         chat, seen = self._seen_runs(chat_id)
+        keep_step = not step
         step = self.loop.step_task(chat_id)
         live = step is not None and step.state in RUNNING
         live_chain = getattr(step, 'chain', None) if live else None
@@ -1550,7 +1619,7 @@ class Hub:
                     'chain': c['id']} for c in closing])
         for chain in investigations:
             self._stop_investigation(chat_id, chain)
-        if live:
+        if live and not keep_step:
             try:
                 self.kill(step.id)  # the step stops; its chain is closed when it ends (Hub._run, _close_turn)
             except ValueError:
@@ -3306,6 +3375,10 @@ class Hub:
                 parent.chain_id = chain_id  # the state takes the id its user item already carries
             if selected_mode != 'investigate':
                 parent.background_runs = True  # delegate returns at once (5.1)
+                if getattr(task, 'step_kind', None) == 'first':
+                    # pause_run / stop_run only in a step that answers the user's message (7.3), never in a wake-up
+                    # or resume step; _tools leaves them out with an @skill.
+                    parent.run_controls = lambda run, action: self.control_run(chat_id, run, action)
             parent.seen_history = len(fresh.get('history') or [])
             wake_inputs = (self._wake_inputs(fresh, chain_id, previous, task.events)
                            if resume and previous is not None and chain_id else None)
