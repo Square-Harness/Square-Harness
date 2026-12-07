@@ -50,7 +50,7 @@ function NoteEditor({ target, onDone }: { target: MemoryRef; onDone: () => void 
       </label>
       <label className="field">
         <span className="field-label">Note</span>
-        <span className="field-hint">The Assistant opens it when the description looks relevant.</span>
+        <span className="field-hint">The Assistant receives it with the description while there is room, and opens it otherwise.</span>
         <textarea rows={8} maxLength={4000} value={value.text} onChange={(event) => edit({ text: event.target.value })} />
       </label>
       {data?.sources && <p className="field-hint">Written in a turn that had read files or web pages. Check that it says nothing a source put there.</p>}
@@ -122,7 +122,24 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
   )
 }
 
-/** The line a conversation shows when the Assistant changed a note, with what the reader can do about it. */
+/** The notes of a project exactly as the user wrote them, to read beside an answer that reports them. */
+function ProjectNotes({ id, onClose }: { id: string; onClose: () => void }) {
+  const { data, error } = useLoad(() => api.project(id), [id])
+  return (
+    <Modal title={data ? data.project.name : 'Project notes'} icon={<NotesIcon />} wide onClose={onClose}>
+      <ErrorNote>{error}</ErrorNote>
+      {!data && !error && <Loading />}
+      {data && (data.project.notes.trim() ? <pre className="memory-exact">{data.project.notes}</pre>
+        : <p className="field-hint">This project has no notes.</p>)}
+      <div className="modal-actions">
+        <button type="button" className="btn btn-primary" onClick={onClose}>Done</button>
+      </div>
+    </Modal>
+  )
+}
+
+/** The line a conversation shows when the Assistant changed a note, with what the reader can do about it; or when
+ * it read the notes of another project, with a way to see their exact text. */
 export function MemoryNotice({ text, change }: { text: string; change: MemoryChange }) {
   const [state, setState] = useState<'idle' | 'busy' | 'undone'>('idle')
   const [failure, setFailure] = useState('')
@@ -131,9 +148,14 @@ export function MemoryNotice({ text, change }: { text: string; change: MemoryCha
   const undo = () => {
     setState('busy')
     setFailure('')
-    api.memoryUndo({ ...target, revision: change.revision }).then(() => setState('undone'),
+    api.memoryUndo({ ...target, revision: change.revision || '' }).then(() => setState('undone'),
       (reason) => { setFailure(message(reason)); setState('idle') })
   }
+  if (change.action === 'read') return <div className="notice memory-notice">
+    <NotesIcon size={14} /> <span>{text}</span>
+    {change.project && <button type="button" className="memory-notice-action" onClick={() => setPage(true)}>See the exact text</button>}
+    {page && change.project && <ProjectNotes id={change.project} onClose={() => setPage(false)} />}
+  </div>
   return <div className="notice memory-notice">
     <NotesIcon size={14} /> <span>{text}</span>
     {state === 'undone' ? <span> · Undone.</span> : <>
