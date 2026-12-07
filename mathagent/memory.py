@@ -38,6 +38,7 @@ _NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,63}\.md\Z')
 _FILE = 'settings.json'
 _FIELDS = ('name', 'description', 'type', 'created', 'modified', 'chat', 'sources')
 WRITES = ('create', 'str_replace', 'delete')
+DELETED = 'deleted:'  # the start of the revision a deletion leaves (_gone)
 OWN = {'user': 'INSTRUCTIONS.md', 'project': 'PROJECT.md'}  # the user's own file of each scope: never written here
 TALKS = 'conversations'  # the folder of a scope's earlier conversations
 _TALK = re.compile(r'[0-9a-f][0-9a-f-]{7,35}\.md\Z')  # one of them: the start of its ID, or all of it
@@ -306,6 +307,16 @@ def fold(text):
     return ''.join(c for c in unicodedata.normalize('NFKD', text) if not unicodedata.combining(c)).casefold()
 
 
+def _unfolded(text, at):
+    """The position in `text` of the character whose folded form holds position `at` of fold(text)."""
+    count = 0
+    for index, char in enumerate(text):
+        count += len(fold(char))
+        if count > at:
+            return index
+    return len(text)
+
+
 def _named(name):
     if not isinstance(name, str) or not _NAME.fullmatch(name):
         raise ValueError('Name a note with lower-case letters, digits and hyphens, ending in .md')
@@ -360,28 +371,42 @@ def write(folder, name, *, description, kind, text, revision=None, chat='', sour
     return read(folder, name)
 
 
-def remove(folder, name):
+def _gone(raw):
+    """The revision a deletion leaves: no file, and the version it removed (kept for undo)."""
+    return DELETED + hashlib.sha256(raw.encode()).hexdigest()
+
+
+def remove(folder, name, revision=None):
+    """Delete one note, keeping it for undo, and return the revision the deletion leaves. `revision`: the version
+    an editor loaded; a note changed since is left alone."""
     _named(name)
     with _locked(folder):
         path = folder / name
         if not path.is_file():
             raise FileNotFoundError('No such note')
         _regular(path)
-        _atomic_write(_previous(folder, name), _read(path, limit=4 * NOTE_CHARS + 2000).encode())
+        raw = _read(path, limit=4 * NOTE_CHARS + 2000)
+        if revision is not None and revision != hashlib.sha256(raw.encode()).hexdigest():
+            raise StaleNote('This note changed in the meantime. Reopen it to load the saved version.')
+        _atomic_write(_previous(folder, name), raw.encode())
         path.unlink()
+        return _gone(raw)
 
 
 def undo(folder, name, revision=None):
     """Put back what the last write or deletion of this note replaced. Returns whether the note exists now.
-    `revision` is the version that change left ('' for a deletion): a note changed again since is left alone."""
+    `revision` is the version that change left (for a deletion, the removed version: _gone): a note changed or
+    deleted again since is left alone. A deletion recorded before deletions had a revision gives ''."""
     _named(name)
     with _locked(folder):
         previous = _previous(folder, name)
         if not previous.is_file():
             raise FileNotFoundError('Nothing to undo for this note')
-        if revision is not None and revision != (_load(folder, name)[2] if (folder / name).is_file() else ''):
-            raise StaleNote('This note changed again since. Open your notes to edit it.')
         saved = _read(previous, limit=4 * NOTE_CHARS + 2000)
+        exists = (folder / name).is_file()
+        if revision is not None and revision != (_load(folder, name)[2] if exists else
+                                                 _gone(saved) if revision.startswith(DELETED) else ''):
+            raise StaleNote('This note changed again since. Open your notes to edit it.')
         if saved:
             _atomic_write(folder / name, saved.encode())
         elif (folder / name).is_file():
@@ -395,21 +420,58 @@ class Memory:
     notebook when it has one, and, read-only, those of the user's other projects."""
 
     def __init__(self, base, root, project_id=None, *, chat_id='', on_change=None, on_open=None, instructions='',
-                 notebook='', others=None, conversations=None):
+                 notebook='', others=None, conversations=None, notes=True):
         """`instructions`, `notebook`: the text of the user's two files as this turn received it.
         `others`: a function returning the user's other projects as {'id', 'name', 'notes'}, or None.
         `conversations`: None, or the earlier conversations: `listing(project_id)` gives those of one project
         (None: those held outside any project), newest first, as {'id', 'title', 'updated_at', 'messages'}, without
         the conversation that asks; `text(id)` gives one as (text, blocks), a block being (first line, last line,
         folded text) of one message.
-        `on_open(event)`: the Assistant read {'project': other} (another project's notes) or {'conversation': row}."""
-        self.root, self.project_id, self.conversations = root, project_id, conversations
-        self.scopes = {'user': user_notes(base)}
+        `on_open(event)`: the Assistant read {'project': other} (another project's notes) or {'conversation': row}.
+        `notes`: False for a reader of the other projects' notebooks only (the terminal).
+
+        The user's switches (load_settings) are read again before each command, so that switching notes off
+        takes effect in a turn already running. With notes off, for everything or for this conversation's
+        project, only the other projects' notebooks remain, which the user wrote; a project switched off keeps
+        its notes and conversations from the others, not its notebook. `writable` says whether this turn started
+        with notes to keep."""
+        self.base, self.root, self.project_id = base, root, project_id
+        self._scopes = {'user': user_notes(base)} if notes else {}
         self.own = {'user': instructions or ''}
         if project_id:
-            self.scopes['project'] = project_notes(root, project_id)
+            if notes:
+                self._scopes['project'] = project_notes(root, project_id)
             self.own['project'] = notebook or ''
+        self._conversations = conversations if notes else None
+        self.notes = notes
         self.chat_id, self.on_change, self.on_open, self.others = chat_id, on_change, on_open, others
+        self._refresh()
+        self.writable = bool(self.scopes)
+
+    def _refresh(self):
+        """Apply the user's switches as they stand now."""
+        switches = load_settings(self.base) if self.notes else {'enabled': False, 'projects_off': []}
+        self.closed = set(switches['projects_off'])
+        self.off = (None if not self.notes else 'all' if not switches['enabled']
+                    else 'project' if self.project_id in self.closed else None)
+        self.scopes = {} if self.off else dict(self._scopes)
+        self.conversations = None if self.off else self._conversations
+
+    def _unavailable(self):
+        """Why this turn has no note scope."""
+        if not self.notes:
+            return f'Notes are not available here. The notebooks of the user\'s projects are under {ROOT}/projects'
+        return ('The user switched notes off' + (' for this project' if self.off == 'project' else '') + ': no note '
+                f'can be read or kept in this conversation. The notebooks of the user\'s other projects are under {ROOT}/projects')
+
+    def _closed(self, scope):
+        """Whether `scope` is another project of which only the notebook can be read: this turn has no notes, or
+        the user switched that project's notes off."""
+        return scope.startswith('projects/') and (not self.scopes or self._other(scope)['id'] in self.closed)
+
+    def _only_notebook(self, scope):
+        return (f'Only the notebook of the project “{self._other(scope)["name"]}”, {ROOT}/{scope}/{OWN["project"]}, can '
+                'be read' + (': the user switched its notes off' if self.scopes else ' here'))
 
     def _others(self):
         """The user's other projects by the name their folder has in the tree: the project's name in lower case
@@ -433,12 +495,14 @@ class Memory:
         return self.own[scope] if scope in self.own else self._other(scope)['notes']
 
     def _entries(self, scope):
+        if self._closed(scope):
+            return []
         return [(f'{ROOT}/{scope}/notes/{note["name"]}.md', note) for note in notes(self._folder(scope))]
 
     def _talks(self, scope):
         """The earlier conversations of a scope, newest first, each with the path it has in the tree: the start of
         its ID, and all of it when two start alike."""
-        if self.conversations is None:
+        if self.conversations is None or self._closed(scope):
             return []
         rows = self.conversations.listing({'user': None, 'project': self.project_id}[scope] if scope in self.scopes
                                           else self._other(scope)['id'])
@@ -464,7 +528,10 @@ class Memory:
         one changes only the end of the block.
 
         `worker`: the block for a worker, which cannot open a note: the notes whose text fits and nothing else
-        ('' when there is none)."""
+        ('' when there is none). With notes off, the block only names the other projects' notebooks."""
+        self._refresh()
+        if not self.scopes:
+            return '' if worker else '\n\n'.join(part for part in (f'({self._unavailable()}.)', self.others_context()) if part)
         rows = [(scope, path, note) for scope in self.scopes for path, note in self._entries(scope)]
         full, listed, room = {}, set(), chars - len(CONTEXT) - 120
         # The recent conversations of this conversation's own scope take their lines first, at most a quarter of
@@ -519,8 +586,9 @@ class Memory:
                     lines.append(f'[{len(talks) - len(recent)} older: view {folder}, or search it]')
             if here == 'project' and self.conversations.listing(None):
                 lines += ['', f'Conversations held outside any project: {ROOT}/user/{TALKS}']
-            if others:
-                lines.append(OTHER_TALKS.format(example=f'{ROOT}/projects/{next(iter(self._others()))}/{TALKS}'))
+            open_ = [slug for slug, project in self._others().items() if project['id'] not in self.closed]
+            if open_:
+                lines.append(OTHER_TALKS.format(example=f'{ROOT}/projects/{open_[0]}/{TALKS}'))
         return CONTEXT + '\n'.join(lines)
 
     def other_names(self):
@@ -581,6 +649,8 @@ class Memory:
             raise ValueError(f'{ROOT} holds user, project and projects' + (
                 f'. Earlier conversations are under {ROOT}/user/{TALKS}' + (f' and {ROOT}/project/{TALKS}' if 'project' in self.scopes else '')
                 if self.conversations is not None else ''))
+        if scope in ('user', 'project') and not self.scopes:
+            raise ValueError(self._unavailable())
         if scope == 'project' and 'project' not in self.scopes:
             raise ValueError('This conversation has no project: only user notes are available. A fact or decision '
                              f'about the user\'s work that later conversations need goes under {ROOT}/user/notes')
@@ -602,6 +672,8 @@ class Memory:
                 elif not _TALK.fullmatch(rest[1]):
                     raise ValueError(f'Name an earlier conversation as {ROOT}/{scope}/{TALKS} lists it')
                 name = rest[1]
+        if folder and scope.startswith('projects/') and self._closed(scope):
+            raise ValueError(self._only_notebook(scope))
         if note and folder == TALKS:
             raise ValueError('Earlier conversations are read-only. Keep what later conversations need as a note under '
                              f'{ROOT}/user/notes' + (f' or {ROOT}/project/notes' if 'project' in self.scopes else ''))
@@ -626,6 +698,9 @@ class Memory:
             raise ValueError('The command is one of ' + ', '.join(allowed))
         if set(args) - allowed[command] - {'command'}:
             raise ValueError(f'{command} takes only: ' + ', '.join(sorted(allowed[command])))
+        self._refresh()
+        if command in WRITES and not self.writable:
+            raise ValueError(self._unavailable() if not self.scopes else 'Notes are read-only in this conversation')
         if command == 'view':
             return self._view(args, budget)
         if command == 'search':
@@ -639,10 +714,10 @@ class Memory:
         if command == 'delete':
             try:
                 description = read(folder, name)['description']
-                remove(folder, name)
+                revision = remove(folder, name)
             except FileNotFoundError:
                 raise ValueError(f'{path} does not exist') from None
-            return self._changed('deleted', scope, name, path, {'description': description, 'revision': ''})
+            return self._changed('deleted', scope, name, path, {'description': description, 'revision': revision})
         old, new = args.get('old_str'), args.get('new_str', '')
         if not isinstance(old, str) or not old or not isinstance(new, str):
             raise ValueError('str_replace needs the exact passage to replace (old_str) and its replacement (new_str)')
@@ -721,14 +796,20 @@ class Memory:
                     **({} if folder else {'files': [self._own(s) for s in scopes]}),
                     'notes': shown, 'total': len(entries),
                     **({'note': 'Use search to find the notes not listed here.'} if len(shown) < len(entries) else {}),
-                    **({'earlier_conversations': [f'{ROOT}/{s}/{TALKS} — {len(self._talks(s))}, read-only' for s in scopes]}
-                       if self.conversations is not None and not folder else {}),
-                    **({} if scope or 'project' in self.scopes else {'project': 'This conversation has no project.'}),
+                    **({'earlier_conversations': [f'{ROOT}/{s}/{TALKS} — {len(self._talks(s))}, read-only'
+                                                  for s in scopes if not self._closed(s)]}
+                       if self.conversations is not None and not folder and not self._closed(scope or '') else {}),
+                    **({} if scope or 'project' in self.scopes else {'project': 'This conversation has no project.'}
+                       if self.scopes else {'unavailable': self._unavailable()}),
+                    **({'only_notebook': self._only_notebook(scope)} if scope and self._closed(scope) else {}),
                     **({'other_projects': f'{len(others)} under {ROOT}/projects. ' + OTHER_PROJECTS} if others and not scope else {})}
         foreign = {} if scope in self.scopes else {'reminder': FOREIGN}
         if folder == TALKS:
             path, row = self._talk(scope, name)
-            text, _ = self.conversations.text(row['id'])
+            try:
+                text, _ = self.conversations.text(row['id'])
+            except LookupError:
+                raise ValueError(f'{path} was deleted in the meantime') from None
             if self.on_open is not None:
                 # The answer will be a report of it, in the Assistant's words: the interface offers the conversation itself.
                 self.on_open({'conversation': row})
@@ -773,7 +854,10 @@ class Memory:
         def row(path, lines):
             """The row of one matching unit: `lines` are its (where, text)."""
             where, line = max(lines, key=lambda item: sum(word in fold(item[1]) for word in words))
-            at = min((found for found in (fold(line).find(word) for word in words) if found >= 0), default=0)
+            folded = fold(line)
+            at = min((found for found in (folded.find(word) for word in words) if found >= 0), default=0)
+            if len(folded) != len(line):  # folding changed lengths (Hangul, ligatures, '…'): back to the line itself
+                at = _unfolded(line, at)
             low = max(0, at - 100)
             return f'{path}:{where}: ' + ('…' if low else '') + ' '.join(line[low:low + 300].split()) + ('…' if low + 300 < len(line) else '')
 
@@ -803,20 +887,26 @@ class Memory:
                 lines = [('description', note['description']), *enumerate(body.splitlines(), 1)]
                 if holds(fold('\n'.join(text for _, text in lines))):
                     keep(row(path, lines))
-            for path, talk in (self._talks(s) if folder in ('', TALKS) else []):
-                if state['read'] > SEARCH_CHARS:
-                    state['skipped'] += 1
-                    continue
+        # The conversations of every scope searched, newest first, so that the reading allowance skips the oldest.
+        talks = sorted(((path, talk) for s in ([scope] if scope else self.scopes) for path, talk in
+                        (self._talks(s) if folder in ('', TALKS) else [])), key=lambda pair: pair[1]['updated_at'], reverse=True)
+        for path, talk in talks:
+            if state['read'] > SEARCH_CHARS:
+                state['skipped'] += 1
+                continue
+            try:
                 text, blocks = self.conversations.text(talk['id'])
-                state['read'] += len(text)
-                found = [(first, last) for first, last, folded in blocks if holds(folded)]
-                lines = text.splitlines() if found else []
-                for first, last in found[:SEARCH_EACH]:
-                    keep(row(path, list(enumerate(lines[first - 1:last], first))))
-                if len(found) > SEARCH_EACH:
-                    total += len(found) - SEARCH_EACH
-                    keep(f'{path}: {len(found) - SEARCH_EACH} more messages of this conversation match')
-                    total -= 1
+            except LookupError:  # deleted since it was listed
+                continue
+            state['read'] += len(text)
+            found = [(first, last) for first, last, folded in blocks if holds(folded)]
+            lines = text.splitlines() if found else []
+            for first, last in found[:SEARCH_EACH]:
+                keep(row(path, list(enumerate(lines[first - 1:last], first))))
+            if len(found) > SEARCH_EACH:
+                total += len(found) - SEARCH_EACH
+                keep(f'{path}: {len(found) - SEARCH_EACH} more messages of this conversation match')
+                total -= 1
         notes = []
         if len(matches) < total:
             notes.append('More match: narrow the query or the folder.')

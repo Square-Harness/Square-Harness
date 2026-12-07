@@ -527,23 +527,26 @@ def _without_notes(messages):
     The notes describe the user beyond this conversation: a worker has no use for the list of them or for a
     note being written, and its saved requests go into feedback reports as plain text, where nothing removes
     them (found by hand: a reference check's request held the notes of the user). A file the user wrote and
-    the Assistant read with the same tool (another project's notebook) stays: work delegated from it needs it."""
-    dropped = set()
+    the Assistant read with the same tool (another project's notebook) stays: work delegated from it needs it.
+    The decision is taken on the call: one whose result is not in `messages` (a note written in the same message
+    as the delegation) is dropped."""
+    kept_ids = set()
     for message in messages:
         if message.get('role') == 'tool' and message.get('tool_name') == 'memory':
             try:
                 result = loads(message.get('content', ''))
             except (TypeError, ValueError):
                 result = None
-            if not (isinstance(result, dict) and 'written_by' in result):
-                dropped.add(message.get('tool_call_id'))
+            if isinstance(result, dict) and 'written_by' in result:
+                kept_ids.add(message.get('tool_call_id'))
     kept = []
     for message in messages:
-        if message.get('role') == 'tool' and message.get('tool_name') == 'memory' and message.get('tool_call_id') in dropped:
+        if message.get('role') == 'tool' and message.get('tool_name') == 'memory' and message.get('tool_call_id') not in kept_ids:
             continue
         calls = message.get('tool_calls')
-        if calls and any(call.get('id') in dropped for call in calls):
-            calls = [call for call in calls if call.get('id') not in dropped]
+        dropped = [call for call in calls or () if (call.get('function') or {}).get('name') == 'memory' and call.get('id') not in kept_ids]
+        if dropped:
+            calls = [call for call in calls if call not in dropped]
             if not calls and not (message.get('content') or '').strip():
                 continue
             message = {key: value for key, value in message.items() if key != 'tool_calls'}
@@ -749,6 +752,10 @@ class Orchestrator:
         messages, archived = [], []
         for index, original in enumerate(history):
             item = copy.deepcopy(original)
+            if item['role'] == 'tool' and item.get('tool_name') == 'memory':
+                # Notes and earlier conversations are read again with the memory tool, never from this archive:
+                # an archived copy would reach workers and feedback reports under another tool's name.
+                continue
             if item['role'] == 'tool' or (item['role'] == 'assistant' and len(item.get('content', '').encode()) > getattr(getattr(self.agent, 'workspace', None), 'result_chars', 6000)):
                 text = self._conversation_text(item)
                 archived.append({'index': index, 'tool': item.get('tool_name'),
@@ -948,7 +955,7 @@ class Orchestrator:
             {'index': {'type': 'integer'}, 'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}},
             ['index', 'start_line', 'end_line'])]
         if getattr(self.agent, 'memory', None) is not None:
-            tools.append(memory.Memory.schema())
+            tools.append(memory.Memory.schema(read_only=not self.agent.memory.writable))
         if self._slides_design() and self._slides_designed_now() is None and not self.state.get('required_mode'):
             tools[0]['function']['parameters']['properties']['talk'] = {
                 'type': 'string', 'enum': list(TALK_CHOICES), 'description':
@@ -1353,7 +1360,7 @@ class Orchestrator:
             parts.append(POLICY_WRITE)
         if 'file_changes' in names:
             parts.append(self.agent.file_versions.context())
-        if 'memory' in names:
+        if 'memory' in names and getattr(getattr(self.agent, 'memory', None), 'writable', False):
             parts.append(memory.POLICY)
         office = getattr(self.agent, 'office', None)
         if office is not None and office.offered:
@@ -2066,6 +2073,8 @@ class Orchestrator:
                 if not 0 <= index < len(self.state['history']) or not 1 <= start <= end:
                     raise ValueError('Invalid archived conversation range')
                 record = self.state['history'][index]
+                if record.get('role') == 'tool' and record.get('tool_name') == 'memory':
+                    raise ValueError('That record was read with the memory tool: read it again with memory')
                 text = self._conversation_text(record)
                 lines = text.splitlines()
                 if start > len(lines) or end > len(lines):

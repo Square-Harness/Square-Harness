@@ -1010,9 +1010,9 @@ export const api = {
   memorySettings: (value: { enabled: boolean; projects_off: string[] }) => post<{ enabled: boolean; projects_off: string[] }>('/api/memory/settings', value),
   memoryRead: (note: MemoryRef) => post<MemoryNote & { text: string }>('/api/memory/read', note),
   memorySave: (note: MemoryRef & { description: string; type: MemoryType; text: string; revision: string }) => post<MemoryNote & { text: string }>('/api/memory/save', note),
-  memoryDelete: (note: MemoryRef) => post<{ deleted: boolean }>('/api/memory/delete', note),
+  memoryDelete: (note: MemoryRef & { revision: string }) => post<{ deleted: boolean }>('/api/memory/delete', note),
   /** The user moves a note into their own file: their instructions, or the project notebook. */
-  memoryPromote: (note: MemoryRef) => post<{ moved: boolean }>('/api/memory/promote', note),
+  memoryPromote: (note: MemoryRef & { revision: string }) => post<{ moved: boolean }>('/api/memory/promote', note),
   memoryUndo: (note: MemoryRef & { revision: string }) => post<{ exists: boolean }>('/api/memory/undo', note),
   /** `pending`: dropped on a message box, so the file stays only once that message is sent. */
   upload: async (file: File, project_id?: string | null, pending = false) => {

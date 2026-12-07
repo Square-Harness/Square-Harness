@@ -1010,9 +1010,14 @@ def memory_save(h, body):
     return value
 
 
+def _revision(body):
+    """The version of a note the user's editor loaded, or None from a client that does not send it."""
+    return body.get('revision') if isinstance(body.get('revision'), str) else None
+
+
 @route('POST', '/api/memory/delete')
 def memory_delete(h, body):
-    _note(memory.remove, h.server.hub, body)
+    _note(lambda folder, name: memory.remove(folder, name, revision=_revision(body)), h.server.hub, body)
     h.server.hub.bus.publish('memory')
     return {'deleted': True}
 
@@ -1028,6 +1033,8 @@ def memory_promote(h, body):
         note = memory.read(folder, body.get('name'))
     except FileNotFoundError as exc:
         raise store.NotFound(str(exc)) from None
+    if _revision(body) not in (None, note['revision']):
+        raise memory.StaleNote('This note changed in the meantime. Reopen it to load the saved version.')
     if scope == 'user':
         current = personalization.load(hub.base)
         personalization.save(hub.base, macros=current['macros'], revision=current['revision'],
@@ -1038,7 +1045,7 @@ def memory_promote(h, body):
         hub.update_project(project, revision=current['revision'],
                            notes='\n\n'.join(part for part in (current['notes'].rstrip(), note['text'].strip()) if part))
         hub.bus.publish('projects')
-    memory.remove(folder, body.get('name'))
+    memory.remove(folder, body.get('name'), revision=note['revision'])
     hub.bus.publish('memory')
     return {'moved': True}
 
@@ -1048,8 +1055,7 @@ def memory_undo(h, body):
     """Put back what the last change of this note replaced (the Undo of a "Saved to memory" line)."""
     hub = h.server.hub
     try:
-        exists = memory.undo(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'),
-                             body.get('revision') if isinstance(body.get('revision'), str) else None)
+        exists = memory.undo(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'), _revision(body))
     except FileNotFoundError as exc:
         raise store.NotFound(str(exc)) from None
     hub.bus.publish('memory')

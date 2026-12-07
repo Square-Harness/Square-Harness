@@ -626,8 +626,24 @@ The source of truth for the machine-readable version is
   direct with the text, 45 of 80 without; requests that refer to no other
   conversation kept their routes). The Assistant then puts what it found into the
   task it delegates; Write-Up refuses such a task, because its material is files
-  or the current conversation's record. A project whose notes are switched off
-  lists no conversation. Every Assistant call carries the policy text and the
+  or the current conversation's record. The switches (`memory.load_settings`) are
+  applied by `Memory` itself, read again before each command (`Memory._refresh`),
+  so that every path obeys them, the terminal included. With notes off for
+  everything or for the turn's project, the turn keeps a `Memory` with no note
+  scope and no conversation (`writable` False): the read-only schema, no
+  `memory.POLICY`, no `remember` flag (`route_request(keeps_notes=False,
+  notebooks=True)`), and only the other projects' notebooks, which the user wrote
+  (main read them before the memory existed). A project switched off keeps its
+  notes and conversations from the others (`Memory._closed`). The terminal builds
+  `Memory(notes=False)`. A resumed turn whose notes were switched off meanwhile
+  gets a standing context and `notes_context` without them. `_without_notes`
+  decides on the call: a memory call whose result is not in the copy (a note
+  written in the same message as a delegation) is dropped. Memory results are
+  never archived for `read_conversation`, which refuses them: an archived copy
+  reached workers and feedback bundles under another tool's name. A deletion
+  leaves the revision `deleted:<hash of the removed version>`, so an Undo cannot
+  restore a version deleted later; Delete and Move on the Memory page send the
+  revision the editor loaded. Every Assistant call carries the policy text and the
   tool description: keep both short (`tests/test_openrouter.py` fits the answer
   ceiling into a 64k context, which the fixed prompt nearly fills).
 - **File tools.** New GUI workspaces allow each group in `tools.READ_GROUPS`

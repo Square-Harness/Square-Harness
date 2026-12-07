@@ -962,10 +962,12 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
   // a literature check, which keeps its citation mark; older critique and exploration chats
   // keep their own mark.
   let mark: ChatMode | 'check' | 'investigate' = mode
-  const flush = (key: number) => {
+  // The wrapper is keyed by its first step, which does not change as later steps arrive: a key taken from the
+  // step that closes it remounted every block, and lost a memory notice's open dialog, when a route card came.
+  const flush = () => {
     if (!blocks.length) return
     out.push(
-      <div key={'answer' + key} className="entry message message-model">
+      <div key={'answer' + String(blocks[0].key)} className="entry message message-model">
         <ModelMark title={mark === 'investigate' ? 'Investigation' : mark === 'check' ? 'Literature Check' : mark === 'free' ? undefined : MODES[mark].label} />
         <div className="message-body">{blocks}</div>
       </div>,
@@ -977,12 +979,12 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
   for (let i = 0; i < steps.length; i++) {
     const { item, index } = steps[i]
     if (item.role === 'route') {
-      flush(index)
+      flush()
       const batch = mode === 'free' && item.orchestrated ? groups.get(index) : undefined
       if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
       else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {
-      if (markFor(item) !== mark) { flush(index); mark = markFor(item) }
+      if (markFor(item) !== mark) { flush(); mark = markFor(item) }
       const calls = item.tool_calls || []
       const results: TranscriptItem[] = []
       while (i + 1 < steps.length && steps[i + 1].item.role === 'tool' && results.length < calls.length) results.push(steps[++i].item)
@@ -1044,7 +1046,7 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
     }
   }
   if (officeCard && officeIndex === undefined) blocks.push(officeCard)
-  flush(-1)
+  flush()
   return <>{out}</>
 }
 

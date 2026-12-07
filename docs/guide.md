@@ -289,12 +289,18 @@ lists every note, about you and by project. There you can read, edit and delete 
 note, move it into the text you write yourself (**Move to my instructions** adds it
 to the instructions of Personalization, **Move to project notes** to the project's
 notes), and switch notes off, for everything or for one project: nothing is then
-saved or given to the Assistant, and the existing notes are kept. A note is a
+saved or given to the Assistant, and the existing notes are kept. A conversation of
+a project switched off neither keeps nor receives notes, not even those about you,
+and the other projects see neither its notes nor its earlier conversations. Project
+notebooks stay readable when you name the project, notes on or off: they are text you
+wrote. A switch takes effect at once: a turn already running saves nothing more,
+and one resumed afterwards loses the notes it was given. A note is a
 reminder written by a model. It is never evidence for a mathematical statement, and
 the Assistant cannot change your instructions or your project notes, which only you
 write. A note written in a turn that had read files or web pages is marked
 **sources read**. Notes are left out of feedback reports and of shared
-conversations. The terminal neither keeps nor uses notes.
+conversations. The terminal neither keeps nor uses notes; it reads a project's
+notebook when you name the project.
 
 **Earlier conversations.** The Assistant can read your earlier conversations: those
 of the current project, those held outside any project and, when you name another

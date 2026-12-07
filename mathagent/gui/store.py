@@ -116,6 +116,8 @@ _RESEARCH_ARTIFACT = re.compile(r'[0-9]{4,}-[A-Za-z0-9_-]+\.md\Z')
 _cache_lock = threading.RLock()
 _cache = {}
 _cached_files = {}  # path -> (file version, keys for this file in _cache)
+_CACHE_EACH = 512  # views kept per use; a use that fills its share is emptied alone
+_cache_counts = {}  # use -> views of that use in _cache
 _UNREAD = object()
 
 
@@ -141,6 +143,19 @@ def _forget_cached_file(path):
         if group is not None:
             for key in group[1]:
                 del _cache[key]
+                _cache_counts[key[1]] -= 1
+
+
+def _forget_use(use):
+    """Empty one use's views: a listing of many conversations and the memory tool's reading of them each have
+    their own share, so that one does not empty the other's (found: from 256 conversations, every search and
+    listing read all of them again)."""
+    for key in [key for key in _cache if key[1] == use]:
+        del _cache[key]
+        group = _cached_files.get(key[0])
+        if group is not None:
+            group[1].discard(key)
+    _cache_counts[use] = 0
 
 
 def _cache_view(path, use, revision=None, *, create=True):
@@ -158,11 +173,12 @@ def _cache_view(path, use, revision=None, *, create=True):
         group = _cached_files.get(path)
         if group is not None and group[0] != version:
             _forget_cached_file(path)
-        if key not in _cache and len(_cache) >= 512:
-            _cache.clear()
-            _cached_files.clear()
+        if key not in _cache and _cache_counts.get(use, 0) >= _CACHE_EACH:
+            _forget_use(use)
         # An in-flight reader can finish filling its old view without replacing this one.
         view = _CachedView(version, revision)
+        if key not in _cache:
+            _cache_counts[use] = _cache_counts.get(use, 0) + 1
         _cache[key] = view
         _cached_files.setdefault(path, (version, set()))[1].add(key)
         return view
@@ -1355,8 +1371,9 @@ def save_direct_reading(root, chat_id, record):
 @_locked_chat
 def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=None, *, files=(), attached_files=(), user_content=None,
                 project_snapshot=None, image_refs=(), job_id=None, source_coverage=None, display_answer=None,
-                readings=None, reasoning_effort=None, model=None):
-    """Save a completed turn: exact model context plus an append-only transcript."""
+                readings=None, reasoning_effort=None, model=None, read=()):
+    """Save a completed turn: exact model context plus an append-only transcript. `read`: the lines saying what the
+    turn read of the user's notebooks, put at the start of the answer."""
     chat = load_chat(root, chat_id)
     start = max(i for i, m in enumerate(history) if m.get('role') == 'user')
     calls = [call for call in calls if not call.get('discarded')]
@@ -1406,6 +1423,8 @@ def commit_turn(root, chat_id, history, calls, notices, echo_user=True, mode=Non
                 figures.append(experiment)
         items.append(item)
     items.extend(figures)
+    first = 1 if items and items[0]['role'] == 'user' else 0
+    items[first:first] = [dict(item) for item in read]
     if notices:
         items.append({'role': 'notice', 'content': '\n'.join(dict.fromkeys(notices)), 'time': stamp})
     # The model context may drop old turns to fit; the transcript never does.

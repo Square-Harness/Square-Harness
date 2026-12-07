@@ -382,10 +382,16 @@ def main():
                       not args.no_think, args.mode, args.max_rounds,
                       seed=args.seed, temperature=args.temperature, top_p=args.top_p)
         agent.document_output_cap = args.specialist_output_tokens
-        # Read-only: the terminal keeps no notes. It reads a project's notebook when a request names that project.
+        # The terminal keeps and reads no notes. It reads a project's notebook when a request names that project.
         from . import memory
         from .gui import projects
-        workspace.notes = memory.Memory(workspace.root, workspace.root, others=lambda: projects.list_projects(workspace.root))
+
+        def notebooks():
+            try:
+                return projects.list_projects(workspace.root)
+            except (OSError, ValueError):  # a folder whose `projects` entry is not the interface's: no notebook
+                return []
+        workspace.notes = memory.Memory(workspace.root, workspace.root, others=notebooks, notes=False)
         agent.project_context = workspace.notes.others_context()
     except (AgentError, OSError, ValueError) as e:
         ui.say(str(e))

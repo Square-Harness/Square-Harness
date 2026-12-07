@@ -674,7 +674,8 @@ class ModeOrchestrator(Orchestrator):
         if prep is None:
             last = self.state.get('last_call') or {}
             # A resumed pre-fix preparation must not receive another large call.
-            calls = self.state.get('main_calls', 0) - (self.state.get('note_first') or {}).get('calls', 0)
+            note = self.state.get('note_first') or {}
+            calls = self.state.get('main_calls', 0) - note.get('used', note.get('calls', 0))
             oversized = calls > 0 and last.get('output_limit', 0) > PROOF_PREP_OUTPUT
             prep = {'calls': PROOF_PREP_CALLS if oversized else calls,
                     'tokens': PROOF_PREP_CALLS * PROOF_PREP_OUTPUT if oversized else calls * PROOF_PREP_OUTPUT,
@@ -740,6 +741,7 @@ class ModeOrchestrator(Orchestrator):
         payload = self._mode_payload(tools)
         if ((self.state.get('proof_routing') or {}).get('remember') and not self.state.get('note_first')
                 and not self.state.get('main_calls')
+                and getattr(getattr(self.agent, 'memory', None), 'writable', False)
                 and any(tool['function']['name'] == 'memory' for tool in payload.get('tools') or ())):
             payload['messages'][0]['content'] += memory.NOTE_REMINDER
         prepare = self.state.get('write_prepare')
@@ -1128,17 +1130,26 @@ class ModeOrchestrator(Orchestrator):
         to keep, the Assistant gets a short call first, with the memory tool only and the instruction to
         write the note or decline. It runs once per turn; a failure costs the note, never the turn."""
         state = self.state
-        if state.get('note_first') or getattr(self.agent, 'memory', None) is None:
+        note = state.get('note_first')
+        if (note and note['status'] != 'running') or not getattr(getattr(self.agent, 'memory', None), 'writable', False):
             return
-        state['note_first'] = {'status': 'running', 'calls': 0}
-        self._save()
+        # A step stopped by Stop or a restart ('running' when the turn resumes) goes on with the calls it has left.
+        resumed = note is not None
+        if note is None:
+            state['note_first'] = note = {'status': 'running', 'calls': 0, 'ids': [], 'main_calls': state.get('main_calls', 0)}
+            self._save()
         tools = [tool for tool in self._tools() if tool['function']['name'] == 'memory']
+
+        def written():
+            return any(message.get('role') == 'tool' and message.get('tool_call_id') in note.get('ids', ())
+                       and '"status"' in str(message.get('content')) for message in state['messages'])
         try:
             # A view and the write it prepares, or two notes: each call's writes are run before the next call.
-            while tools and state['note_first']['calls'] < NOTE_FIRST_CALLS and self._action_room() and self._call_room():
+            while (tools and not written() and note['calls'] < NOTE_FIRST_CALLS and self._action_room()
+                   and self._call_room()):
                 payload = Orchestrator._payload(self, tools, instruction=memory.NOTE_FIRST,
                                                 output_cap=output_limit(self.agent, 'assistant', MAIN_PREDICT))
-                state['note_first']['calls'] += 1
+                note['calls'] += 1
                 self._save()
                 try:
                     assistant, warning = Orchestrator._stream(self, payload)
@@ -1150,15 +1161,23 @@ class ModeOrchestrator(Orchestrator):
                 calls = [call for call in assistant.get('tool_calls') or []
                          if isinstance(call, dict) and (call.get('function') or {}).get('name') == 'memory']
                 if warning or not calls:
+                    note['declined'] = not warning
                     break
                 self._prepare_calls({'role': 'assistant', 'content': '', 'tool_calls': calls})
+                note.setdefault('ids', []).extend(call['id'] for call in calls)
+                self._save()
                 Orchestrator._complete_pending(self)
                 if all((call['function'].get('arguments') or {}).get('command') in memory.WRITES for call in calls):
                     break  # Written. Another call follows only a read, which prepares a write.
-            state['note_first']['status'] = 'complete'
+            note['status'] = 'complete'
+            if resumed and not written() and not note.get('declined'):
+                self._warning('A note for later conversations could not be saved in this turn; say it again to have it kept.')
         except AgentError as exc:
-            state['note_first'].update(status='failed', error=str(exc)[:300])
+            note.update(status='failed', error=str(exc)[:300])
             self._warning('A note for later conversations could not be saved in this turn; say it again to have it kept.')
+        # The main calls the step used, retries replaced by the provider wrapper included (Proof preparation counts
+        # the calls after it).
+        note['used'] = state.get('main_calls', 0) - note.get('main_calls', 0)
         self._save()
 
     def _complete_routing(self, allow_tools):
@@ -1211,7 +1230,8 @@ class ModeOrchestrator(Orchestrator):
                                              web_context={'as_of_utc': state.get('as_of'),
                                                           'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
                                              **({'office_context': True} if office is not None and office.offered else {}),
-                                             **({'keeps_notes': True, 'other_projects': self.agent.memory.other_names(),
+                                             **({'keeps_notes': self.agent.memory.writable, 'notebooks': True,
+                                                 'other_projects': self.agent.memory.other_names(),
                                                  'earlier_conversations': self.agent.memory.conversations is not None}
                                                 if getattr(self.agent, 'memory', None) is not None else {}))
             except AgentError as exc:

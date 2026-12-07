@@ -72,7 +72,7 @@ REMEMBER = ('The Assistant keeps short notes for later conversations with this u
             'tasks: route the work of the message exactly as you would without it, and keep in each task\'s request '
             'any preference of the message that applies to that task.')
 
-# Sent with REMEMBER: what only the Assistant can read. Without it the routing step sent "what does the Fourier
+# Sent whenever the Assistant has its memory tool, notes on or off: what only the Assistant can read. Without it the routing step sent "what does the Fourier
 # series notebook say about its open question?" to an Explore worker, which has no such notebook (live, 2 of 4).
 NOTEBOOKS = ('Each project of the user has notes (its notebook). They are not workspace files: only the Assistant can '
              'read them, with its own tool, for the current project and for the others (other_projects gives their '
@@ -80,7 +80,7 @@ NOTEBOOKS = ('Each project of the user has notes (its notebook). They are not wo
              'use them (their conventions, decisions or open questions), is route direct: the Assistant reads them and '
              'starts any further work itself.')
 
-# Sent with REMEMBER when the Assistant can read the user's earlier conversations. Without it, a request that needs
+# Sent with NOTEBOOKS when the Assistant can read the user's earlier conversations. Without it, a request that needs
 # one and a skill went straight to the skill, which cannot read them: "find a reference for the theorem you used
 # the other day" reached the reference check as "the theorem used in the earlier conversation" (live, 3 of 3).
 EARLIER = ('The user has earlier conversations with the Assistant, saved apart from this one. They are not workspace '
@@ -747,7 +747,7 @@ def _inspection(inspect, request):
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
                   temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
-                  other_projects=(), earlier_conversations=False):
+                  notebooks=False, other_projects=(), earlier_conversations=False):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -758,10 +758,11 @@ Assistant can still delegate, and the routing is tried again if the turn resumes
 `overview` lists the workspace's files (tools.workspace_overview) and `known_files` their paths, which a task
 may name like attachments. `inspect(tool, arguments)` runs search_text or read_file for the routing step when
 it asks to look at files before deciding (route "inspect"), while inspections supply new evidence.
-`keeps_notes`: the Assistant has its notes this turn; the decision then also says whether the message holds
-something to keep ("remember"), which the controller needs when it starts the work without the Assistant, and
-is told that the Assistant alone reads the notebooks of the user's projects (`other_projects`: their names)
-and, with `earlier_conversations`, the user's earlier conversations.
+`keeps_notes`: the Assistant keeps notes this turn; the decision then also says whether the message holds
+something to keep ("remember"), which the controller needs when it starts the work without the Assistant.
+`notebooks` (implied by `keeps_notes`): the routing step is told that the Assistant alone reads the notebooks of
+the user's projects (`other_projects`: their names) and, with `earlier_conversations`, the user's earlier
+conversations.
 """
     timeout = getattr(client, 'timeout', None)
     if (timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
@@ -790,6 +791,7 @@ and, with `earlier_conversations`, the user's earlier conversations.
                                     'routed to their usual specialists when also requested.')
     if keeps_notes:
         material['assistant_notes'] = REMEMBER
+    if keeps_notes or notebooks:
         material['project_notebooks'] = NOTEBOOKS
         material['other_projects'] = [name for name in other_projects if isinstance(name, str)]
         if earlier_conversations:

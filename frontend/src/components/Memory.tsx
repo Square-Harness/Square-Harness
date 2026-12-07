@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, type MemoryChange, type MemoryNote, type MemoryRef, type MemoryType } from '../api'
 import { href } from '../router'
 import { useTick } from '../store'
@@ -15,6 +15,7 @@ const TYPES: { id: MemoryType; name: string }[] = [
   { id: 'reference', name: 'Pointer' },
 ]
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
+type Switches = { enabled: boolean; projects_off: string[] }
 
 /** One note, open for reading and editing. Saving sends the version that was loaded, so that a note the Assistant
  * changed meanwhile is not replaced unseen. */
@@ -56,8 +57,8 @@ function NoteEditor({ target, onDone }: { target: MemoryRef; onDone: () => void 
       </label>
       {data?.sources && <p className="field-hint">Written in a turn that had read files or web pages. Check that it says nothing a source put there.</p>}
       <div className="memory-editor-actions">
-        <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act(() => api.memoryDelete(target))}><TrashIcon size={14} /> Delete</button>
-        <button type="button" className="btn btn-quiet" disabled={busy || !!draft} onClick={() => act(() => api.memoryPromote(target))}
+        <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => act(() => api.memoryDelete({ ...target, revision: data?.revision || '' }))}><TrashIcon size={14} /> Delete</button>
+        <button type="button" className="btn btn-quiet" disabled={busy || !!draft} onClick={() => act(() => api.memoryPromote({ ...target, revision: data?.revision || '' }))}
           title={target.scope === 'user' ? 'Add this text to your instructions in Personalization, which the Assistant always follows, and remove the note'
             : 'Add this text to the project notes, which the Assistant always reads in this project, and remove the note'}>
           {target.scope === 'user' ? 'Move to my instructions' : 'Move to project notes'}</button>
@@ -94,24 +95,37 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
   const { data, error } = useLoad(api.memory, [], tick)
   const [open, setOpen] = useState<MemoryRef | null>(initial)
   const [failure, setFailure] = useState('')
-  const set = (enabled: boolean, projects_off: string[]) =>
-    api.memorySettings({ enabled, projects_off }).catch((reason) => setFailure(message(reason)))
+  // The switches as last set here, until the page reloads them: each change starts from the one before, so that
+  // two quick changes do not undo each other.
+  const pending = useRef<Switches | null>(null)
+  const [shown, setShown] = useState<Switches | null>(null)
+  useEffect(() => { if (!pending.current) setShown(null) }, [data])
+  const current: Switches | null = shown || (data ? { enabled: data.enabled, projects_off: data.projects_off } : null)
+  const set = (enabled: boolean, projects_off: string[]) => {
+    const next = { enabled, projects_off }
+    pending.current = next
+    setShown(next)
+    setFailure('')
+    api.memorySettings(next).then((saved) => { if (pending.current === next) { pending.current = null; setShown(saved) } },
+      (reason) => { if (pending.current === next) { pending.current = null; setShown(null) }; setFailure(message(reason)) })
+  }
   return (
     <Modal title="Memory" icon={<NotesIcon />} wide onClose={onClose}>
       <ErrorNote>{error || failure}</ErrorNote>
       {!data && !error && <Loading />}
-      {data && <div className="memory-page">
+      {data && current && <div className="memory-page">
         <p className="field-hint">The Assistant keeps short notes about you and your projects, to use in later conversations. It writes them itself; you can read, change and delete each one. A note is a reminder, never a proof of anything. What the Assistant must follow every time belongs in your instructions (Personalization) or in a project's notes, which only you write: open a note to move it there.</p>
-        <Toggle label="Let the Assistant keep and use notes" checked={data.enabled} onChange={(enabled) => { void set(enabled, data.projects_off) }}
-          hint="Off: nothing is saved and no note is given to the Assistant. Existing notes stay here." />
+        <Toggle label="Let the Assistant keep and use notes" checked={current.enabled} onChange={(enabled) => set(enabled, current.projects_off)}
+          hint="Off: nothing is saved and no note is given to the Assistant. Existing notes stay here. Your projects' notes stay readable when you name one." />
         <h3 className="appearance-title">About you</h3>
         <Notes notes={data.user} scope="user" project={null} open={open} onOpen={setOpen} onDone={() => setOpen(null)} />
-        {data.projects.filter((project) => project.notes.length || data.projects_off.includes(project.id)).map((project) => {
-          const off = data.projects_off.includes(project.id)
+        {data.projects.map((project) => {
+          const off = current.projects_off.includes(project.id)
           return <section key={project.id}>
             <h3 className="appearance-title">{project.name}</h3>
-            <Toggle label="Notes for this project" checked={!off} disabled={!data.enabled}
-              onChange={(on) => { void set(data.enabled, on ? data.projects_off.filter((id) => id !== project.id) : [...data.projects_off, project.id]) }} />
+            <Toggle label="Notes for this project" checked={!off} disabled={!current.enabled}
+              hint={off ? 'Off: its conversations keep and receive no notes, and the other projects do not see its notes or conversations.' : undefined}
+              onChange={(on) => set(current.enabled, on ? current.projects_off.filter((id) => id !== project.id) : [...current.projects_off, project.id])} />
             <Notes notes={project.notes} scope="project" project={project.id} open={open} onOpen={setOpen} onDone={() => setOpen(null)} />
           </section>
         })}

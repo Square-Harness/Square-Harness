@@ -1880,15 +1880,18 @@ class Hub:
             # The previous turn may have just been saved before this slot opened.
             fresh = store.load_chat(self.root, chat_id)
             store.save_chat_images(self.root, chat_id, image_refs)
+            read = []
 
             def prepare(agent, emit):
                 agent.history = store.image_history(fresh)
                 agent.turn_image_refs = attached_images
                 agent.personal_context = personal_context
                 # Read-only here: this path keeps no notes, and reads another project's notebook when asked about it.
-                agent.workspace.notes = self._memory(self.root, chat_id, project_snapshot, conversations=False)
-                agent.project_context = projects.context(project_snapshot) + (
-                    '\n\n' + agent.workspace.notes.others_context() if agent.workspace.notes is not None else '')
+                # The user's message is saved at the end of the turn: what was read is shown under it then.
+                agent.workspace.notes = self._memory(self.root, chat_id, project_snapshot, conversations=False,
+                                                     on_open=read.append)
+                agent.project_context = '\n\n'.join(part for part in (
+                    projects.context(project_snapshot), agent.workspace.notes.others_context()) if part)
                 images.bind(agent, image_refs)
                 for name in excluded:
                     try:
@@ -1959,7 +1962,7 @@ class Hub:
                               echo_user=echo_user, mode=turn_mode, files=files, attached_files=attached_files, source_coverage=coverage,
                               user_content=content,
                               project_snapshot=project_snapshot, image_refs=attached_images, readings=readings,
-                              reasoning_effort=task.reasoning_effort, model=task.model)
+                              reasoning_effort=task.reasoning_effort, model=task.model, read=read)
             self.bus.publish('chat_saved', chat=chat_id)
             return {'status': 'done', 'answer': answer}
         return work
@@ -2390,12 +2393,15 @@ class Hub:
             # Assistant's notes, in one message frozen for the turn. A turn resumes with the message it started
             # with; one saved before that message existed resumes with the two separate ones it had, without notes.
             main.memory = self._memory(root, chat_id, project_snapshot) if previous is None or previous.get('memory_tool') else None
-            main.standing_context = previous.get('standing_context', '') if previous is not None else memory.standing(
-                personal_context, main.project_context,
-                main.memory.context(memory.context_chars(main.workspace.result_chars)) if main.memory is not None else '')
+            # Notes switched off while the turn was paused leave its standing context and its workers on resume.
+            notes_on = main.memory is not None and main.memory.writable
+            fresh_context = previous is None or (main.memory is not None and not notes_on)
+            main.standing_context = (memory.standing(personal_context, main.project_context, main.memory.context(
+                memory.context_chars(main.workspace.result_chars)) if main.memory is not None else '')
+                if fresh_context else previous.get('standing_context', ''))
             # The same notes for the workers that receive the user's instructions (workers.run_worker), frozen like them.
-            main.notes_context = saved_notes if saved_notes is not None else (
-                main.memory.context(memory.context_chars(main.workspace.result_chars), worker=True) if main.memory is not None else '')
+            main.notes_context = '' if not notes_on else saved_notes if saved_notes is not None else (
+                main.memory.context(memory.context_chars(main.workspace.result_chars), worker=True))
             images.bind(main, image_refs)
             main.turn_image_refs = attached_images
             text_files = [name for name in files if not images.is_image(name)]
@@ -2608,16 +2614,13 @@ class Hub:
             with self._lock:
                 self.routing.pop(chat_id, None)
 
-    def _memory(self, root, chat_id, project_snapshot, conversations=True):
-        """The notes this turn may read and write, or None when the user switched them off. Each change is
-        shown in the conversation as it happens, whatever becomes of the turn. `conversations`: with the earlier
-        conversations, read-only."""
-        settings = memory.load_settings(self.base)
-        if not settings['enabled']:
-            return None
+    def _memory(self, root, chat_id, project_snapshot, conversations=True, on_open=None):
+        """The notes this turn may read and write. Each change is shown in the conversation as it happens,
+        whatever becomes of the turn. With notes switched off (for everything or for this project) the turn reads
+        only the other projects' notebooks (memory.Memory applies the switches). `conversations`: with the earlier
+        conversations, read-only. `on_open(item)`: where the line saying what was read goes, instead of the end of
+        the transcript (a turn whose user message is saved only at its end)."""
         project = (project_snapshot or {}).get('id')
-        if project in settings['projects_off']:
-            project = None
         words = {'saved': 'Saved to memory', 'updated': 'Updated in memory', 'deleted': 'Removed from memory'}
 
         def changed(event):
@@ -2641,17 +2644,19 @@ class Hub:
             if key in shown:
                 return
             shown.add(key)
-            store.append_items(root, chat_id, [{
-                'role': 'notice', 'time': store._now(),
-                **({'content': f'Read an earlier conversation: “{talk["title"]}”',
-                    'memory': {'action': 'read', 'scope': 'conversation', 'chat': talk['id'], 'kind': talk['kind']}} if talk else
-                   {'content': f'Read the notes of the project “{other["name"]}”',
-                    'memory': {'action': 'read', 'scope': 'project', 'name': memory.OWN['project'], 'project': other['id']}})}])
+            item = {'role': 'notice', 'time': store._now(),
+                    **({'content': f'Read an earlier conversation: “{talk["title"]}”',
+                        'memory': {'action': 'read', 'scope': 'conversation', 'chat': talk['id'], 'kind': talk['kind']}} if talk else
+                       {'content': f'Read the notes of the project “{other["name"]}”',
+                        'memory': {'action': 'read', 'scope': 'project', 'name': memory.OWN['project'], 'project': other['id']}})}
+            if on_open is not None:
+                on_open(item)
+                return
+            store.append_items(root, chat_id, [item])
             self.bus.publish('chat_saved', chat=chat_id)
 
         def listing(project_id):
-            # A project whose notes the user switched off keeps its conversations to itself too.
-            return [] if project_id in settings['projects_off'] else store.earlier_conversations(root, self.base, project_id, chat_id)
+            return store.earlier_conversations(root, self.base, project_id, chat_id)
         return memory.Memory(self.base, root, project, chat_id=chat_id, on_change=changed, on_open=opened,
                              instructions=personalization.load(self.base)['instructions'],
                              notebook=(project_snapshot or {}).get('notes', ''),

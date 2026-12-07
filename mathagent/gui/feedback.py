@@ -178,6 +178,8 @@ def _redact(value):
             value.update(content='[Assistant notes omitted]', memory={'action': value['memory'].get('action')})
         if value.get('name') == 'memory' and 'arguments' in value:
             value['arguments'] = '[Assistant notes omitted]'
+        if isinstance(value.get('call'), dict) and (value['call'].get('function') or {}).get('name') == 'memory' and 'result' in value:
+            value['result'] = '[Assistant notes omitted]'  # a memory call of a turn that stopped before its end
         return {key: ('[REDACTED]' if _SECRET_KEYS.search(re.sub(r'[^a-z]', '', key.lower()))
                        or key.lower() in {'token', 'headers', 'request_headers', 'response_headers'} else _redact(item))
                 for key, item in value.items()}

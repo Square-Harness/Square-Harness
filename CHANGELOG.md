@@ -7,8 +7,9 @@
 - **Memory.** The Assistant keeps short notes between conversations, about you and about each project: what
   you asked it to remember, how you like to work, decisions and abandoned approaches. A line in the conversation
   says what was saved, with **Undo**. **Memory** in the side menu lists the notes; you can edit or delete them,
-  move one into your own instructions or project notes, and switch notes off for everything or for one project.
-  A note is never evidence for a mathematical statement, and the Assistant cannot change your instructions or
+  move one into your own instructions or project notes, and switch notes off for everything or for one project
+  (a project switched off neither receives notes nor gives its notes or conversations to the others; notebooks
+  stay readable when you name the project). A note is never evidence for a mathematical statement, and the Assistant cannot change your instructions or
   project notes. Notes are left out of feedback reports and shared conversations. A note is also written when the
   work of the message goes straight to a skill ("from now on … ; find a reference for …"), and an explanation
   written by Explore follows the notes.
