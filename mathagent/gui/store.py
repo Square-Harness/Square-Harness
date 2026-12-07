@@ -1296,6 +1296,55 @@ def list_chats(root, templates_root=None, *, query=None, search=None):
     return sorted(chats, key=lambda chat: chat['updated_at'], reverse=True)
 
 
+def earlier_conversations(root, templates_root, project_id, exclude=None):
+    """The saved conversations of one project (None: those without a project), newest first, for the Assistant's
+    memory tool: `exclude` is the conversation that asks, and one with no message yet holds nothing to read."""
+    return [{key: row[key] for key in ('id', 'kind', 'title', 'updated_at', 'messages')}
+            for row in list_chats(root, templates_root)
+            if row.get('project_id') == project_id and row['id'] != exclude and row['messages']]
+
+
+_SPEAKERS = {'user': 'USER', 'assistant': 'ASSISTANT', 'review': 'FRESH-CONTEXT REVIEW'}
+
+
+def conversation_text(root, chat_id):
+    """A saved conversation for the Assistant's memory tool, as (text, blocks): what the user wrote, what the
+    Assistant answered and which skills ran, each under a heading line; a block is (first line, last line,
+    folded text) of the title or of one message, for search. Thinking, tool payloads, notices and discarded
+    turns are left out. Kept per saved version of the file, like the search text."""
+    if not isinstance(chat_id, str) or not _ID.fullmatch(chat_id):
+        raise ValueError('Invalid chat ID')
+    base = _chats(root)
+    path = base / (chat_id + '.json') if base is not None else None
+    if path is None or not path.exists():
+        raise NotFound('Unknown chat')
+
+    def render():
+        chat = load_chat(root, chat_id)
+        lines, blocks = [], []
+
+        def add(block):
+            blocks.append((len(lines) + 1, len(lines) + len(block), search_fold('\n'.join(block))))
+            lines.extend([*block, ''])
+        add([f"# {chat.get('title') or 'New conversation'}",
+             f"Started {chat['created_at'][:10]}, last changed {chat['updated_at'][:10]}."])
+        for item in chat['transcript']:
+            if not isinstance(item, dict) or item.get('discarded'):
+                continue
+            role, day = item.get('role'), str(item.get('time') or '')[:10]
+            if role == 'route':
+                if item.get('status') != 'dismissed' and isinstance(item.get('request'), str):
+                    outcome = item.get('outcome') if isinstance(item.get('outcome'), str) else ''
+                    add([f"[Skill {ROUTE_NAMES.get(item.get('mode'), item.get('mode'))}, {item.get('status')}"
+                         + (f" ({one_line(outcome, 200)})" if outcome else '') + f": {one_line(item['request'], 400)}]"])
+                continue
+            text = item.get('content')
+            if role in SEARCH_ROLES and isinstance(text, str) and text.strip():
+                add([f"## {_SPEAKERS[role]}" + (f' ({day})' if day else ''), *text.splitlines()])
+        return '\n'.join(lines), blocks
+    return _cache_view(path, 'memory-text').read(render)
+
+
 @_locked_chat
 def save_direct_reading(root, chat_id, record):
     chat = load_chat(root, chat_id)

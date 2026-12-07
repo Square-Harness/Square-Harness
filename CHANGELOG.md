@@ -12,6 +12,14 @@
   project notes. Notes are left out of feedback reports and shared conversations. A note is also written when the
   work of the message goes straight to a skill ("from now on … ; find a reference for …"), and an explanation
   written by Explore follows the notes.
+- **Earlier conversations.** The Assistant can read your earlier conversations, read-only: refer to one as you
+  would with a colleague ("the counterexample you gave me the other day", "what did we say last time about …",
+  "in my Fourier series project we computed …") and it finds the passage and answers from it. A line under the
+  answer names the conversation it read and opens it. It reads those of the current project and those held
+  outside any project; another project's only when you name the project. Plain requests open none. Switching
+  notes off, for everything or for one project, closes them as well.
+- A feedback report no longer carries the Assistant's cached copy of a project's research record, which the
+  report already left out everywhere else.
 - Asking about another project's notes works however you phrase it, as long as you name the project ("summarise
   the Fourier series notebook", "what is the open question in my Fourier series project", "write a short document
   from it"): the Assistant opens those notes, read-only, and answers in the language of your request. Before, only

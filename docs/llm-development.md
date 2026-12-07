@@ -603,6 +603,33 @@ The source of truth for the machine-readable version is
   results: check both by hand
   after changing what a transcript or a saved state holds. No unit test covers
   the memory (decision of 2026-12-06); verify a change with a live run.
+  Each scope also has a read-only `conversations` folder: `user/conversations`
+  (the conversations held outside any project), `project/conversations` and
+  `projects/<name>/conversations`, never the conversation that asks. `memory.py`
+  does not read the chat store: the hub passes a provider
+  (`Memory(conversations=...)`, built in `Hub._memory`) whose `listing` is
+  `store.earlier_conversations` and whose `text` is `store.conversation_text`
+  (the user's and the Assistant's messages and one line per skill card; no
+  thinking, tool payload or notice; cached per saved version of the file). A file
+  is named by the start of the conversation's ID and resolved against the scope's
+  own listing, so a path cannot reach a conversation of another scope. `search`
+  returns the notes, paragraphs and messages that hold every word of the query,
+  case and accents apart, a few rows per conversation. The standing context lists
+  the most recent conversations of the turn's own scope (`memory.RECENT`); the
+  direct `Agent` path has none. A view of a conversation carries no `written_by`,
+  so `_without_notes` keeps it out of the workers' copies, counts as a source
+  read (`Orchestrator._read_sources`) and adds a conversation line
+  (`memory.action` `read` with `chat`) that opens it. The routing step is told
+  that only the Assistant reads earlier conversations
+  (`proof_routing.EARLIER`): a request that needs one and a skill is otherwise
+  sent to the skill, which cannot read it (paired routing calls on DS4: 80 of 80
+  direct with the text, 45 of 80 without; requests that refer to no other
+  conversation kept their routes). The Assistant then puts what it found into the
+  task it delegates; Write-Up refuses such a task, because its material is files
+  or the current conversation's record. A project whose notes are switched off
+  lists no conversation. Every Assistant call carries the policy text and the
+  tool description: keep both short (`tests/test_openrouter.py` fits the answer
+  ceiling into a 64k context, which the fixed prompt nearly fills).
 - **File tools.** New GUI workspaces allow each group in `tools.READ_GROUPS`
   (TeX, PDF, Python, other text and code). The active folder's
   `.mathagent/gui-settings.json` governs implicit discovery and reading.

@@ -1211,7 +1211,8 @@ class ModeOrchestrator(Orchestrator):
                                              web_context={'as_of_utc': state.get('as_of'),
                                                           'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
                                              **({'office_context': True} if office is not None and office.offered else {}),
-                                             **({'keeps_notes': True, 'other_projects': self.agent.memory.other_names()}
+                                             **({'keeps_notes': True, 'other_projects': self.agent.memory.other_names(),
+                                                 'earlier_conversations': self.agent.memory.conversations is not None}
                                                 if getattr(self.agent, 'memory', None) is not None else {}))
             except AgentError as exc:
                 if not provider_busy(exc):

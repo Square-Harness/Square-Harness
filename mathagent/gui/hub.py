@@ -20,6 +20,7 @@ import socket
 import sys
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
 from ..agent import Agent, AgentError, ModelNotDispatched, Ollama
@@ -1885,7 +1886,7 @@ class Hub:
                 agent.turn_image_refs = attached_images
                 agent.personal_context = personal_context
                 # Read-only here: this path keeps no notes, and reads another project's notebook when asked about it.
-                agent.workspace.notes = self._memory(self.root, chat_id, project_snapshot)
+                agent.workspace.notes = self._memory(self.root, chat_id, project_snapshot, conversations=False)
                 agent.project_context = projects.context(project_snapshot) + (
                     '\n\n' + agent.workspace.notes.others_context() if agent.workspace.notes is not None else '')
                 images.bind(agent, image_refs)
@@ -2607,9 +2608,10 @@ class Hub:
             with self._lock:
                 self.routing.pop(chat_id, None)
 
-    def _memory(self, root, chat_id, project_snapshot):
+    def _memory(self, root, chat_id, project_snapshot, conversations=True):
         """The notes this turn may read and write, or None when the user switched them off. Each change is
-        shown in the conversation as it happens, whatever becomes of the turn."""
+        shown in the conversation as it happens, whatever becomes of the turn. `conversations`: with the earlier
+        conversations, read-only."""
         settings = memory.load_settings(self.base)
         if not settings['enabled']:
             return None
@@ -2631,21 +2633,32 @@ class Hub:
             self.bus.publish('memory')
         shown = set()
 
-        def opened(other):
-            # Once per project and turn: the reply reports the notes of another project in the Assistant's words,
-            # and this line opens them as the user wrote them.
-            if other['id'] in shown:
+        def opened(event):
+            # Once per project or conversation and turn: the reply reports what was read in the Assistant's words,
+            # and this line opens it as it was written.
+            talk, other = event.get('conversation'), event.get('project')
+            key = (talk or other)['id']
+            if key in shown:
                 return
-            shown.add(other['id'])
+            shown.add(key)
             store.append_items(root, chat_id, [{
-                'role': 'notice', 'content': f'Read the notes of the project “{other["name"]}”', 'time': store._now(),
-                'memory': {'action': 'read', 'scope': 'project', 'name': memory.OWN['project'], 'project': other['id']}}])
+                'role': 'notice', 'time': store._now(),
+                **({'content': f'Read an earlier conversation: “{talk["title"]}”',
+                    'memory': {'action': 'read', 'scope': 'conversation', 'chat': talk['id'], 'kind': talk['kind']}} if talk else
+                   {'content': f'Read the notes of the project “{other["name"]}”',
+                    'memory': {'action': 'read', 'scope': 'project', 'name': memory.OWN['project'], 'project': other['id']}})}])
             self.bus.publish('chat_saved', chat=chat_id)
+
+        def listing(project_id):
+            # A project whose notes the user switched off keeps its conversations to itself too.
+            return [] if project_id in settings['projects_off'] else store.earlier_conversations(root, self.base, project_id, chat_id)
         return memory.Memory(self.base, root, project, chat_id=chat_id, on_change=changed, on_open=opened,
                              instructions=personalization.load(self.base)['instructions'],
                              notebook=(project_snapshot or {}).get('notes', ''),
                              others=lambda: [other for other in projects.list_projects(self.root)
-                                             if other['id'] != (project_snapshot or {}).get('id')])
+                                             if other['id'] != (project_snapshot or {}).get('id')],
+                             conversations=SimpleNamespace(listing=listing, text=lambda chat: store.conversation_text(root, chat))
+                             if conversations else None)
 
     def _open_problem_card(self, suggestion, model=None):
         """A Proof the user starts (Start on the card), never the Assistant, with its cost stated."""

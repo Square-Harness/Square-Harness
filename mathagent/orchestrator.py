@@ -1102,8 +1102,11 @@ class Orchestrator:
         written now records it: text from a file or a web page must not become a memory unnoticed."""
         own = {'memory', 'read_conversation', 'read_result', 'file_changes', 'list_index', 'read_index'}
         turn = self.state['messages'][self.state.get('history_prefix_count', 0):]
+        # An earlier conversation read with the memory tool counts: it can quote any file or page read then.
         return bool(self.state['children'] or self.state['files']) or any(
-            message.get('role') == 'tool' and message.get('tool_name') not in own for message in turn)
+            message.get('role') == 'tool' and (message.get('tool_name') not in own or (
+                message.get('tool_name') == 'memory' and '"earlier_conversation"' in str(message.get('content'))))
+            for message in turn)
 
     def _model_messages(self):
         # `notebook_source`: only in a turn saved before notebooks were read with the memory tool, which resumes with it.

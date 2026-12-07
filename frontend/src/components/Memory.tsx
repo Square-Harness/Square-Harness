@@ -3,6 +3,7 @@
 
 import { useState, type FormEvent } from 'react'
 import { api, type MemoryChange, type MemoryNote, type MemoryRef, type MemoryType } from '../api'
+import { href } from '../router'
 import { useTick } from '../store'
 import { ErrorNote, Loading, Modal, Toggle, useLoad } from './common'
 import { NotesIcon, TrashIcon, UndoIcon } from './Icons'
@@ -153,6 +154,7 @@ export function MemoryNotice({ text, change }: { text: string; change: MemoryCha
   }
   if (change.action === 'read') return <div className="notice memory-notice">
     <NotesIcon size={14} /> <span>{text}</span>
+    {change.chat && <a className="memory-notice-action" href={href(change.kind || 'free', change.chat)}>Open it</a>}
     {change.project && <button type="button" className="memory-notice-action" onClick={() => setPage(true)}>See the exact text</button>}
     {page && change.project && <ProjectNotes id={change.project} onClose={() => setPage(false)} />}
   </div>

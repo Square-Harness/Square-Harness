@@ -296,6 +296,26 @@ write. A note written in a turn that had read files or web pages is marked
 **sources read**. Notes are left out of feedback reports and of shared
 conversations. The terminal neither keeps nor uses notes.
 
+**Earlier conversations.** The Assistant can read your earlier conversations: those
+of the current project, those held outside any project and, when you name another
+project, that project's. Refer to one as you would with a colleague ("the
+counterexample you gave me the other day", "what did we say last time about the
+weak-star topology?", "in my Fourier series project we computed …"): it searches
+them by their words, reads the passage and answers from it. A line under the
+answer (**Read an earlier conversation**, with **Open it**) names each conversation
+it read. A request that also needs a skill ("find a reference for the theorem you
+used the other day", "prove in detail what you outlined last time") is read first,
+then handed to the skill with what was found. Write-Up is the exception: it works
+from files and from the current conversation, so for an earlier conversation the
+Assistant gives the LaTeX in its reply.
+The Assistant opens no earlier conversation for a request that does not refer to
+one, and it says so when it finds nothing. What it reads is a record of what was
+said, not a checked result: an unfinished or unreviewed proof is reported as such.
+Earlier conversations are read-only and follow the notes' switch: off for
+everything, or for one project, whose conversations are then closed to the others
+too. The skills, the terminal and an `@explore` conversation do not read them, and
+what the Assistant read is left out of feedback reports and of shared conversations.
+
 Deleting a conversation keeps its saved proofs, reports and runs in its
 project's research record; only its short worker answers are deleted with it.
 

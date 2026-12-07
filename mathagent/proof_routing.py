@@ -80,6 +80,18 @@ NOTEBOOKS = ('Each project of the user has notes (its notebook). They are not wo
              'use them (their conventions, decisions or open questions), is route direct: the Assistant reads them and '
              'starts any further work itself.')
 
+# Sent with REMEMBER when the Assistant can read the user's earlier conversations. Without it, a request that needs
+# one and a skill went straight to the skill, which cannot read them: "find a reference for the theorem you used
+# the other day" reached the reference check as "the theorem used in the earlier conversation" (live, 3 of 3).
+EARLIER = ('The user has earlier conversations with the Assistant, saved apart from this one. They are not workspace '
+           'files: only the Assistant can read them, with its own tool; workers cannot. A request that depends on '
+           'what was said, found or decided in another conversation ("the theorem you used the other day", "what '
+           'you outlined last week", "as we discussed in my other project"), and that this conversation does not '
+           'contain, is route direct, whatever work it asks for: the Assistant reads the earlier conversation and '
+           'starts that work itself, with what it found. Such a reference to the past is not something to keep. '
+           'This concerns those requests only: every other request, a follow-up to this conversation included, is '
+           'routed exactly as it would be without this paragraph.')
+
 POLICY = """Classify the CURRENT USER REQUEST for a mathematical research assistant.
 Return only the requested JSON decision. Do not solve the problem, write a
 proof, or call tools directly. Use the inspect decision below to identify a file.
@@ -735,7 +747,7 @@ def _inspection(inspect, request):
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
                   temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
-                  other_projects=()):
+                  other_projects=(), earlier_conversations=False):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -748,7 +760,8 @@ may name like attachments. `inspect(tool, arguments)` runs search_text or read_f
 it asks to look at files before deciding (route "inspect"), while inspections supply new evidence.
 `keeps_notes`: the Assistant has its notes this turn; the decision then also says whether the message holds
 something to keep ("remember"), which the controller needs when it starts the work without the Assistant, and
-is told that the Assistant alone reads the notebooks of the user's projects (`other_projects`: their names).
+is told that the Assistant alone reads the notebooks of the user's projects (`other_projects`: their names)
+and, with `earlier_conversations`, the user's earlier conversations.
 """
     timeout = getattr(client, 'timeout', None)
     if (timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
@@ -779,6 +792,8 @@ is told that the Assistant alone reads the notebooks of the user's projects (`ot
         material['assistant_notes'] = REMEMBER
         material['project_notebooks'] = NOTEBOOKS
         material['other_projects'] = [name for name in other_projects if isinstance(name, str)]
+        if earlier_conversations:
+            material['earlier_conversations'] = EARLIER
     if prior_objective := previous_web_objective(history):
         material['previous_public_objective'] = prior_objective
     if notebook_inspection:

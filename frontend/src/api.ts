@@ -75,8 +75,10 @@ export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
 export type MemoryNote = { name: string; description: string; type: MemoryType; created: string; modified: string; chat: string; sources: boolean; chars: number; revision: string }
 export type MemoryRef = { scope: 'user' | 'project'; project: string | null; name: string }
 /** What a "Saved to memory" line of a conversation carries: the note, and the version that change left. With
- * `read`, the line says that the Assistant read the notes of another project (`project`), which it can show. */
-export type MemoryChange = MemoryRef & { action: 'saved' | 'updated' | 'deleted' | 'read'; revision?: string; first?: boolean }
+ * `read`, the line says that the Assistant read the notes of another project (`project`), which it can show, or
+ * an earlier conversation (`chat`, of kind `kind`), which it can open. */
+export type MemoryChange = MemoryRef & { action: 'saved' | 'updated' | 'deleted' | 'read'; revision?: string; first?: boolean;
+  chat?: string; kind?: 'critic' | 'explore' | 'free' }
 export type MemoryOverview = { enabled: boolean; projects_off: string[]; user: MemoryNote[]; projects: { id: string; name: string; notes: MemoryNote[] }[] }
 
 export type Personalization = {
