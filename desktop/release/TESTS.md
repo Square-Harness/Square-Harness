@@ -30,6 +30,9 @@ the builds. The Linux native packages from the desktop workflow were installed.
 The launcher references `GLIBC_2.39`. Ubuntu 22.04 compatibility and clean
 Ubuntu 24.04 installation are pending.
 
+The original artifacts were preserved in `desktop/.cache/task0-artifacts/`
+when the release bundle directory was rebuilt.
+
 | Package under `desktop/src-tauri/target/release/bundle/` | Bytes | SHA-256 |
 | --- | ---: | --- |
 | `deb/Square Harness_1.1.0_amd64.deb` | 45,400,962 | `83fd59f828c25ac781fd702d5efc97ad69ebca674b429f19f2874ab0888fa1e0` |
@@ -118,6 +121,95 @@ and compare the handler with **Workspace → Releases and Updates**.
   artifacts for packaging parity once approved. Keep both GUI defects open
   for Linux qualification. Retest on a clean Debian-package installation
   and a FUSE-enabled AppImage session, and build separately on Ubuntu 22.04.
+
+## Linux download retest on 2026-12-07
+
+Source `38e47ad` on `desktop-linux` adds the asynchronous Linux save chooser.
+The original callback synchronously waited for an rfd GTK task that needed
+the blocked GTK main loop. Wry also installs a default download handler even
+when Tauri's callback is absent. The new handler uses WebKitGTK's asynchronous
+destination decision before that default. The transfer keeps the WebView's
+authenticated request and the same HTTP response.
+
+Rebuilt the Rust notices and ran the locked Tauri build for `deb,appimage`
+with two Cargo jobs and `APPIMAGE_EXTRACT_AND_RUN=1`. The download-only
+artifacts are preserved in `desktop/.cache/download-fix-artifacts/`.
+
+| Download-only artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `Square Harness_1.1.0_amd64.deb` | 45,405,242 | `60aff708e39f44044d4ecd081dd1601a024687ac830bf464f37c90e6f1ee2232` |
+| `Square Harness_1.1.0_amd64.AppImage` | 121,702,904 | `b806e66f6219d67e38b92b53da9e655ee439953b33e79c86afc7ace96107f131` |
+
+Both development-host packages passed these checks in new offline profiles
+on the same Ubuntu 24.04 host. The Debian package again used its own
+desktop entry after extraction, and the AppImage used extraction mode.
+
+- Opened a paired fixture PDF in the notebook and selected **Download**.
+  **Save As** proposed `Fixture.pdf`. The saved bytes matched the original.
+- Downloaded the same PDF through **My files**, chose `From files.pdf`, and
+  compared its bytes with the original. They matched.
+- Changed the suggested name in each entry point and cancelled. Neither
+  destination appeared.
+- Tried to replace a sentinel file. Declining GTK's confirmation preserved
+  the sentinel. Confirming saved a byte-identical copy of the fixture.
+- Closed the window after downloads. The launcher, bundled child and harness
+  PID file disappeared.
+
+The notebook, file list, Office output, research output and generated blob
+download callers use the WebView download path. The file-list and notebook
+PDF callers were exercised directly. The shared Python suite passed all 17
+tests, and the frontend passed all 8 tests and its build. The generated web
+assets matched the committed tree. No provider credential was used.
+
+Two early automated starts produced competing children for the same
+synthetic workspace, leaving the foreground launcher on its startup-error
+page. I stopped the verified disposable child and retried. The recovered
+sessions passed the download and normal shutdown checks. Startup admission
+and browser handoff are separate from this download retest.
+
+## Linux conversation-link and download retest on 2026-12-07
+
+Source `9a8f911` on `desktop-linux` includes the download fix and disables the
+opener plugin's injected click handler. That handler intercepted new-window
+links in the harness, where the opener IPC call is unavailable. The native
+navigation and new-window policy now receives those clicks. The allowed
+origins and IPC permissions stayed the same.
+
+Rebuilt both Ubuntu 24.04 development artifacts with the locked Tauri build
+above, tested through the extracted Debian desktop entry and the AppImage
+extraction launch, then recomputed the sizes and SHA-256 values.
+
+| Current package under `desktop/src-tauri/target/release/bundle/` | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `deb/Square Harness_1.1.0_amd64.deb` | 45,402,964 | `e851636480187dcce806b2d9cacecfd4cab003fe253bd8a931fcf02c0c56161a` |
+| `appimage/Square Harness_1.1.0_amd64.AppImage` | 121,702,904 | `40c12a2172291b9bb1c63d993fef8103f22962223ed608891ba1c5fe6ecb9346` |
+
+Both final packages passed the following in disposable, separate offline
+profiles on the same host.
+
+- The setup page's DeepInfra link, **Workspace → Releases and Updates**
+  and an HTTPS link in a saved Assistant reply reached the simulated default
+  browser. The browser handler received the expected URLs.
+- A same-origin link in the saved reply opened a session-protected fixture
+  PNG in a second app window. The handler received no loopback URL. Closing
+  the related window left the main workspace available.
+- The notebook and **My files** saved matching PDF bytes, accepted the
+  suggested or renamed destination, and cancelled without creating the
+  renamed destination. Declining overwrite preserved a sentinel file.
+  Confirming overwrite replaced it with a byte-identical copy of the PDF.
+- The packaged endpoint returned HTTP 401 for a loopback download request
+  without the workspace cookie. The app saved the same PDF through its
+  authenticated WebView session.
+- Closing the main window removed the launcher, bundled child and PID file.
+  The Debian retest also closed **Save As** through the window manager with
+  a pending filename. It created no destination and the app then closed
+  normally.
+
+The complete Python and frontend checks passed for the download change.
+This follow-up changed the native launcher and documentation. No web
+assets changed. Clean package installs, a FUSE-mounted AppImage, Ubuntu
+22.04 and macOS checks remain pending. Live DeepInfra was skipped because
+no capped credential was provided.
 
 ## Package qualification matrix
 
