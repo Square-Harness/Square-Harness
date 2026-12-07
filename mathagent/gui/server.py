@@ -523,7 +523,7 @@ def _owner_task(hub, job_id):
     owner = hub.runs.job_owner(job_id)
     if owner is None:
         return None
-    carrier = runs.owner(owner[2]) if not isinstance(owner[2], str) else hub.runs.live_turn(owner[0])
+    carrier = runs.owner(owner[2]) if not isinstance(owner[2], str) else hub.runs.live_step(owner[0])
     if carrier is None or not hasattr(carrier, 'summary'):
         return None
     try:
@@ -917,6 +917,12 @@ def assistant_resume(h, body, id):
     """The old Resume route: Resume all, version optional; `task` is the turn when it started (else null)."""
     result = h.server.hub.control(id, 'resume', _version(body))
     return {'task': result.get('task'), 'state': result['state']}
+
+
+@route('POST', '/api/chats/' + UUID + '/step/stop')
+def chat_step_stop(h, body, id):
+    """The composer's Stop while a reply is being written (7.2 of the stage-2 specification); 409 when none is."""
+    return h.server.hub.stop_step(id)
 
 
 @route('GET', '/api/chats/' + UUID + '/state')

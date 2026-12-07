@@ -1559,20 +1559,17 @@ def record_discarded(root, chat_id, content, reason, *, files=(), attached_files
 
 @_locked_chat
 def append_items(root, chat_id, items, *, images=None, assistant_state=None, touch=True, review_from=False, expire=False,
-                 stop_runs=None, live=None, events=(), user_fields=None):
+                 live=None, events=(), user_fields=None):
     """Append display items (Default mode messages and route cards); returns the first index. `review_from`: a
     conversation the memory review has never followed is followed from these items on (memory_review). `expire`: a
     new request the user typed, after which a Proof still offered (open_proof_offer) is offered no more.
-    `stop_runs`: (turn id, reason): that turn's waiting and paused runs stop in the same write (a new message sets the
-    paused turn aside). `events`: (kind, chain, fields) added to the inbox in the same write (W1). `user_fields`:
+    `events`: (kind, chain, fields) added to the inbox in the same write (W1). `user_fields`:
     (chain id, fields) set on that chain's user item."""
     chat = load_chat(root, chat_id)
     if user_fields is not None:
         index = chain_user_index(chat, user_fields[0])
         if index < len(chat['transcript']) and chat['transcript'][index].get('chain') == user_fields[0]:
             chat['transcript'][index].update(copy.deepcopy(user_fields[1]))
-    if stop_runs is not None:
-        _stop_turn_runs(chat, *stop_runs, live=live)
     if expire:
         found = open_proof_offer(chat)
         if found is not None and found[1] is not chat['transcript'][found[0]]:  # an offer on a reply, not an old card
@@ -2131,6 +2128,11 @@ def adopt_run_work(root, chat_id, run_id, checkpoint, frozen):
         record['checkpoint'] = copy.deepcopy(checkpoint)
     if record.get('frozen') is None:
         record['frozen'] = copy.deepcopy(frozen)
+    origin = record.get('origin')
+    if isinstance(origin, dict) and origin.get('by') == 'step' and not origin.get('chain'):
+        # Its end now wakes the chain (W7): the chain is the turn it was started by (same id).
+        origin['chain'] = origin.get('turn') or record.get('for')
+        origin.setdefault('call', checkpoint.get('call_id'))
     _save_chat(root, chat, touch=False)
     return copy.deepcopy(record)
 
@@ -2165,29 +2167,13 @@ def bump_state_version(root, chat_id):
     return chat
 
 
-def _stop_turn_runs(chat, turn_id, reason, live=None):
-    """Stop the waiting and paused runs of a turn (set aside, or Stop all on a paused turn), in the caller's write."""
+def _stop_turn_runs(chat, turn_id, live=None):
+    """Stop the waiting and paused runs of an investigation closed by Stop and report, in the caller's write."""
     records = _ensure_runs(chat, live)
     for rid, record in list(records.items()):
         if record.get('kind') == 'delegated' and record.get('for') == turn_id and record.get('state') in ('waiting', 'paused'):
-            _apply(chat, rid, 'set_aside', {'reason': reason})
+            _apply(chat, rid, 'stop', {})
     _bump(chat)
-
-
-@_locked_chat
-def close_turn(root, chat_id, closed_state, notice, run_reason='user', live=None):
-    """End a paused turn for good in one write: its new state, its notice and its waiting and paused runs stopped."""
-    chat = load_chat(root, chat_id)
-    turn = (closed_state or chat.get('assistant_state') or {}).get('id')
-    if closed_state is not None:
-        _set_chain(chat, closed_state)
-    if turn:
-        _stop_turn_runs(chat, turn, run_reason, live)
-    if notice is not None:
-        chat['transcript'].append(notice)
-    _bump(chat)
-    _save_chat(root, chat)
-    return chat
 
 
 def find_job_chat(root, job_id):
@@ -2515,7 +2501,7 @@ def checkpoint_investigation(root, chat_id, state, *, stop_runs=None, taking=())
     _set_chain(chat, state)
     take_events(chat, taking)
     if stop_runs is not None:
-        _stop_turn_runs(chat, *stop_runs)
+        _stop_turn_runs(chat, stop_runs[0])
     inv = state['investigation']
     record_id = inv['id']
     ident = 'clarification_id' if inv['phase'] == 'clarification' else 'investigation_id'
