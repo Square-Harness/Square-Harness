@@ -570,13 +570,37 @@ The source of truth for the machine-readable version is
   gives each note's text while it fits (`Memory.context`): a live run with
   descriptions only ignored a saved convention, because the note was never
   opened. A turn the controller routes straight to a worker never calls the
-  Assistant model, so it cannot save a note (seen live with "from now on …"
-  beside a reference lookup): known gap. The
+  Assistant model, so it could not save a note (seen live with "from now on …"
+  beside a reference lookup). The routing decision therefore carries an optional
+  `remember` flag, asked for only when the Assistant has its notes
+  (`route_request(keeps_notes=True)`, `proof_routing.REMEMBER`). With the flag on
+  a route the controller starts itself (`web_lookup`, `suggested`, `workers`,
+  `prove`), `ModeOrchestrator._note_first` gives the Assistant one short call
+  before the work, with the memory tool only (`memory.NOTE_FIRST`); it runs once
+  per turn (`note_first` in the state), its words are not shown, and its failure
+  costs the note, never the turn. On a route the Assistant answers itself, the
+  flag adds `memory.NOTE_REMINDER` to its first call: a fact or decision stated in
+  passing was otherwise not saved. The flag never selects a route, and no code
+  reads the wording of the message. An investigation takes no note. The workers
+  whose answer is the reply (Explore, Explain, a whole review) receive the notes
+  as `notes_context` (`Memory.context(worker=True)`, heading `memory.WORKER`,
+  frozen in the checkpoint like `personal_context`): a saved convention was
+  ignored by a routed Explore. The writers, the reference check and Proof build
+  their own prompts and do not receive notes. When the Assistant reads another
+  project's notes, `Memory.on_open` adds a conversation line (`memory.action`
+  `read`) from which the interface shows that project's notes as written. A
+  worker's copy of the conversation leaves out the Assistant's exchanges about
+  its notes (`orchestrator._without_notes`), earlier turns included: a worker's
+  saved requests are plain text in a feedback bundle, where no redaction reaches
+  them (found by hand in a reference check's request). A user-written file read
+  with the same tool (another project's notebook) stays, for work delegated from
+  it. The
   standing instructions are the file `user/INSTRUCTIONS.md`;
   `personalization.json` keeps the macros and a copy of the text, from which an
   older installation is migrated on first load. Feedback bundles
   (`feedback._redact`) and shared pages (`chat_share`) leave out the notes, their
-  names, the standing context and the memory tool's results: check both by hand
+  names, the standing context, the workers' `notes_context` and the memory tool's
+  results: check both by hand
   after changing what a transcript or a saved state holds. No unit test covers
   the memory (decision of 2026-12-06); verify a change with a live run.
 - **File tools.** New GUI workspaces allow each group in `tools.READ_GROUPS`
@@ -1138,7 +1162,13 @@ a live run without the list answered that no such notebook existed. No code
 decides from the wording of a request that it concerns a notebook: the lookup by
 regular expressions, its verbatim display and the simulated
 `inspect_project_notebook` call were removed on 2026-12-07 after a paired live
-comparison (they recognised one of five ways of asking). The tool result says
+comparison (they recognised one of five ways of asking). The routing step is
+told that only the Assistant reads notebooks, with the names of the other
+projects (`proof_routing.NOTEBOOKS`, sent with `keeps_notes`): without it, two
+of four runs sent "what does the Fourier series notebook say about its open
+question?" to a worker. The tool result of another project's notebook says whose
+conversations the text addresses (`written_by`) before the text: with "the
+user" alone, two answers of five followed its "answer in French". The tool result says
 that the text belongs to another project and sets no preference; `PROJECT_SCOPE`
 keeps the same rule in the system prompt. Later turns do not inherit the
 notebook as an attachment or as project preferences. A turn saved by an earlier

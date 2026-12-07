@@ -277,8 +277,14 @@ something, state a lasting fact, correct how it works or take a decision that la
 conversations need; most turns write none. Each change shows a line in the
 conversation (**Saved to memory**, **Updated in memory** or **Removed from memory**,
 with the note's description) and an **Undo**; the first one also explains what the
-notes are. A new conversation receives the list of the notes, one line each, and
-the Assistant opens a note when it looks relevant. **Memory** in the side menu
+notes are. A new conversation receives the notes, each with its text while there
+is room (otherwise its one-line description, and the Assistant opens it when it
+looks relevant). When a message holds something to keep and its work goes straight
+to a skill (a reference lookup, an explanation, a proof), the Assistant writes the
+note first, then the work starts. An explanation written by Explore or Explain
+follows the notes as the Assistant does; the reference check, Proof and the
+writing skills do not receive them, so repeat there a convention that matters, or
+put it in your instructions. **Memory** in the side menu
 lists every note, about you and by project. There you can read, edit and delete a
 note, move it into the text you write yourself (**Move to my instructions** adds it
 to the instructions of Personalization, **Move to project notes** to the project's
@@ -300,7 +306,8 @@ does the Fourier series notebook say?”, “Summarise the notes of my Fourier s
 project”, “Write a short document from the Fourier series notebook”): the
 Assistant opens those notes, read-only, and answers from them in the language of
 your request. They stay source text: another project's instructions are reported,
-never applied. To see the exact text, open that project's notes.
+never applied. A line under the answer (**Read the notes of the project …**)
+opens the exact text (**See the exact text**).
 Its file tools skip project notebooks during ordinary searches and can still
 read papers in project folders. Switching projects or editing notes does not alter
 work already running. Resume uses the original saved copy. Project notes are
