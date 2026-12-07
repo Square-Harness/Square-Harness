@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -47,7 +48,7 @@ from ..style import (delete_profile, edit_profile, list_profiles, load_choice, m
 from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
 from .. import images
 from .source_lines import PaperSourceLines
-from . import agent_views, personalization, projects
+from . import agent_views, personalization, projects, runs
 
 CHAT_MODES = ('explore', 'free')
 SAVED_CHAT_MODES = (*CHAT_MODES, 'critic')
@@ -1340,6 +1341,7 @@ def conversation_text(root, chat_id):
 
     def render():
         chat = load_chat(root, chat_id)
+        records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
         lines, blocks = [], []
 
         def add(block):
@@ -1354,7 +1356,11 @@ def conversation_text(root, chat_id):
             if role == 'route':
                 if item.get('status') != 'dismissed' and isinstance(item.get('request'), str):
                     outcome = item.get('outcome') if isinstance(item.get('outcome'), str) else ''
-                    add([f"[Skill {ROUTE_NAMES.get(item.get('mode'), item.get('mode'))}, {item.get('status')}"
+                    status = item.get('status')
+                    record = records.get(item.get('run')) if item.get('run') else None
+                    if isinstance(record, dict):  # the run is the truth for the state of the work it names
+                        status = _RUN_CARD_STATUS.get(runs.effective(record, BOOT, True).get('state'), status)
+                    add([f"[Skill {ROUTE_NAMES.get(item.get('mode'), item.get('mode'))}, {status}"
                          + (f" ({one_line(outcome, 200)})" if outcome else '') + f": {one_line(item['request'], 400)}]"])
                 continue
             text = item.get('content')
@@ -1472,11 +1478,16 @@ def record_discarded(root, chat_id, content, reason, *, files=(), attached_files
 
 
 @_locked_chat
-def append_items(root, chat_id, items, *, images=None, assistant_state=None, touch=True, review_from=False, expire=False):
+def append_items(root, chat_id, items, *, images=None, assistant_state=None, touch=True, review_from=False, expire=False,
+                 stop_runs=None, live=None):
     """Append display items (Default mode messages and route cards); returns the first index. `review_from`: a
     conversation the memory review has never followed is followed from these items on (memory_review). `expire`: a
-    new request the user typed, after which a Proof still offered (open_proof_offer) is offered no more."""
+    new request the user typed, after which a Proof still offered (open_proof_offer) is offered no more.
+    `stop_runs`: (turn id, reason): that turn's waiting and paused runs stop in the same write (a new message sets the
+    paused turn aside)."""
     chat = load_chat(root, chat_id)
+    if stop_runs is not None:
+        _stop_turn_runs(chat, *stop_runs, live=live)
     if expire:
         found = open_proof_offer(chat)
         if found is not None and found[1] is not chat['transcript'][found[0]]:  # an offer on a reply, not an old card
@@ -1487,6 +1498,8 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
         _set_assistant(chat, assistant_state)
     index = len(chat['transcript'])
     chat['transcript'].extend(items)
+    if any(isinstance(item, dict) and item.get('role') == 'user' for item in items):
+        _bump(chat)  # a new turn begins: what the conversation's controls allow changes
     if review_from:
         chat.setdefault('memory_review', {'cursor': index})
     if not chat['title']:
@@ -1763,7 +1776,8 @@ def start_worker_card(root, chat_id, item, index):
             raise ValueError('Saved worker points to a different card')
         old.update(status='started', task=item['task'], status_time=item['time'], ended_at=None,
                    outcome='', error=None, error_code=None, agent_error=None, native_status=None,
-                   child_id=item['child_id'], turn_id=item['turn_id'], batch_id=item['batch_id'])
+                   child_id=item['child_id'], turn_id=item['turn_id'], batch_id=item['batch_id'],
+                   **({'run': item['run']} if item.get('run') else {}))
     _save_chat(root, chat)
     return index, items[index].get('job_id')
 
@@ -1774,6 +1788,14 @@ def update_item(root, chat_id, index, **fields):
     if type(index) is not int or not 0 <= index < len(chat['transcript']):
         raise NotFound('Unknown conversation item')
     item = chat['transcript'][index]
+    _update_card(item, fields)
+    _save_chat(root, chat)
+    return chat['transcript'][index]
+
+
+def _update_card(item, fields):
+    """Update a card's fields, with the times of a status change."""
+    fields = dict(fields)
     status = fields.get('status')
     if item.get('role') == 'route' and status and status != item.get('status'):
         fields['status_time'] = _now()
@@ -1783,8 +1805,237 @@ def update_item(root, chat_id, index, **fields):
         elif status in ('done', 'failed', 'stopped', 'cancelled', 'dismissed'):
             fields['ended_at'] = fields['status_time']
     item.update(fields)
+
+
+# -- runs: one record per piece of work of an Assistant conversation (runs.py) --------------------------------------
+
+BOOT = runs.BOOT
+# A route card's status word in the conversation text, for a card with a run (conversation_text).
+_RUN_CARD_STATUS = {'waiting': 'queued', 'running': 'started', 'pausing': 'started', 'paused': 'stopped',
+                    'finished': 'done', 'failed': 'failed', 'stopped': 'stopped'}
+
+
+def run_records(chat):
+    """The conversation's run records (saved, or derived without saving for older conversations). Read-only."""
+    return runs.run_records(chat)
+
+
+def _bump(chat):
+    chat['state_version'] = (chat.get('state_version') or 0) + 1
+
+
+def _ensure_runs(chat, live=None):
+    """Inside a write: save derived records (lazy migration) and the effective state of every record. `live(chat,
+    record)` says whether something still carries a waiting, running or pausing record of this process."""
+    changed = False
+    if not isinstance(chat.get('runs'), dict):
+        derived, links = runs.derive_runs(chat)
+        chat['runs'] = derived
+        chat['run_seq'] = max(chat.get('run_seq') or 0, len(derived))
+        chat['state_version'] = max(1, chat.get('state_version') or 0)
+        for index, rid in links.items():
+            chat['transcript'][index]['run'] = rid
+        changed = bool(derived)
+    chat.setdefault('run_seq', len(chat['runs']))
+    for rid, record in list(chat['runs'].items()):
+        if record.get('state') in runs.ACTIVE:
+            seen = runs.effective(record, BOOT, True if live is None else bool(live(chat, record)))
+            if seen is not record:
+                chat['runs'][rid] = {**seen, 'updated_at': _now()}
+                changed = True
+    if changed:
+        _bump(chat)
+    return chat['runs']
+
+
+def _run_card(chat, run_id):
+    """The card of a run, found by its `run` field from the end (never by index)."""
+    for index in range(len(chat['transcript']) - 1, -1, -1):
+        item = chat['transcript'][index]
+        if isinstance(item, dict) and item.get('role') == 'route' and item.get('run') == run_id:
+            return index, item
+    return None, None
+
+
+def _apply(chat, run_id, event, kwargs):
+    """One transition on a loaded chat. Returns (record, actions); raises runs.Refused, except for a change that
+    cannot happen in this state (code `impossible`), which is logged and leaves the record unchanged."""
+    record = chat['runs'].get(run_id)
+    if record is None:
+        raise NotFound('Unknown run')
+    try:
+        new, actions = runs.transition(record, event, now=_now(), boot=BOOT, **kwargs)
+    except runs.Refused as exc:
+        if exc.code != 'impossible':
+            raise
+        print(f'Run {run_id}: refused {event} from {record.get("state")}', file=sys.stderr, flush=True)
+        return record, ()
+    chat['runs'][run_id] = new
+    return new, actions
+
+
+@_locked_chat
+def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None):
+    """Create a run record (state waiting) and, in the same write, point its card at it. `card`: (index, fields) of
+    the card a Start button started (the index is checked as the start route checks it). `repoint`: the id of an
+    earlier run whose card now names this one (a job page started an ended job again). Returns (chat, record)."""
+    chat = load_chat(root, chat_id)
+    records = _ensure_runs(chat, live)
+    job = (fields.get('job') or {}).get('id')
+    if fields.get('kind') == 'page' and job and any(
+            (r.get('job') or {}).get('id') == job and r.get('state') not in runs.FINAL for r in records.values()):
+        raise runs.Refused('job_has_run', 'This job is already running or paused in its conversation.')
+    if card is not None:
+        index, card_fields = card
+        if type(index) is not int or not 0 <= index < len(chat['transcript']) or chat['transcript'][index].get('role') != 'route':
+            raise NotFound('Unknown suggestion')
+    sequence = (chat.get('run_seq') or 0) + 1
+    rid = f'r{sequence}'
+    base = {key: copy.deepcopy(value) for key, value in fields.items() if key in runs.FIELDS
+            and key not in ('state', 'reason', 'error', 'stop_requested')}
+    base['id'] = rid
+    record, _ = runs.transition(base, 'create', reason=fields.get('reason'), now=_now(), boot=BOOT)
+    records[rid] = record
+    chat['run_seq'] = sequence
+    if card is not None:
+        _update_card(chat['transcript'][index], {**card_fields, 'run': rid})
+    if repoint is not None:
+        _, item = _run_card(chat, repoint)
+        if item is not None:
+            item['run'] = rid
+    _bump(chat)
     _save_chat(root, chat)
-    return chat['transcript'][index]
+    return chat, record
+
+
+@_locked_chat
+def apply_runs(root, chat_id, changes, *, live=None, touch=False):
+    """Several transitions in one write. `changes`: (run id, event, keyword arguments, card fields or None); a run
+    may appear more than once (applied in order). Refused changes are skipped. Returns (chat, applied, refused):
+    applied (run id, record, actions), refused (run id, Refused)."""
+    chat = load_chat(root, chat_id)
+    _ensure_runs(chat, live)
+    applied, refused = [], []
+    for run_id, event, kwargs, card in changes:
+        try:
+            before = chat['runs'].get(run_id)
+            record, actions = _apply(chat, run_id, event, kwargs or {})
+        except (runs.Refused, NotFound) as exc:
+            refused.append((run_id, exc))
+            continue
+        if card:
+            _, item = _run_card(chat, run_id)
+            if item is not None:
+                _update_card(item, card)
+        if record is not before:
+            applied.append((run_id, record, actions))
+    _bump(chat)
+    _save_chat(root, chat, touch=touch)
+    return chat, applied, refused
+
+
+@_locked_chat
+def apply_run(root, chat_id, run_id, event, *, card=None, job=None, live=None, **kwargs):
+    """One transition and its card's fields in one write. Returns (chat, record, actions) or raises runs.Refused."""
+    chat = load_chat(root, chat_id)
+    _ensure_runs(chat, live)
+    before = chat['runs'].get(run_id)
+    record, actions = _apply(chat, run_id, event, kwargs)
+    if job and record.get('job') is not None:
+        record['job'] = {**record['job'], 'id': job}
+    if card:
+        _, item = _run_card(chat, run_id)
+        if item is not None:
+            _update_card(item, card)
+    if record is not before or card or job:
+        _bump(chat)
+        _save_chat(root, chat, touch=bool(card))
+    return chat, record, actions
+
+
+def end_run(root, chat_id, run_id, event, *, value=None, result=None, card=None, error=None, live=None):
+    """The executor's end of a run: its transition, its value and its card's final fields, in one write."""
+    return apply_run(root, chat_id, run_id, event, card=card, live=live, value=value, result=result, error=error)
+
+
+@_locked_chat
+def update_run_card(root, chat_id, run_id, fields, *, job=None):
+    """Change a run's card (found by its run id) without changing the run's state; `job`: the job id it now owns."""
+    chat = load_chat(root, chat_id)
+    _ensure_runs(chat)
+    record = chat['runs'].get(run_id)
+    if record is None:
+        raise NotFound('Unknown run')
+    if job:
+        record['job'] = {**(record.get('job') or {'kind': runs.job_kind(record.get('skill'))}), 'id': job}
+    _, item = _run_card(chat, run_id)
+    if item is not None and fields:
+        _update_card(item, fields)
+    _save_chat(root, chat)
+    return chat
+
+
+def run_for_child(root, chat_id, child_id):
+    """The latest run of a turn's child (saved, or derived for an older conversation), or None. Read-only."""
+    chat = load_chat(root, chat_id)
+    found = [r for r in run_records(chat).values() if (r.get('origin') or {}).get('child') == child_id]
+    return max(found, key=lambda r: int(str(r['id'])[1:] or 0)) if found else None
+
+
+@_locked_chat
+def bump_state_version(root, chat_id):
+    """Count a change of the conversation's live state that no other write records (a turn registered, pausing,
+    ended). Returns the chat."""
+    chat = load_chat(root, chat_id)
+    _bump(chat)
+    _save_chat(root, chat, touch=False)
+    return chat
+
+
+def _stop_turn_runs(chat, turn_id, reason, live=None):
+    """Stop the waiting and paused runs of a turn (set aside, or Stop all on a paused turn), in the caller's write."""
+    records = _ensure_runs(chat, live)
+    for rid, record in list(records.items()):
+        if record.get('kind') == 'delegated' and record.get('for') == turn_id and record.get('state') in ('waiting', 'paused'):
+            _apply(chat, rid, 'set_aside', {'reason': reason})
+    _bump(chat)
+
+
+@_locked_chat
+def close_turn(root, chat_id, closed_state, notice, run_reason='user', live=None):
+    """End a paused turn for good in one write: its new state, its notice and its waiting and paused runs stopped."""
+    chat = load_chat(root, chat_id)
+    turn = (closed_state or chat.get('assistant_state') or {}).get('id')
+    if closed_state is not None:
+        _set_assistant(chat, closed_state)
+    if turn:
+        _stop_turn_runs(chat, turn, run_reason, live)
+    if notice is not None:
+        chat['transcript'].append(notice)
+    _bump(chat)
+    _save_chat(root, chat)
+    return chat
+
+
+def find_job_chat(root, job_id):
+    """The conversation whose runs own a job, by reading only the chat files whose bytes name it. Rare: a job page
+    opened outside its conversation."""
+    base = _chats(root)
+    if base is None or not isinstance(job_id, str) or not job_id:
+        return None
+    needle = job_id.encode()
+    for path in sorted(base.glob('*.json')):
+        try:
+            with open(path, 'rb') as stream:
+                raw = stream.read(CHAT_BYTES + 1)
+            if needle not in raw:
+                continue
+            chat = json.loads(raw.decode('utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(chat, dict) and any((r.get('job') or {}).get('id') == job_id for r in run_records(chat).values()):
+            return chat.get('id')
+    return None
 
 
 def _archive_experiments(chat, next_state):
@@ -1848,20 +2099,29 @@ def save_assistant(root, chat_id, state):
 
 
 def _set_assistant(chat, state):
+    previous = chat.get('assistant_state') or {}
     _archive_experiments(chat, state)
     _archive_turn_record(chat, state)
     agent_views.archive_turn(chat, state)
     chat['assistant_state'] = state
+    if (previous.get('id'), previous.get('status')) != ((state or {}).get('id'), (state or {}).get('status')):
+        _bump(chat)
+    if isinstance(chat.get('runs'), dict):
+        # A run's worker value is kept only until the turn records its child complete: this write records it.
+        complete = {c.get('id') for c in (state or {}).get('children') or [] if isinstance(c, dict) and c.get('status') == 'complete'}
+        for record in chat['runs'].values():
+            if record.get('value') is not None and (record.get('origin') or {}).get('child') in complete:
+                record['value'] = None
 
 
 @_locked_chat
-def checkpoint_investigation(root, chat_id, state):
-    """Commit the final report and checkpoint together, including after a crash or a repeated stop."""
+def checkpoint_investigation(root, chat_id, state, *, stop_runs=None):
+    """Commit the final report and checkpoint together, including after a crash or a repeated stop. `stop_runs`:
+    (turn id, reason) when the investigation closes for good: its waiting and paused runs stop in the same write."""
     chat = load_chat(root, chat_id)
-    _archive_experiments(chat, state)
-    _archive_turn_record(chat, state)
-    agent_views.archive_turn(chat, state)
-    chat['assistant_state'] = state
+    _set_assistant(chat, state)
+    if stop_runs is not None:
+        _stop_turn_runs(chat, *stop_runs)
     inv = state['investigation']
     record_id = inv['id']
     ident = 'clarification_id' if inv['phase'] == 'clarification' else 'investigation_id'

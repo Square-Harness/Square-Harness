@@ -290,7 +290,9 @@ def secret_in(text):
 
 def _redact(value):
     if isinstance(value, dict):
-        value = {key: item for key, item in value.items() if key not in ('index_view', 'dependency_entries', 'standing_context', 'notes_context', 'tool_cache')}
+        value = {key: item for key, item in value.items() if key not in (
+            'index_view', 'dependency_entries', 'standing_context', 'notes_context', 'tool_cache',
+            'personal_context', 'memory_tool', 'frozen')}
         for key in ('brief', 'solver_leads'):
             if isinstance(value.get(key), dict):
                 value[key] = {k: v for k, v in value[key].items() if k in ('entries', 'omitted', 'sha256')}
@@ -363,6 +365,10 @@ def _trace(root, chat_id):
         state.pop('personal_context', None)
     files = {'conversation.json': _json(chat)}
     entries += state.get('children', []) if isinstance(state, dict) else []
+    # The jobs the conversation's runs own (a job started from a card, or again from its page).
+    entries += [{'job_id': (record.get('job') or {}).get('id'), 'mode': record.get('skill')}
+                for record in (chat.get('runs') or {}).values()
+                if isinstance(record, dict) and isinstance(record.get('job'), dict)] if isinstance(chat.get('runs'), dict) else []
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get('job_id'):
             continue

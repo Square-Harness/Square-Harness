@@ -61,6 +61,7 @@ from .. import bibcheck, briefs, images, memory, revisions
 from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
+from .runs import Busy
 from .store import one_line
 
 TASK_SLOTS = 10
@@ -167,10 +168,6 @@ class _ChatWorkerHost:
 
     def saved(self):
         self.hub.bus.publish('chat_saved', chat=self.chat_id)
-
-
-class Busy(Exception):
-    """A task has no available slot, or its conversation is already active."""
 
 
 class EventBus:
