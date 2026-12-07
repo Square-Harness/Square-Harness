@@ -14,6 +14,14 @@ PHASE_WORDS = {'frame': 'planning', 'planned': 'planned', 'approval': 'planned',
                'clarification': 'needs your answer', 'refused': 'no plan'}
 
 
+def _investigation_state(hub, chat_id):
+    """The conversation's investigation chain (5.10: it may not be the newest chain), else its newest chain."""
+    chat = store.load_chat(hub.root, chat_id)
+    newest = chat.get('assistant_state') or {}
+    return next((state for state in [newest, *(chat.get('chains') or {}).values()]
+                 if isinstance(state, dict) and state.get('investigation')), newest)
+
+
 def _pause_causes(root, chat_id, state):
     """What stopped the run. The terminal shows neither the worker cards nor the chat notices."""
     slots = (state.get('investigation') or {}).get('tasks', {}).values()
@@ -51,7 +59,7 @@ def command(name, argument, args, ui):
         try:
             if record:
                 chat_id = record['chat_id']
-                state = store.load_chat(hub.root, chat_id).get('assistant_state') or {}
+                state = _investigation_state(hub, chat_id)
                 if (state.get('investigation') or {}).get('id') != argument:
                     raise ValueError('This investigation is no longer the current turn of its conversation.')
                 if name == '/investigate-report':
@@ -74,7 +82,7 @@ def command(name, argument, args, ui):
                 if hub.active(task.id):
                     hub.pause(task.id)
                 task.ready.wait()
-            state = store.load_chat(hub.root, chat_id).get('assistant_state') or {}
+            state = _investigation_state(hub, chat_id)
             if task.error:
                 raise ValueError(task.error)
             if state.get('answer'):

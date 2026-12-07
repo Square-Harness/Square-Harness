@@ -604,10 +604,14 @@ class RunExecutor:
                 state = (self.hub_state(chat_id) or {})
                 turn_id = child.get('turn_id') or state.get('id')
                 job_id = child.get('job_id') or child.get('native_id')
+                carrier = getattr(turn, 'run', None)
+                # An investigation's worker (5.10): its carrier re-attaches it; Resume all never resumes it alone.
+                origin = ({'by': 'investigation', 'turn': turn_id, 'child': child['id'], 'carrier': carrier[1]} if carrier
+                          else {'by': 'step', 'turn': turn_id, 'child': child['id']})
                 _, record = store.create_run(self.hub.root, chat_id, {
                     'kind': 'delegated', 'skill': mode, 'request': action.get('request') or '',
                     'effort': action.get('effort'), 'files': list(action.get('files') or []), 'model': turn.model,
-                    'origin': {'by': 'step', 'turn': turn_id, 'child': child['id']}, 'for': turn_id,
+                    'origin': origin, 'for': turn_id,
                     'job': {'kind': job_kind(mode), 'id': job_id}}, live=self.live_check)
             else:
                 with self._lock:
@@ -1123,13 +1127,16 @@ class RunExecutor:
 
     def resume_card(self, chat_id, record, additions=None):
         """The runtime side of resuming a card or page run (Resume all, or a job page's Resume): resume its job, or
-        start it again from its request. Returns the Task, or None when it cannot resume (the run then fails)."""
+        start it again from its request; an investigation run gets its carrier again (5.10). Returns the Task, or None
+        when it cannot resume (the run then fails)."""
         from . import store
         rid, skill = record['id'], record.get('skill')
         job = (record.get('job') or {}).get('id')
         additions = additions or {}
         self.starting(chat_id, rid)
         try:
+            if record.get('kind') == 'investigation':
+                return self.hub._investigation_carrier(chat_id, record.get('for'), record)
             on_update = self.card_update(chat_id, rid, skill, origin_chat=None)
             if skill == 'prove' and job:
                 return self.hub.resume_proof(job, queue=True, on_update=on_update, add_tokens=additions.get('tokens', 0),

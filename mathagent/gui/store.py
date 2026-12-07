@@ -1964,13 +1964,13 @@ def _apply(chat, run_id, event, kwargs):
 
 
 @_locked_chat
-def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_id=None, new_card=None):
+def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_id=None, new_card=None, taking=()):
     """Create a run record (state waiting) and, in the same write, point its card at it. `card`: (index, fields) of
     the card a Start button started (the index is checked as the start route checks it). `repoint`: the id of an
     earlier run whose card now names this one (a job page started an ended job again). `new_card`: a card item
     appended with `run` (a step's delegation, W2); its index is put on the record's checkpoint. `on_id(run_id)`: called
-    before the write, so that the caller marks the run as carried before any other write can read it. Returns
-    (chat, record)."""
+    before the write, so that the caller marks the run as carried before any other write can read it. `taking`: inbox
+    events removed in the same write (the message an investigation run answers, 5.10). Returns (chat, record)."""
     chat = load_chat(root, chat_id)
     records = _ensure_runs(chat, live)
     job = (fields.get('job') or {}).get('id')
@@ -2002,6 +2002,7 @@ def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_
         _, item = _run_card(chat, repoint)
         if item is not None:
             item['run'] = rid
+    take_events(chat, taking)
     _bump(chat)
     _save_chat(root, chat)
     return chat, record
@@ -2168,10 +2169,12 @@ def bump_state_version(root, chat_id):
 
 
 def _stop_turn_runs(chat, turn_id, live=None):
-    """Stop the waiting and paused runs of an investigation closed by Stop and report, in the caller's write."""
+    """Stop the waiting and paused runs of an investigation closed by Stop and report (its workers and its own run),
+    in the caller's write."""
     records = _ensure_runs(chat, live)
     for rid, record in list(records.items()):
-        if record.get('kind') == 'delegated' and record.get('for') == turn_id and record.get('state') in ('waiting', 'paused'):
+        if (record.get('kind') in ('delegated', 'investigation') and record.get('for') == turn_id
+                and record.get('state') in ('waiting', 'paused')):
             _apply(chat, rid, 'stop', {})
     _bump(chat)
 
@@ -2374,6 +2377,15 @@ def all_chains(chat):
     state = chat.get('assistant_state') or {}
     return [*([state] if state.get('id') else []),
             *[found for found in reversed(list(_chain_map(chat).values())) if isinstance(found, dict)]]
+
+
+def investigation_run(chat, chain_id):
+    """The investigation run of a chain that has not ended (5.10), or None."""
+    if not chain_id:
+        return None
+    found = [record for record in run_records(chat).values() if record.get('kind') == 'investigation'
+             and record.get('for') == chain_id and record.get('state') not in runs.FINAL]
+    return found[-1] if found else None
 
 
 def investigation_chain(chat):

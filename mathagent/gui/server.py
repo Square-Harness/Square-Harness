@@ -815,7 +815,7 @@ def chat(h, body, id):
             for lane in result['agents']:
                 if lane['turn_id'] == turn and lane['status'] in ('running', 'waiting'):
                     lane['status'] = 'stopped'
-            if result['investigation'] and (saved.get('assistant_state') or {}).get('investigation'):
+            if result['investigation'] and store.investigation_chain(saved) is not None:
                 from ..investigation import TERMINAL
                 result['investigation']['can_stop'] = result['investigation']['phase'] not in TERMINAL
                 for step in result['investigation']['tasks']:

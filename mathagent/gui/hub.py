@@ -1386,8 +1386,7 @@ class Hub:
         with self._lock:
             if self._closing:
                 raise Busy('The interface is shutting down.')
-            lock = self._controls.setdefault(chat_id, threading.Lock())
-        with lock:
+        with self._control_lock(chat_id):
             state = self.conversation_state(chat_id, chat)
             allowed = state['controls'][action + '_all']
             if version is not None and version != state['version'] and (action == 'stop' or not allowed):
@@ -1403,6 +1402,11 @@ class Hub:
         self.bus.publish('runs', chat=chat_id, state=state)
         self.bus.publish('chat_saved', chat=chat_id)
         return {'state': state, **result}
+
+    def _control_lock(self, chat_id):
+        """The lock that orders a conversation's controls (Pause all, Resume all, Stop all, Stop and report)."""
+        with self._lock:
+            return self._controls.setdefault(chat_id, threading.Lock())
 
     def pause_all(self, chat_id, version=None):
         return self.control(chat_id, 'pause', version)
@@ -1466,13 +1470,19 @@ class Hub:
         live_chain = getattr(step, 'chain', None) if step is not None else None
         chains = store.open_chains(chat)
         paused_chains = {c['id'] for c in chains if c.get('status') in store.PAUSED and c['id'] != live_chain}
+        # An investigation resumes through its run (5.10), never through a resume step; one paused before
+        # investigations were runs gets its run now.
+        investigations = {c['id'] for c in chains if c.get('investigation') or store.investigation_run(chat, c['id'])}
+        unrun = [c for c in paused_chains & investigations if store.investigation_run(chat, c) is None]
+        paused_chains -= investigations
         handles, changes = {}, []
         for rid, r in seen.items():
             if not runs.resumable_by_all(r):
                 continue
             if r.get('kind') == 'delegated':
-                if r.get('for') in paused_chains or (r.get('origin') or {}).get('by') != 'step':
-                    continue  # its chain's resume step re-attaches it
+                if (r.get('for') in paused_chains | investigations
+                        or (r.get('origin') or {}).get('by') != 'step'):
+                    continue  # its chain's resume step, or its investigation, re-attaches it
                 handle = self.runs.prepare_resume(chat_id, r)
                 if handle is None:
                     continue
@@ -1499,6 +1509,11 @@ class Hub:
                 self.runs.resume_card(chat_id, record)
         for handle in handles.values():  # resumed by nothing (unchanged record): nothing carries it
             self.runs._forget(handle)
+        for chain_id in sorted(unrun):
+            try:
+                self._investigation_carrier(chat_id, chain_id)
+            except (Busy, ValueError, OSError, AgentError, store.NotFound, ProviderChanged) as exc:
+                print(f'Conversation {chat_id}: investigation {chain_id} not resumed: {exc}', file=sys.stderr, flush=True)
         self.loop.poke(chat_id)
         return {'task': None}
 
@@ -1520,8 +1535,12 @@ class Hub:
                 card = {'status': 'cancelled' if r.get('state') == 'waiting' else 'stopped'}
             changes.append((rid, 'stop', {}, card))
         closing = [c for c in store.open_chains(chat) if c.get('status') in store.PAUSED and c['id'] != live_chain]
-        investigations = [c for c in closing if c.get('investigation')]
-        closing = [c for c in closing if not c.get('investigation')]
+        carried = self.runs.carriers(chat_id)
+        # An investigation whose run is carried gets its report when its carrier ends, stopped (Hub._run, _close_turn);
+        # one paused gets it here, after its run is stopped (5.10).
+        investigations = [c for c in closing if c.get('investigation')
+                          and (store.investigation_run(chat, c['id']) or {}).get('id') not in carried]
+        closing = [c for c in closing if not c.get('investigation') and not store.investigation_run(chat, c['id'])]
         ids = {c['id'] for c in closing}
         _, applied, _ = store.apply_runs(
             self.root, chat_id, changes, live=self.runs.live_check,
@@ -1641,7 +1660,11 @@ class Hub:
         chains = store.open_chains(chat)
         saved = chains[0] if chains else chat.get('assistant_state') or {}
         events = {event.get('chain') for event in store.inbox(chat)}
-        paused = any(c.get('status') in store.PAUSED and c.get('id') != live_chain for c in chains)
+        records = [runs.effective(record, store.BOOT, self.runs.live_check(chat, record))
+                   for record in store.run_records(chat).values() if isinstance(record, dict)]
+        # A chain whose investigation run works is not paused, though its state says `running` (5.10).
+        investigating = {r.get('for') for r in records if r.get('kind') == 'investigation' and r.get('state') in runs.ACTIVE}
+        paused = any(c.get('status') in store.PAUSED and c.get('id') not in (live_chain, *investigating) for c in chains)
         # Resume all has something to do for the chains: one paused during a step, or one held with events waiting.
         resumable = paused or any(c.get('held') and c.get('id') in events for c in chains)
         status = saved.get('status')
@@ -1649,8 +1672,6 @@ class Hub:
                        else status or 'none')
         turn = {'id': saved.get('id'), 'status': turn_status, 'resumable': resumable, 'live': live,
                 'investigation': store.investigation_chain(chat) is not None}
-        records = [runs.effective(record, store.BOOT, self.runs.live_check(chat, record))
-                   for record in store.run_records(chat).values() if isinstance(record, dict)]
         open_runs = sorted((r for r in records if r.get('state') not in runs.FINAL),
                            key=lambda r: int(str(r.get('id', 'r0'))[1:] or 0))
         listed = [{**runs.summary(r), 'actions': {'resume': runs.resumable_by_all(r, turn), 'continue': False}}
@@ -2769,6 +2790,18 @@ class Hub:
             store.save_assistant(self.root, chat_id, state, taking=ids)
             self.bus.publish('chat_saved', chat=chat_id)
             return None
+        if state.get('investigation') or store.investigation_run(chat, chain_id):
+            # An investigation is a run, not a step (5.10): its events leave the inbox; a `resume` event (the old
+            # resume route) resumes it as Resume all does. Only the events are written: its carrier may be saving it.
+            store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, take=ids)
+            self.bus.publish('chat_saved', chat=chat_id)
+            if any(event.get('kind') == 'resume' for event in events) and state.get('status') in store.PAUSED:
+                record = store.investigation_run(chat, chain_id)
+                if record is None:
+                    return self._investigation_carrier(chat_id, chain_id)
+                if runs.effective(record, store.BOOT, self.runs.live_check(chat, record)).get('state') == 'paused':
+                    self.control(chat_id, 'resume')
+            return None
         # A chain paused or lost during a step continues that step (a resume step); a waiting chain is woken.
         wake = state.get('status') not in ('interrupted', 'incomplete', 'running')
         try:
@@ -2792,6 +2825,10 @@ class Hub:
                       if state.get('status') in ('interrupted', 'running', 'incomplete') or state.get('held')), None)
         if chain is None:
             raise ValueError('This Assistant turn is not paused or recoverable.')
+        if chain.get('investigation') or store.investigation_run(chat, chain['id']):
+            # An investigation resumes as a run (5.10): Resume all, and the Task that carries it again.
+            self.control(chat_id, 'resume')
+            return wait_for(lambda: self._investigation_task(chat_id, chain['id']), 5)
         store.resume_chain(self.root, chat_id, chain['id'])
         self.loop.poke(chat_id)
         found = wait_for(lambda: self.loop.step_task(chat_id), 5)
@@ -2818,22 +2855,27 @@ class Hub:
                                            'backend': settings.get('backend', 'ollama'), 'host': settings['host']}, current)
 
     def stop_investigation(self, chat_id, expected_id=None):
-        """Close a paused investigation using only its saved evidence."""
-        with self._lock:
-            if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id
-                                              for t in [*self._tasks.values(), *self.queue]):
-                raise Busy('Pause the investigation before requesting its report.')
-            state = store.load_chat(self.root, chat_id).get('assistant_state') or {}
+        """Close a paused investigation using only its saved evidence (Stop and report). Under the conversation's
+        control lock, so that Resume all cannot start its carrier meanwhile; no write under the hub lock."""
+        with self._control_lock(chat_id):
+            chat = store.load_chat(self.root, chat_id)
+            state = store.investigation_chain(chat) or chat.get('assistant_state') or {}
             if not state.get('investigation'):
                 raise ValueError('This conversation has no current investigation.')
             if expected_id is not None and state['investigation']['id'] != expected_id:
                 raise Busy('This investigation has been replaced. Open the current plan before stopping it.')
+            record = store.investigation_run(chat, state.get('id'))
+            step = self.loop.step_task(chat_id)
+            if ((record or {}).get('id') in self.runs.carriers(chat_id) or getattr(step, 'chain', None) == state.get('id')
+                    or self._investigation_task(chat_id, state.get('id')) is not None):
+                raise Busy('Pause the investigation before requesting its report.')
             state = self._stop_investigation(chat_id, state)
         self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
         return {'status': state['status'], 'answer': state['answer']}
 
     def _stop_investigation(self, chat_id, state):
-        # The caller holds the hub lock and has checked that no task of this conversation can still write.
+        # The caller has checked that nothing carries this investigation any more (no step, no carrier).
         from ..investigation import save_record, stop_state
         if state.get('status') != 'complete':
             state = stop_state(self.root, state)
@@ -2871,10 +2913,15 @@ class Hub:
 
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
                         reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, *,
-                        chain_id=None, events=(), during_step=False, wake=False):
+                        chain_id=None, events=(), during_step=False, wake=False, carrier=None):
         """One step of a chain, started by the conversation loop (`chain_id`, the inbox `events` it takes): the first
         step of a saved message, a resume step of a paused chain (`resume`), or a wake-up of a waiting chain (`resume`
-        and `wake`). `during_step`: the message was sent while another reply was being written."""
+        and `wake`). `during_step`: the message was sent while another reply was being written.
+
+        An investigation is not a step but a run (5.10): the first step of an `@investigate` message, and Resume all of
+        a paused investigation (`carrier`: its run id, or 'new' for one paused before investigations were runs), give
+        their Task to the investigation run as its carrier instead of to the conversation loop, so that other messages
+        are answered while it works."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
@@ -2909,8 +2956,6 @@ class Hub:
             latest = (store.chain_state(current, chain_id) if resume and chain_id else current.get('assistant_state')) or {}
             if resume and latest.get('status') not in resumable:
                 raise ValueError('This Assistant turn is no longer paused or recoverable.')
-            if not resume and latest.get('status') in ('interrupted', 'running', 'incomplete') and latest.get('investigation'):
-                raise ValueError('Resume the investigation or choose Stop and report before sending another message.')
             if resume and latest.get('id') != saved.get('id'):
                 raise Busy('The paused Assistant turn changed before it could resume.')
             return current
@@ -2927,6 +2972,7 @@ class Hub:
         previous_markdown = saved.get('previous_markdown') if resume else None
         previous_experiments = saved.get('previous_experiments') if resume else None
         selected_mode = required_mode or (saved.get('required_mode') if resume else None)
+        investigating = carrier is not None or (not resume and selected_mode == 'investigate')
         compile_job = saved.get('compile_job') if resume else None
         if not resume and not (files or upload_ids or queued_images) and selected_mode in (None, 'writeup'):
             remove_package = package_removal_target(content)
@@ -3022,10 +3068,21 @@ class Hub:
                 task.chain, task.events = chain_id, list(events)
                 task.step_kind = 'wake' if wake else 'resume' if resume else 'first'
                 self._register(task)
-                self.runs.register_step(task)
-                self.loop.attach(chat_id, task)
+                if not investigating:
+                    self.runs.register_step(task)
+                    self.loop.attach(chat_id, task)
             except BaseException:
                 raise
+        if investigating:
+            # Outside the hub lock: the investigation run is created (taking the message's events) and this Task
+            # carries it (5.10). A failed write leaves the Task registered but never launched: unregister it.
+            try:
+                rid = self._carry_investigation(task, chat_id, chain_id, carrier, request=content, files=files,
+                                                effort=required_effort or saved.get('required_effort'), taking=events)
+            except BaseException:
+                self._advance(task)
+                raise
+            events = ()
         self._live_change(task)  # outside the hub lock: the turn's live state is part of the conversation's version
         if upload_ids:
             self.bus.publish('files')
@@ -3268,6 +3325,14 @@ class Hub:
                 result = parent.run(content, files=files, history=history, state=previous, wake=wake)
                 if result.get('status') == 'handoff' and result['mode'] == 'investigate':
                     routed = parent.state
+                    # The routed request becomes an investigation run carried by this Task (5.10); the conversation
+                    # loop is free from here on.
+                    self._carry_investigation(task, chat_id, chain_id, None, request=content, files=files,
+                                              effort=routed['proof_routing']['effort'], taking=list(taking))
+                    taking.clear()
+                    self.runs.step_ended(task)
+                    self.loop.step_ended(chat_id, task)
+                    self._publish_task(task)  # the run is admitted: its carrier runs
                     parent = investigation(routed['proof_routing']['effort'])
                     parent._state_lock = checkpoint_lock
                     budget.allow_investigation_time(investigation_seconds)
@@ -3363,6 +3428,38 @@ class Hub:
         task.work = work
         self._launch(task)
         return task
+
+    def _carry_investigation(self, task, chat_id, chain_id, carrier, *, request, files=(), effort=None, taking=()):
+        """Make `task` the carrier of a chain's investigation run (5.10): create the run, taking `taking` in the same
+        write, unless `carrier` names an existing one; then register the Task as its carrier. Returns the run id."""
+        def mark(rid):
+            task.run = (chat_id, rid)
+            task.on_update = self.runs.card_update(chat_id, rid, 'investigate', origin_chat=None)
+            task.events = []
+            self.runs.attach_task(task)
+        if carrier not in (None, 'new'):
+            mark(carrier)
+            return carrier
+        _, record = store.create_run(self.root, chat_id, {
+            'kind': 'investigation', 'skill': 'investigate', 'request': request or '', 'effort': effort,
+            'files': list(files or ()), 'model': task.model, 'origin': {'by': 'step', 'chain': chain_id},
+            'for': chain_id, 'frozen': {'reasoning_effort': task.reasoning_effort}},
+            live=self.runs.live_check, taking=list(taking or ()), on_id=mark)
+        return record['id']
+
+    def _investigation_carrier(self, chat_id, chain_id, record=None):
+        """Resume all for an investigation (5.10): a Task carries its run again (`record`), or carries a new run for
+        an investigation paused before investigations were runs. Returns the Task."""
+        return self._assistant_turn(chat_id, '', resume=True, chain_id=chain_id,
+                                    carrier=record['id'] if record else 'new')
+
+    def _investigation_task(self, chat_id, chain_id):
+        """The Task that carries a chain's investigation run, or None."""
+        try:
+            record = store.investigation_run(store.load_chat(self.root, chat_id), chain_id)
+        except (OSError, ValueError, store.NotFound):
+            return None
+        return self.runs.task_of(chat_id, record['id']) if record else None
 
     def _memory(self, root, chat_id, project_snapshot, conversations=True, on_open=None, request=None):
         """The notes this turn may read and write. Each change is shown in the conversation as it happens,
