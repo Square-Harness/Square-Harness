@@ -3192,8 +3192,15 @@ class Hub:
         except (Busy, ValueError, OSError, AgentError, store.NotFound, ProviderChanged) as exc:
             # The paused chain cannot continue now (changed provider, unreadable inputs): its events wait.
             print(f'Conversation {chat_id}: chain {chain_id} not resumed: {exc}', file=sys.stderr, flush=True)
-            store.save_assistant(self.root, chat_id, state, taking=[e for e in ids
-                                                                    if any(ev['id'] == e and ev['kind'] == 'resume' for ev in events)])
+            resumes = [e for e in ids if any(ev['id'] == e and ev['kind'] == 'resume' for ev in events)]
+            if isinstance(exc, ProviderChanged):
+                # A saved chain is not sent to another endpoint (or an image to a model without images) unasked: its
+                # events are held with a line that says why, and Resume all tries again (after a change back).
+                store.hold_message(self.root, chat_id, chain_id, [e for e in ids if e not in resumes],
+                                   notice=f'The work of an earlier message is waiting: {exc} Resume all tries again.',
+                                   taking=resumes)
+            else:
+                store.save_assistant(self.root, chat_id, state, taking=resumes)
             self.bus.publish('chat_saved', chat=chat_id)
             return None
 

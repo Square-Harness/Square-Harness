@@ -2623,17 +2623,21 @@ def hold_events(root, chat_id, chain_id, drop_ids, keep_ids):
 
 
 @_locked_chat
-def hold_message(root, chat_id, chain_id, event_ids, notice=None):
-    """A message whose first step was paused before it saved anything (Pause all in the first seconds of its reply):
-    its events stay in the inbox, marked `held`, so that the loop does not start them again by itself; Resume all
-    releases them and the message is answered then (as a reply paused later continues). `notice`: a transcript line
-    saying so, tagged with the chain. One write."""
+def hold_message(root, chat_id, chain_id, event_ids, notice=None, *, taking=()):
+    """A message whose first step was paused before it saved anything (Pause all in the first seconds of its reply),
+    or a chain whose step cannot run on the current model endpoint: its events stay in the inbox, marked `held`, so
+    that the loop does not start them again by itself; Resume all releases them (as a reply paused later continues).
+    `notice`: a transcript line saying so, tagged with the chain, not repeated when it is the chain's last line.
+    `taking`: events removed in the same write. One write."""
     chat = load_chat(root, chat_id)
     ids = set(event_ids or ())
     for event in inbox(chat):
         if event.get('id') in ids:
             event['held'] = True
-    if notice:
+    if taking:
+        take_events(chat, taking)
+    last = next((item for item in reversed(chat['transcript']) if item.get('chain') == chain_id), None)
+    if notice and not (last and last.get('role') == 'notice' and last.get('content') == notice):
         chat['transcript'].append({'role': 'notice', 'content': notice, 'time': _now(), 'chain': chain_id})
     _bump(chat)
     _save_chat(root, chat)
