@@ -824,6 +824,7 @@ class Hub:
             self._advance(task)
             if task.kind == 'chat' and getattr(task, 'chain', None):
                 self.loop.step_ended(task.target, task)
+                self._publish_runs(task.target)
 
     def _run(self, task, work):
         with self._lock:
@@ -875,6 +876,8 @@ class Hub:
             self._advance(task)
             if task.kind == 'chat' and getattr(task, 'chain', None):
                 self.loop.step_ended(task.target, task)
+                # Every tab learns that the reply ended (the sidebar row of a conversation that is not open, too).
+                self._publish_runs(task.target)
 
     PAUSE_NOTICE = 'Assistant paused. Its reply continues with Resume all.'
 
