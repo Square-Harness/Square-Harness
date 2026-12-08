@@ -1499,6 +1499,9 @@ class Hub:
                 fact = {'run': 'all', 'state': 'pausing' if action == 'pause' else 'stopping'}
             else:
                 fact = self._control_one(chat_id, run, action)
+                if action == 'stop':
+                    fact['state'] = 'stopped' if fact.get('state') == 'stopped' else 'stopping'
+                fact.update(self._dependents(chat_id, [run], action))
             try:
                 saved = store.bump_state_version(self.root, chat_id)
             except (OSError, ValueError, store.NotFound):
@@ -1644,7 +1647,28 @@ class Hub:
                 raise ValueError(f'Run {rid} cannot be cancelled now.') from exc
         self.bus.publish('chat_saved', chat=chat_id)
         self._publish_runs(chat_id)
-        return {'run': rid, 'state': 'cancelled'}
+        return {'run': rid, 'state': 'cancelled', **self._dependents(chat_id, [rid], 'cancel')}
+
+    def _dependents(self, chat_id, rids, action):
+        """What a stop, cancel or pause of `rids` means for the scheduled runs that wait for them (the Assistant's tool
+        result, so that its reply says it right): a stopped or cancelled predecessor makes them wait for the user; a
+        paused one keeps them waiting."""
+        try:
+            chat = store.load_chat(self.root, chat_id)
+        except (OSError, ValueError, store.NotFound):
+            return {}
+        found = [r for r in store.run_records(chat).values() if r.get('state') == 'scheduled'
+                 and (r.get('origin') or {}).get('by') != 'investigation' and set(r.get('after') or ()) & set(rids)]
+        if not found:
+            return {}
+        named = [{'run': r.get('id'), 'skill': store.ROUTE_NAMES.get(r.get('skill'), r.get('skill') or 'Work')}
+                 for r in found]
+        if action == 'pause':
+            note = ('These scheduled runs keep waiting: they start only after it is resumed and has ended.')
+        else:
+            note = ('These scheduled runs will not start by themselves: they now wait for the user, who can start them '
+                    'with Run now or cancel them on their cards (or ask you: start_run, cancel_run).')
+        return {'scheduled_after_it': named, 'note': note}
 
     def _run_view(self, chat_id):
         """The conversation state with the run states of its cards (a run button's answer, or its 409)."""
