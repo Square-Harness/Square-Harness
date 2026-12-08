@@ -1955,7 +1955,8 @@ class Orchestrator:
         """The design of a talk that awaits the user's answer, from the earlier turns of the conversation: the last
         reading that designed a talk, when it gave a design and no write-up was started after it. As {'request': the
         user's words so far (their first request, then each answer to a design), 'files': the files of that request,
-        'documents': those the reading read, 'fresh': whether the user has not written since}. None otherwise."""
+        'documents': those the reading read, 'fresh': whether the user has not written since its answer came}. None
+        otherwise."""
         found, answered = None, set()
         for message in self.state['history']:
             if message.get('role') == 'user' and found:
@@ -1968,6 +1969,9 @@ class Orchestrator:
                     result = None
                 if isinstance(result, dict) and isinstance(result.get('answer'), str) and result['answer'].strip():
                     answered.add(found['call'])
+                    # A design read in the background reaches the history as a work update, after any message the
+                    # user sent meanwhile: the user has not written since the design they are to answer.
+                    found['fresh'] = True
             for call in message.get('tool_calls') or []:
                 function = call.get('function') if isinstance(call, dict) else None
                 args = function.get('arguments') if isinstance(function, dict) else None
