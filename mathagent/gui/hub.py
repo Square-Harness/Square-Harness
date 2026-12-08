@@ -1619,9 +1619,17 @@ class Hub:
         return {'run': record['id'], 'status': 'scheduled', 'after': list(record.get('after') or after),
                 'note': 'Its card says it is scheduled. It starts by itself once these runs have ended.'}
 
-    def schedule_later(self, chat_id, chain_id, specs):
+    def schedule_later(self, chat_id, chain_id, specs, existing_only=False):
         """Routing's later tasks as scheduled records of this chain, with their cards, in one write (W14, 5.2 of the
-        stage-3 specification). Each spec: {action, after, task, exact}. Returns their run ids, in order."""
+        stage-3 specification). Each spec: {action, after, task, exact}. Returns their run ids, in order.
+        `existing_only`: write nothing; the ids of the records an earlier pass wrote, when every task has one, else []."""
+        if existing_only:
+            made = {(record.get('origin') or {}).get('task'): rid
+                    for rid, record in store.run_records(store.load_chat(self.root, chat_id)).items()
+                    if (record.get('origin') or {}).get('by') == 'routing'
+                    and (record.get('origin') or {}).get('chain') == chain_id}
+            found = [made.get(spec.get('task')) for spec in specs]
+            return found if all(found) else []
         _, made = store.create_planned(self.root, chat_id, [{
             'event': 'schedule', 'action': spec['action'], 'after': list(spec.get('after') or []), 'for': chain_id,
             'exact': bool(spec.get('exact')), 'origin': {'by': 'routing', 'chain': chain_id, 'task': spec.get('task')},
@@ -3749,11 +3757,12 @@ class Hub:
                     # or resume step; _tools leaves them out with an @skill.
                     parent.run_controls = lambda run, action: self.control_run(chat_id, run, action)
                 # The run-state tools (6.2 of the stage-3 specification): schedule_run and cancel_run only in a step
-                # that answers the user's message; start_run may then start any planned record listed here.
-                parent.run_tools = {'step_kind': step_kind, **({
-                    'schedule': lambda spec: self.schedule_runs(chat_id, chain_id, spec),
-                    'schedule_later': lambda specs: self.schedule_later(chat_id, chain_id, specs),
-                    'cancel': lambda run: self.cancel_planned(chat_id, run)} if step_kind == 'first' else {})}
+                # that answers the user's message; start_run may then start any planned record listed here. Routing's
+                # later tasks (not a model tool) also in a resume step, which may finish the routing of a first step.
+                parent.run_tools = {'step_kind': step_kind,
+                                    'schedule_later': lambda specs, **kw: self.schedule_later(chat_id, chain_id, specs, **kw),
+                                    **({'schedule': lambda spec: self.schedule_runs(chat_id, chain_id, spec),
+                                        'cancel': lambda run: self.cancel_planned(chat_id, run)} if step_kind == 'first' else {})}
                 parent.planned_runs = self._planned_runs(fresh) if step_kind == 'first' else []
             parent.seen_history = len(fresh.get('history') or [])
             wake_inputs = (self._wake_inputs(fresh, chain_id, previous, task.events)

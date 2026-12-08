@@ -1187,11 +1187,12 @@ class ModeOrchestrator(Orchestrator):
             self._start_ready_calculation()
         return handoff
 
-    def _schedule_later(self, decision):
+    def _schedule_later(self, decision, existing_only=False):
         """Routing's later tasks as scheduled runs (5.2 of the stage-3 specification): one write, a card each, after the
         runs of the routed children, for this chain; `exact` for the single preauthorized calculation. Their run ids
         are kept in `state['later_runs']`, aligned with `decision['later']`. Nothing without the interface's hook (the
-        terminal keeps the stage-2 path)."""
+        terminal keeps the stage-2 path). `existing_only`: only name the records an earlier pass already wrote (all of
+        them, or nothing is saved)."""
         state = self.state
         later = decision.get('later') or []
         hook = (getattr(self, 'run_tools', None) or {}).get('schedule_later')
@@ -1209,7 +1210,9 @@ class ModeOrchestrator(Orchestrator):
                       'reason': 'Planned with the request; it needs the results it waits for.',
                       **{key: task[key] for key in ('target', 'format') if task.get(key)}}
             specs.append({'action': action, 'after': after, 'task': index, 'exact': exact})
-        runs = hook(specs)
+        runs = hook(specs, existing_only=True) if existing_only else hook(specs)
+        if not runs:
+            return
         with self._state_lock:
             state['later_runs'] = list(runs)
             self._save()
@@ -1329,6 +1332,12 @@ class ModeOrchestrator(Orchestrator):
             super()._complete_pending(allow_tools=allow_tools)
             return
         state = self.state
+        routed = state.get('proof_routing') or {}
+        if state.get('children') and routed.get('later') and not state.get('later_runs'):
+            # A step resumed after a pause or a crash that came between its routed workers and the save of its later
+            # tasks (STAGE3 10.2): those records are found by (chain, task) and named. A chain routed before stage 3
+            # has none and keeps its own path.
+            self._schedule_later(routed, existing_only=True)
         if (getattr(self.agent.client, 'profile', 'default') not in HOSTED_DS4
                 or self.required_mode is not None or state.get('required_mode')
                 or state.get('automatic_source_mode') or state.get('children')):
