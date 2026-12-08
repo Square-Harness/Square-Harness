@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Kimi K3.1 Pro now lets OpenRouter choose among compatible providers as
+  capacity changes. Unfinished proofs keep their original provider settings.
+
 - Automatic memory reviews stay with the original server and project. A resumed reply uses
   its own notebook. Turning off another project's notes hides its earlier memory results.
 - Starting a suggested job reserves it for that request. Its instructions stay out of unrelated
@@ -86,6 +89,12 @@
   is known and a **Start the proof** button runs Proof anyway, with the request's files and effort; "yes, start
   it" in a later message does the same, on the statement offered. The offer lasts until you start other work. Cards
   added by earlier versions are offered the same way in the last turn. The card's cost line is gone.
+
+- When a hosted model disconnects during a private worker response, Square Harness
+  can retry eligible steps within the remaining budget, including required
+  reasoning. Completed tool results are kept. Answers already streaming in
+  chat are never automatically restarted.
+
 - Saving a LaTeX file again during compilation now saves the edits and queues the latest build.
   A PDF that changes while you confirm its replacement is kept.
 - **Memory.** The Assistant keeps short notes between conversations, about you and about each project: what

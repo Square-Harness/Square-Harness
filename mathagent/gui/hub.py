@@ -26,7 +26,7 @@ import uuid
 
 from ..agent import Agent, AgentError, ModelNotDispatched, Ollama
 from ..assistant_budget import AssistantBudget, BudgetClient
-from ..call_policy import CallContextError
+from ..call_policy import CallContextError, wire_output_cap
 from ..conversation_sources import check_upload_mentions, conversation_sources, references_previous_pdf, review_paper_urls
 from ..deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, generation_deadline
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
@@ -1059,7 +1059,7 @@ class Hub:
             try:
                 # Wait, without registering as an inference owner (which would shrink
                 # other tasks' share), until a model-request slot is free and no
-                # request waits. Once admitted the call is at most 64 tokens and 15 s.
+                # request waits. The title has a short answer allowance plus any mandatory reasoning.
                 while not self.inference.free():
                     if task.cancel.wait(0.5):
                         return
@@ -1075,8 +1075,6 @@ class Hub:
                 if reasons is not None and reasons(agent.model):
                     title_seconds = getattr(agent.client, 'stall_seconds', None) or TITLE_SECONDS
                 agent.client.timeout = min(agent.client.timeout, title_seconds)
-                client = BudgetClient(agent.client, max_tokens=TITLE_OUTPUT_TOKENS, max_input_tokens=4096,
-                                      max_seconds=title_seconds, concurrency=1)
                 # store.title_material bounds the material: the user's first words and, of LaTeX
                 # documents, only their title and abstract. Never notes, replies or hidden reasoning.
                 excerpt = query.encode('utf-8')[:store.TITLE_JSON_BYTES].decode('utf-8', errors='ignore')
@@ -1088,6 +1086,8 @@ class Hub:
                         '(code, LaTeX, formulas), English. No quotes or formatting.'},
                         {'role': 'user', 'content': excerpt}],
                     'options': {'num_ctx': agent.ctx, 'num_predict': TITLE_OUTPUT_TOKENS, 'temperature': agent.temperature}}
+                client = BudgetClient(agent.client, max_tokens=wire_output_cap(agent.client, payload),
+                                      max_input_tokens=4096, max_seconds=title_seconds, concurrency=1)
                 parts, done = [], False
                 for event in client.stream(payload):
                     parts.append(event.get('message', {}).get('content', ''))

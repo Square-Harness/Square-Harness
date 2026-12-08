@@ -152,6 +152,17 @@ def _fit_read_history(messages, projected, seen):
     return False
 
 
+class ActivityOnly:
+    """Forward progress without publishing an unfinished response."""
+
+    def __init__(self, emit):
+        self.emit = emit
+
+    def __call__(self, kind, value):
+        if kind in ('notice', 'tool', 'result'):
+            self.emit(kind, value)
+
+
 class Agent:
     def __init__(self, client, workspace, model='qwen3.8:27b', ctx=8192,
                  predict=4096, think=True, mode='prove', max_rounds=None,
@@ -226,13 +237,64 @@ class Agent:
             payload['tools'] = tools
         return payload
 
-    def run(self, query, emit=lambda kind, value: None, fresh=False, *, instruction=None, recover_empty_tool_answer=False,
-            on_first_response=None):
-        from .explore_tasks import ExploreTasks
-        with (ExploreTasks(self.workspace) if self.mode == 'explore' else nullcontext()) as tasks:
-            return self._run(query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response)
+    def _drop_disabled_notes(self, context, payload=None):
+        gate = getattr(self, 'notes_gate', None)
+        if gate is not None and getattr(self, 'notes_context', '') and gate():
+            # _turn_messages puts notes last in the standing context. Only an optional lead can
+            # precede that context after the system message. Never remove an identical user message.
+            if payload is not None:
+                index = len(context) + int(bool(getattr(self, 'optional_leads', '')))
+                del payload['messages'][index]
+            context.pop()
+            self.notes_context = ''
 
-    def _run(self, query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response):
+    def _generate(self, payload, emit, buffer_text, replay_private, context):
+        """Retry one unpublished response. Tool execution and history changes belong to the caller."""
+        from .call_policy import fit_replay
+        from .deepinfra import generation_attempts
+
+        def before_retry(_error):
+            return fit_replay(self.client, payload, self.last_allocation)
+
+        with generation_attempts(self.client, emit, replay=replay_private,
+                                 before_retry=before_retry if replay_private else None) as attempts:
+            for attempt in attempts:
+                with attempt:
+                    # Notes can be turned off during the retry delay. Drop them from the pending
+                    # request and from later tool rounds, keeping the conservative input reservation.
+                    self._drop_disabled_notes(context, payload)
+                    return self._generate_once(payload, emit, buffer_text)
+
+    def _generate_once(self, payload, emit, buffer_text):
+        assistant = {'role': 'assistant', 'content': ''}
+        calls, thinking, stats = [], '', None
+        # A metered client may shrink the cap on admission. Keep that mutation local to this attempt.
+        request = dict(payload, options=payload['options'].copy())
+        for event in self.client.stream(request):
+            msg = event.get('message', {})
+            if msg.get('thinking'):
+                thinking += msg['thinking']
+                emit('thinking', msg['thinking'])
+            if msg.get('content'):
+                assistant['content'] += msg['content']
+                if not buffer_text:
+                    emit('text', msg['content'])
+            calls.extend(msg.get('tool_calls') or [])
+            if event.get('done'):
+                keys = ('eval_count', 'eval_duration', 'prompt_eval_count', 'done_reason')
+                stats = {k: event[k] for k in keys if k in event}
+        return assistant, calls, thinking, stats
+
+    def run(self, query, emit=lambda kind, value: None, fresh=False, *, instruction=None, recover_empty_tool_answer=False,
+            on_first_response=None, replay_private=False):
+        from .explore_tasks import ExploreTasks
+        if replay_private:
+            emit = ActivityOnly(emit)
+        with (ExploreTasks(self.workspace) if self.mode == 'explore' else nullcontext()) as tasks:
+            return self._run(query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response,
+                             replay_private)
+
+    def _run(self, query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response, replay_private):
         # Only commit history when a full turn completes; interruptions cannot
         # leave a dangling assistant tool call in the next API request.
         messages = copy.deepcopy([] if fresh else self.history)
@@ -284,11 +346,7 @@ class Agent:
                                for i, item in enumerate(visible)]
                 # `notebook_source`: the notebook of another project that the request of a skill names (a worker
                 # cannot read notebooks itself), given as a tool result after the request.
-                gate = getattr(self, 'notes_gate', None)
-                if gate is not None and getattr(self, 'notes_context', '') and gate():
-                    # The user switched notes off while this worker runs: its copy of them leaves its next request.
-                    context = [item for item in context if item['content'] != self.notes_context]
-                    self.notes_context = ''
+                self._drop_disabled_notes(context)
                 payload['messages'] = [system, *context,
                                        *with_notebook_evidence(visible, getattr(self, 'notebook_source', ''), user_index)]
                 if repetition_retry:
@@ -336,27 +394,14 @@ class Agent:
                     self.optional_leads = ''
             self.last_allocation = allocation
             emit('start', '')
-            assistant = {'role': 'assistant', 'content': ''}
-            calls, thinking, done = [], '', False
             # A spontaneous final can race a result. Publish it only when all requested evidence has been seen.
             buffer_text = bool(tools and tasks and tasks.pending_receipts(messages))
-            from .deepinfra import generation_stream
             from .backends import RepetitionLoop
             try:
-                for event in generation_stream(self.client, payload, emit):
-                    msg = event.get('message', {})
-                    if msg.get('thinking'):
-                        thinking += msg['thinking']
-                        emit('thinking', msg['thinking'])
-                    if msg.get('content'):
-                        assistant['content'] += msg['content']
-                        if not buffer_text:
-                            emit('text', msg['content'])
-                    calls.extend(msg.get('tool_calls') or [])
-                    if event.get('done'):
-                        self.last_stats = {k: event[k] for k in ('eval_count', 'eval_duration',
-                            'prompt_eval_count', 'done_reason') if k in event}
-                        done = True
+                assistant, calls, thinking, stats = self._generate(payload, emit, buffer_text, replay_private, context)
+                done = stats is not None
+                if done:
+                    self.last_stats = stats
             except RepetitionLoop as exc:
                 self.last_stats = dict(exc.stats)
                 emit('discard', '')

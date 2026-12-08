@@ -15,6 +15,14 @@ title call. A queued turn captures its own choice. Resumed work uses its saved
 model. OpenRouter settlement uses the reported cost when available and the
 request’s price caps when it must estimate a charge.
 
+For Kimi, send the eligible endpoints in `only` and omit `order` and `sort`.
+OpenRouter chooses among endpoints that support the request and meet the
+privacy and price limits. The pool includes native MXFP4 endpoints. The caps
+are $2 per million input tokens and $10 per million output tokens. A paused
+Proof may resume with the exact previous Kimi policy. Rebuild that policy
+from the catalog after checking the whole saved policy, including JSON types.
+Never copy an endpoint list from a checkpoint into a request.
+
 Limits follow the selected model. `model_limits.py` holds the DS4 deployment
 values, which are multiples of DS4's output per call. For a model that
 generates less per call, `Hub.model_args` gives each task the launch settings
@@ -34,8 +42,12 @@ reasoning call: `OpenRouter._payload` gives it the model's own output cap, as
 for every other reasoning call, so a caller sizes a cap for its answer only
 and never for one model. Measured on the three such models of the picker, this
 reasoning takes 35 to 3,243 tokens whatever the cap, and a cap of 1,024 cut
-half of the answers. A meter compares usage with the cap really sent
-(`call_policy.wire_output_cap`), never with the caller's own.
+half of the answers. `call_policy.wire_output_cap` computes the total including
+reasoning. `BudgetClient` reserves this total under the pool lock, limited by
+the context, worker and tree balances. A nested review enforces its own
+reservation too. OpenRouter applies `_sh_output_limit` after adding reasoning
+room and omits the field from the wire request. The independent title budget
+covers one such call. Its short answer setting and input validation still apply.
 
 Keep the harness independent of the model:
 
@@ -80,9 +92,9 @@ installs keep the default of three. Retain numeric limits stored by saved jobs.
 
 Confirmed repetition carries the actual OpenRouter upstream on the generation
 exception. Only an existing recovery dispatch may attach that provider to its
-internal request. The serializer moves its endpoint variants behind the other
-entries in the configured order, retaining the original allowlist, fallback,
-required parameters, privacy, quantization and price filters. Proof stores
+internal request. For that retry alone the serializer orders the allowed
+endpoints with the repeating provider last, even for an automatic route.
+It retains the fallback, required parameters, privacy, quantization and price filters. Proof stores
 the provider with the failed call so restarting from the checkpoint recovers
 the same routing decision. Ordinary requests use the original configuration.
 
@@ -1629,9 +1641,11 @@ hidden, `frontend/src/attention.ts` puts ended work in the tab title from the
 Conversation titles run after successful work, one at a time, at the lowest
 priority: the title waits (without registering as an inference owner) until
 a model-request slot is free and no request waits (`InferencePool.free`),
-and once admitted is not interrupted by new work. Their
-separate budget permits at most 4,096 conservatively counted input tokens,
-64 output tokens and 15 seconds, with thinking disabled and no tools. A title
+and once admitted is not interrupted by new work. Their separate budget
+permits at most 4,096 conservatively counted input tokens and no tools.
+A title requests 64 answer tokens with thinking disabled and a 15-second
+deadline. Models requiring reasoning get the same total output cap as
+other reasoning calls within context and use the transport stall timeout. A title
 reads the first message's own words (1,400 bytes) and, of the LaTeX documents
 it pastes or attaches, only their title and abstract (`store.title_material`):
 a preamble sent alone made DeepSeek write titles in Chinese. The first 1,400
@@ -1642,8 +1656,8 @@ updates use the existing chat lock and cannot overwrite a manual rename or
 transcript. The hosted adapter
 validates a strict internal bounded-title payload before counting its input with
 the smaller bound (`_bounded_input_tokens`); ordinary calls keep the full count.
-The transport-only `_start_seconds` that `DeepInfra.stream` adds is not part of
-the bounded title or routing shape. A failed title is printed to stderr.
+The internal limits `_start_seconds` and `_sh_output_limit` add no input to
+the bounded title or routing request. A failed title is printed to stderr.
 
 `images.py` freezes explicitly attached PNG/JPEG/static WebP bytes in the private
 workspace's content-addressed `.mathagent/images` cache. JSON histories and job
@@ -2269,10 +2283,18 @@ prefill time), so a silent accepted stream raises `DeepInfraSilentStart` instead
 waiting for the provider's own error. `generation_attempts` replaces a failed logical
 call up to `RETRIES` times within its window's deadline: a failure before output at
 once (silent start) or after a short pause, a failure after output started only when
-the caller restarts the whole call (`replay=True`, the worker wrapper
-`retry_generation_call`) and at most `REPLAYS` times. Conversation streams
-(`generation_stream`, the orchestrator, investigations) pass `replay=False`. Every
-replacement's first message starts with one more space (measured to start silent
+the caller can discard that response, and at most `REPLAYS` times.
+Every `generation_attempts` caller specifies `replay`. Agent and orchestrator
+calls default to `replay_private=False`. An opt-in also filters the stream
+through `ActivityOnly`. A display filter alone cannot authorize a replay.
+Each attempt starts with empty text, reasoning and tool calls. History
+updates and tool execution stay outside the loop. `fit_replay` checks
+remaining input and refits the output before fresh admission. Private
+investigation drafts retry inside their revision's share.
+Keep a single recovery owner. Literature defers work and records failed
+units itself. Proof and Proof Check keep their native recovery. Optional
+`bounded_json` calls go directly to their existing fallback on a broken stream.
+Every replacement's first message starts with one more space (measured to start silent
 requests more often). The tester ledger charges a failed stream with unknown usage
 an estimate (`HostedQuota.charge(..., estimated=True)`: input bytes plus framing,
 streamed characters plus 256). Proof gives every replacement a fresh dispatch key.
@@ -3090,15 +3112,16 @@ transport; its provider values are class attributes (`display`, `origin_host`, `
 model name to the wire name, `tolerate_repeated_finish`) and its provider wording sits in `_refusal` (HTTP refusals:
 unavailable, rate_limit or fatal), `_stream_error` (errors inside an accepted stream) and `_read_service_tier`.
 `openrouter.OpenRouter` uses the selected catalog entry’s wire model and a byte
-estimate for tokenization. Its payload specifies the endpoint order and allowlist,
+estimate for tokenization. Its payload specifies the endpoint allowlist, optional order,
 required parameters, ZDR, denied data collection, precision filters, price caps,
-standard tier and reported usage. It disables context compression. A 402 is a transient rate limit (its message omits the status, since
-referee.provider_refused stops a review on `HTTP 402`) only when `error.metadata.limit_source` is
-`openrouter_in_flight_budget` (the wording decides only when no source is given); a 403/404/503 naming routing
-rules, data policy or guardrails is fatal with a routing hint. Inside an accepted stream, an error chunk is a busy
-provider (replaced like DeepInfra's) only for codes 408/429/5xx or a busy `metadata.error_type`
-(`_BUSY_CODES`, `_BUSY_TYPES`; generic wording such as "Provider returned error" counts only without a 4xx code);
-any other 4xx keeps its meaning (invalid request, auth, credit) and is not resent. A resume on another provider or
+standard tier and reported usage. It disables context compression. A 402 is retried
+only for `error.metadata.limit_source=openrouter_in_flight_budget` with a valid
+`Retry-After` within the deadline. A 403/404/503 naming routing rules, data
+policy or guardrails is fatal. For both HTTP refusals and errors inside a
+successful HTTP response, a recognized authorization, credit or invalid
+request type takes precedence over a busy code. An unfamiliar type preserves
+a recognized transient code. Unknown types alone cannot trigger a replay.
+Permanent 4xx errors keep their meaning even if the message suggests a retry. A resume on another provider or
 endpoint raises `model_limits.ProviderChanged` (a ValueError), which `workers.worker_error` maps to a retryable
 `provider_changed`, so an Assistant child stays interrupted instead of failing. Its stream
 repeats an empty finish frame carrying usage, which `backends._stream` accepts only for such a class. DeepInfra's

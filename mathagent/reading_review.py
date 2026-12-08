@@ -361,7 +361,7 @@ class ReadingReviewRunner(PaperReviewRunner):
 
         started = time.monotonic()
         answer, coverage = explore_sources(reader, [src['path'] for src in s['sources']], goal, display,
-                                           saved, checkpoint, requested=request)
+                                           saved, checkpoint, requested=request, replay_private=True)
         reason = reader.last_stop_reason or ''
         complete = bool(answer.strip()) and not _stopped(reason)
         checks = saved.get('checks', []) if saved and saved.get('final') else _reference_checks(reader.history, 0)

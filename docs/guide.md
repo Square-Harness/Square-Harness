@@ -24,7 +24,9 @@ uses DeepSeek V4.1 Flash 1017. With `--api-profile openrouter`, choose
 **Kimi K3.1 Pro** from the model menu in the sidebar. A turn keeps the model
 you selected when you sent or queued it, including its routing and worker
 calls. You can choose a different model for the next turn. Each model has its
-own list of eligible endpoints and input/output price caps. The setup commands
+own list of eligible endpoints and input/output price caps. For Kimi, OpenRouter
+chooses automatically among compatible endpoints. A Proof started with the
+previous Kimi settings keeps them when you resume it. The setup commands
 are `scripts/setup-deepinfra.py` and `scripts/setup-openrouter.py`.
 The harness and
 saved jobs run on the computer or server hosting SH; model prompts, selected source
@@ -162,12 +164,17 @@ fit, Proof retains the candidate and reports that verification was unavailable.
 A paused job keeps its saved allowances.
 
 Pause interrupts an active model-response stream even if the provider stops
-sending data. The partial response remains unfinished and resumable. When the
-hosted model stops sending output for three minutes in the middle of an answer,
-the call is ended and the work pauses with that notice; **Resume** tries again. If no
-final usage arrived, the call is charged its streamed estimate (see above), or
-its whole reservation after a provider failure; that is conservative harness
-accounting, not a measurement of the API bill.
+sending data. A hosted stream also ends after three minutes without new output.
+If a temporary failure interrupts a private reading or its combined Review
+report, Square Harness can retry that response up to twice within the
+remaining time and token limits. The allowance includes required reasoning.
+It discards the partial response and keeps completed tool results. It never
+automatically restarts an answer you have already seen streaming.
+Literature can continue screening other sources and report gaps. If work
+pauses, **Resume** continues from the saved state.
+When final usage is missing, the harness counts a streamed estimate (see above)
+or the full reservation after a provider failure. This conservative allowance
+can exceed the actual API bill.
 Waiting for an inference slot does not reserve Proof output or consume its
 active working time. After a crash, resume charges saved active time, plus the
 time an interrupted call kept writing its saved stream, never the hours the

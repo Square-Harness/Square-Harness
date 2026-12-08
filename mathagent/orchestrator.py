@@ -23,11 +23,11 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from .agent import AgentError
+from .agent import ActivityOnly, AgentError
 from .api_profiles import HOSTED_PROFILES
 from .assistant_budget import AssistantBudget
 from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
-from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, prefer_different_upstream
+from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, fit_replay, prefer_different_upstream
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
 from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA,
                      effort_for, previous_web_context, previous_web_objective)
@@ -708,7 +708,7 @@ class Orchestrator:
     """
 
     def __init__(self, agent, delegate, emit=None, checkpoint=None,
-                 max_actions=DEFAULT_ACTIONS, max_children=None, concurrency=2):
+                 max_actions=DEFAULT_ACTIONS, max_children=None, concurrency=2, *, replay_private=False):
         if max_actions is not None and (type(max_actions) is not int or max_actions < 0):
             raise ValueError('max_actions must be null or a nonnegative integer')
         if max_children is not None and (type(max_children) is not int or max_children < 0):
@@ -718,6 +718,9 @@ class Orchestrator:
             raise ValueError(f'concurrency must be an integer between 1 and {concurrency_limit}')
         self.agent, self.delegate = agent, delegate
         self.emit = emit or (lambda kind, value: None)
+        self.replay_private = replay_private
+        if replay_private:
+            self.emit = ActivityOnly(self.emit)
         self.checkpoint = checkpoint or (lambda state: None)
         self.max_actions, self.max_children = max_actions, max_children
         self.concurrency = concurrency
@@ -1693,13 +1696,15 @@ class Orchestrator:
         def before_retry(_error):
             if not self._call_room():
                 return False
+            if self.replay_private and not fit_replay(self.agent.client, payload, self.state['next_allocation']):
+                return False
             self.state.setdefault('interrupted_main_calls', []).append({
                 'main_call': self.state['main_calls'], **copy.deepcopy(self.state['last_call'])})
             self._save()
             return True
 
-        # The answer is shown as it streams: only a request that produced nothing is sent again.
-        with generation_attempts(self.agent.client, self.emit, before_retry=before_retry, replay=False) as attempts:
+        with generation_attempts(self.agent.client, self.emit, before_retry=before_retry,
+                                 replay=self.replay_private) as attempts:
             for attempt in attempts:
                 with attempt:
                     try:
