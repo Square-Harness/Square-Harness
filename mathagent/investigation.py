@@ -1067,7 +1067,8 @@ class Investigation(Orchestrator):
         self._begin_investigation()
         return self._run_investigation()
 
-    def run(self, query, *, files=(), history=(), state=None):
+    def run(self, query, *, files=(), history=(), state=None, wake=False):
+        # `wake` is part of Orchestrator.run's signature; an investigation is a run that nothing wakes (5.10, Q11).
         self._retired_calls = set()
         if state is None:
             self._new_state(query, files, history)

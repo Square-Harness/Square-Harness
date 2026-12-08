@@ -8,6 +8,7 @@ import {
   api, ApiError, onUnauthorized, resumeRequests,
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
+  type ConversationState, type RunAction,
 } from './api'
 import { activeTasks, reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
 import { announceEnd } from './attention'
@@ -34,6 +35,8 @@ export type AppState = {
   resync: number
   /** The folder another tab opened, shown once after this tab followed it. */
   folderNotice?: string
+  /** Assistant conversations' page states (turn, open runs, controls, version), newest version kept. */
+  conversationStates: Record<string, ConversationState>
 }
 
 type ServerEvent =
@@ -52,7 +55,9 @@ type ServerEvent =
   | { type: 'files'; seq: number; path: string }
   | { type: 'projects'; seq: number }
   | { type: 'personalization'; seq: number }
+  | { type: 'memory'; seq: number }
   | { type: 'thinking'; seq: number; level: string }
+  | { type: 'runs'; seq: number; chat: string; state: ConversationState }
 
 const FOLDER_NOTICE = 'square-folder-notice'
 const OWN_SWITCH = 'square-own-folder-switch'
@@ -61,7 +66,7 @@ const EMPTY: TaskSnapshot = { seq: 0, task: null, activity: [], live: null, appr
 let state: AppState = {
   auth: 'checking', status: null, connection: 'connecting', snapshot: EMPTY,
   proofs: null, research: null, chats: null, projects: null, projectFilter: 'all', ticks: {}, resync: 0,
-  folderNotice: takeFolderNotice(),
+  folderNotice: takeFolderNotice(), conversationStates: {},
 }
 const listeners = new Set<() => void>()
 // The tab's logo walks while any work runs, an answer in a conversation included.
@@ -114,6 +119,63 @@ export function useTick(id: string | null | undefined): number {
 function bump(id: string | null | undefined) {
   if (!id) return
   set((s) => ({ ticks: { ...s.ticks, [id]: (s.ticks[id] || 0) + 1 } }))
+}
+
+/** Keep a conversation's page state unless an equal or newer version is already known (an event, an action's
+ * answer, a 409's body or a chat fetch all bring one). */
+export function applyConversationState(value: ConversationState | null | undefined) {
+  if (!value || !value.chat) return
+  const known = state.conversationStates[value.chat]
+  if (known && known.version > value.version) return
+  set((s) => ({ conversationStates: { ...s.conversationStates, [value.chat]: value } }))
+}
+
+/** A conversation action's refusal: apply the state its 409 carries, then rethrow for the caller's error note. */
+export function applyRefusal(reason: unknown): never {
+  if (reason instanceof ApiError && reason.data && typeof reason.data.state === 'object') {
+    applyConversationState(reason.data.state as ConversationState)
+  }
+  throw reason
+}
+
+/** Several rows of Parallel work can belong to one chat. Fetch its controls once before enabling them. */
+const loadingControls = new Map<string, Promise<void>>()
+export function refreshConversationState(chat: string) {
+  const pending = loadingControls.get(chat)
+  if (pending) return pending
+  const request = api.conversationState(chat).then(applyConversationState).finally(() => loadingControls.delete(chat))
+  loadingControls.set(chat, request)
+  return request
+}
+
+/** Pause all, Resume all or Stop all of a conversation (Pause, Resume and Stop beside its message box), with the
+ * version this tab shows. */
+export async function conversationAction(chat: string, action: 'pause' | 'resume' | 'stop', version: number | undefined) {
+  // A read after a click may already describe the next reply. Never upgrade or omit the displayed version.
+  if (version === undefined) throw new Error('The conversation controls are still loading.')
+  try {
+    const result = await (action === 'pause' ? api.pauseAll(chat, version) : action === 'resume' ? api.resumeAll(chat, version)
+      : api.stopAll(chat, version))
+    applyConversationState(result.state)
+    return result
+  } catch (reason) {
+    return applyRefusal(reason)
+  }
+}
+
+/** A run card's button with the run's version. A refusal (409) applies the state it carries and reloads the
+ * conversation, so the card shows the run as it is now; the error is rethrown for the card's error line. */
+export async function runAction(chat: string, run: string, action: RunAction, version: number,
+  options: { model?: string; reasoning_effort?: string } = {}) {
+  try {
+    const result = await api.runAction(chat, run, action, version, options)
+    applyConversationState(result.state)
+    bump(chat)
+    return result
+  } catch (reason) {
+    bump(chat)
+    return applyRefusal(reason)
+  }
 }
 
 // -- live model output ------------------------------------------------------
@@ -374,6 +436,9 @@ function handle(event: ServerEvent) {
       refreshLists(100)
       bump('personalization')
       break
+    case 'memory':
+      bump('memory')
+      break
     case 'chat_deleted':
       forgetChat(event.chat, event.seq)
       break
@@ -408,6 +473,9 @@ function handle(event: ServerEvent) {
     case 'projects':
       refreshLists(50)
       bump('projects')
+      break
+    case 'runs':
+      applyConversationState(event.state)
       break
   }
 }

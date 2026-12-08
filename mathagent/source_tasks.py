@@ -534,7 +534,7 @@ def _located_answer(response, target, document, start, end):
 UNREADABLE_SOURCES = 'Some assigned source text could not be read.'
 
 
-def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=None, history=()):
+def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=None, history=(), replay_private=False):
     """Read every fitting attachment in one call, otherwise page in order and retain the findings across calls.
 
     A completed model response acknowledges a page. The next cursor is committed together with its findings,
@@ -673,7 +673,8 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         try:
             if history:
                 agent.history = list(history)
-            answer = agent.run(query, emit, fresh=not history, recover_empty_tool_answer=True, on_first_response=acknowledged)
+            answer = agent.run(query, emit, fresh=not history, recover_empty_tool_answer=True,
+                               on_first_response=acknowledged, replay_private=replay_private)
         except (AssistantBudget, CallContextError, TesterAllowanceInsufficient) as exc:
             return partial(str(exc))
         finally:

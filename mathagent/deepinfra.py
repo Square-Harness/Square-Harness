@@ -167,21 +167,8 @@ def replaceable(exc, window, replay):
     return not exc.started or (replay and window.replays < REPLAYS)
 
 
-def _pause(client, seconds, deadline):
-    """Wait before a replacement; False when the deadline would pass first. A cancellation interrupts."""
-    seconds = max(0.0, seconds)
-    if time.monotonic() + seconds >= deadline:
-        return False
-    cancel = getattr(client, 'cancel', None)
-    if cancel is None:
-        time.sleep(seconds)
-    elif cancel.wait(seconds):
-        raise KeyboardInterrupt
-    return True
-
-
 @contextmanager
-def generation_attempts(client, emit, *, before_retry=None, replay=True):
+def generation_attempts(client, emit, *, replay, before_retry=None, deadline=None):
     """One owner retries outside all its admission, reservation and journal steps.
 
     replay=False: the caller already showed the partial output (a conversation), so only a request that
@@ -217,14 +204,20 @@ def generation_attempts(client, emit, *, before_retry=None, replay=True):
             what = ('stopped in the middle of its answer' if exc.started else
                     'accepted the request but did not start' if isinstance(exc, DeepInfraSilentStart) else
                     'ended the request before producing output')
-            emit('notice', f'The provider {what}; sending it again ({window.retries} of {RETRIES} retries).')
-            # A silent or broken stream is usually served at once by a fresh request; a provider error
-            # reported for the request itself gets a short pause.
-            pause = 0 if isinstance(exc, DeepInfraSilentStart) else BACKOFF[min(window.retries, len(BACKOFF)) - 1]
-            if not _pause(client, pause * random.uniform(.8, 1.2), window.deadline):
+            delay = 0 if isinstance(exc, DeepInfraSilentStart) else (
+                BACKOFF[min(window.retries, len(BACKOFF)) - 1] * random.uniform(.8, 1.2))
+            remaining = min(window.deadline - time.monotonic(), getattr(client, 'remaining_seconds', float('inf')))
+            if delay >= remaining:
                 raise exc
+            when = f'in {delay:.1f} s' if delay else 'now'
+            emit('notice', f'The provider {what}. Retry {window.retries} {when}.')
+            cancel = getattr(client, 'cancel', None)
+            if cancel is None:
+                time.sleep(delay)
+            elif cancel.wait(delay):
+                raise KeyboardInterrupt
 
-    with generation_window(client), refusal_notices(emit):
+    with generation_window(client, deadline=deadline), refusal_notices(emit):
         yield attempts()
 
 
@@ -232,7 +225,7 @@ def retry_generation_call(method):
     """Retry the entire worker call, including its durable accounting."""
     @wraps(method)
     def wrapped(self, *args, **kwargs):
-        with generation_attempts(self.agent.client, self.emit) as attempts:
+        with generation_attempts(self.agent.client, self.emit, replay=True) as attempts:
             for attempt in attempts:
                 with attempt:
                     return method(self, *args, **kwargs)
@@ -240,8 +233,7 @@ def retry_generation_call(method):
 
 
 def generation_stream(client, payload, emit):
-    """Plain Agent turns have no separate worker journal; re-enter the budgeted client. Their output is
-    shown as it arrives, so only a request that produced nothing is sent again."""
+    """Stream without replaying partial output. Memory review owns recovery after any output."""
     with generation_attempts(client, emit, replay=False) as attempts:
         for attempt in attempts:
             with attempt:
@@ -260,12 +252,12 @@ class DeepInfraSilentStart(DeepInfraGenerationError):
 
 
 class DeepInfraRateLimit(DeepInfraGenerationError):
-    """A definitive refusal (HTTP 429, or a provider's in-flight budget limit), before the transport opened a
-    success stream. code=None leaves the HTTP status out of the message: a transient 402 must not read as a credit
+    """A refusal before streaming. Keep a more specific provider category when supplied.
+    code=None leaves the HTTP status out of the message: a transient 402 must not read as a credit
     refusal (referee.provider_refused stops a review on 'HTTP 402')."""
 
-    def __init__(self, hint, *, completion_rejected, transient=False, display='DeepInfra', code=429):
-        super().__init__((f'{display} HTTP {code}: ' if code else f'{display}: ') + hint, category='rate_limit')
+    def __init__(self, hint, *, completion_rejected, transient=False, display='DeepInfra', code=429, category='rate_limit'):
+        super().__init__((f'{display} HTTP {code}: ' if code else f'{display}: ') + hint, category=category)
         self.completion_rejected = completion_rejected
         self.retryable = transient
 
@@ -341,7 +333,7 @@ def _generation_failure(value, display='DeepInfra'):
     signals = _provider_signals(value)
     if _credit_limit(signals) or '402' in signals:
         return 'quota', f'{display} reported a credit or spending limit during generation.'
-    if signals & {'401', '403', 'authentication error', 'permission denied', 'unauthorized', 'forbidden'}:
+    if signals & {'401', '403', 'authentication', 'authentication error', 'permission denied', 'unauthorized', 'forbidden'}:
         return 'auth', f'{display} reported an authorization error during generation.'
     if _mentions(signals, _BUSY):  # before 'invalid request': DeepInfra types engine_overloaded invalid_request_error
         return 'service_unavailable', f'{display} reported that the model is busy.'
@@ -534,7 +526,7 @@ class DeepInfra(OpenAICompatible):
         return tier
 
     def _refusal(self, exc, deadline):
-        """How an HTTP refusal is handled: ('unavailable' | 'rate_limit' | 'fatal', hint, transient)."""
+        """How an HTTP refusal is handled (category, hint, transient)."""
         if exc.code in {500, 502, 503, 504}:
             # Refused before any generation: the provider or its gateway is overloaded.
             return 'unavailable', None, True
@@ -631,7 +623,8 @@ class DeepInfra(OpenAICompatible):
                         transient = True
                     else:
                         rejection = DeepInfraRateLimit(hint, completion_rejected=completion, transient=transient,
-                                                       display=self.display, code=429 if exc.code == 429 else None)
+                                                       display=self.display, category=kind,
+                                                       code=exc.code if kind != 'rate_limit' or exc.code == 429 else None)
                     delay = _retry_delay(exc.headers.get('Retry-After') if exc.headers else None, attempt)
                 now = time.monotonic()
                 if completion:
@@ -717,9 +710,8 @@ class DeepInfra(OpenAICompatible):
 
     def _bounded_input_tokens(self, payload, data):
         """The input tokens of a validated nonthinking title or routing call; CONTEXT_TOKENS for any other call."""
-        # `stream` adds the transport-only start deadline before the payload is validated; it changes
-        # nothing the provider receives, so it is not part of the bounded shape.
-        keys = set(payload) - {'_start_seconds'}
+        # Internal admission limits can only shorten the wait or reduce output. Neither adds input.
+        keys = set(payload) - {'_start_seconds', '_sh_output_limit'}
         if '_sh_bounded_routing' in payload:
             from .proof_routing import POLICY, SCHEMA, OUTPUT_TOKENS
             messages, options = payload.get('messages'), payload.get('options')

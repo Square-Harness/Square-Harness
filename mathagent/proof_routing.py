@@ -19,12 +19,12 @@ from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
 from .documents import composed_text_format, valid_format
-from .router import DELIVERABLE_SCOPE, EXPLICIT_MODES, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
+from .router import DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
 from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
 
-POLICY_VERSION = 17
+POLICY_VERSION = 19
 OUTPUT_TOKENS = MODEL_OUTPUT_TOKENS
 SCHEMA = {
     'type': 'object',
@@ -33,7 +33,7 @@ SCHEMA = {
         'effort': {'type': 'string', 'enum': ['high']},
         'tasks': {'type': 'array', 'items': {
             'type': 'object', 'properties': {
-                'mode': {'type': 'string', 'enum': [*(m for m in JOB_MODES if m not in EXPLICIT_MODES),
+                'mode': {'type': 'string', 'enum': [*JOB_MODES,
                                                     'web_research', 'python_lab', 'clarify']},
                 'request': {'type': 'string'},
                 'format': {'type': 'string'},
@@ -46,6 +46,11 @@ SCHEMA = {
             'required': ['mode', 'request'], 'additionalProperties': False}},
         'reason': {'type': 'string', 'minLength': 1},
         'open_problem': {'type': 'boolean'},
+        'remember': {'type': 'boolean'},
+        # Given only when the material holds open_proof_offer (route_request's ``proof_offer``).
+        'accepts_offer': {'type': 'boolean'},
+        # Given only when the material holds current_work (route_request's ``current_work``).
+        'about_current_work': {'type': 'boolean'},
         'inspect': {'type': 'array', 'items': {
             'type': 'object', 'properties': {
                 'tool': {'type': 'string', 'enum': ['search_text', 'read_file']},
@@ -55,9 +60,55 @@ SCHEMA = {
                 'start_column': {'type': 'integer'}, 'offset': {'type': 'integer'}},
             'required': ['tool'], 'additionalProperties': False}},
     },
-    'required': ['route', 'effort', 'tasks', 'reason'],
+    # open_problem is always stated, true or false: left optional, the model sometimes named the open problem in its
+    # reason and omitted the flag, and a long Proof then started unasked.
+    'required': ['route', 'effort', 'tasks', 'reason', 'open_problem'],
     'additionalProperties': False,
 }
+
+# Sent with the request only when the Assistant keeps notes (route_request, keeps_notes).
+REMEMBER = ('The Assistant keeps short notes for later conversations with this user. Besides the route, say whether '
+            'the current message holds something to keep. Add "remember": true when the user asks to remember, note '
+            'or keep something for later, and also when the message, even in passing and while asking for something '
+            'else, tells something about the user or their work that would still matter in another conversation: who '
+            'they are, their field or current project, a constraint they work under, a standing preference or '
+            'convention ("from now on", "always", "I write"), a correction of how the Assistant works, a decision '
+            'they have taken. Leave the field out when the message only asks a question or gives a task, and for '
+            'what holds only for this conversation or this question. The field never changes the route or the '
+            'tasks: route the work of the message exactly as you would without it, and keep in each task\'s request '
+            'any preference of the message that applies to that task.')
+
+# Sent whenever the Assistant has its memory tool, notes on or off: what only the Assistant can read. Without it the routing step sent "what does the Fourier
+# series notebook say about its open question?" to an Explore worker, which has no such notebook (live, 2 of 4).
+NOTEBOOKS = ('Each project of the user has notes (its notebook). They are not workspace files: only the Assistant can '
+             'read them, with its own tool, for the current project and for the others (other_projects gives their '
+             'names); workers cannot. A request about what the notes or the notebook of a project say, or that must '
+             'use them (their conventions, decisions or open questions), is route direct: the Assistant reads them and '
+             'starts any further work itself.')
+
+# Sent with NOTEBOOKS when the Assistant can read the user's earlier conversations. Without it, a request that needs
+# one and a skill went straight to the skill, which cannot read them: "find a reference for the theorem you used
+# the other day" reached the reference check as "the theorem used in the earlier conversation" (live, 3 of 3).
+EARLIER = ('The user has earlier conversations with the Assistant, saved apart from this one. They are not workspace '
+           'files: only the Assistant can read them, with its own tool; workers cannot. A request that depends on '
+           'what was said, found or decided in another conversation ("the theorem you used the other day", "what '
+           'you outlined last week", "as we discussed in my other project"), and that this conversation does not '
+           'contain, is route direct, whatever work it asks for: the Assistant reads the earlier conversation and '
+           'starts that work itself, with what it found. Such a reference to the past is not something to keep. '
+           'This concerns those requests only: every other request, a follow-up to this conversation included, is '
+           'routed exactly as it would be without this paragraph.')
+
+# Sent only when the conversation has work started or planned (route_request, current_work). Without it, "Actually,
+# don't run the write-up. Just the proof." sent while a Proof ran and its write-up waited was routed as a new Proof
+# (live): the Assistant, which alone can cancel, stop or pause that work, never saw the message.
+CURRENT_WORK = ('current_work lists the work of this conversation that has not ended: running, paused, scheduled to '
+                'start after other work, or proposed to the user, each with its run id, skill and request. Give '
+                '"about_current_work": true when the current message asks to cancel, stop, pause, resume, not run, '
+                'drop or change any of that work, also when it names a skill to keep ("don\'t run the write-up, just '
+                'the proof": the proof is already there) and also when it asks for something else as well: the '
+                'Assistant then handles the whole message itself, with its own tools for that work, and starts any '
+                'new work itself. Give false when the message asks only for new work, a question or anything else; '
+                'route it then exactly as you would without this paragraph.')
 
 POLICY = """Classify the CURRENT USER REQUEST for a mathematical research assistant.
 Return only the requested JSON decision. Do not solve the problem, write a
@@ -121,7 +172,11 @@ data.csv"). The Assistant gives it in its reply, ready to copy. document is for 
 for ("as a file", "save it", "a .py file I can import") or for content too long for a reply. A request
 to save or create the new text under a file name is always a document, however short the content:
 "write a Python script that plots data.csv; save it as plot.py" and "a CSV file primes.csv with the
-first ten primes" are document tasks, with the format of that name. Use revise when the user
+first ten primes" are document tasks, with the format of that name. Use tikz when the user asks for a
+figure to be drawn (a diagram, a geometric picture, a commutative diagram, the graph of a function as a
+paper would show it, a picture or sketch to redraw): it writes one standalone TikZ file and compiles it. A
+drawing is a tikz task, never a document. A plot of data or of a simulation that the user wants computed and
+run (in Python, numerically) is python_lab, not tikz. Use revise when the user
 asks to change an existing file of the folder (add to, complete, fix, edit, reorganise or translate
 it or a part of it): "target" is that file, by its path in the folder. A change to a file is never
 route=direct. Like writeup, document and revise only write: they never produce the mathematics
@@ -228,8 +283,17 @@ is not automatically elementary. When the requested deliverable is one
 nontrivial proof, use prove even if the proof looks difficult.
 When the statement to prove is a famous open problem or a major unsolved
 conjecture (for example the Riemann hypothesis or the twin prime conjecture),
-still use route=prove and add "open_problem": true; the application then asks
-the user before starting a long Proof. Omit open_problem otherwise.
+still use route=prove and give "open_problem": true; the application then asks
+the user before starting a long Proof. Always give open_problem, true or false:
+a reason that names an open problem without "open_problem": true starts the
+long Proof unasked. Give false in every other case, and also when the last
+assistant message already said that the statement is a famous open problem and
+offered to start Proof anyway, and the current request accepts that offer: the
+user has then chosen to run it, and the route is prove.
+When the material has open_proof_offer (the statement whose Proof the last
+assistant message offered to start anyway), always give "accepts_offer": true
+when the current request asks to start that Proof (a plain yes counts), false
+otherwise, including a request to prove another statement.
 
 A request to save text given in the conversation (the user's words or an
 earlier answer) verbatim to a named file uses route=direct and the approved copy tool. Facts, rows, or bullet
@@ -522,7 +586,6 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
     own_words = _own_words(query)
     for task in tasks:
         if (not isinstance(task, dict) or task.get('mode') not in (*JOB_MODES, 'web_research', 'python_lab', 'clarify')
-                or task.get('mode') in EXPLICIT_MODES
                 or not isinstance(task.get('request'), str) or not task['request'].strip()
                 or type(task.get('after_results', False)) is not bool):
             incomplete = True
@@ -713,7 +776,9 @@ def _inspection(inspect, request):
 
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
-                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False):
+                  temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
+                  notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
+                  current_work=None):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -724,6 +789,16 @@ Assistant can still delegate, and the routing is tried again if the turn resumes
 `overview` lists the workspace's files (tools.workspace_overview) and `known_files` their paths, which a task
 may name like attachments. `inspect(tool, arguments)` runs search_text or read_file for the routing step when
 it asks to look at files before deciding (route "inspect"), while inspections supply new evidence.
+`keeps_notes`: the Assistant keeps notes this turn; the decision then also says whether the message holds
+something to keep ("remember"), which the controller needs when it starts the work without the Assistant.
+`notebooks` (implied by `keeps_notes`): the routing step is told that the Assistant alone reads the notebooks of
+the user's projects (`other_projects`: their names) and, with `earlier_conversations`, the user's earlier
+conversations.
+`proof_offer`: the statement whose Proof the previous reply offered (a famous open problem); the decision then says
+whether the current request accepts that offer (``accepts_offer``, true only when the model says so).
+`current_work`: the conversation's work not ended (a list of {run, skill, state, request}); the decision then says
+whether the message is about that work (``about_current_work``). Such a message routes nothing: route direct, no
+tasks, so that the Assistant's own call, which can cancel, stop or pause that work, handles it.
 """
     timeout = getattr(client, 'timeout', None)
     if (timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
@@ -750,6 +825,18 @@ it asks to look at files before deciding (route "inspect"), while inspections su
                                     'Line-based routing inspection does not read DOCX or XLSX. '
                                     'Keep genuine proof, manuscript review, scholarly checks and numerical tasks '
                                     'routed to their usual specialists when also requested.')
+    if isinstance(proof_offer, str) and proof_offer.strip():
+        material['open_proof_offer'] = proof_offer
+    if current_work:
+        material['current_work'] = list(current_work)
+        material['current_work_rule'] = CURRENT_WORK
+    if keeps_notes:
+        material['assistant_notes'] = REMEMBER
+    if keeps_notes or notebooks:
+        material['project_notebooks'] = NOTEBOOKS
+        material['other_projects'] = [name for name in other_projects if isinstance(name, str)]
+        if earlier_conversations:
+            material['earlier_conversations'] = EARLIER
     if prior_objective := previous_web_objective(history):
         material['previous_public_objective'] = prior_objective
     if notebook_inspection:
@@ -864,7 +951,18 @@ it asks to look at files before deciding (route "inspect"), while inspections su
         if fmt:
             decision = {**decision, 'route': 'workers', 'reason': 'The user requested a new text file.',
                         'tasks': [{'mode': 'document', 'format': fmt, 'request': query, 'files': []}]}
+    if 'current_work' in material and decision.get('about_current_work') is True:
+        # The message is about work already started or planned: no task is started for it; the Assistant's own call
+        # (with cancel_run, stop_run, pause_run and delegate) handles the whole message.
+        decision = {'route': 'direct', 'effort': decision['effort'], 'tasks': [], 'about_current_work': True,
+                    'reason': decision['reason']}
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}
+    if decision.get('about_current_work') is True:
+        flags['about_current_work'] = True
+    if keeps_notes and decision.get('remember') is True:
+        flags['remember'] = True
+    if (decision['route'] == 'prove' and 'open_proof_offer' in material and decision.get('accepts_offer') is True):
+        flags['accepts_offer'] = True
     return {'route': decision['route'], **_validated_tasks(decision, query, files, reading, known_files), 'effort': decision['effort'], 'reason': decision['reason'].strip(), **flags, 'stats': stats, 'allocation': allocation,
             'model': model, 'policy_version': POLICY_VERSION,
             **({'inspected': inspected} if inspected else {}),

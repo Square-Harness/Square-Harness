@@ -15,7 +15,7 @@ The model runs on your computer or on a GPU in your lab. The assistant proves
 statements and checks the proofs, finds and verifies references, builds reading
 lists, referees manuscripts, explains results, writes up notes in LaTeX and runs
 numerical experiments. You use it in a web app (on a computer or a phone) or in
-the terminal. The current release is version 1.1.0.
+the terminal. The current release is version 1.2.0.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
@@ -24,7 +24,9 @@ uses DeepSeek V4.1 Flash 1017. With `--api-profile openrouter`, choose
 **Kimi K3.1 Pro** from the model menu in the sidebar. A turn keeps the model
 you selected when you sent or queued it, including its routing and worker
 calls. You can choose a different model for the next turn. Each model has its
-own list of eligible endpoints and input/output price caps. The setup commands
+own list of eligible endpoints and input/output price caps. For Kimi, OpenRouter
+chooses automatically among compatible endpoints. A Proof started with the
+previous Kimi settings keeps them when you resume it. The setup commands
 are `scripts/setup-deepinfra.py` and `scripts/setup-openrouter.py`.
 The harness and
 saved jobs run on the computer or server hosting SH; model prompts, selected source
@@ -69,9 +71,13 @@ speakers **User** and **Square Harness**. In **Notebook**, select a result to re
 it, or open a numerical experiment to see its figures, output and Python code.
 Open **Files** to preview text and TeX, view figures, open a PDF or download
 a copy. Files include explicit attachments and saved outputs such as reports
-and write-ups. Ordinary attachments reflect their contents when the owner
+and write-ups. Starting a suggested or scheduled job leaves its workspace inputs
+private unless you also attached them. Check the visible messages and results
+for quotations from those files before sharing. Ordinary attachments reflect their contents when the owner
 creates or updates the link. The file list identifies unavailable attachments.
-Other conversations and project-wide findings stay private.
+Other conversations and project-wide findings stay private. New copies group
+answers with the questions they belong to, even when several questions arrived
+before the first answer. Server notices stay out of the copy.
 
 **Update shared copy** replaces the published snapshot at the same link.
 Until then, readers see the messages and files from the last publication.
@@ -158,12 +164,17 @@ fit, Proof retains the candidate and reports that verification was unavailable.
 A paused job keeps its saved allowances.
 
 Pause interrupts an active model-response stream even if the provider stops
-sending data. The partial response remains unfinished and resumable. When the
-hosted model stops sending output for three minutes in the middle of an answer,
-the call is ended and the work pauses with that notice; **Resume** tries again. If no
-final usage arrived, the call is charged its streamed estimate (see above), or
-its whole reservation after a provider failure; that is conservative harness
-accounting, not a measurement of the API bill.
+sending data. A hosted stream also ends after three minutes without new output.
+If a temporary failure interrupts a private reading or its combined Review
+report, Square Harness can retry that response up to twice within the
+remaining time and token limits. The allowance includes required reasoning.
+It discards the partial response and keeps completed tool results. It never
+automatically restarts an answer you have already seen streaming.
+Literature can continue screening other sources and report gaps. If work
+pauses, **Resume** continues from the saved state.
+When final usage is missing, the harness counts a streamed estimate (see above)
+or the full reservation after a provider failure. This conservative allowance
+can exceed the actual API bill.
 Waiting for an inference slot does not reserve Proof output or consume its
 active working time. After a crash, resume charges saved active time, plus the
 time an interrupted call kept writing its saved stream, never the hours the
@@ -228,7 +239,9 @@ Each conversation or job accepts up to eight images, 8 MiB each and 24 MiB
 combined, with at most 8,192 pixels per side and 32 megapixels per image.
 The model receives the actual images. Their immutable private copies
 are kept with the workspace: saved chats, follow-up questions and paused jobs
-retain the original bytes even if the uploaded file changes or is deleted.
+retain the original bytes even if the uploaded file changes or is deleted. An
+image from the folder is copied when you send the message, so a message waiting
+for the reply in progress gets the image as it was then.
 Images stay with the message where you attached them. Sending a text-only
 follow-up does not attach them again; the model can still refer to them in the
 earlier conversation context. Attach an image again only when you want it on a
@@ -270,14 +283,153 @@ first line (the project header) is removed or damaged, the project stays listed,
 the editor shows a notice and saving the notes writes the header again. Longer
 notes can be saved and are subject to the document storage and model context limits.
 
+**Memory.** The Assistant keeps short notes between conversations: what it learned
+about you and how you like to work and, in a project, its goals, decisions,
+abandoned approaches and next steps. It writes a note when you ask it to remember
+something, state a lasting fact, correct how it works or take a decision that later
+conversations need; most turns write none. Each change shows a line in the
+conversation (**Saved to memory**, **Updated in memory** or **Removed from memory**,
+with the note's description) and an **Undo**; the first one also explains what the
+notes are. A new conversation receives the notes, each with its text while there
+is room. When they do not all fit, every note keeps its one-line description, the
+shortest notes keep their text, and the Assistant opens a longer one when it looks
+relevant: a short preference saved long ago does not lose its text because newer
+notes arrived. With hundreds of notes, or a model with a small context, not even
+the lines all fit: the shortest notes are then given whole first, the most recent
+of the others keep a line, and the rest are only found when the Assistant searches
+its notes, so merge or delete notes that no longer matter. A folder holds at most 500 notes; when it is full the Assistant says
+so and changes no other note to make room, which is yours to do on the Memory page. When a message holds something to keep and its work goes straight
+to a skill (a reference lookup, an explanation, a proof), the Assistant writes the
+note first, then the work starts. An explanation written by Explore or Explain
+follows the notes as the Assistant does; the reference check, Proof and the
+writing skills do not receive them, so repeat there a convention that matters, or
+put it in your instructions. **Memory** in the side menu
+holds, at the top, what you write yourself: your standing instructions and your
+LaTeX macros, which every answer follows. Below, the notes are in two blocks: **About you**
+(your general notes), then **About your projects**, one line per project, which
+opens on its notes. There you can read, edit and
+delete a note (**Delete** asks first, then erases its text at once), move it into the text you write yourself (**Move to my instructions**
+adds it to your instructions, **Move to project notes** to the project's
+notes), and switch notes off, for everything or for one project: nothing is then
+saved or given to the Assistant, and the existing notes are kept. A conversation of
+a project switched off neither keeps nor receives notes, not even those about you,
+and the other projects see neither its notes nor its earlier conversations. Project
+notebooks stay readable when you name the project, notes on or off: they are text you
+wrote. A switch takes effect at once: a turn already running saves nothing more and
+loses the notes it was given at its next request to the model, as does one resumed
+afterwards, and so does a job it started that has not finished. A request already sent to
+the provider cannot be recalled. If you correct a saved preference while
+the Assistant is working, a new worker checks for the updated note.
+
+**Forgetting.** "Forget that I …" deletes the note, with a **Removed from memory**
+line. Its **Undo**, like the Undo of an update, needs the earlier text, which is kept
+only for as long as you may want it back: it is erased when you send your next
+message in that conversation (the one after, for a line added after the reply, and
+for a message you sent while the Assistant was still writing that reply),
+when you delete the conversation, and when the application starts or opens another
+folder; the line then stops offering Undo. While work goes on in the background, any
+message you send counts, so the window can be short. A note deleted on the Memory
+page is erased at once, and an edit there keeps no earlier version. Deleting
+a project erases the notes the Assistant kept for it. The memory then keeps nothing
+of a forgotten note except its name, which keeps the review after
+the reply from saving it again. A reply or a job that was paused or waiting when
+you deleted or edited a note continues with the notes as they are then, never with
+the deleted or replaced text. The conversations in which you said it, or in which
+the Assistant read or wrote the note, still hold what was said there, like any
+message, until you delete them. A note is a
+reminder written by a model. It is never evidence for a mathematical statement, and
+the Assistant cannot change your instructions or your project notes, which only you
+write. A note written in a turn that had read files or web pages is marked
+**sources read**. Notes are left out of feedback reports and of shared
+conversations. The terminal neither keeps nor uses notes; it reads a project's
+notebook when you name the project.
+
+**After the reply.** A turn busy with the mathematics often lets a fact said in
+passing go ("I formalize everything in Lean 4, so keep that in mind"). Once the
+Assistant has no reply to write in a conversation (jobs may still work in the
+background), a short review reads what you said since the last
+review and keeps what the turn did not, with the same notes; its lines read **Saved
+to memory after the reply** and have the same **Undo**. It keeps only what you said
+(a quoted or pasted text, and the Assistant's own replies, give it nothing to keep),
+quotes your words for each note (the quote shows that you said something on the subject,
+not that the note says it rightly: read the line), never changes a note you wrote yourself on the Memory
+page, never saves again a note you undid or deleted (in this conversation or another)
+unless you ask for it again afterwards,
+and never reads a message you sent while notes were off, nor its reply, even once you switch them back on. It runs on the model and
+reasoning level of the conversation, one conversation at a time, waits while the
+model provider is busy with your work, and stops the moment you write in that
+conversation again or change your notes on the Memory page; what it had not read is
+read with the next turn. A review that fails (the provider did not answer, the answer
+was cut short) keeps what it had to read and comes back with the next review, or when
+the application next starts; after two failures that produced output it gives up what
+it had to read, and says so in the server log. Messages sent while notes were on and
+not yet read when you switch them off wait, and are read once notes are back on. Its cost is
+counted in the conversation's usage. It reads Assistant conversations only, not
+Explore or direct chats, and it does nothing while notes are off for the conversation.
+
+Automatic reviews keep separate progress for each server and project. Changing
+servers or moving the chat leaves the old backlog for its original server and
+project. The reviewer skips older material whose origin it cannot verify.
+A paused reply keeps its original project notebook. If you turn off another
+project's notes after the Assistant read them, its next request omits that
+saved tool result. This cannot recall information a model has already received.
+
+**Bring notes from another assistant, or take yours away.** **Import…** on the Memory
+page takes what another assistant keeps about you: a `CLAUDE.md` or `AGENTS.md`, Claude
+Code memory files, the memory list of ChatGPT. Paste it or choose the file. Keys,
+tokens and passwords are removed before the model reads it; the model proposes notes
+(about you, how you like to be helped, your work), leaving out what only concerns
+another tool or a code base, and you tick those to keep, about you or in a project.
+They are marked **imported**. Import is unavailable while notes are off, and a
+project whose notes are off is not offered. **Export** downloads every note, your instructions and
+your project notes as Markdown files (one note per file, with its header), which you
+can read or give to another assistant. A note that holds a key (one this application
+uses, a key with a provider's prefix, a signed token, a private key, a password inside
+an address) is refused, whoever writes it, with the kind of key and never its text;
+a formula or a sentence that merely contains the word "token" or "secret" is not. The list says who wrote each note when it was
+not the Assistant in a conversation: **written by you**, **noted after a reply** or
+**imported**.
+
+**Earlier conversations.** The Assistant can read your earlier conversations: those
+of the current project, those held outside any project and, when you name another
+project, that project's. Refer to one as you would with a colleague ("the
+counterexample you gave me the other day", "what did we say last time about the
+weak-star topology?", "in my Fourier series project we computed …"): it searches
+them by their words, reads the passage and answers from it. A line under the
+answer (**Read an earlier conversation**, with **Open it**) names each conversation
+it read. A request that also needs a skill ("find a reference for the theorem you
+used the other day", "prove in detail what you outlined last time") is read first,
+then handed to the skill with what was found. Write-Up is the exception: it works
+from files and from the current conversation, so for an earlier conversation the
+Assistant gives the LaTeX in its reply.
+The Assistant opens no earlier conversation for a request that does not refer to
+one, and it says so when it finds nothing. In the same way it opens another project
+only when your message points to it: named as it is written, the project is read at
+once (a project whose name is an everyday word, such as "Notes" or "Analysis", counts
+as named whenever that word appears); described otherwise ("my RMT project", its name in another language), it is
+read after one more step; and "the project" or "the project notes", said with no
+name, mean the project of the conversation. Outside any project the Assistant then
+says that the conversation is in no project and asks which one you mean. A skill
+started with its handle (`@explore`, `@explain` …) receives the notebook of another
+project when the request contains that project's name or path. What it reads is a record of what was
+said, not a checked result: an unfinished or unreviewed proof is reported as such.
+Earlier conversations are read-only and follow the notes' switch: off for
+everything, or for one project, whose conversations are then closed to the others
+too. The skills, the terminal and an `@explore` conversation do not read them, and
+what the Assistant read is left out of feedback reports and of shared conversations.
+
 Deleting a conversation keeps its saved proofs, reports and runs in its
 project's research record; only its short worker answers are deleted with it.
 
 New turns receive a bounded copy of the selected project's notes; their workers
 receive that same context. In a chat with no project, no project instructions
-apply. You can ask “What does the Fourier series notebook say?” to display
-another project's notes verbatim. If you ask for a summary, the Assistant
-receives those notes as source material for that turn.
+apply. You can ask about another project's notes by naming the project (“What
+does the Fourier series notebook say?”, “Summarise the notes of my Fourier series
+project”, “Write a short document from the Fourier series notebook”): the
+Assistant opens those notes, read-only, and answers from them in the language of
+your request. They stay source text: another project's instructions are reported,
+never applied. A line under the answer (**Read the notes of the project …**)
+opens the exact text (**See the exact text**).
 Its file tools skip project notebooks during ordinary searches and can still
 read papers in project folders. Switching projects or editing notes does not alter
 work already running. Resume uses the original saved copy. Project notes are
@@ -304,7 +456,8 @@ lists what the project's folder holds; **Attach** adds a file to your next
 message, and **Add files** saves files from your device in the folder at once. The folder picker shows a project's folder by the project's name and
 does not open it as a separate folder. **Delete project…** in **Project notes**
 removes the project from the list after a confirmation: its conversations move
-to *No project* with their messages, and its files stay in its folder. A project
+to *No project* with their messages, its files stay in its folder, and the notes
+the Assistant kept for it are erased. A project
 with running or queued work cannot be deleted.
 
 Projects organize a single user's existing workspace. They do not add a new
@@ -512,6 +665,11 @@ address that carries the access token. One interface serves a folder: a second
 one on the same folder refuses to start, and a busy port moves to the next free
 one with a message.
 
+After a restart, work that was running in a conversation comes back paused (a card
+says "Paused when the interface stopped"); **Resume**, beside the message box, continues it. If another
+tab changed the conversation meanwhile, a button pressed on the outdated page is
+refused with a short message and the buttons redraw to the current state.
+
 - **Conversations** are the entry point (the sidebar title is "Square Harness").
   A new conversation opens on the start page: "What are you working on?", the
   message box, then the skills. When the first message is sent the box glides
@@ -521,7 +679,8 @@ one with a message.
   focused jobs (a proof, a literature check, a review, …), reads their results
   and continues. Its messages carry the Square Harness logo; while it thinks,
   before its answer and between its steps, the logo's small square walks round
-  its corners beside the time since the turn began. Each job has a card in the
+  its corners beside the time since the turn began, also while its jobs work.
+  Each job has a card in the
   conversation and a page of its own showing everything it did.
 - **Search** sits above the conversation list (Ctrl+K, or ⌘K on a Mac). It
   finds conversations whose title or messages contain your words, ignoring case
@@ -529,8 +688,17 @@ one with a message.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
-- **While the Assistant works**, you can type your next message and press Enter:
-  it is queued and starts when the current turn ends, and **Cancel** removes it.
+- **The text box always works** in a conversation with the Assistant: jobs run in
+  the background and never block it. A message sent while the Assistant is writing
+  a reply is saved at once: it waits at the bottom of the conversation, marked
+  **Queued**, and is read as soon as that reply ends; it then takes its place after
+  that reply, with its own answer below it. If you ask about a paper and then queue
+  a different paper, the earlier question still refers to the first paper. While
+  work runs, the empty box says you can still chat.
+- **Ask the Assistant about Square Harness** ("what can you do?", "how does the
+  review work?", "what happens to my files?"): it reads the matching section of
+  this guide and answers from it. A message that calls a skill with `@` is not
+  answered this way.
 - **Call a skill yourself** by typing `@` in the text box: `@prove`, `@literature_check`,
   `@literature`, `@proof_check`, `@review`, `@typo`, `@explain`,
   `@writeup`, `@document`, `@revise`, `@tikz`, `@investigate`, `@explore`, `@python_lab`. Each handle is
@@ -550,8 +718,16 @@ one with a message.
   a project's page does not show it.
 - **Send a message** with Enter (Shift+Enter starts a new line) or the Enter
   symbol at the end of the field, which turns to the ink when there is
-  something to send. While work runs, **Pause** and **Stop** take its place;
-  a paused conversation shows **Resume**. The start page and a project's page
+  something to send. On the right of the text box of a conversation with the
+  Assistant, two buttons act on everything the conversation runs (the reply being
+  written and every job it or its cards started): **Pause** while anything works,
+  which turns into **Resume** when nothing works and something is paused, and
+  under it **Stop**, which ends that work for good (scheduled jobs included;
+  proposals stay; a reply that had started nothing gives your message back to the
+  empty box). Enter still sends a message while they show; when nothing works, a
+  message you type puts the Enter symbol in their place. With nothing to pause,
+  resume or stop, only the Enter symbol is there. An
+  Explore conversation keeps its own **Stop**. The start page and a project's page
   keep a **Send** button beside the chips.
 - **Your workspace** is shown above the text box: the agent has access to the
   files in the active workspace. Click it to select another workspace, a folder
@@ -563,7 +739,7 @@ one with a message.
   replaced: the new one is renamed. Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
   stay private to the draft while you preview or remove them. They appear
-  in the folder when Send or Queue succeeds. A rejected send keeps the
+  in the folder when the message is sent. A rejected send keeps the
   attachments available for retry in the same draft. If another file takes
   the displayed name before you send, remove and reattach the draft file to
   get its new name. **Attach files** opens a menu: **From my
@@ -661,7 +837,7 @@ one with a message.
   if none is present. Changing a declaration to `utf8` also converts the saved
   bytes; characters unavailable in the requested encoding are refused before
   the file changes. Saved template copies use UTF-8, including UTF-16 originals.
-- **Learn my writing style**, at the top of **Personalization**, teaches write-ups how you
+- **Learn my writing style**, under your instructions in **Memory**, teaches write-ups how you
   write (see [Writing styles](#writing-styles)).
 - **Job pages** show live output, every attempt and review, sources, budgets and
   saved files. **Pause** saves at the next checkpoint and **Resume** continues with
@@ -669,19 +845,24 @@ one with a message.
   **Resume with more budget…** lets you add output tokens, working time and (for
   a proof) attempts; the page says what will be added, and the addition is
   recorded in the job and its report. **Delete…** on a proof page moves an idle
-  proof to the workspace trash after a confirmation. A paused conversation shows **Resume** while the text box
-  is empty; type a new message instead to set the paused turn aside. **Stop**, beside
-  **Pause** while a turn runs and beside **Resume** once it is paused, ends the turn
-  for good: it cannot be resumed, the conversation is ready for a new message, and
-  the jobs the turn started keep their saved work on their own pages. Stopping an
-  investigation finishes it with a report on the evidence collected so far. While a turn
-  is running you can queue one follow-up message: it starts when the turn ends
-  (after a turn you paused, only once you resume or stop it), and you can cancel it in
-  **Parallel work** before it starts. In an empty text box, the up arrow brings back
+  proof to the workspace trash after a confirmation. A job started by a
+  conversation belongs to it: **Pause all** and **Stop all** on its page pause or
+  stop the whole conversation, and **Resume all** resumes the whole conversation
+  (the button says **Resume** when only this job can go on: it had ended while its
+  work could continue, for example after a stop or on its allowance, and it
+  continues in its conversation). **Resume with more budget…** is offered for such
+  a job once it has ended. A job never runs twice at once (from its page and from
+  its conversation). Jobs started from the New forms keep their own controls. A
+  paused conversation still answers a new message; the paused work waits for
+  **Resume** beside its message box (**Resume all** on a job's page). **Stop**
+  beside the box (**Stop all** on a job's page) ends the conversation's work for good: paused or
+  running work cannot be resumed, and the jobs keep their saved work on their own
+  pages. Stopping an investigation finishes it with a report on the evidence
+  collected so far. In an empty text box, the up arrow brings back
   the last message you sent, as in a terminal; the up and down arrows then walk
   through the earlier messages of the conversation (in a new conversation, those
-  sent from this browser tab). Pause a running turn with **Pause**; **Esc** only
-  closes a menu or a panel. A
+  sent from this browser tab). Pause the conversation's work with **Pause** beside
+  the box; **Esc** only closes a menu or a panel. A
   message you have not sent yet is kept with its conversation while the browser tab
   stays open, so it is still there after a reload or a visit to another
   conversation (attachments are not kept). When work ends while you are looking at
@@ -744,27 +925,40 @@ page asks. To compose a document, ask for a write-up or a document; to change a
 file, ask for the change (see **Revise**). When approving
 a file edit, SH refuses the write if the file changed since the displayed diff.
 Chat mathematics and sidebar previews use supported macros from your requests,
-attachments, Personalization, selected writing style and an unambiguous saved
+attachments, your LaTeX macros (under **Memory**), selected writing style and an unambiguous saved
 template. Request and attachment notation outrank personal defaults. Use
 `\newcommand{\RR}{\mathbb{R}}` or a command with a declared number of arguments
-in Personalization. KaTeX's rendering and expansion limits still apply.
+there. KaTeX's rendering and expansion limits still apply.
 You can reuse a PDF from an earlier turn in a review or write-up by referring to
 it as the earlier PDF or by giving its filename. If several uploads could match,
 give the filename you want to use.
 
 Temporary model or source outages leave saved work resumable. Resuming retries
-the same child job; cancelled queued turns leave a clear notice in the chat.
+the same child job.
 
 ### Following agents in a conversation
 
 Each skill the assistant delegates shows as a card in the conversation: its
 icon, its name, one status line with its state square and **Open in notebook**
-(and a write-up's document buttons). **Open in notebook** opens the skill's own
+(and a write-up's document buttons). Cards have no buttons of their own while
+they work: **Pause** (or **Resume**) and **Stop**, on the right of the text box,
+control them with the rest of the conversation's work. A job's card keeps **Cancel** while it waits for a free slot, whoever started
+it. A job that must write a file another job of the conversation is writing
+waits for it, and its card says which job it waits for. Work that has not started
+has a card too: a proposed job (the Assistant suggests it and waits for you) shows
+**Start now**, **Start after the current work** and **Dismiss**; a scheduled job
+(it starts by itself after other work) says what it waits for and shows **Run now**
+and **Cancel**. When a scheduled job starts, a line in the conversation says so.
+The Assistant's status says **Answering** only while it writes; otherwise
+it says what the jobs are doing ("Proof running", "2 jobs running", "Scheduled").
+A model step that answers an earlier message is labelled with that message.
+**Parallel work** also lists your other conversations that have work going on. **Open in notebook** opens the skill's own
 tab at once. Every skill's tab has the same layout. Its head is one line with
 the state square (while the skill works, the square fills, empties by half,
 fills again, empties, and turns a quarter before it starts over), the state in a short sentence and, on the right, the one
-action that state calls for (**Resume** when paused, **Download** when
-finished, none while it works) and a **⋯** button for the others (**Resume with
+action that state calls for (**Resume** when paused, which is **Resume all** for
+a job of the conversation, or **Resume** when only that job can continue;
+**Download** when finished, none while it works) and a **⋯** button for the others (**Resume with
 more budget…**, **Delete…**, **Pause** while it works); under it, one quiet line
 with the progress in squares (attempt 1 of 5, review round 2 of 3) and the
 working time. Then the same five views, always in this order, each shown only
@@ -906,8 +1100,8 @@ literature review, a manuscript review, an explanation or a write-up. It then re
 its status and what remains open, and decides what to do next. Independent
 workers can run at the same time on an OpenAI-compatible server
 (`--assistant-concurrency`: 1–4 for the original profiles, 1–5 for DS4). All
-workers share the conversation's budget, and a worker cannot start
-other workers. Python Lab starts when you select **@python_lab**, or, with DS4,
+background workers have their own run budgets. The conversation reports their
+combined usage. A worker cannot start other workers. Python Lab starts when you select **@python_lab**, or, with DS4,
 when your message itself asks for a computation, a simulation or a plot to be
 run ("simulate…", "plot…", "compute… numerically"). A suggestion in a document,
 in an earlier turn or from the model never starts it, and neither does a
@@ -939,6 +1133,51 @@ workers read each passage and its comment before your message, and later turns
 still see them. With the box empty, the last comment is sent as the message. A
 sent message shows its passages as chips above it, and a click on one scrolls
 to its reply.
+
+**Work during work** follows a few rules.
+
+1. **The text box always works.** A job the Assistant starts runs in the
+   background with its card; the reply ends at once and you can go on writing. A
+   message sent while a reply is being written is answered right after it.
+2. **Results come back by themselves.** When a job ends, the Assistant reads its
+   result and reports it in a new message, or starts the next piece of work.
+   Each result goes back to the message it answers.
+3. **Pause, Resume and Stop**, on the right of the text box, act on everything
+   in the conversation, the reply being written included; Pause turns into
+   Resume when only paused work is left. A reply paused before it wrote anything
+   keeps your message, and **Resume** answers it. When the model provider
+   pauses a job (busy, rate limit), a line or the Assistant says so, and
+   **Resume** continues it. A job whose progress cannot be saved (a full
+   disk) pauses the same way before its next model call. After a restart, work that was running comes
+   back paused and nothing starts until **Resume**; work begun on another
+   model endpoint waits, with a line (or, for a job, its card) saying why, until
+   you resume it there. This includes a message still waiting for its first reply.
+   If an older queued message has no recorded endpoint, check the server named
+   in the notice before choosing **Resume**. **Stop** discards that held message.
+   If another tab has started new work, a stale **Stop** refreshes the controls
+   so you can check what would stop.
+   In **Parallel work**, you can cancel a job still waiting for a slot.
+   **Stop all** also drops replies waiting on completed jobs. If the Assistant
+   says it could not save a finished reply, **Resume** retries that save
+   without asking the model for another answer.
+4. **In words**, you can ask the Assistant to pause, stop, start, schedule or
+   cancel a job ("pause the proof", "don't run the write-up"). It acts only when
+   you ask, and says what now waits for you.
+5. **Proposals.** The Assistant can propose a job instead of starting it: its
+   card offers **Start now**, **Start after the current work** and **Dismiss**.
+   A proposal lasts until you start other work; a question does not end it.
+6. **Scheduled work.** "When the proof is done, write it up" schedules the
+   write-up after the proof: its card says what it waits for, **Run now** starts
+   it at once and **Cancel** drops it. A message that needs several jobs in
+   order gets the later ones as scheduled cards at once. A scheduled job starts
+   by itself when the job it waits for ends, even if that job failed (the
+   Assistant knows what failed); it keeps waiting while that job is paused; if
+   you stopped that job, it waits for you. **Stop** stops scheduled jobs too
+   and leaves proposals open. **Run now** keeps the model and reasoning level
+   chosen when you scheduled the job. Cancelling a queued start leaves your
+   other questions in the queue. A job you start stays on its card. The
+   queue and Up-arrow history show only your messages.
+7. **Files.** Two jobs that write the same file take turns.
 
 If you ask how to prove a specific proposition in your draft, the Assistant
 assigns the mathematical work to Proof. You can ask for an outline and say
@@ -1019,9 +1258,15 @@ Assistant reports the result in its own words.
 A request to prove that names no statement ("Prove the lemma.", with nothing in
 the message, its files or the conversation to say which) gets a question asking
 for the statement instead of a Proof job. When DS4 recognises a famous open
-problem (for example the Riemann hypothesis), it proposes Proof for you to start: the reply says what is known about the problem, and a Proof card
-below it states the time and tokens such a run may use. Select **Start** on the
-card to run it anyway. Selecting **@prove** always starts Proof.
+problem (for example the Riemann hypothesis), it does not start Proof: the reply
+says what is known about the problem, and under it a button **Start the proof**
+lets you run it anyway. The offer is a proposed Proof: the button starts it with
+your request, its files and the effort chosen for it, in an ordinary turn of the
+Assistant. You can also answer the reply in words ("yes, start it"): Proof then
+starts on the statement offered, with the same files and effort. A request to
+prove another famous open problem is offered in its turn. The offer lasts until
+you use it or start other work; a message you sent while the reply was
+being written does not accept it. Selecting **@prove** always starts Proof.
 
 Preparation is charged to the shared Assistant budget and uses the existing
 saved delegation mechanism. Its call and token limits persist across pause and
@@ -1034,6 +1279,8 @@ Standalone Proof jobs and raw benchmark calls retain their direct path.
 ### Guided investigations
 
 In an Assistant conversation, type **@investigate** followed by a question.
+The investigation runs in the background like any job: the conversation answers
+your other messages meanwhile, and the Plan tab follows it.
 For example, ask whether a proposed identity holds for all square matrices and
 which hypotheses suffice. The planner can explore counterexamples and check a
 restricted case, then give Proof an exact statement. The plan appears in the
@@ -1435,7 +1682,8 @@ first refusal and then at most every 45 seconds. A few short side calls (a conve
 the position of a result in the literature) wait the same way without a notice.
 The other calls of the server wait out that pause too, and that wait counts in the five
 minutes. Only if the model is still busy after five minutes does the turn or job pause;
-**Resume** then goes on with the saved work and the remaining budget. An HTTP 500 may come
+**Resume** (beside the conversation's message box, or on the page of a job started on its own) then goes on with the
+saved work and the remaining budget. An HTTP 500 may come
 from the request itself, so it is retried only four times, as before. Choosing a workflow
 for a message waits at most about 20 seconds: if DeepInfra is still busy, the message is
 answered directly (the Assistant can still start a workflow itself) and a notice says so. A request the provider
@@ -1598,8 +1846,8 @@ What it uses:
   write from a draft, attach it without `\begin{document}`, or as `.md` or `.pdf`.
   `.sty`, `.cls` and `.bib` files are templates too.
 - **Notation**: `\newcommand` definitions you type in the request win; then your
-  template's macros and theorem environments; then your Personalization macros;
-  then those of your saved style. Your Personalization's standing instructions
+  template's macros and theorem environments; then your own macros (under **Memory**);
+  then those of your saved style. Your standing instructions
   reach the planner, the writer and the reviewers too, after the request.
 - **References**: with a `.bib` attached, only its keys are cited, and any other
   work becomes a `% TODO: reference` comment. Without one, the document cites only
@@ -2017,7 +2265,7 @@ letter or the meaning of a mark, and one line of text prevents most of this.
 
 The file is compiled with up to three repair attempts and saved, with its
 PDF, where a Document is saved; **View PDF** shows the figure and **View
-source** its code. `@tikz` runs only when you select it. The model does not
+source** its code. You need not select `@tikz`: asking to draw a figure is enough. The model does not
 look at the compiled figure: to correct a label on a line or a misplaced mark,
 say what to change in your next message (“move the label h to the right of
 its arrow”); Revise then edits the file in place and compiles it again.
@@ -2281,6 +2529,7 @@ Everything is saved in your folder under `.mathagent/`:
 | `index/experiments/` | Experiment records retained when older sandbox artifacts are pruned |
 | `experiments/` | Sandbox runs |
 | `literature/` | Cache of downloaded sources |
+| `memory/` | The Assistant's notes for each project. The notes about you, your standing instructions and the memory switches are in the `.mathagent/memory/` folder of `--gui-root` |
 
 The web app's access token is in the
 `.mathagent/` folder of `--gui-root` (the workspace by default). Git ignores

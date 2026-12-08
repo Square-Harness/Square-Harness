@@ -9,7 +9,7 @@ import { api, type AllowanceAdditions, type Budget, type TaskSummary } from '../
 import { count, duration } from '../format'
 import { closeGoneTabs, go } from '../router'
 import { KeptTab } from '../keptTabs'
-import { refreshLists } from '../store'
+import { applyConversationState, getState, refreshLists } from '../store'
 import { ErrorNote, Modal, NumberField } from './common'
 import { PlayIcon, StopIcon, TrashIcon } from './Icons'
 
@@ -33,21 +33,24 @@ function proposal(kind: 'proof' | 'research', usage: Usage, tokenStep: number) {
 }
 
 /** `tokenStep`: what one solve and its review can take, for a proof; research proposes a quarter of its allowance. */
-export function ResumeMore({ kind, id, usage, tokenStep = 0, disabled }: {
+export function ResumeMore({ kind, id, usage, tokenStep = 0, disabled, run }: {
   kind: 'proof' | 'research'; id: string; usage: Usage; tokenStep?: number; disabled?: boolean
+  /** A job a conversation owns: offered only once its run has ended and it can continue; resumes in that conversation. */
+  run?: { chat: string; version: number; actions: { continue: boolean } } | null
 }) {
   const [open, setOpen] = useState(false)
   return <>
-    <button type="button" className="btn" disabled={disabled} onClick={() => setOpen(true)}
-      title="Continue the saved work with a larger allowance that you choose">
+    <button type="button" className="btn" disabled={disabled || (!!run && !run.actions.continue)} onClick={() => setOpen(true)}
+      title={run && !run.actions.continue ? 'Available once this job has ended, or after Stop all'
+        : 'Continue the saved work with a larger allowance that you choose'}>
       <PlayIcon size={16} /> Resume with more budget…
     </button>
-    {open && <ResumeMoreDialog kind={kind} id={id} usage={usage} tokenStep={tokenStep} onClose={() => setOpen(false)} />}
+    {open && <ResumeMoreDialog kind={kind} id={id} usage={usage} tokenStep={tokenStep} run={run} onClose={() => setOpen(false)} />}
   </>
 }
 
-function ResumeMoreDialog({ kind, id, usage, tokenStep, onClose }: {
-  kind: 'proof' | 'research'; id: string; usage: Usage; tokenStep: number; onClose: () => void
+function ResumeMoreDialog({ kind, id, usage, tokenStep, run, onClose }: {
+  kind: 'proof' | 'research'; id: string; usage: Usage; tokenStep: number; run?: { chat: string; version: number } | null; onClose: () => void
 }) {
   const initial = proposal(kind, usage, tokenStep)
   const [tokens, setTokens] = useState(initial.tokens)
@@ -74,7 +77,9 @@ function ResumeMoreDialog({ kind, id, usage, tokenStep, onClose }: {
     if (!valid || saving) return
     setSaving(true); setError('')
     try {
-      await (kind === 'proof' ? api.resumeProof(id, true, additions) : api.resumeResearch(id, true, 0, additions))
+      const options = run ? { version: getState().conversationStates[run.chat]?.version ?? run.version, chat: run.chat } : {}
+      const result = await (kind === 'proof' ? api.resumeProof(id, true, additions, options) : api.resumeResearch(id, true, 0, additions, options))
+      applyConversationState(result.conversation_state)
       refreshLists()
       onClose()
     } catch (reason) { setError((reason as Error).message); setSaving(false) }
@@ -103,12 +108,21 @@ function ResumeMoreDialog({ kind, id, usage, tokenStep, onClose }: {
 }
 
 /** Beside Pause on the page of a job the Assistant is running: stop the Assistant's turn for good.
-    A job started on its own page has no turn to close, so it only pauses. */
-export function StopTurn({ task, onError }: { task?: TaskSummary; onError: (message: string) => void }) {
+    A job started on its own page has no turn to close, so it only pauses. A job a conversation owns: Stop all of that
+    conversation (`onStop`). */
+export function StopTurn({ task, onError, conversation, stopping = false, onStop }: {
+  task?: TaskSummary; onError?: (message: string) => void; conversation?: string; stopping?: boolean; onStop?: () => void
+}) {
+  if (onStop) {
+    return <button type="button" className="btn btn-delete" disabled={stopping}
+      title={`Stop everything in ${conversation || 'this conversation'} for good. Jobs keep their saved work.`} onClick={onStop}>
+      <StopIcon size={16} /> Stop all
+    </button>
+  }
   if (task?.kind !== 'chat') return null
   return <button type="button" className="btn btn-delete" disabled={!!task.killed}
     title="Stop the Assistant's turn for good: it cannot be resumed. This job keeps its saved work."
-    onClick={() => { onError(''); api.kill(task.id).catch((reason: Error) => onError(reason.message)) }}>
+    onClick={() => { onError?.(''); api.kill(task.id).catch((reason: Error) => onError?.(reason.message)) }}>
     <StopIcon size={16} /> {task.killed ? 'Stopping…' : 'Stop'}
   </button>
 }

@@ -47,14 +47,14 @@
 /* Its heading is a step above the quiet labels of the page: it is there to be noticed. */
 .start-news > .start-label { margin-bottom: 12px; }
 .start-news > .start-label h2 { font: 400 18px/26px var(--font-text); color: var(--text); }
-.start-news-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 24px; margin: 0; padding: 0; list-style: none; }
+.start-news-list { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px 24px; margin: 0; padding: 0; list-style: none; }
 .start-news-list li { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; font: var(--small); color: var(--text-3); }
 .start-news-list strong { font: 600 14px/20px var(--font-ui); color: var(--text-2); }
 .start-news-list .link-btn { display: inline-flex; align-items: center; min-height: 24px; margin-top: 0; font: var(--small); }
 
 @container chat (max-width: 720px) {
   .showcase-skills { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .start-news-list { grid-template-columns: minmax(0, 1fr); }
+  .start-news-list { grid-auto-flow: row; }
 }
 @container chat (max-width: 440px) {
   .showcase-skills { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
