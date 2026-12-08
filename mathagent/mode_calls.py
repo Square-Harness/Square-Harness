@@ -1311,6 +1311,13 @@ class ModeOrchestrator(Orchestrator):
             if decision.get('accepts_offer') is True:
                 # Accepted, the Proof runs at the effort it was offered with, as Start the proof does.
                 decision['effort'] = offer.get('effort') if offer.get('effort') in ('low', 'medium', 'high') else 'high'
+                if offer.get('run') and not any(e.get('run') == offer['run'] for e in state.get('due') or []):
+                    # The offer is a proposed run (stage 3, 4.5): the Proof this step delegates starts it (binding by
+                    # skill); the fallback starts it if the step does not.
+                    state.setdefault('due', []).append({
+                        'run': offer['run'], 'skill': 'prove', 'exact': False, 'held': None,
+                        'action': {'mode': 'prove', 'request': offer.get('request') or '',
+                                   'files': list(offer.get('files') or []), 'effort': decision['effort']}})
             state['proof_routing'] = decision = {'status': 'complete', **decision}
             self._save()
         if decision.get('remember') and decision['route'] in ('web_lookup', 'suggested', 'workers', 'prove') and allow_tools:

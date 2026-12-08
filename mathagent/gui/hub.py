@@ -3275,10 +3275,18 @@ class Hub:
                 raise Busy('The paused Assistant turn changed before it could resume.')
             return current
 
-        # The Proof of a famous open problem offered under the last reply: routing says whether this message accepts
-        # it. A message queued while a turn ran was written before that reply, so it accepts nothing.
-        offered = store.open_proof_offer(chat) if not resume and not during_step else None
-        proof_offer_open = {key: offered[1].get(key) for key in ('request', 'files', 'effort')} if offered else None
+        # The Proof of a famous open problem offered under a reply (a proposed record with `offer`, 4.5 of the stage-3
+        # specification): routing says whether this message accepts it. Only an offer made before the message was
+        # written counts (a message sent while that reply was being written accepts nothing).
+        proof_offer_open = None
+        if not resume and chain_id:
+            user_at = store.chain_user_index(chat, chain_id)
+            written = chat['transcript'][user_at].get('time') if user_at < len(chat['transcript']) else None
+            offered = store.open_offer(chat, written) if written else None
+            if offered is not None:
+                action = store.planned_action(offered)
+                proof_offer_open = {'request': action.get('request'), 'files': list(action.get('files') or []),
+                                    'effort': action.get('effort'), 'run': offered['id']}
         personal_context = (saved.get('personal_context', '') if resume else
                             personalization.context(personalization.load(self.base)))
         saved_notes = saved.get('notes_context', '') if resume else None
@@ -3737,10 +3745,6 @@ class Hub:
                     store.append_items(root, chat_id, [{'role': 'notice', 'content': str(exc), 'time': store._now()}])
                 self.bus.publish('chat_saved', chat=chat_id)
                 return {'status': parent.state['status'] if exhausted or permanent else 'paused', 'answer': ''}
-            finally:
-                if offered and (parent.state.get('proof_routing') or {}).get('accepts_offer') is True:
-                    # This message accepted the offered Proof in words and started it: the offer was taken.
-                    store.accepted_proof_offer(root, chat_id, offered[0])
             failed_items = [{'role': 'assistant', 'content': result.get('answer', ''), 'mode': 'free', 'time': store._now(),
                              'discarded': True, 'stats': {'done_reason': 'length'}},
                             {'role': 'notice', 'content': 'Not added to the conversation: ' +
@@ -3760,11 +3764,6 @@ class Hub:
                 commit(capture.calls, notices)
             else:
                 commit(capture.calls, [], items=failed_items, committing=False)
-            if result['status'] == 'complete':
-                suggestion = parent.state.get('open_problem_suggestion')
-                if suggestion:
-                    # The reply says the problem is open; the Proof is offered under it (Hub.start_proof_offer).
-                    store.offer_proof(root, chat_id, self._proof_offer(suggestion, task.model))
             self.bus.publish('chat_saved', chat=chat_id)
             return {'status': result['status'], 'answer': result.get('answer', '')}
 
@@ -3956,27 +3955,6 @@ class Hub:
                 'memory': {'action': event['action'], 'scope': event['scope'], 'name': event['name'], 'first': first,
                            'revision': event['revision'], **({'review': True} if review else {}),
                            'project': (project_snapshot or {}).get('id') if event['scope'] == 'project' else None}}
-
-    def _proof_offer(self, suggestion, model=None):
-        """The Proof of a famous open problem, offered under the reply that says it is open: the user starts it (Start
-        the proof, or by saying so), never the Assistant."""
-        return {'request': suggestion['request'], 'files': list(suggestion['files']), 'effort': suggestion['effort'],
-                'model': model}
-
-    def start_proof_offer(self, chat_id, index, *, model=None, reasoning_effort=None):
-        """Start the Proof offered at transcript ``index`` (an offer on a reply, or an earlier version's card): an
-        ordinary Assistant turn with the Proof skill selected, as if the user had sent ``@prove`` with that request
-        and effort. The offer is taken first, once (store.take_proof_offer); a start that fails offers it again."""
-        offer = store.take_proof_offer(self.root, chat_id, index)
-        try:
-            task = self.route(chat_id, offer['request'], offer.get('files') or [], required_mode='prove',
-                              required_effort=offer.get('effort') or 'high', model=model or offer.get('model'),
-                              reasoning_effort=reasoning_effort)
-        except BaseException:
-            store.release_proof_offer(self.root, chat_id, index)
-            self.bus.publish('chat_saved', chat=chat_id)
-            raise
-        return task
 
     def _assistant_limits(self, model, agent, *, investigate=False):
         """The Assistant's configured limits and time allowance (no new caps): (configured, initial seconds,

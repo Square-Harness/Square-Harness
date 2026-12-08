@@ -742,7 +742,8 @@ export type TranscriptItem = AgentOrigin & {
   required_mode?: string
   /** A card created as a proposal or a scheduled run (stage 3). */
   planned?: boolean
-  /** On a card: the run that carries its work (its state is in the chat's `run_states`). */
+  /** On a card: the run that carries its work (its state is in the chat's `run_states`). On a reply saying that a
+   * requested proof is a famous open problem: the Proof offered anyway (a proposed run with `offer`). */
   run?: string
   error?: string | null
   missing?: string[]
@@ -750,9 +751,6 @@ export type TranscriptItem = AgentOrigin & {
   orchestrated?: boolean
   /** An Explore card whose reading designed a talk: the slides are written on the user's answer to that design. */
   talk_design?: boolean
-  /** On a reply saying that a requested proof is a famous open problem: the Proof offered anyway; 'proposed' until it
-   * is started ('started') or a new request replaces it ('expired'). */
-  proof_offer?: { request: string; files?: string[]; effort?: string; status: 'proposed' | 'started' | 'expired' }
   outcome?: string
   // A sandbox run's files (role 'experiment'), served by /api/artifacts/<id>/<name>.
   experiment?: string
@@ -1187,10 +1185,6 @@ export const api = {
   resumeAll: (id: string, version?: number) =>
     post<{ state: ConversationState; task: TaskSummary | null }>(`/api/chats/${id}/resume-all`, version === undefined ? {} : { version }),
   stopAll: (id: string, version?: number) => post<{ state: ConversationState }>(`/api/chats/${id}/stop-all`, version === undefined ? {} : { version }),
-  /** Start the Proof offered at that transcript index (under a reply, or an earlier version's card): an Assistant turn
-   * with Proof selected. Refused once it has started or a newer request replaced the offer. */
-  startProofOffer: (id: string, index: number, options: { model?: string; reasoning_effort?: string }) =>
-    post<{ ok: boolean; task: TaskSummary }>(`/api/chats/${id}/proof-offer/${index}`, options),
   /** Stop the reply being written (the live step); 409 with the current state when none is. */
   stopStep: (id: string) => post<{ state: ConversationState }>(`/api/chats/${id}/step/stop`),
   stopAssistant: (id: string) => post<{ status: string; state: ConversationState }>(`/api/chats/${id}/assistant/stop`),

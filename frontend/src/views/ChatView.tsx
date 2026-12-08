@@ -574,12 +574,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSendError('')
     try { await conversationAction(id, 'resume') } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
-  // Start the Proof offered under a reply that says the problem is open: false when the server refused it.
-  const startOffer = async (index: number) => {
+  // Start the Proof offered under a reply that says the problem is open (the start of its proposed run): false when
+  // the server refused it.
+  const startOffer = async (run: string) => {
     if (!id) return false
     setSendError('')
     try {
-      await api.startProofOffer(id, index, { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined })
+      await runAction(id, run, 'start', data?.run_states?.[run]?.version ?? 0,
+        { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined })
       pinned.current = true
       return true
     } catch (reason) { setSendError((reason as Error).message); return false }
@@ -903,8 +905,8 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
   onAnswer?: (text: string, button: TurnButton) => Promise<void>
-  /** Starts the Proof offered at a transcript index, in the last turn only; false when refused. Absent while a turn runs. */
-  onOffer?: (index: number) => Promise<boolean>
+  /** Starts the Proof offered under a reply (its run); false when refused. Absent while a message is being sent. */
+  onOffer?: (run: string) => Promise<boolean>
 }) {
   const turns = group(items)
   const officeByTurn = new Map<number, OfficeOutput[]>()
@@ -955,7 +957,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={index === turns.length - 1 ? onOffer : undefined} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -1027,13 +1029,8 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-const OPEN_PROBLEM_CARD = 'Not started: this is a famous open problem.'
-// Started (store.take_proof_offer marks it dismissed) or not, it is never drawn as a card.
-const legacyProofOffer = (item: TranscriptItem) => item.role === 'route' && (item.status === 'proposed' || item.status === 'dismissed')
-  && item.mode === 'prove' && !item.orchestrated && (item.reason || '').startsWith(OPEN_PROBLEM_CARD)
-
-/** The Proof of a famous open problem, offered under the reply that says so: one button. It starts an Assistant turn
- * with Proof selected; the server takes the offer once. */
+/** The Proof of a famous open problem, offered under the reply that says so: one button, the start of its proposed
+ * run (a start message with Proof selected). */
 function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
   const [sending, setSending] = useState(false)
   const start = () => {
@@ -1047,7 +1044,7 @@ function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
 
 function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
-  onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (index: number) => Promise<boolean>
+  onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
 }) {
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
@@ -1081,9 +1078,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
     if (item.role === 'route') {
       flush()
       const batch = mode === 'free' && item.orchestrated ? groups.get(index) : undefined
-      // An earlier version's card offering the Proof of an open problem: offered the new way, in the last turn only.
-      if (legacyProofOffer(item)) { if (onOffer && item.status === 'proposed') out.push(<ProofOffer key={'offer' + index} onStart={() => onOffer(index)} />) }
-      else if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item}
+      if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item}
         run={item.run ? runStates?.[item.run] : undefined} />)
       else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {
@@ -1107,7 +1102,8 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
           {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
             .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
-          {item.proof_offer?.status === 'proposed' && onOffer && <ProofOffer onStart={() => onOffer(index)} />}
+          {item.run && runStates?.[item.run]?.offer && runStates[item.run].actions?.includes('start') && onOffer &&
+            <ProofOffer onStart={() => onOffer(item.run!)} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
           </div>}
