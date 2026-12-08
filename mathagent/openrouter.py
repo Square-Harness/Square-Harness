@@ -215,6 +215,8 @@ class OpenRouter(DeepInfra):
             # apply: repetition, stalls, time and the job's allowance.
             room = choice.context_tokens - self._byte_bound(payload, data) - CONTEXT_MARGIN
             data['max_tokens'] = max(data['max_tokens'], min(choice.output_tokens, room))
+        if '_sh_output_limit' in payload:
+            data['max_tokens'] = min(data['max_tokens'], payload['_sh_output_limit'])
         if effort not in choice.reasoning_efforts:
             effort = choice.reasoning_efforts[0] if effort == 'none' else choice.reasoning_efforts[-1]
         data['reasoning_effort'] = effort

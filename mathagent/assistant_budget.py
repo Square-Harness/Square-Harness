@@ -289,7 +289,7 @@ class BudgetClient:
         cap = payload.get('options', {}).get('num_predict')
         if type(cap) is not int or cap <= 0:
             raise AssistantAdmissionRefused('Model generation needs a positive output cap.')
-        # The caller's cap is reserved; usage is then checked against the cap the transport really sends.
+        # A transport may add reasoning room beyond the requested answer size.
         wire_cap = wire_output_cap(self.client, payload, cap)
         if self.remaining_seconds <= 0:
             raise AssistantAdmissionRefused('Assistant time budget exhausted.')
@@ -304,6 +304,11 @@ class BudgetClient:
                                max_input_tokens=self.pool.state['input_tokens'] + count)
             if type(cap) is not int or cap <= 0 or cap > self.remaining_tokens:
                 raise AssistantAdmissionRefused('Assistant output budget cannot cover the next model call.')
+            if wire_cap > cap:
+                # Reserve reasoning room atomically with the answer, within both worker and tree limits.
+                room = payload['options']['num_ctx'] - count - 1
+                cap = wire_cap = int(min(wire_cap, self.remaining_tokens, room))
+                payload = dict(payload, _sh_output_limit=cap)
             if self.input_allowance is not None and self.usage['input_tokens'] + count > self.input_allowance:
                 raise AssistantAdmissionRefused('Worker input budget exhausted; no mathematical context was clipped.')
             input_limit = self.pool.state['max_input_tokens']
