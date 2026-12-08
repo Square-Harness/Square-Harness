@@ -3459,7 +3459,7 @@ def upload_name(name, data):
     """Validate the upload and return its workspace-safe filename."""
     base = re.sub(r'[^\w.\- ()+]', '_', str(name).replace('\\', '/').split('/')[-1]).strip()
     archive = is_source_archive(base)
-    suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else Path(base).suffix.lower()
+    suffix = next((ext for ext in ('.tar.gz', '.tgz', '.tar', '.gz') if base.lower().endswith(ext)), '') if archive else source_suffix(base)
     if not base or base.startswith('.') or not archive and suffix not in UPLOAD_SUFFIXES:
         raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
                          'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
@@ -3484,15 +3484,16 @@ def upload_name(name, data):
             raise ValueError('That file is not text: it starts as UTF-16 but does not decode. Save it as UTF-8 '
                              'text and drop it again') from None
     if len(base.encode()) > 200:  # File systems limit a name to 255 bytes; keep room for a "-N" suffix.
-        stem = base[:-len(suffix)].encode()[:200 - len(suffix.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
-        base = stem + suffix
+        kept = suffix if archive else Path(base).suffix  # the name's own extension (none for a Makefile)
+        stem = (base[:-len(kept)] if kept else base).encode()[:200 - len(kept.encode())].decode('utf-8', 'ignore').rstrip() or 'upload'
+        base = stem + kept
     return base
 
 
 def upload_names(base):
     """Offer collision-free alternatives consistently for staged and immediate uploads."""
     suffix = ''.join(Path(base).suffixes[-2:]) if base.lower().endswith('.tar.gz') else Path(base).suffix
-    stem = base[:-len(suffix)]
+    stem = base[:-len(suffix)] if suffix else base  # a Makefile has no extension: `base[:-0]` would be empty
     yield base
     number = 2
     while True:
@@ -3842,7 +3843,7 @@ def copy_into(base, workspace, destination, relative):
         raise ValueError('Only text, PDF, DOCX, XLSX and image files can be attached')
     if source.is_relative_to(workspace):
         return source.relative_to(workspace).as_posix(), False
-    if not is_source_archive(source.name) and source.suffix.lower() not in UPLOAD_SUFFIXES:
+    if not is_source_archive(source.name) and source_suffix(source) not in UPLOAD_SUFFIXES:
         raise ValueError('Only supported upload formats can be copied into the open folder')
     if info.st_size > UPLOAD_BYTES:
         raise ValueError('Files are limited to 20 MB')

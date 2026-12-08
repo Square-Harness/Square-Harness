@@ -23,7 +23,12 @@ from .ledger import _ID
 # Code in other languages than Python (Julia, Rust, C/C++, FreeFEM, R, MATLAB, JavaScript, shell) and settings,
 # read as text. Not .ts: it is as often a video file as TypeScript.
 CODE = {'.jl', '.rs', '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx', '.edp', '.idp',
-        '.r', '.m', '.js', '.sh', '.ini', '.cfg'}
+        '.r', '.m', '.js', '.sh', '.ini', '.cfg', '.mk', '.cmake', '.dockerfile'}
+# Build files known by their whole name, without an extension (a closed list, compared without case), read under the
+# suffix of their kind. Besides the exact names, only `Makefile-2`, the name an upload gets beside an existing
+# `Makefile` (`upload_names`); another copy's name (`Makefile (1)`, `Makefile-v2`) is not guessed.
+NAMED_FILES = {'makefile': '.mk', 'gnumakefile': '.mk', 'dockerfile': '.dockerfile', 'containerfile': '.dockerfile'}
+_COPY_NUMBER = re.compile(r'-\d+$')
 # Logs are readable when explicitly attached. Build directories often contain
 # large generated logs, so leave them out of the ordinary workspace read groups.
 TEXT = {'.tex', '.bib', '.sty', '.cls', '.md', '.txt', '.log', '.py', '.json', '.yaml', '.yml', '.toml', '.csv'} | CODE
@@ -63,8 +68,12 @@ def is_source_archive(path):
 
 
 def source_suffix(path):
-    """Source archives belong to the existing TeX read permission."""
-    return '.tex' if is_source_archive(path) else Path(path).suffix.lower()
+    """Source archives belong to the existing TeX read permission; a build file named without an extension
+    (`Makefile`) reads under the suffix of its kind."""
+    if is_source_archive(path):
+        return '.tex'
+    path = Path(path)
+    return path.suffix.lower() or NAMED_FILES.get(_COPY_NUMBER.sub('', path.name).lower(), '')
 
 
 def is_project_notebook(path):
@@ -340,7 +349,7 @@ class Workspace:
         if self.selected_files_only and p not in self.pinned:
             raise ValueError('This file is outside the document selection for this request')
         if source_suffix(p) not in self.readable and p not in self.pinned:
-            raise ValueError(f'{p.suffix} files cannot be read in this task; ask the user to attach the file')
+            raise ValueError(f'{p.suffix or p.name} files cannot be read in this task; ask the user to attach the file')
 
     def text(self, p, *, deadline=None):
         name = p.relative_to(self.root).as_posix() if p.is_relative_to(self.root) else p.name

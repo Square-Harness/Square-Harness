@@ -81,6 +81,10 @@
 - The file viewer colours C++ apart from C (templates, raw strings `R"(…)"`, digit separators `1'000`, attributes
   `[[nodiscard]]`) and colours FreeFEM files (`.edp`, `.idp`): keywords, types, finite elements, global variables,
   macros, `2i` and `1d-6` numbers. A `.h` header is coloured as C++. Code blocks named ```` ```freefem ```` are coloured too.
+- Build files can be uploaded, opened in the viewer, and read, written and edited by the model: `Makefile`,
+  `GNUmakefile`, `Dockerfile` and `Containerfile` by their exact name, and `.mk`, `.cmake` and `.dockerfile` files.
+  A second `Makefile` dropped is kept as `Makefile-2`, like any other file; another name without an extension
+  (`Makefile (1)`, `Makefile-v2`) is still refused.
 
 ## 1.2.0 — 2026-12-08
 
