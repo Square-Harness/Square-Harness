@@ -16,10 +16,28 @@ const EXTENSIONS: Record<string, Language> = {
   json: 'json', toml: 'toml', ini: 'toml', cfg: 'toml', yaml: 'yaml', yml: 'yaml',
 }
 
+/** Longer texts stay plain: colouring them would make typing (or a streamed reply) lag. */
+export const MAX_COLOURED = 400_000
+
+// A map's own entries only: a name such as `constructor` must not find Object's.
+const lookup = (map: Record<string, Language>, key: string) => Object.hasOwn(map, key) ? map[key] : null
+
 /** The language of a file name, or null when it is shown as plain text. */
 export function languageOf(name: string): Language | null {
   const match = /\.([A-Za-z0-9]+)$/.exec(name)
-  return match ? EXTENSIONS[match[1].toLowerCase()] ?? null : null
+  return match ? lookup(EXTENSIONS, match[1].toLowerCase()) : null
+}
+
+// The names a Markdown code fence gives a language (```julia) besides its file extension (```jl).
+const FENCE_NAMES: Record<string, Language> = {
+  python: 'python', python3: 'python', julia: 'julia', rust: 'rust', javascript: 'javascript', typescript: 'javascript',
+  'c++': 'c', bash: 'shell', zsh: 'shell', shell: 'shell', latex: 'latex', bibtex: 'bibtex',
+}
+
+/** The language of a code fence's info string (```cpp), or null when the block is shown as plain text. */
+export function languageOfFence(name: string): Language | null {
+  const key = name.toLowerCase()
+  return lookup(FENCE_NAMES, key) ?? lookup(EXTENSIONS, key)
 }
 
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')

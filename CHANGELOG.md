@@ -71,6 +71,8 @@
   in the viewer, and read, written and edited by the model, like the other code files. Nothing is compiled or run.
 - Attach files offers every kind of file an upload accepts: Julia, Rust, C/C++, TOML, JSON, CSV,
   Word and Excel files are no longer greyed out in the file dialog.
+- Code blocks in the conversation are coloured as in the file viewer when they name their language
+  (```` ```julia ````, ```` ```cpp ````, ```` ```py ````…).
 
 ## 1.2.0 — 2026-12-08
 

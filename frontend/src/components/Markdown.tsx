@@ -24,6 +24,9 @@ import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
 import { citationChat, citationTarget, openViewer, useRoute, viewerHref } from '../router'
 import { CopyButton, useLoad } from './common'
 import { FileIcon } from './Icons'
+import { highlight, languageOfFence, MAX_COLOURED, type Language } from '../highlight'
+import type { Element } from 'hast'
+import './CodeEditor.css'
 
 export { MathMacrosProvider } from './MathMacros'
 
@@ -33,6 +36,25 @@ const safeUrl = (url: string) => (/^(https?:|mailto:)/i.test(url) ? url : experi
 const inlineText = ({ children }: { children?: ReactNode }) => <>{children}</>
 type HastNode = { type: string; value?: string; children?: HastNode[] }
 const hastText = (node?: HastNode): string => node ? (node.value ?? (node.children || []).map(hastText).join('')) : ''
+
+/** A fenced block whose info string names a language the file viewer colours (```julia, ```cpp, ```py), short enough
+ * to colour: its text and language. Any other block stays plain. */
+function colouredFence(pre?: Element): { text: string; language: Language } | undefined {
+  const code = pre?.children[0]
+  if (code?.type !== 'element' || code.tagName !== 'code') return
+  const classes = code.properties.className
+  const name = Array.isArray(classes) ? classes.map(String).find(item => item.startsWith('language-')) : undefined
+  const language = name ? languageOfFence(name.slice('language-'.length)) : null
+  if (!language) return
+  const text = hastText(code as HastNode)
+  return text.length > MAX_COLOURED ? undefined : { text, language }
+}
+
+// The coloured HTML escapes all of the text; its only markup is <span class="tok-…">.
+const ColouredCode = memo(function ColouredCode({ text, language }: { text: string; language: Language }) {
+  const html = useMemo(() => highlight(text, language), [text, language])
+  return <code className={'language-' + language} dangerouslySetInnerHTML={{ __html: html }} />
+})
 
 type HastElement = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: HastElement[] }
 const NUMERIC = /^[\s~≈<>≤≥±+−-]*[€$£¥]?\s?\d[\d\s.,'’]*(?:[eE×][\s\d^{}−+-]*)?\s?(?:%|‰|[€$£¥]|[a-zA-Zµ°]{1,4})?\**$/
@@ -189,7 +211,8 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
       ? <img className="experiment-inline" src={src} alt={alt || 'Sandbox figure'} loading="lazy" />
       // An image with no source is a slip of the writer, not something the reader should be told about.
       : src ? <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span> : null),
-    // A ```chart block is drawn and an ```email block is a letter; any other code block keeps its exact text one click away.
+    // A ```chart block is drawn and an ```email block is a letter; any other code block keeps its exact text one click
+    // away, coloured as in the file viewer when its fence names a language the viewer knows.
     ...(inline ? {} : { p: ({ node, children }) => hasChartImage(node, url => !!experimentChart(url)) ? <div>{children}</div> : <p>{children}</p>,
       pre: ({ node, children: code }) => {
       const source = chartFence(node)
@@ -198,8 +221,9 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         const draft = emailFence(node)
         if (draft !== undefined) return <EmailDraft source={draft} live={live} />
       }
+      const coloured = colouredFence(node)
       return <div className="md-code">
-        <pre>{code}</pre>
+        <pre>{coloured ? <ColouredCode text={coloured.text} language={coloured.language} /> : code}</pre>
         <CopyButton className="code-copy" label="Copy" title="Copy this code" text={() => hastText(node as HastNode | undefined)} />
       </div>
     } }),

@@ -2,14 +2,11 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react'
-import { colour, languageOf, numberedLines, type Language } from '../highlight'
+import { colour, languageOf, MAX_COLOURED, numberedLines, type Language } from '../highlight'
 import { REVEAL_LINES, type LineRange } from '../router'
 import { ErrorNote } from './common'
 import { useInFront } from '../keptTabs'
 import './CodeEditor.css'
-
-/** Large uncited files fall back to plain text so that typing stays immediate. */
-export const MAX_COLOURED = 400_000
 
 function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false, errors?: ReadonlySet<number>) {
   const language = syntax ?? languageOf(name)

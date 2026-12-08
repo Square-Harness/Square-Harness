@@ -711,6 +711,10 @@ refused with a short message and the buttons redraw to the current state.
 - **Copy** under an answer copies it as Markdown with its LaTeX source; code
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
+- **Code blocks are coloured** as in the file viewer when the block names its
+  language (```` ```julia ````, ```` ```cpp ````, ```` ```rust ````, ```` ```python ````, or a file
+  extension such as ```` ```jl ````). A block with no language, or one the viewer does
+  not colour, stays plain.
 - **The text box always works** in a conversation with the Assistant: jobs run in
   the background and never block it. A message sent while the Assistant is writing
   a reply is saved at once: it waits at the bottom of the conversation, marked
