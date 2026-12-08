@@ -19,7 +19,7 @@ from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
 from .documents import composed_text_format, valid_format
-from .router import DELIVERABLE_SCOPE, EXPLICIT_MODES, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
+from .router import DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
 from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
@@ -33,7 +33,7 @@ SCHEMA = {
         'effort': {'type': 'string', 'enum': ['high']},
         'tasks': {'type': 'array', 'items': {
             'type': 'object', 'properties': {
-                'mode': {'type': 'string', 'enum': [*(m for m in JOB_MODES if m not in EXPLICIT_MODES),
+                'mode': {'type': 'string', 'enum': [*JOB_MODES,
                                                     'web_research', 'python_lab', 'clarify']},
                 'request': {'type': 'string'},
                 'format': {'type': 'string'},
@@ -121,7 +121,11 @@ data.csv"). The Assistant gives it in its reply, ready to copy. document is for 
 for ("as a file", "save it", "a .py file I can import") or for content too long for a reply. A request
 to save or create the new text under a file name is always a document, however short the content:
 "write a Python script that plots data.csv; save it as plot.py" and "a CSV file primes.csv with the
-first ten primes" are document tasks, with the format of that name. Use revise when the user
+first ten primes" are document tasks, with the format of that name. Use tikz when the user asks for a
+figure to be drawn (a diagram, a geometric picture, a commutative diagram, the graph of a function as a
+paper would show it, a picture or sketch to redraw): it writes one standalone TikZ file and compiles it. A
+drawing is a tikz task, never a document. A plot of data or of a simulation that the user wants computed and
+run (in Python, numerically) is python_lab, not tikz. Use revise when the user
 asks to change an existing file of the folder (add to, complete, fix, edit, reorganise or translate
 it or a part of it): "target" is that file, by its path in the folder. A change to a file is never
 route=direct. Like writeup, document and revise only write: they never produce the mathematics
@@ -522,7 +526,6 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
     own_words = _own_words(query)
     for task in tasks:
         if (not isinstance(task, dict) or task.get('mode') not in (*JOB_MODES, 'web_research', 'python_lab', 'clarify')
-                or task.get('mode') in EXPLICIT_MODES
                 or not isinstance(task.get('request'), str) or not task['request'].strip()
                 or type(task.get('after_results', False)) is not bool):
             incomplete = True

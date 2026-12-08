@@ -15,10 +15,8 @@ from .model_limits import DEFAULT_TEMPERATURE, output_limit
 
 JOB_MODES = ('prove', 'explore', 'check', 'literature', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'explain',
              'writeup', 'summarize', 'document', 'revise', 'tikz')
-# Skills that run only when the user selects them (@tikz): never offered to the routing step or the main agent.
-EXPLICIT_MODES = ('tikz',)
 # detailed_review is the former name of the review: still accepted (saved chats, explicit calls), never offered.
-OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review' and mode not in EXPLICIT_MODES)
+OFFERED_MODES = tuple(mode for mode in JOB_MODES if mode != 'detailed_review')
 # The handle a person types to call a skill (@proof_check) where it differs from the engine's mode name. The mode
 # name stays accepted as a silent alias (@quick_review, @referee, @typo_check, @check): scripts and saved
 # conversations use it. The interface's list of skills (frontend/src/modeCalls.ts) shows the same handles.
@@ -229,6 +227,10 @@ ROUTER_POLICY = """You route a mathematician's message to the workflows of a loc
   document and revise only write: a proof, a reference or a computation they are to write in is its own task,
   before them (a missing proof to complete in a file is a prove task, then a revise). A mathematical text in any
   form (a note, an article, lecture notes, an exercise sheet, slides or a Beamer talk) is a writeup, never a document.
+- tikz: draw one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as it
+  would appear in a paper) as a standalone TikZ file, from a description, a picture to redraw, or both. A figure
+  the user asks to have drawn is a tikz task, never a document. A plot of data or of a simulation the user wants
+  computed and run (in Python, numerically) is not a figure to draw: it is a computation.
 An ordinary mathematical discussion is answered with explore. A request for a
 reference or citation to a known result is a check, not a literature review. A given proof to verify is
 a quick_review; a whole manuscript to referee, or all of its proofs to check, is a referee report. Choose prove,

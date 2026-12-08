@@ -1990,7 +1990,7 @@ letter or the meaning of a mark, and one line of text prevents most of this.
 
 The file is compiled with up to three repair attempts and saved, with its
 PDF, where a Document is saved; **View PDF** shows the figure and **View
-source** its code. `@tikz` runs only when you select it. The model does not
+source** its code. You need not select `@tikz`: asking to draw a figure is enough. The model does not
 look at the compiled figure: to correct a label on a line or a misplaced mark,
 say what to change in your next message (“move the label h to the right of
 its arrow”); Revise then edits the file in place and compiles it again.
