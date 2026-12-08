@@ -1495,6 +1495,92 @@ class Hub:
         self.bus.publish('chat_saved', chat=chat_id)
         return fact
 
+    RUN_ACTIONS = ('start', 'start_after', 'dismiss', 'run_now', 'cancel')
+
+    def run_action(self, chat_id, rid, action, version=None, *, model=None, reasoning_effort=None):
+        """A run card's button (9.2 of the stage-3 specification): Start now, Start after the current work, Dismiss,
+        Run now, Cancel. Under the conversation's control lock; every write checks the run's version (`version`: the
+        page's; None only for the old cancel route). An action the run no longer offers, or another version, raises
+        StaleState with the conversation state and its run states. Returns {'state', 'run_states', 'task'?}."""
+        if action not in self.RUN_ACTIONS:
+            raise ValueError('Unknown run action')
+        if version is not None and (type(version) is not int or version < 0):
+            raise ValueError('version must be a nonnegative integer')
+        chat = store.load_chat(self.root, chat_id)
+        if chat['mode'] != 'free':
+            raise ValueError('Only Assistant conversations have run cards.')
+        if action in ('start', 'start_after', 'run_now'):
+            model = self.selected_model(model)
+        with self._lock:
+            if self._closing:
+                raise Busy('The interface is shutting down.')
+        task = None
+        with self._control_lock(chat_id):
+            chat, seen = self._seen_runs(chat_id)
+            record = seen.get(rid)
+            if record is None:
+                raise store.NotFound('Unknown run')
+            open_records = [r for r in seen.values() if r.get('state') not in runs.FINAL]
+            allowed = runs.actions(record, open_records, starting=rid in store.starting_runs(chat))
+            if action not in allowed or (version is not None and version != int(record.get('version') or 0)):
+                raise runs.StaleState(runs.MESSAGES['stale'], self._run_view(chat_id))
+            try:
+                task = self._run_action(chat_id, record, action, version, open_records, model, reasoning_effort)
+            except runs.Refused as exc:
+                raise runs.StaleState(runs.MESSAGES['stale'] if exc.code == 'stale' else str(exc),
+                                      self._run_view(chat_id)) from exc
+            view = self._run_view(chat_id)
+        self.bus.publish('runs', chat=chat_id, state={k: v for k, v in view.items() if k != 'run_states'})
+        self.bus.publish('chat_saved', chat=chat_id)
+        self.loop.poke(chat_id)
+        return {'state': {k: v for k, v in view.items() if k != 'run_states'}, 'run_states': view['run_states'],
+                **({'task': task.summary()} if task is not None else {})}
+
+    def _run_view(self, chat_id):
+        """The conversation state with the run states of its cards (a run button's answer, or its 409)."""
+        chat = store.load_chat(self.root, chat_id)
+        return {**self.conversation_state(chat_id, chat),
+                'run_states': store.run_states(chat, lambda record: self.runs.live_check(chat, record))}
+
+    def _run_action(self, chat_id, record, action, version, open_records, model, reasoning_effort):
+        rid = record['id']
+        live = self.runs.live_check
+        if action == 'start':
+            planned = store.planned_action(record)
+            # The start message opens a chain that starts this record (W11); the others expire in the same write.
+            posted = self.post_message(chat_id, planned.get('request') or record.get('request') or 'Start this work.',
+                                       [f for f in planned.get('files') or [] if isinstance(f, str)],
+                                       required_mode=record.get('skill'),
+                                       required_effort=planned.get('effort') or 'high', model=model,
+                                       reasoning_effort=reasoning_effort, starts=rid, button='start_run')
+            return posted['task']
+        if action == 'start_after':
+            after = [r['id'] for r in open_records if r.get('id') != rid and r.get('state') in runs.CURRENT_WORK]
+            store.run_change(self.root, chat_id, rid, 'schedule', version=version, kwargs={'after': after},
+                             card={'status': 'scheduled'}, expire=(rid,), live=live,
+                             fields={'for': None, 'model': model,
+                                     'origin': {'by': 'button', 'from': copy.deepcopy(record.get('origin'))}})
+            return None
+        if action == 'dismiss':
+            store.run_change(self.root, chat_id, rid, 'cancel', version=version, kwargs={'reason': 'user'},
+                             card={'status': 'dismissed'}, live=live)
+            return None
+        if action == 'run_now':
+            if record.get('reason') == 'due':
+                store.run_change(self.root, chat_id, rid, None, version=version, push_due=True, live=live)
+            else:
+                store.run_change(self.root, chat_id, rid, 'due', version=version, push_due=True, live=live)
+            return None
+        # cancel
+        if record.get('state') in runs.PLANNED:
+            store.run_change(self.root, chat_id, rid, 'cancel', version=version, kwargs={'reason': 'user'},
+                             card={'status': 'cancelled'}, live=live)
+            return None
+        _, saved, actions = store.run_change(self.root, chat_id, rid, 'stop', version=version,
+                                             card={'status': 'cancelled'}, live=live)
+        self._run_actions(chat_id, [(rid, saved, actions)])
+        return None
+
     def _controllable(self, chat_id, action):
         """Whether 'all' has something to act on besides the calling step: a run to pause, or a run or chain to stop."""
         chat, seen = self._seen_runs(chat_id)
@@ -1777,7 +1863,7 @@ class Hub:
         open_runs = sorted((r for r in records if r.get('state') not in runs.FINAL),
                            key=lambda r: int(str(r.get('id', 'r0'))[1:] or 0))
         pending = store.inbox(chat)
-        starting = self._starting_runs(chat, pending)
+        starting = store.starting_runs(chat, pending)
         listed = [{**runs.summary(r), 'actions': {'resume': runs.resumable_by_all(r, turn), 'continue': False},
                    'run_actions': runs.actions(r, open_runs, starting=r.get('id') in starting)}
                   for r in open_runs]
@@ -1802,16 +1888,6 @@ class Hub:
                            'scheduled': sum(r.get('state') == 'scheduled' for r in open_runs),
                            'due': sum(r.get('state') == 'scheduled' and r.get('reason') == 'due' for r in open_runs)},
                 'busy': busy, 'busy_since': since[0] if busy and since else None}
-
-    @staticmethod
-    def _starting_runs(chat, pending=None):
-        """The due records being started: a `due` event of theirs is pending, or the start message of the chain they
-        now belong to waits in the inbox (the card shows "Starting…" and offers no Run now)."""
-        pending = store.inbox(chat) if pending is None else pending
-        due = {e.get('run') for e in pending if e.get('kind') == 'due'}
-        messages = {e.get('chain') for e in pending if e.get('kind') == 'message'}
-        return due | {rid for rid, r in store.run_records(chat).items() if r.get('state') == 'scheduled'
-                      and r.get('reason') == 'due' and r.get('for') in messages}
 
     def _publish_runs(self, chat_id, chat=None):
         """Send the conversation's page state after a change of its runs or of its live turn."""
@@ -2842,7 +2918,7 @@ class Hub:
                     **({'required_mode': required_mode} if required_mode else {}),
                     **({'required_effort': required_effort} if required_effort else {}),
                     **({'button': button} if button else {}),
-                    **({'starts': starts} if starts else {}),
+                    **({'starts': starts, 'start_kind': 'scheduled' if taking else 'card'} if starts else {}),
                     # the memory review never keeps anything from a message sent with notes off
                     **({'notes_off': True} if notes_off else {}),
                     'images': [], 'project_snapshot': project_snapshot, 'time': store._now()}
@@ -4167,16 +4243,8 @@ class Hub:
             raise store.NotFound('Unknown suggestion')
         rid = chat['transcript'][index].get('run')
         if rid:
-            raw = store.run_records(chat).get(rid)
-            record = runs.effective(raw, store.BOOT, self.runs.live_check(chat, raw)) if raw else None
-            if record is None or record.get('state') != 'waiting':
-                raise Busy('This job is controlled with Pause all, Resume all and Stop all, under the text box.')
-            task = self.runs.task_of(chat_id, rid)
-            with self._lock:
-                queued = task is not None and task in self.queue
-            if queued:
-                return self.cancel_queued(task.id)  # its on_update stops the run and marks the card cancelled
-            raise Busy('This job is starting; wait a moment, or use Stop all under the text box.')
+            # A card with a run: the run's Cancel (waiting, proposed or scheduled), as the run route does.
+            return self.run_action(chat_id, rid, 'cancel', None)
         task_id = chat['transcript'][index].get('task')
         with self._lock:
             queued = any(t.id == task_id for t in self.queue)

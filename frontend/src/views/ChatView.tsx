@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type CardRunState, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { api, ApiError, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
@@ -41,7 +41,7 @@ import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
 import { go, goStart, href, openFile, parse, useRoute, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
-import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, setProjectFilter, useApp, useNow, useTick } from '../store'
+import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
@@ -119,6 +119,16 @@ const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
   && mode !== 'document' && mode !== 'revise' && mode !== 'tikz' && mode !== 'web_research'
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
+/** A skill's name on a card's line ("Starts after r5 Proof (running)"). */
+const skillLabel = (skill?: string | null) => !skill ? 'work' : skill === 'explore' ? 'Exploration'
+  : KINDS[kindOf(skill as RouteMode)]?.label || callName(skill as RouteMode)
+const RUN_BUTTONS: Record<RunAction, { label: string; title: string }> = {
+  start: { label: 'Start now', title: 'Start this work now' },
+  start_after: { label: 'Start after the current work', title: 'Start it once the work under way has ended' },
+  dismiss: { label: 'Dismiss', title: 'Do not start it' },
+  run_now: { label: 'Run now', title: 'Start it now, without waiting any longer' },
+  cancel: { label: 'Cancel', title: 'Do not start it' },
+}
 
 export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: string | null; actions?: ReactNode; onMenu?: () => void }) {
   const app = useApp()
@@ -940,7 +950,8 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
     <>
       {turns.map((turn, index) => index < from ? null : (
         <div key={index} className="turn">
-          {turn.user && <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />}
+          {turn.user && (turn.user.starts ? <StartLine item={turn.user} />
+            : <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />)}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
@@ -970,6 +981,16 @@ function sentMessages(transcript: TranscriptItem[]) {
     if (sent.at(-1) !== text) sent.push(text)
   })
   return sent
+}
+
+/** A start message (a card's Start now, or scheduled work starting with no message at work): one line, never drawn
+ * as the user's words. */
+function StartLine({ item }: { item: TranscriptItem }) {
+  const name = skillLabel(item.required_mode)
+  return <div className="entry route-dismissed start-line" title={item.time ? 'Started ' + ago(item.time) : undefined}>
+    <span className="in-margin" />
+    <span className="muted small">{item.start_kind === 'scheduled' ? `${name} started, as scheduled` : `You started ${name} from its card`}</span>
+  </div>
 }
 
 function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptItem }) {
@@ -1175,6 +1196,9 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
     return api.startRoute(chatId, index, { model: app.selectedModel?.id, mode: activeMode, request: item.request || '', files: item.files || [], limits: limits as Record<string, number> | undefined })
   })
 
+  const runButton = (action: RunAction) => act(() => runAction(chatId, item.run!, action, run?.version ?? 0,
+    action === 'start' || action === 'start_after' || action === 'run_now' ? { model: app.selectedModel?.id } : {}))
+
   const task = taskById(app.snapshot, item.task)?.task
   // A card with a run takes its state from the run: it waits (for a slot, or for a file another run writes), works, pauses.
   const activity = routeActivity(item, app.snapshot)
@@ -1195,7 +1219,23 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
     ({ variant, label: status } = researchLook(research.status, research.running && (!item.orchestrated || running), research.kind))
   }
   let headline: string
-  if (mode === 'critic' && item.status !== 'done' && !queued && !running) { headline = 'Critique retired'; status = ''; variant = 'spent' }
+  if (run?.state === 'proposed') { headline = `${info.label} suggested`; status = 'Not started'; variant = 'ready' }
+  else if (run?.state === 'scheduled') {
+    headline = `${info.label} scheduled`; variant = 'waiting'
+    const names = (run.after || []).map(other => `${other.id} ${skillLabel(other.skill)} (${other.state})`)
+    const stopped = (run.after || []).filter(other => other.state === 'stopped' || other.state === 'cancelled')
+      .map(other => `${other.id} ${skillLabel(other.skill)}`)
+    if (run.reason === 'predecessor_stopped') {
+      status = `Waiting for you: ${stopped.join(' and ') || 'the work it waited for'}, which it waited for, was stopped.`
+      variant = 'paused'
+    } else if (run.reason === 'due') status = (run.actions || []).includes('run_now') ? 'Due; not started' : 'Starting…'
+    else status = names.length ? `Starts after ${names.join(' and ')}` : 'Starts after the current work'
+  }
+  else if (run?.state === 'cancelled') {
+    headline = `${info.label} cancelled`; variant = 'spent'
+    status = run.reason === 'expired' ? 'No longer offered: you moved on.' : 'Cancelled'
+  }
+  else if (mode === 'critic' && item.status !== 'done' && !queued && !running) { headline = 'Critique retired'; status = ''; variant = 'spent' }
   else if (item.status === 'proposed') { headline = `${info.label} suggested`; status = 'Not started'; variant = 'ready' }
   else if (item.status === 'failed') { headline = item.orchestrated ? `${info.label} did not finish` : `Could not start ${info.noun}`; variant = 'error' }
   else if (item.status === 'cancelled') { headline = `${info.label} cancelled`; status = 'Removed from the queue'; variant = 'spent' }
@@ -1226,10 +1266,11 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
           {status && <span className="route-status">{status}</span>}
         </div>
         <div className="route-actions">
-          {run ? queued && (
-            <button type="button" className="btn btn-small" disabled={acting} title="Take it out of the queue"
-              onClick={() => act(() => api.cancelRoute(chatId, index))}><CloseIcon size={14} /> Cancel</button>
-          ) : (queued || running) && (
+          {run ? (run.actions || []).map(action => (
+            <button key={action} type="button" className={'btn btn-small' + (action === 'dismiss' ? ' btn-quiet' : '')}
+              disabled={acting} title={RUN_BUTTONS[action].title} onClick={() => runButton(action)}>
+              {action === 'cancel' && <CloseIcon size={14} />} {RUN_BUTTONS[action].label}</button>
+          )) : (queued || running) && (
             <button type="button" className="btn btn-small" disabled={acting || task?.state === 'pausing'}
               title={queued ? 'Take it out of the queue' : item.orchestrated ? 'Pause the assistant and its current task; their work is saved' : 'Stop at the next checkpoint; the job is kept and can be resumed from its page'}
               onClick={() => act(() => queued ? api.cancelQueued(item.task!) : item.orchestrated ? api.pause(item.task!) : api.cancelRoute(chatId, index))}>
@@ -1241,7 +1282,7 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
             : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} lead={!queued && !running}
               partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
           {link && <a className="btn btn-small btn-quiet" href={link.url}>{link.label}</a>}
-          {mode !== 'critic' && mode !== 'free' && !item.orchestrated && ['proposed', 'failed', 'cancelled'].includes(item.status || '') && (
+          {mode !== 'critic' && mode !== 'free' && !item.orchestrated && !item.planned && ['proposed', 'failed', 'cancelled'].includes(item.status || '') && (
             <button type="button" className="btn btn-small" disabled={acting} onClick={() => start(mode)}>
               {item.status === 'proposed' ? 'Start' : 'Start again'}
             </button>

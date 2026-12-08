@@ -273,7 +273,10 @@ export type Approval = {
 }
 
 /** The state of one piece of an Assistant conversation's work (a run). */
-export type RunState = 'waiting' | 'running' | 'pausing' | 'paused' | 'finished' | 'failed' | 'stopped'
+export type RunState = 'proposed' | 'scheduled' | 'waiting' | 'running' | 'pausing' | 'paused' | 'finished' | 'failed'
+  | 'stopped' | 'cancelled'
+/** A run card's buttons (the run's `actions`): Start now, Start after the current work, Dismiss, Run now, Cancel. */
+export type RunAction = 'start' | 'start_after' | 'dismiss' | 'run_now' | 'cancel'
 export type RunError = { code?: string; message?: string; retryable?: boolean } | null
 export type RunSummary = {
   id: string; kind: 'delegated' | 'card' | 'page' | 'investigation'; skill: string; state: RunState; reason: string | null
@@ -282,6 +285,8 @@ export type RunSummary = {
   /** A run waiting for a file another run writes (reason `file`). */
   target?: { path: string | null; holder: string | null } | null
   actions: { resume: boolean; continue: boolean }
+  /** A planned run's buttons, and its version (sent with each button). */
+  run_actions?: RunAction[]; version?: number
 }
 /** An Assistant conversation's page state: its live step (the Assistant writing a reply), its open chains (one per
  * message still at work), the runs not ended, its inbox, the controls allowed and its version. `turn` is kept for
@@ -311,6 +316,10 @@ export type CardRunState = {
   state: RunState; reason: string | null; error: RunError; stop_requested: boolean
   /** A run waiting (reason `file`) for another run to finish writing a file. */
   target?: { path: string | null; holder: string | null; holder_skill: string | null }
+  /** The run's version (sent with each button), its buttons, the runs a scheduled run starts after, and its kind of
+   * offer ('open_problem') or exact start. */
+  version?: number; actions?: RunAction[]; after?: { id: string; skill: string | null; state: RunState }[]
+  offer?: string | null; exact?: boolean
 }
 
 export type LiveStep =
@@ -717,7 +726,7 @@ export type TranscriptItem = AgentOrigin & {
   request?: string
   reason?: string
   question?: string
-  status?: 'proposed' | 'starting' | 'queued' | 'started' | 'done' | 'failed' | 'cancelled' | 'stopped' | 'dismissed'
+  status?: 'proposed' | 'scheduled' | 'starting' | 'queued' | 'started' | 'done' | 'failed' | 'cancelled' | 'stopped' | 'dismissed'
   job_id?: string
   answer_id?: string
   /** A Document's or a Revision's `document` (and `pdf`, for LaTeX) are paths relative to the open folder; a write-up's
@@ -726,6 +735,13 @@ export type TranscriptItem = AgentOrigin & {
   outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string
     revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string }
   task?: string
+  /** On a user item: the planned run this start message started (drawn as a short line, not as the user's words). */
+  starts?: string
+  /** How a start message started its run: 'card' (Start now) or 'scheduled' (due work with no message at work). */
+  start_kind?: 'card' | 'scheduled'
+  required_mode?: string
+  /** A card created as a proposal or a scheduled run (stage 3). */
+  planned?: boolean
   /** On a card: the run that carries its work (its state is in the chat's `run_states`). */
   run?: string
   error?: string | null
@@ -1181,6 +1197,11 @@ export const api = {
   startRoute: (id: string, index: number, body: { model?: string; mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/start`, body),
   cancelRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/cancel`),
+  /** A run card's button, with the run's version: 409 with the current `state` and `run_states` when it no longer
+   * applies. */
+  runAction: (id: string, run: string, action: RunAction, version: number, options: { model?: string; reasoning_effort?: string } = {}) =>
+    post<{ state: ConversationState; run_states: Record<string, CardRunState>; task?: TaskSummary }>(
+      `/api/chats/${id}/runs/${run}`, { action, version, ...options }),
   dismissRoute: (id: string, index: number) => post<{ item: TranscriptItem }>(`/api/chats/${id}/routes/${index}/dismiss`),
   chats: (query = '') => get<{ chats: ChatListItem[]; truncated?: boolean }>('/api/chats' + (query ? '?q=' + encodeURIComponent(query) : ''))
     .then((value) => ({ ...value, chats: value.chats.map((chat) => ({ ...chat, title: chatTitle(chat.title) })) })),

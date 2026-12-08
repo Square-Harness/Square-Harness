@@ -964,7 +964,22 @@ def route_start(h, body, id, index):
 
 @route('POST', '/api/chats/' + UUID + r'/routes/(?P<index>\d{1,6})/cancel')
 def route_cancel(h, body, id, index):
-    return {'task': h.server.hub.cancel_route(id, int(index)).summary()}
+    result = h.server.hub.cancel_route(id, int(index))
+    return result if isinstance(result, dict) else {'task': result.summary()}
+
+
+@route('POST', '/api/chats/' + UUID + r'/runs/(?P<rid>r\d{1,6})')
+def run_action(h, body, id, rid):
+    """A run card's button (Start now, Start after the current work, Dismiss, Run now, Cancel) with the run's
+    version; 409 with the conversation state and its run states when it no longer applies."""
+    action = body.get('action')
+    if not isinstance(action, str):
+        raise ValueError('action must be a string')
+    version = _version(body)
+    if version is None:
+        raise ValueError('version is required')
+    return h.server.hub.run_action(id, rid, action, version, model=body.get('model'),
+                                   reasoning_effort=body.get('reasoning_effort'))
 
 
 @route('POST', '/api/chats/' + UUID + r'/proof-offer/(?P<index>\d{1,6})')
@@ -1718,37 +1733,8 @@ def _chat_view(chat, root):
 
 
 def _run_states(chat, live=None):
-    """{run id: state, reason, error, stop_requested} for every run a transcript card names (effective states; never
-    the raw records). `live(record)`: whether this process still carries it (default: every record of this process)."""
-    records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
-    named = {item.get('run') for item in chat['transcript'] if isinstance(item, dict) and item.get('run')}
-    states = {}
-    seen_all = [runs.effective(record, runs.BOOT, True if live is None else bool(live(record)))
-                for record in records.values() if isinstance(record, dict)]
-    open_records = [record for record in seen_all if record.get('state') not in runs.FINAL]
-    starting = Hub._starting_runs(chat)
-    for rid in named:
-        record = records.get(rid)
-        if not isinstance(record, dict):
-            continue
-        effective = runs.effective(record, runs.BOOT, True if live is None else bool(live(record)))
-        seen = runs.summary(effective)
-        states[rid] = {key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested', 'version', 'offer',
-                                                  'exact')}
-        states[rid]['actions'] = runs.actions(effective, open_records, starting=rid in starting)
-        # The runs a scheduled record waits for, for the card's "Starts after r5 Proof (running)" line.
-        states[rid]['after'] = [{'id': other, 'skill': (records.get(other) or {}).get('skill'),
-                                 'state': runs.effective(records[other], runs.BOOT,
-                                                         True if live is None else bool(live(records[other]))).get('state')
-                                 if isinstance(records.get(other), dict) else 'finished'}
-                                for other in seen['after']]
-        target = seen.get('target')
-        if target and seen.get('state') == 'waiting':
-            # A run waiting for a file another run writes: the file and that run, for the card's line.
-            holder = records.get(target.get('holder')) if target.get('holder') else None
-            states[rid]['target'] = {'path': target.get('path'), 'holder': target.get('holder'),
-                                     'holder_skill': holder.get('skill') if isinstance(holder, dict) else None}
-    return states
+    """{run id: state, ...} for every run a transcript card names (store.run_states)."""
+    return store.run_states(chat, live)
 
 
 # -- HTTP plumbing ------------------------------------------------------------
@@ -1892,7 +1878,12 @@ class Handler(BaseHTTPRequestHandler):
                                      'remove the setting and include “Do not search the web” in the request.')
             result = function(self, body, **match.groupdict())
         except runs.StaleState as exc:
-            return self.json(409, {'error': str(exc), 'state': exc.state})
+            state = exc.state
+            if isinstance(state, dict) and 'run_states' in state:
+                # A run button's refusal: the conversation state and its cards' run states, as its answer has them.
+                state = {key: value for key, value in state.items() if key != 'run_states'}
+                return self.json(409, {'error': str(exc), 'state': state, 'run_states': exc.state['run_states']})
+            return self.json(409, {'error': str(exc), 'state': state})
         except Busy as exc:
             return self.error(409, str(exc))
         except (projects.StaleProject, personalization.StalePersonalization, memory.StaleNote) as exc:

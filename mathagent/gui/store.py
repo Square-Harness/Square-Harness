@@ -2350,10 +2350,11 @@ def start_planned(root, chat_id, run_id, fields, card_fields, *, version=None, l
 
 @_locked_chat
 def run_change(root, chat_id, run_id, event, *, version=None, kwargs=None, card=None, events=(), expire=None,
-               live=None):
-    """W13: a run button's write. The version check (`version`), the transition, the card, the events (kind, chain,
-    fields), the expiry of the other proposals (`expire`: the run ids to keep), the scheduled runs settled, in one
-    write. Raises runs.Refused (`stale` on another version). Returns (chat, record, actions)."""
+               live=None, fields=None, push_due=False):
+    """W13: a run button's write. The version check (`version`), the transition, record `fields` set after it, the
+    card, the events (kind, chain, fields), a `due` event for the record's chain (`push_due`), the expiry of the
+    other proposals (`expire`: the run ids to keep), the scheduled runs settled, in one write. Raises runs.Refused
+    (`stale` on another version). Returns (chat, record, actions)."""
     chat = load_chat(root, chat_id)
     _ensure_runs(chat, live)
     before = chat['runs'].get(run_id)
@@ -2367,18 +2368,67 @@ def run_change(root, chat_id, run_id, event, *, version=None, kwargs=None, card=
             raise runs.Refused('impossible')
     else:
         record, actions = before, ()
+    for key, value in (fields or {}).items():
+        if key in runs.FIELDS and key not in ('id', 'state', 'reason', 'version'):
+            record[key] = copy.deepcopy(value)
     if card:
         _, item = _run_card(chat, run_id)
         if item is not None:
             _update_card(item, card)
-    for kind, chain, fields in events:
-        push_event(chat, kind, chain, **(fields or {}))
+    for kind, chain, extra in events:
+        push_event(chat, kind, chain, **(extra or {}))
+    if push_due:
+        push_event(chat, 'due', _due_chain(chat, record), run=run_id)
     if expire is not None:
         expire_proposals(chat, _now(), keep=expire)
     _settle_chains(chat)
     _bump(chat)
     _save_chat(root, chat, touch=bool(card))
     return chat, copy.deepcopy(chat['runs'][run_id]), actions
+
+
+def starting_runs(chat, pending=None):
+    """The due records being started: a `due` event of theirs is pending, or the start message of the chain they now
+    belong to waits in the inbox (their card shows "Starting…" and offers no Run now). Read-only."""
+    pending = inbox(chat) if pending is None else pending
+    due = {e.get('run') for e in pending if e.get('kind') == 'due'}
+    messages = {e.get('chain') for e in pending if e.get('kind') == 'message'}
+    return due | {rid for rid, r in run_records(chat).items() if r.get('state') == 'scheduled'
+                  and r.get('reason') == 'due' and r.get('for') in messages}
+
+
+def run_states(chat, live=None):
+    """{run id: state, reason, error, stop_requested} for every run a transcript card names (effective states; never
+    the raw records). `live(record)`: whether this process still carries it (default: every record of this process)."""
+    records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
+    named = {item.get('run') for item in chat['transcript'] if isinstance(item, dict) and item.get('run')}
+    states = {}
+    seen_all = [runs.effective(record, runs.BOOT, True if live is None else bool(live(record)))
+                for record in records.values() if isinstance(record, dict)]
+    open_records = [record for record in seen_all if record.get('state') not in runs.FINAL]
+    starting = starting_runs(chat)
+    for rid in named:
+        record = records.get(rid)
+        if not isinstance(record, dict):
+            continue
+        effective = runs.effective(record, runs.BOOT, True if live is None else bool(live(record)))
+        seen = runs.summary(effective)
+        states[rid] = {key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested', 'version', 'offer',
+                                                  'exact')}
+        states[rid]['actions'] = runs.actions(effective, open_records, starting=rid in starting)
+        # The runs a scheduled record waits for, for the card's "Starts after r5 Proof (running)" line.
+        states[rid]['after'] = [{'id': other, 'skill': (records.get(other) or {}).get('skill'),
+                                 'state': runs.effective(records[other], runs.BOOT,
+                                                         True if live is None else bool(live(records[other]))).get('state')
+                                 if isinstance(records.get(other), dict) else 'finished'}
+                                for other in seen['after']]
+        target = seen.get('target')
+        if target and seen.get('state') == 'waiting':
+            # A run waiting for a file another run writes: the file and that run, for the card's line.
+            holder = records.get(target.get('holder')) if target.get('holder') else None
+            states[rid]['target'] = {'path': target.get('path'), 'holder': target.get('holder'),
+                                     'holder_skill': holder.get('skill') if isinstance(holder, dict) else None}
+    return states
 
 
 def due_runs(chat, chain_id):

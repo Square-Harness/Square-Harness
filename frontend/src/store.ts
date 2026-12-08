@@ -8,7 +8,7 @@ import {
   api, ApiError, onUnauthorized, resumeRequests,
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
-  type ConversationState,
+  type ConversationState, type RunAction,
 } from './api'
 import { activeTasks, reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
 import { announceEnd } from './attention'
@@ -156,6 +156,21 @@ export async function conversationAction(chat: string, action: 'pause' | 'resume
     applyConversationState(result.state)
     return result
   } catch (reason) {
+    return applyRefusal(reason)
+  }
+}
+
+/** A run card's button with the run's version. A refusal (409) applies the state it carries and reloads the
+ * conversation, so the card shows the run as it is now; the error is rethrown for the card's error line. */
+export async function runAction(chat: string, run: string, action: RunAction, version: number,
+  options: { model?: string; reasoning_effort?: string } = {}) {
+  try {
+    const result = await api.runAction(chat, run, action, version, options)
+    applyConversationState(result.state)
+    bump(chat)
+    return result
+  } catch (reason) {
+    bump(chat)
     return applyRefusal(reason)
   }
 }
