@@ -47,8 +47,9 @@
   continues with the notes as they are. A job that was waiting or paused when you switched notes off gets none.
   A project's path in a request (`projects/corelab/PROJECT.md`) no longer also selects a project whose name starts
   the same way (Core).
-- **A message sent while the Assistant writes a reply** appears once that reply ends, after it, with its own answer
-  below; no line under the box any more. The notebook's Agents list counts scheduled work as scheduled (not
+- **A message sent while the Assistant writes a reply** waits at the bottom of the conversation, marked Queued,
+  then takes its place after that reply, with its own answer below; no line under the box any more. While work
+  runs, the empty box says you can still chat with Square Harness. The notebook's Agents list counts scheduled work as scheduled (not
   finished), and Parallel work counts a job from the moment it starts and drops it when it ends: the tab's moving
   logo and the background stop once everything is paused. A write-up's **Yes, verify it** button now
   comes under its result even when that result arrives after other messages (a scheduled write-up, for one).

@@ -627,6 +627,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     try { await api.stopInvestigation(id, data?.investigation?.id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
   const transcript = data?.transcript || []
+  // The chain of the Assistant's reply being written, and the messages sent meanwhile that wait for theirs.
+  const liveChain = conversation?.step?.live ? conversation.step.chain : null
+  const queued = useMemo(() => free ? queuedMessages(transcript, liveChain) : [], [free, transcript, liveChain])
   // While paused, the last pause notice is said once, in the line under the conversation, with its time.
   const pauseNotice = paused && !ours ? transcript.map((item) => item.role === 'notice' && item.content.startsWith(PAUSE_NOTICE)).lastIndexOf(true) : -1
   const pausedAt = pauseNotice >= 0 ? clock(transcript[pauseNotice].time || '') : ''
@@ -712,7 +715,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !sending ? (text, button) => send(text, button) : undefined}
-            onOffer={free && !sending ? startOffer : undefined} liveChain={conversation?.step?.live ? conversation.step.chain : null} />}
+            onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain} />}
           {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
           {routing && !lives.some((turn) => free ? turn.own : true) && (
             <div className="entry message message-model">
@@ -741,6 +744,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
               </div>
             </div>
           )}
+          {/* A message sent while the Assistant was busy waits here, after everything said so far, until its reply
+            starts; it then takes its place after the reply that was being written. */}
+          {free && queued.map((item) => <div key={'queued-' + item.chain} className="turn turn-queued">
+            <UserMessage item={item} />
+            <p className="message-queued-tag">Queued</p>
+          </div>)}
         </div>}
       </div>
       <form key="composer" className="composer" ref={composer} onSubmit={submit}>
@@ -764,7 +773,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {/* While work runs, Enter still sends a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
         <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')} ref={fieldBox}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
-            placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
+            placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.'
+              : free && (conversation?.busy || conversation?.step?.live) ? 'You can still chat with Square Harness while a process is running.' : undefined}
             onSend={() => { send() }} onKey={boxKeys} disabled={blocked || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
@@ -875,9 +885,9 @@ type Step = { item: TranscriptItem; index: number }
 type Turn = { start: number; user?: TranscriptItem; steps: Step[] }
 
 /** The order the transcript is drawn in. A message sent while another reply was being written (`during_step`) is saved
- * at once, before that reply's items: it is drawn where its own answer begins, after the reply that was in progress,
- * and not at all while another reply is still being written (as a message queued behind a turn was before). Indices
- * stay those of the transcript (cards and lanes find their items by them). */
+ * at once, before that reply's items: it is drawn where its own answer begins, after the reply that was in progress;
+ * until its own reply starts it is not drawn here but at the bottom, marked Queued (queuedMessages). Indices stay
+ * those of the transcript (cards and lanes find their items by them). */
 function displayOrder(items: TranscriptItem[], liveChain?: string | null): Step[] {
   const steps: Step[] = []
   const last: Step[] = []
@@ -886,7 +896,7 @@ function displayOrder(items: TranscriptItem[], liveChain?: string | null): Step[
     const chain = item.chain
     if (item.role === 'user' && item.during_step && chain) {
       if (items.some((other, at) => at > index && other.chain === chain)) pending.set(chain, { item, index })
-      else if (!liveChain || liveChain === chain) last.push({ item, index })
+      else if (liveChain === chain || item.discarded) last.push({ item, index })
       return
     }
     const message = chain ? pending.get(chain) : undefined
@@ -897,6 +907,12 @@ function displayOrder(items: TranscriptItem[], liveChain?: string | null): Step[
     steps.push({ item, index })
   })
   return [...steps, ...last]
+}
+
+/** The messages sent while the Assistant was busy whose own reply has not started (displayOrder leaves them out). */
+function queuedMessages(items: TranscriptItem[], liveChain?: string | null): TranscriptItem[] {
+  return items.filter((item, index) => item.role === 'user' && item.during_step && !!item.chain && !item.discarded
+    && item.chain !== liveChain && !items.some((other, at) => at > index && other.chain === item.chain))
 }
 
 function group(ordered: Step[]): Turn[] {
