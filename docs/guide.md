@@ -442,7 +442,8 @@ It contains its own Python, the harness, and the libraries for Word and Excel
 files, and prepares its own LaTeX. Your prompts and the source text you select
 go through OpenRouter to the model provider you choose.
 Web research contacts arXiv, zbMATH and similar sources with public queries.
-The Python Lab is not included.
+Python Lab runs in the app's own sandbox, without Docker (see **Python Lab**
+below).
 
 Download it from the
 [Releases page](https://github.com/Square-Harness/Square-Harness/releases):
@@ -516,6 +517,24 @@ nothing is installed automatically. On Linux, LaTeX needs Perl: the `.deb`
 installs it; for the AppImage, install it with `sudo apt install perl` if the app
 says it is missing.
 
+**Python Lab.** The app runs your computations and plots with its own Python
+(NumPy, SciPy, SymPy, mpmath, Matplotlib, Pillow) in a sandbox it sets up for
+each run, without Docker: no network, no access to your files outside the run's
+own folder, and the same time, memory, process and file-size limits as the
+Docker sandbox. Results, plots and the experiment record are saved in your work
+folder as usual. The folder page and **Workspace → Python Lab Status** say
+whether the sandbox works on this computer. When it does not, Python Lab is
+turned off and nothing runs unconfined; everything else works.
+
+- On Linux the sandbox uses Landlock and seccomp, built into the kernel: Linux
+  5.13 or later with Landlock enabled (Ubuntu 22.04 and later, Debian 12 and
+  later). Before Linux 6.12, a computation can still send signals to your other
+  programs (not to the app); the status says so.
+- On a Mac it uses the system's sandbox (Seatbelt), as macOS apps do.
+- Unlike Docker, `multiprocessing` pools and shared memory are not available;
+  use NumPy's vectorized code or several runs instead. Changing a file's mode,
+  owner or times is accepted and ignored.
+
 **The Workspace menu.**
 
 - **Change Folder…** switches to another work folder, keeping your connection.
@@ -527,10 +546,19 @@ says it is missing.
 - **Forget OpenRouter Access** removes the saved key from this computer.
 - **LaTeX Status** says whether the app's LaTeX is ready, being prepared or
   failed, and why. **Install LaTeX Again** prepares it again.
+- **Python Lab Status** says whether Python Lab can run on this computer, and
+  why not if it can't.
 - **Show Log** shows the app's log file, to attach to a bug report. The app
   hides the interface's access token in it.
-- **Releases and Updates** opens the Releases page. The app does not update
-  itself: download the new version and replace the old one.
+- **Check for Updates…** looks for a new version. On a Mac and with the
+  AppImage, the app downloads it, checks its signature against the
+  maintainers' key built into the app, and installs it when you restart:
+  running work is paused as when you quit and continues after the restart, and
+  your work folder, settings, key and LaTeX are kept. An update whose download
+  fails or whose signature does not match changes nothing. With the `.deb`,
+  install the new `.deb` the same way as the first one. A build without the
+  update key (test builds from GitHub Actions) offers the Releases page instead.
+- **Releases** opens the Releases page.
 
 On Linux, **Download** opens a **Save As** dialog. Choose a destination or cancel.
 The dialog asks before replacing an existing file. External links in conversations
@@ -2221,10 +2249,14 @@ is the one you call. The **sanity check** is the one the other skills call: it
 is not in the `@` menu or on the About page, because Explore, Proof and Review
 run it themselves when a calculation could change their reasoning.
 
-Both run in the same local Docker sandbox: a fresh container for each run, with
-no network, no access to your files and strict limits. Each run is saved
-(code, seed, results, figures) and can be re-run. Figures appear in the
-conversation. Install the sandbox once (see the install guide).
+Both run in the same local sandbox: a fresh Docker container for each run, or,
+in the desktop app, the app's own sandbox (no Docker needed; see
+[The desktop app](#the-desktop-app)). Either way there is no network, no access
+to your files and strict limits. Each run is saved (code, seed, results,
+figures) and can be re-run. Figures appear in the conversation. Install the
+Docker sandbox once (see the install guide); the desktop app needs nothing.
+`--python-backend local` uses the desktop app's sandbox helper from the
+command line (for developers: `SQUARE_SANDBOX_HELPER` names the helper).
 
 | | Python Lab | Sanity check |
 |---|---|---|

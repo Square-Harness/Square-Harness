@@ -88,8 +88,9 @@ Mac. For smaller machines and other model servers, see the
   line and reversible, and a figure drawn as a standalone TikZ file.
 - **Investigate**: a research plan, several lines of work, and a report linked
   to its evidence.
-- **Python Lab**: your computations and plots, run in a Docker sandbox. Explore,
-  Proof and Review use the same sandbox for short numerical checks of their own.
+- **Python Lab**: your computations and plots, run in a Docker sandbox (in the
+  desktop app, its own sandbox, no Docker needed). Explore, Proof and Review use
+  the same sandbox for short numerical checks of their own.
 - **Projects**: private saved conversations, project notes and research files.
 
 Every job has a bounded budget, can be paused and resumed, and saves what the

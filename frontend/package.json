@@ -1,7 +1,7 @@
 {
   "name": "square-harness-interface",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1-rc.1",
   "description": "Visual interface for Square Harness, built into mathagent/gui/static",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",

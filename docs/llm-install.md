@@ -581,6 +581,20 @@ app bundles Python and the Office file libraries. It needs no repository or
   Again**. A user who wants their own TeX Live chooses it on the folder page
   under "Advanced: which LaTeX to use". The AppImage needs `perl` on the system
   (`sudo apt install perl`, with the user's agreement).
+- **Python Lab:** the app runs it with its own sandbox helper
+  (`sandbox/sqh-sandbox` next to the bundled Python), not Docker. **Workspace →
+  Python Lab Status** gives the state; when unavailable it names the reason (on
+  Linux: a kernel without Landlock, before 5.13 or with Landlock disabled at boot;
+  on macOS: `/usr/bin/sandbox-exec` missing). Do not try to work around it: the
+  app never runs experiments unconfined. Runs use
+  `~/.local/share/org.squareharness.desktop/sandbox` (Linux) or
+  `~/Library/Application Support/org.squareharness.desktop/sandbox` (macOS),
+  emptied after each run. `multiprocessing` pools do not work there (no shared
+  memory); this is expected.
+- **Updates:** **Workspace → Check for Updates…** installs signed updates for the
+  AppImage and the Mac app (the work folder and settings are kept). A `.deb`
+  install is updated by installing the new `.deb`. A test build from GitHub
+  Actions has no update key and points to the Releases page.
 - **Linux downloads:** in the desktop app, **Download** opens **Save As**. Choose
   a local destination, then check that the copy opens and matches the original.
 - **Links:** a conversation link to an external site opens in the default browser.
@@ -1015,7 +1029,9 @@ Install the parts the user chose in step 1:
   `.venv/bin/python -m mathagent.numerics doctor`; the doctor must report the
   image and a successful test run. Without Docker, the harness works and these
   two skills explain what is missing. Snap-packaged Docker makes `doctor` report
-  `"no_new_privileges": "process"`; that is expected.
+  `"no_new_privileges": "process"`; that is expected. After an update that
+  changes the sandbox runner, `doctor` reports that the image is out of date:
+  run `build` again.
 - **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.

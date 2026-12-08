@@ -3,4 +3,4 @@
 
 """Square Harness: intentionally small, inspectable, local."""
 
-__version__ = '1.1.0'
+__version__ = '1.1.1rc1'

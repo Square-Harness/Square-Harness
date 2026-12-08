@@ -2,7 +2,7 @@
 name: python-lab
 description: >
   Execute user-requested Python code, scientific calculations, simulations,
-  numerical experiments and plots in an isolated local Docker sandbox. It
+  numerical experiments and plots in an isolated local sandbox. It
   starts only when the user selects it or when the user's current message asks
   for a computation, simulation or plot to be run.
 metadata:

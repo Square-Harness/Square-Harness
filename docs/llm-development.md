@@ -174,7 +174,7 @@ simpler or equally simple, explicit about what it guarantees, and consistent
 with its surroundings. When a feature would make the code hard to reason about,
 propose a simpler version first.
 
-Version 1.1.0. At each release, also update `frontend/src/whatsNew.ts`: what is
+Version 1.1.1rc1 (desktop release candidate). At each release, also update `frontend/src/whatsNew.ts`: what is
 new in that version (major.minor), at most three items, shown under the skills on
 the start page; a version without an entry shows only its number, and an item's
 link may open a part of the interface but never call a skill.
@@ -1013,6 +1013,42 @@ The source of truth for the machine-readable version is
   only when listed in the run's record, with inert headers. Do not weaken any of
   this.
 
+- **Local sandbox** (`numerics/local.py`, `LocalExecutor`), the desktop app's
+  backend, selected only by `SQUARE_NUMERICS_BACKEND=local` (the Rust launcher
+  sets it from `desktop_environment` in `desktop_launch.json`) or
+  `--python-backend local`; Docker stays the default everywhere else, and a
+  missing or failing helper makes the sandbox unavailable, never unconfined.
+  It runs the same `runner.py` (`--root <scratch>`, `--mpl-template`) with the
+  bundled interpreter under `desktop/sandbox` (`sqh-sandbox run`), which:
+  - Linux: Landlock (read: system runtime and `--read` paths; read/write without
+    execute: the private scratch folder; TCP and, on ABI 6, signals and abstract
+    sockets scoped) and seccomp (no sockets except Unix stream pairs, no
+    namespaces, tracing, mounts, keyrings, BPF, io_uring, memfd, inotify,
+    setsid/setpgid, x32 calls; prlimit, priorities and scheduling of the caller
+    only; no signal to the own group, the helper or its parent; chmod, chown,
+    xattr and utime calls succeed without effect because Landlock does not check
+    them);
+  - macOS: a deny-default Seatbelt profile through `/usr/bin/sandbox-exec`
+    (read and map: system runtime and `--read` paths; read/write: scratch; no
+    network; signals and process info within the sandbox; a short list of
+    sysctls); processes that call `setsid` are found with `sandbox_check`
+    against the run's scratch folder;
+  - both: rlimits, CPU affinity, its own process group, polling of the job's
+    memory (Pss on Linux, phys_footprint on macOS), processes and disk (files,
+    entries, deleted-but-open files on Linux, over-deep trees), a wall-clock
+    deadline, and removal of every process at the end. Verdicts are stderr lines
+    `sqh-sandbox: {"stopped": …}`; exit 78 means unavailable.
+
+  `sqh-sandbox probe` checks the confinement on the running kernel (escape
+  attempts must fail) before the first run; `/api/status` reports
+  `python_lab` (`backend`, `state`, `reason`), and the launcher shows the same
+  probe on its folder page and in **Workspace → Python Lab Status**. Known
+  differences from Docker: no `/dev/shm` (no `multiprocessing` pools), disk use is
+  sampled every 0.2 s (one file is capped by RLIMIT_FSIZE), and before Landlock
+  ABI 6 a run can signal the user's other processes. Tests:
+  `SQH_REQUIRE_PYTHON=1 cargo test -p sqh-sandbox` from `desktop/` (one test per
+  escape); CI runs them on both Macs and Ubuntu 22.04/24.04 with a plain Python.
+
 ### Code style
 
 - Match the surrounding code: small functions, explicit names, module docstrings
@@ -1284,7 +1320,7 @@ documented together when releasing these features.
 | | `gui/inference.py`, `gui/store.py`, `gui/watch.py`, `gui/effort.py` | Fair model-request admission; read-only job views, chats, settings, uploads, templates; watching `.mathagent/`; effort budgets |
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
 | Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
-| Desktop app (in progress) | `desktop/` Cargo workspace (`src-tauri/`, `xtask/`), `desktop/Cargo.lock`, `desktop/locks/`, `desktop/pages/`, `mathagent/desktop_launch.json`, `mathagent/desktop_launch.py` | Tauri launcher for macOS and Linux. From `desktop/`, `cargo xtask python <target>` bundles a pinned python-build-standalone with the package, its numerical stack and Office extras, resolved from the per-target wheel locks in `desktop/locks/`; `cargo xtask notices` stages the Python, native-library, frontend and Rust licence files; `cargo xtask version` maps `mathagent.__version__` to the tag, package metadata and update ordering; `cargo xtask package <target>` builds the `.dmg`/`.deb`/`.AppImage` bundles with per-asset SHA-256 files; `cargo xtask check` exercises the relocated interpreter without the source tree or runtime pip. The launcher reads the installed `mathagent/desktop_launch.json` contract (shared with `scripts/start-deepinfra.py` for OpenRouter), runs `python3.12 -I -B -u -m mathagent --gui` with the OpenRouter profile and scrubbed variables, passes only a per-launch mode-0600 runtime key file (`OPENROUTER_API_KEY_FILE`), drains output into a private log that redacts credentials, OAuth codes and pairing tokens, stops orphaned harnesses, pauses work on close or SIGTERM, and keeps the WebView on the harness origin: external links open in the browser, same-origin windows stay in the app. The bundled `desktop/pages/` are the only pages with IPC. OpenRouter sign-in binds a random loopback port with PKCE S256 + `state`, exchanges the one-use code over HTTPS via `python -m mathagent.desktop_launch` (stdin/stdout JSON, respecting `SSL_CERT_FILE`), stores the key in Linux Secret Service / macOS Keychain (falling back to a private mode-0600 file), and offers paste-and-validate, credit check, reconnect and forget. `--self-test` verifies the packaged binary offline before window startup. LaTeX: `src-tauri/src/tex.rs` prepares a TinyTeX-1 release pinned by SHA-256 per platform in `<app data>/tinytex` in a background thread (download with `ureq`/rustls from the CA setting or certifi; unpack with every entry checked; seed packages with tlmgr; swap with the previous tree, test compile in place, then the `.square-ready` marker; interrupted swaps are finished or undone at the next start); the harness gets its `bin/<platform>` first on PATH and `SQUARE_TEX_AUTOINSTALL=1` unless the user chose system LaTeX (`settings.json` `tex`). The `.deb` depends on `perl`. The live installer tests are `#[ignore]` (network): `TINYTEX_TEST_CERTS=<certifi> cargo test -p square-harness-desktop -- --ignored --test-threads 1`. Packaging: `.github/workflows/desktop.yml` uses pinned Rust tooling, checks `cargo test --locked -p xtask`, and runs `cargo xtask package` for macOS arm64/x64 (`.dmg`, ad-hoc signed) and Linux x64 (`.deb`, `.AppImage`), attaching the packages and their SHA-256 files to published releases. The React frontend keeps its own Node build; the old desktop npm dependency and setup-node step are gone. |
+| Desktop app (in progress) | `desktop/` Cargo workspace (`src-tauri/`, `xtask/`), `desktop/Cargo.lock`, `desktop/locks/`, `desktop/pages/`, `mathagent/desktop_launch.json`, `mathagent/desktop_launch.py` | Tauri launcher for macOS and Linux. From `desktop/`, `cargo xtask python <target>` bundles a pinned python-build-standalone with the package, its numerical stack and Office extras, resolved from the per-target wheel locks in `desktop/locks/`; `cargo xtask notices` stages the Python, native-library, frontend and Rust licence files; `cargo xtask version` maps `mathagent.__version__` to the tag, package metadata and update ordering; `cargo xtask package <target>` builds the `.dmg`/`.deb`/`.AppImage` bundles with per-asset SHA-256 files; `cargo xtask check` exercises the relocated interpreter without the source tree or runtime pip. The launcher reads the installed `mathagent/desktop_launch.json` contract (shared with `scripts/start-deepinfra.py` for OpenRouter), runs `python3.12 -I -B -u -m mathagent --gui` with the OpenRouter profile and scrubbed variables, passes only a per-launch mode-0600 runtime key file (`OPENROUTER_API_KEY_FILE`), drains output into a private log that redacts credentials, OAuth codes and pairing tokens, stops orphaned harnesses, pauses work on close or SIGTERM, and keeps the WebView on the harness origin: external links open in the browser, same-origin windows stay in the app. The bundled `desktop/pages/` are the only pages with IPC. OpenRouter sign-in binds a random loopback port with PKCE S256 + `state`, exchanges the one-use code over HTTPS via `python -m mathagent.desktop_launch` (stdin/stdout JSON, respecting `SSL_CERT_FILE`), stores the key in Linux Secret Service / macOS Keychain (falling back to a private mode-0600 file), and offers paste-and-validate, credit check, reconnect and forget. `--self-test` verifies the packaged binary offline before window startup. LaTeX: `src-tauri/src/tex.rs` prepares a TinyTeX-1 release pinned by SHA-256 per platform in `<app data>/tinytex` in a background thread (download with `ureq`/rustls from the CA setting or certifi; unpack with every entry checked; seed packages with tlmgr; swap with the previous tree, test compile in place, then the `.square-ready` marker; interrupted swaps are finished or undone at the next start); the harness gets its `bin/<platform>` first on PATH and `SQUARE_TEX_AUTOINSTALL=1` unless the user chose system LaTeX (`settings.json` `tex`). The `.deb` depends on `perl`. The live installer tests are `#[ignore]` (network): `TINYTEX_TEST_CERTS=<certifi> cargo test -p square-harness-desktop -- --ignored --test-threads 1`. Updates: `src-tauri/src/updates.rs` uses `tauri-plugin-updater` (Workspace → Check for Updates…) for the AppImage and the Mac app only; the public key and endpoint come from `SQH_UPDATER_PUBKEY` and `SQH_UPDATER_ENDPOINT` at `cargo xtask package` time (`requireSignedVersion` on), and with `TAURI_SIGNING_PRIVATE_KEY` the package step signs the AppImage / `.app.tar.gz` and checks the signature; `cargo xtask feed <version> <base-url> [notes]` writes `dist/latest-desktop.json` after checking every signature. A build without the key offers the Releases page; `.deb` installs are updated through the package. The update is downloaded and verified while work runs, installed after the harness has stopped (as on quit), and the app restarts. Packaging: `.github/workflows/desktop.yml` uses pinned Rust tooling, checks `cargo test --locked -p xtask`, and runs `cargo xtask package` for macOS arm64/x64 (`.dmg`, ad-hoc signed) and Linux x64 (`.deb`, `.AppImage`), attaching the packages and their SHA-256 files to published releases. The React frontend keeps its own Node build; the old desktop npm dependency and setup-node step are gone. |
 
 The launcher claims a start before preparing the child and accepts a new
 start only after the previous run settles. It handles readiness and exit on

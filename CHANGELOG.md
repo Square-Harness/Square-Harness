@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Python Lab works in the desktop app, without Docker: each run gets the app's own sandbox (Landlock and seccomp on
+  Linux, Seatbelt on macOS), with no network, no access to files outside the run's folder, and the same limits as the
+  Docker sandbox. The folder page and **Workspace → Python Lab Status** say whether it works on the computer; when it
+  does not, Python Lab is off and nothing runs unconfined. From a terminal, `--python-backend local` uses the same
+  helper. `multiprocessing` pools are not available there.
+- The sandbox runner no longer reads `/proc` and never blocks on a FIFO left in the output folder. The Docker image's
+  content changed: run `python -m mathagent.numerics build` again when `doctor` says the image is out of date.
+- The desktop app updates itself on macOS and with the AppImage (**Workspace → Check for Updates…**): the update is
+  signed by the maintainers and checked before it is installed; running work is paused as when you quit and
+  continues after the restart. A `.deb` install is updated by installing the new `.deb`.
+- Version 1.1.1rc1, the desktop release candidate.
 - The desktop app prepares its own LaTeX (a pinned TinyTeX) in the background at its first start and installs a
   missing LaTeX package while compiling; a failed install keeps the source and the previous PDF. The folder page can
   switch to the LaTeX already installed on the computer, and the Workspace menu shows LaTeX's status.
