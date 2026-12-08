@@ -701,9 +701,8 @@ class DeepInfra(OpenAICompatible):
 
     def _bounded_input_tokens(self, payload, data):
         """The input tokens of a validated nonthinking title or routing call; CONTEXT_TOKENS for any other call."""
-        # `stream` adds the transport-only start deadline before the payload is validated; it changes
-        # nothing the provider receives, so it is not part of the bounded shape.
-        keys = set(payload) - {'_start_seconds'}
+        # Internal admission limits can only shorten the wait or reduce output. Neither adds input.
+        keys = set(payload) - {'_start_seconds', '_sh_output_limit'}
         if '_sh_bounded_routing' in payload:
             from .proof_routing import POLICY, SCHEMA, OUTPUT_TOKENS
             messages, options = payload.get('messages'), payload.get('options')

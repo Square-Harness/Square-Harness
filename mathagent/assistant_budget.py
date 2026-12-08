@@ -307,8 +307,10 @@ class BudgetClient:
             if wire_cap > cap:
                 # Reserve reasoning room atomically with the answer, within both worker and tree limits.
                 room = payload['options']['num_ctx'] - count - 1
-                cap = wire_cap = int(min(wire_cap, self.remaining_tokens, room))
-                payload = dict(payload, _sh_output_limit=cap)
+                cap = int(min(wire_cap, self.remaining_tokens, room))
+                if cap < wire_cap:
+                    payload = dict(payload, _sh_output_limit=cap)
+                    wire_cap = cap
             if self.input_allowance is not None and self.usage['input_tokens'] + count > self.input_allowance:
                 raise AssistantAdmissionRefused('Worker input budget exhausted; no mathematical context was clipped.')
             input_limit = self.pool.state['max_input_tokens']
