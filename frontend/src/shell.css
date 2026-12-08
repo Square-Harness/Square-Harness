@@ -487,13 +487,15 @@ body:has(.session-reconnect) > .modal-scrim:not(:has(.session-reconnect)) { visi
 .sq-paused { color: var(--text-2); }
 .sq-spent { color: var(--text-3); }
 /* Working: the square fills, empties to half, fills again, empties, then turns a quarter while empty, and starts
-   over. The filling stays vertical (from the bottom of the screen): only the frame turns, and only once the square is
-   empty, so a quarter turn of the symmetric frame joins one cycle to the next. */
+   over. The filling rises and falls from the bottom of the frame (its foot stays at 11.75, the full filling's edge,
+   so a full square is centred); the square turns only once it is empty, so a quarter turn of the symmetric frame joins
+   one cycle to the next. The filling is animated by y and height, and turns in one group with its frame, so that both
+   are drawn together: see Square.tsx. Under reduced motion the animations end at once and the square stays full. */
 .count-squares { display: inline-flex; align-items: center; gap: 2px; flex: none; vertical-align: -1px; }
 .figure > .count-squares { align-self: flex-start; margin-top: 1px; }
-.sq-pulse { transform-box: view-box; transform-origin: 8px 11px; animation: sq-pulse 4.2s ease-in-out infinite; }
-@keyframes sq-pulse { 0%, 86%, 100% { transform: scaleY(0); } 21%, 64% { transform: scaleY(1); } 43% { transform: scaleY(0.5); } }
-.sq-running .sq-box { transform-box: view-box; transform-origin: 8px 8px; animation: sq-turn 4.2s ease-in-out infinite; }
+.sq-pulse { fill: currentColor; animation: sq-pulse 4.2s ease-in-out infinite; }
+@keyframes sq-pulse { 0%, 86%, 100% { y: 11.75px; height: 0px; } 21%, 64% { y: 4.25px; height: 7.5px; } 43% { y: 8px; height: 3.75px; } }
+.sq-turn { transform-box: view-box; transform-origin: 8px 8px; animation: sq-turn 4.2s ease-in-out infinite; }
 @keyframes sq-turn { 0%, 86% { transform: rotate(0deg); } 100% { transform: rotate(90deg); } }
 .modal { min-width: 0; max-width: 100%; }
 .modal-body code { overflow-wrap: anywhere; }

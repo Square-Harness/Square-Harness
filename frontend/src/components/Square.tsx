@@ -17,10 +17,17 @@ export function Square({ variant, size = 14, label }: { variant: Variant; size?:
       {label && <title>{label}</title>}
       {variant === 'complete' ? (
         <rect {...BOX} className="sq-fill" />
+      ) : variant === 'running' ? (
+        // Frame and filling turn as one group, and the filling grows by its height, not by a transform: a browser
+        // that moves a transform animation to its compositor rounds each moving layer to whole pixels on its own,
+        // which put a small square's filling off centre in its frame (Firefox, 11 and 12 px).
+        <g className="sq-turn">
+          <rect {...BOX} className="sq-box" />
+          <rect x="4.25" y="4.25" width="7.5" height="7.5" rx="0.75" className="sq-pulse" />
+        </g>
       ) : (
         <rect {...BOX} className="sq-box" />
       )}
-      {variant === 'running' && <rect x="5" y="5" width="6" height="6" className="sq-fill sq-pulse" />}
       {variant === 'reviewed' && <path d="M13.25 2.75V13.25H2.75Z" className="sq-fill" />}
       {variant === 'partial' && <rect x="2.75" y="8.5" width="10.5" height="4.75" className="sq-fill" />}
       {variant === 'refuted' && <path d="M5 5l6 6M11 5l-6 6" className="sq-mark" />}

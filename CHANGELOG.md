@@ -124,7 +124,8 @@
   Return to the original tab to continue with your draft or unfinished feedback.
   Messages and feedback are never sent again automatically.
 - The square of a skill at work turns a quarter each time it empties: it fills, empties by half, fills again,
-  empties, then turns, always filling from the bottom of the screen.
+  empties, then turns, always filling from the bottom of the screen. Its filling stays centred in the frame in
+  Firefox too, even in the smallest squares.
 - Web research can open a public URL directly and read JSON, CSV and TSV. Several failed links
   tried together count as one attempt, and a useful result in the same round keeps the search going.
   When you ask for a calculation or a plot, Python Lab can use the cited data from the cache.
