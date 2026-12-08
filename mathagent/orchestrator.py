@@ -577,7 +577,7 @@ class Orchestrator:
     """
 
     def __init__(self, agent, delegate, emit=None, checkpoint=None,
-                 max_actions=DEFAULT_ACTIONS, max_children=None, concurrency=2):
+                 max_actions=DEFAULT_ACTIONS, max_children=None, concurrency=2, *, replay_private=False):
         if max_actions is not None and (type(max_actions) is not int or max_actions < 0):
             raise ValueError('max_actions must be null or a nonnegative integer')
         if max_children is not None and (type(max_children) is not int or max_children < 0):
@@ -587,6 +587,9 @@ class Orchestrator:
             raise ValueError(f'concurrency must be an integer between 1 and {concurrency_limit}')
         self.agent, self.delegate = agent, delegate
         self.emit = emit or (lambda kind, value: None)
+        self.replay_private = replay_private
+        if replay_private:
+            self.emit = ActivityOnly(self.emit)
         self.checkpoint = checkpoint or (lambda state: None)
         self.max_actions, self.max_children = max_actions, max_children
         self.concurrency = concurrency
@@ -1331,19 +1334,18 @@ class Orchestrator:
         if output_char_limit is not None:
             return self._stream_once(payload, output_char_limit)
 
-        private = isinstance(self.emit, ActivityOnly)
-
         def before_retry(_error):
             if not self._call_room():
                 return False
-            if private and not fit_replay(self.agent.client, payload, self.state['next_allocation']):
+            if self.replay_private and not fit_replay(self.agent.client, payload, self.state['next_allocation']):
                 return False
             self.state.setdefault('interrupted_main_calls', []).append({
                 'main_call': self.state['main_calls'], **copy.deepcopy(self.state['last_call'])})
             self._save()
             return True
 
-        with generation_attempts(self.agent.client, self.emit, before_retry=before_retry, replay=private) as attempts:
+        with generation_attempts(self.agent.client, self.emit, before_retry=before_retry,
+                                 replay=self.replay_private) as attempts:
             for attempt in attempts:
                 with attempt:
                     try:
@@ -1825,7 +1827,7 @@ class Orchestrator:
                 try:
                     value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, SLIDES_ASKED,
                                          'ATTACHED DOCUMENTS: ' + ', '.join(documents) + '\n\nMESSAGE:\n' + state['query'],
-                                         SLIDES_ASKED_SCHEMA, SLIDES_ASKED_OUTPUT, temperature=self.agent.temperature, emit=self.emit)
+                                         SLIDES_ASKED_SCHEMA, SLIDES_ASKED_OUTPUT, temperature=self.agent.temperature)
                     asked = value.get('slides') is True
                 except (AgentError, CallContextError, ValueError, TypeError, OSError):
                     asked = False

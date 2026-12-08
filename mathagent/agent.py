@@ -153,7 +153,7 @@ def _fit_read_history(messages, projected, seen):
 
 
 class ActivityOnly:
-    """A worker that shows progress but never publishes a partial model response can safely replay it."""
+    """Forward progress without publishing an unfinished response."""
 
     def __init__(self, emit):
         self.emit = emit
@@ -236,7 +236,7 @@ class Agent:
             payload['tools'] = tools
         return payload
 
-    def _generate(self, payload, emit, buffer_text):
+    def _generate(self, payload, emit, buffer_text, replay_private):
         """Retry one unpublished response. Tool execution and history changes belong to the caller."""
         from .call_policy import fit_replay
         from .deepinfra import generation_attempts
@@ -244,9 +244,8 @@ class Agent:
         def before_retry(_error):
             return fit_replay(self.client, payload, self.last_allocation)
 
-        private = isinstance(emit, ActivityOnly)
-        with generation_attempts(self.client, emit, replay=private,
-                                 before_retry=before_retry if private else None) as attempts:
+        with generation_attempts(self.client, emit, replay=replay_private,
+                                 before_retry=before_retry if replay_private else None) as attempts:
             for attempt in attempts:
                 with attempt:
                     return self._generate_once(payload, emit, buffer_text)
@@ -272,12 +271,15 @@ class Agent:
         return assistant, calls, thinking, stats
 
     def run(self, query, emit=lambda kind, value: None, fresh=False, *, instruction=None, recover_empty_tool_answer=False,
-            on_first_response=None):
+            on_first_response=None, replay_private=False):
         from .explore_tasks import ExploreTasks
+        if replay_private:
+            emit = ActivityOnly(emit)
         with (ExploreTasks(self.workspace) if self.mode == 'explore' else nullcontext()) as tasks:
-            return self._run(query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response)
+            return self._run(query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response,
+                             replay_private)
 
-    def _run(self, query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response):
+    def _run(self, query, emit, fresh, instruction, recover_empty_tool_answer, tasks, on_first_response, replay_private):
         # Only commit history when a full turn completes; interruptions cannot
         # leave a dangling assistant tool call in the next API request.
         messages = copy.deepcopy([] if fresh else self.history)
@@ -386,7 +388,7 @@ class Agent:
             buffer_text = bool(tools and tasks and tasks.pending_receipts(messages))
             from .backends import RepetitionLoop
             try:
-                assistant, calls, thinking, stats = self._generate(payload, emit, buffer_text)
+                assistant, calls, thinking, stats = self._generate(payload, emit, buffer_text, replay_private)
                 done = stats is not None
                 if done:
                     self.last_stats = stats

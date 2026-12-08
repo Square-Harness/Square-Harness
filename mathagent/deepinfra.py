@@ -168,7 +168,7 @@ def replaceable(exc, window, replay):
 
 
 @contextmanager
-def generation_attempts(client, emit, *, before_retry=None, replay=True, deadline=None, replacement=False):
+def generation_attempts(client, emit, *, replay, before_retry=None, deadline=None):
     """One owner retries outside all its admission, reservation and journal steps.
 
     replay=False: the caller already showed the partial output (a conversation), so only a request that
@@ -217,7 +217,7 @@ def generation_attempts(client, emit, *, before_retry=None, replay=True, deadlin
             elif cancel.wait(delay):
                 raise KeyboardInterrupt
 
-    with generation_window(client, deadline=deadline, replacement=replacement), refusal_notices(emit):
+    with generation_window(client, deadline=deadline), refusal_notices(emit):
         yield attempts()
 
 
@@ -225,7 +225,7 @@ def retry_generation_call(method):
     """Retry the entire worker call, including its durable accounting."""
     @wraps(method)
     def wrapped(self, *args, **kwargs):
-        with generation_attempts(self.agent.client, self.emit) as attempts:
+        with generation_attempts(self.agent.client, self.emit, replay=True) as attempts:
             for attempt in attempts:
                 with attempt:
                     return method(self, *args, **kwargs)

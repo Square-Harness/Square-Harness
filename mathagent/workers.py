@@ -14,7 +14,7 @@ import time
 import uuid
 
 from . import bibcheck, briefs, documents, images, revisions, texcheck, tikz
-from .agent import ActivityOnly, AgentError
+from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
 from .call_policy import MIN_PROOF_REVIEW_TOKENS, CallContextError
@@ -726,7 +726,6 @@ def run_worker(host, parent, budget, action, child, save):
                 save()
             host.activity(mode, child.get('job_id'), item)
 
-    activity = ActivityOnly(emit)
     if kind == 'explore' and online:
         # As in an Explore chat: check_reference, charged to this worker's share and
         # given at most the time of a reference check at the worker's own effort.
@@ -963,9 +962,9 @@ def run_worker(host, parent, budget, action, child, save):
             if result_error:
                 result['error'] = result_error
         elif mode in ('document', 'tikz'):
-            result, outcome = _write_document(host, agent, action, goal, activity, child, state_lock, save, root)
+            result, outcome = _write_document(host, agent, action, goal, emit, child, state_lock, save, root)
         elif mode == 'revise':
-            result, outcome = _revise_document(host, agent, action, goal, activity, child, state_lock, save, root)
+            result, outcome = _revise_document(host, agent, action, goal, emit, child, state_lock, save, root)
         else:
             legacy_packet = child.get('source_overview') if kind == 'explore' else None
             if legacy_packet:
@@ -984,10 +983,10 @@ def run_worker(host, parent, budget, action, child, save):
                         with state_lock:
                             child['source_reading'] = copy.deepcopy(state)
                             save()
-                    answer, coverage = explore_sources(agent, files, goal, activity, child.get('source_reading'), save_reading,
-                                                       requested=action['request'])
+                    answer, coverage = explore_sources(agent, files, goal, emit, child.get('source_reading'), save_reading,
+                                                       requested=action['request'], replay_private=True)
                 else:
-                    answer = agent.run(goal, activity, fresh=True, recover_empty_tool_answer=True)
+                    answer = agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True, replay_private=True)
                     if legacy_packet and not legacy_packet.startswith('SOURCE TEXT'):
                         agent.last_stop_reason = 'Only the saved source excerpts are available for this resumed reading.'
                         answer += '\n\n' + agent.last_stop_reason
@@ -1106,7 +1105,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
-    answer = agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True)
+    answer = agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True, replay_private=True)
     schemas = agent.workspace.schemas
     agent.workspace.schemas = lambda: []  # continuations and repairs only write
     compiled = None
@@ -1118,7 +1117,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             answer += agent.run('You are writing a document and your answer stopped at its length limit. Continue it '
                                 'exactly where it stops: output only the rest, from the next character on, with no '
                                 'repetition and no comment. The document so far ends with:\n\n' + answer[-4000:],
-                                emit, fresh=True)
+                                emit, fresh=True, replay_private=True)
         truncated = agent.last_stats.get('done_reason') == 'length'
         if agent.last_stop_reason and not truncated:
             raise ValueError(agent.last_stop_reason)
@@ -1312,7 +1311,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     table = revisions.frame_table(target, checker.slides(working)) if beamer else ''
     note = agent.run(goal + revisions.instructions(target, working.count('\n') + 1, draft.check_note, look=bool(draft.look),
                                                    slides=table)
-                     + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True, recover_empty_tool_answer=True)
+                     + revisions.earlier_changes(root, host.chat_id, target), emit, fresh=True, recover_empty_tool_answer=True,
+                     replay_private=True)
     if agent.last_stats.get('done_reason') not in ('stop', 'tool_calls') or agent.last_stop_reason:
         reason = agent.last_stop_reason or 'the worker stopped before it finished'
         return ({'status': 'incomplete', 'job_id': None, 'warnings': [reason],

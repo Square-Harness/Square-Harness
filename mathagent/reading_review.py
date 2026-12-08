@@ -12,7 +12,7 @@ from contextvars import copy_context
 from functools import partial
 from pathlib import Path
 
-from .agent import ActivityOnly, Agent
+from .agent import Agent
 from .conversation_sources import review_paper_urls, without_web_links
 from .explore_samples import CHECK_CHARS, _combined_goal, _reference_checks, _stopped
 from .ledger import _atomic_write, _bytes, _read
@@ -360,8 +360,8 @@ class ReadingReviewRunner(PaperReviewRunner):
             _atomic_write(path, _bytes(json.dumps(page, ensure_ascii=False)))
 
         started = time.monotonic()
-        answer, coverage = explore_sources(reader, [src['path'] for src in s['sources']], goal, ActivityOnly(display),
-                                           saved, checkpoint, requested=request)
+        answer, coverage = explore_sources(reader, [src['path'] for src in s['sources']], goal, display,
+                                           saved, checkpoint, requested=request, replay_private=True)
         reason = reader.last_stop_reason or ''
         complete = bool(answer.strip()) and not _stopped(reason)
         checks = saved.get('checks', []) if saved and saved.get('final') else _reference_checks(reader.history, 0)

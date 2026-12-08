@@ -241,7 +241,7 @@ class OpenRouter(DeepInfra):
         return [name for name, wire in self.model_ids.items() if name != wire and wire in served] + served
 
     def _typed_failure(self, kind):
-        # Only documented transient types opt in. Never infer a retry from words in an unknown type.
+        # A known permanent cause overrides a busy status. An unfamiliar type cannot erase that status.
         category, hint = _generation_failure({'type': kind}, self.display)
         if category in {'quota', 'auth', 'invalid_request'}:
             return category, hint
@@ -272,7 +272,8 @@ class OpenRouter(DeepInfra):
         if code in _BUSY_CODES and kind and kind not in _BUSY_TYPES:
             # A definitive refusal costs no tokens, including when a gateway masks its cause.
             category, hint = self._typed_failure(kind)
-            return category, hint, False
+            if category != 'unknown':
+                return category, hint, False
         if code == 429:
             if _credit_limit(signals):
                 return 'rate_limit', 'Check the provider credit balance and spending limit.', False
@@ -293,9 +294,10 @@ class OpenRouter(DeepInfra):
             return 'quota', 'OpenRouter reported a credit or spending limit during generation.'
         if code is not None and 400 <= code < 500 and code not in _BUSY_CODES:
             return _generation_failure({'code': code}, self.display)
-        # A typed error is more specific than a gateway code or a generic failure message.
         if kind and kind not in _BUSY_TYPES:
-            return self._typed_failure(kind)
+            category, hint = self._typed_failure(kind)
+            if category != 'unknown' or code not in _BUSY_CODES:
+                return category, hint
         busy = (code in _BUSY_CODES or kind in _BUSY_TYPES
                 or ((code is None or code >= 500) and _mentions(signals, _ROUTER_BUSY)))
         if busy:

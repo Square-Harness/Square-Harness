@@ -3,8 +3,9 @@
 ## Unreleased
 
 - When a hosted model disconnects during a private worker response, Square Harness
-  can retry that step within the remaining budget. Completed tool results are
-  kept, and answers already streaming in chat are never automatically restarted.
+  can retry eligible steps within the remaining budget, including required
+  reasoning. Completed tool results are kept. Answers already streaming in
+  chat are never automatically restarted.
 
 - Saving a LaTeX file again during compilation now saves the edits and queues the latest build.
   A PDF that changes while you confirm its replacement is kept.

@@ -281,7 +281,7 @@ def write_answer(agent, context, *, budget=None, usage=None, shares=1, emit=lamb
             return fit_replay(client, payload, allocation)
 
         try:
-            with generation_attempts(client, emit, before_retry=before_retry,
+            with generation_attempts(client, emit, replay=True, before_retry=before_retry,
                                      deadline=client.deadline) as attempts:
                 for attempt in attempts:
                     with attempt:

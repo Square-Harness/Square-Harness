@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from difflib import get_close_matches
 from urllib.parse import parse_qsl, urlsplit
 
-from .agent import ActivityOnly
 from .assistant_budget import BudgetClient
 from .orchestrator import Orchestrator
 from .web import INPUT_KINDS
@@ -255,7 +254,7 @@ class WebResearch(Orchestrator):
         self.previous_sources = previous_sources
         self.leads = leads
         super().__init__(agent, None, emit=emit, checkpoint=checkpoint, max_actions=actions,
-                         max_children=0, concurrency=1)
+                         max_children=0, concurrency=1, replay_private=True)
 
     def _new_state(self, query, files, history):
         super()._new_state(query, files, history)
@@ -507,7 +506,7 @@ def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_
         actions = min(actions, agent.max_rounds)
     if state:
         actions = state['limits']['actions']
-    runner = WebResearch(agent, as_of=as_of, broad=broad, actions=actions, checkpoint=save, emit=ActivityOnly(emit),
+    runner = WebResearch(agent, as_of=as_of, broad=broad, actions=actions, checkpoint=save, emit=emit,
                          previous_sources=previous_sources if previous_topic else None, leads=leads)
     if previous_topic:
         request = json.dumps({'current_public_question': request, 'previous_public_topic': previous_topic},

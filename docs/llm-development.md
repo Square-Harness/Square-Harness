@@ -34,8 +34,12 @@ reasoning call: `OpenRouter._payload` gives it the model's own output cap, as
 for every other reasoning call, so a caller sizes a cap for its answer only
 and never for one model. Measured on the three such models of the picker, this
 reasoning takes 35 to 3,243 tokens whatever the cap, and a cap of 1,024 cut
-half of the answers. A meter compares usage with the cap really sent
-(`call_policy.wire_output_cap`), never with the caller's own.
+half of the answers. `call_policy.wire_output_cap` computes the total including
+reasoning. `BudgetClient` reserves this total under the pool lock, limited by
+the context, worker and tree balances. A nested review enforces its own
+reservation too. OpenRouter applies `_sh_output_limit` after adding reasoning
+room and omits the field from the wire request. The independent title budget
+covers one such call. Its short answer setting and input validation still apply.
 
 Keep the harness independent of the model:
 
@@ -1763,7 +1767,7 @@ refusal at once) or `MAX_REFUSALS` sends; refusals do not spend the window's `RE
 A plain HTTP 500 keeps its own count of `RETRIES` retries, apart from busy refusals, and a
 caller-managed replacement window (`generation_window(replacement=True)`, litreview) keeps none.
 Refusals and cooldown waits are announced through `refusal_notices(emit)`, which
-`generation_attempts` installs with its owner's emit ("DeepInfra is busy
+`generation_attempts` and litreview's `_ask` install with their owner's emit ("DeepInfra is busy
 (…); trying again in N s"), at the first refusal and then every `NOTICE_EVERY` seconds at most.
 Live reducers (`ChatCapture._publish`, `frontend/src/concurrency.ts`) add output to the latest
 call step even when a notice follows it. `busy_patience(seconds)` shortens
@@ -1778,14 +1782,16 @@ waiting for the provider's own error. `generation_attempts` replaces a failed lo
 call up to `RETRIES` times within its window's deadline: a failure before output at
 once (silent start) or after a short pause, a failure after output started only when
 the caller can discard that response, and at most `REPLAYS` times.
-Agent and orchestrator calls opt in through `ActivityOnly`, which forwards
-notices and tool activity and hides model output. Each attempt starts with
-empty text, reasoning and tool calls. History updates and tool execution stay
-outside the loop. Visible conversations and investigation framing keep
-`replay=False`. Private investigation drafts retry inside their revision's
-share. `fit_replay` checks the remaining input and refits the output cap
-before a fresh admission. Literature keeps its unit deferral, silent-start
-allowance and consecutive failure limit across private attempts.
+Every `generation_attempts` caller specifies `replay`. Agent and orchestrator
+calls default to `replay_private=False`. An opt-in also filters the stream
+through `ActivityOnly`. A display filter alone cannot authorize a replay.
+Each attempt starts with empty text, reasoning and tool calls. History
+updates and tool execution stay outside the loop. `fit_replay` checks
+remaining input and refits the output before fresh admission. Private
+investigation drafts retry inside their revision's share.
+Keep a single recovery owner. Literature defers work and records failed
+units itself. Proof and Proof Check keep their native recovery. Optional
+`bounded_json` calls go directly to their existing fallback on a broken stream.
 Every replacement's first message starts with one more space (measured to start silent
 requests more often). The tester ledger charges a failed stream with unknown usage
 an estimate (`HostedQuota.charge(..., estimated=True)`: input bytes plus framing,
@@ -2606,8 +2612,9 @@ standard tier and reported usage. It disables context compression. A 402 is retr
 only for `error.metadata.limit_source=openrouter_in_flight_budget` with a valid
 `Retry-After` within the deadline. A 403/404/503 naming routing rules, data
 policy or guardrails is fatal. For both HTTP refusals and errors inside a
-successful HTTP response, a specific `metadata.error_type` outside
-`_BUSY_TYPES` takes precedence over a generic busy code or message.
+successful HTTP response, a recognized authorization, credit or invalid
+request type takes precedence over a busy code. An unfamiliar type preserves
+a recognized transient code. Unknown types alone cannot trigger a replay.
 Permanent 4xx errors keep their meaning even if the message suggests a retry. A resume on another provider or
 endpoint raises `model_limits.ProviderChanged` (a ValueError), which `workers.worker_error` maps to a retryable
 `provider_changed`, so an Assistant child stays interrupted instead of failing. Its stream

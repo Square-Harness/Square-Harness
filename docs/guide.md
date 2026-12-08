@@ -159,10 +159,12 @@ A paused job keeps its saved allowances.
 
 Pause interrupts an active model-response stream even if the provider stops
 sending data. A hosted stream also ends after three minutes without new output.
-If a temporary failure interrupts a private worker response, Square Harness
-can retry that response up to twice within the remaining time and token limits.
+If a temporary failure interrupts a private reading or its combined Review
+report, Square Harness can retry that response up to twice within the
+remaining time and token limits. The allowance includes required reasoning.
 It discards the partial response and keeps completed tool results. It never
-automatically restarts an answer you have already seen streaming. If work
+automatically restarts an answer you have already seen streaming.
+Literature can continue screening other sources and report gaps. If work
 pauses, **Resume** continues from the saved state.
 When final usage is missing, the harness counts a streamed estimate (see above)
 or the full reservation after a provider failure. This conservative allowance
