@@ -2048,12 +2048,14 @@ def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_
 
 
 @_locked_chat
-def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, events=(), take=(), items=()):
+def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, events=(), take=(), items=(),
+               release=False, discard=()):
     """Several transitions in one write. `changes`: (run id, event, keyword arguments, card fields or None); a run
     may appear more than once (applied in order). Refused changes are skipped. In the same write (Pause all, Resume
     all, Stop all: 7.1): `chains` {chain id: {key: value, or None to remove it}}, `events` (kind, chain, fields) added
-    to the inbox, `take` event ids removed, `items` appended to the transcript. Returns (chat, applied, refused):
-    applied (run id, record, actions), refused (run id, Refused)."""
+    to the inbox, `take` event ids removed, `items` appended to the transcript, `release`: held messages are released
+    (Resume all), `discard`: chains whose user item is marked not added (Stop all on a held message). Returns (chat,
+    applied, refused): applied (run id, record, actions), refused (run id, Refused)."""
     chat = load_chat(root, chat_id)
     _ensure_runs(chat, live)
     applied, refused = [], []
@@ -2082,6 +2084,14 @@ def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, e
     for kind, chain, fields in events:
         push_event(chat, kind, chain, **(fields or {}))
     take_events(chat, take)
+    if release:
+        for event in held_messages(chat):
+            event.pop('held', None)
+    for ident in discard:
+        index = chain_user_index(chat, ident)
+        if chain_state(chat, ident) is None and index < len(chat['transcript']) \
+                and chat['transcript'][index].get('chain') == ident:
+            chat['transcript'][index]['discarded'] = True
     chat['transcript'].extend(dict(item) for item in items)
     _settle_chains(chat)
     _bump(chat)
@@ -2592,6 +2602,29 @@ def hold_events(root, chat_id, chain_id, drop_ids, keep_ids):
     _bump(chat)
     _save_chat(root, chat)
     return chat
+
+
+@_locked_chat
+def hold_message(root, chat_id, chain_id, event_ids, notice=None):
+    """A message whose first step was paused before it saved anything (Pause all in the first seconds of its reply):
+    its events stay in the inbox, marked `held`, so that the loop does not start them again by itself; Resume all
+    releases them and the message is answered then (as a reply paused later continues). `notice`: a transcript line
+    saying so, tagged with the chain. One write."""
+    chat = load_chat(root, chat_id)
+    ids = set(event_ids or ())
+    for event in inbox(chat):
+        if event.get('id') in ids:
+            event['held'] = True
+    if notice:
+        chat['transcript'].append({'role': 'notice', 'content': notice, 'time': _now(), 'chain': chain_id})
+    _bump(chat)
+    _save_chat(root, chat)
+    return chat
+
+
+def held_messages(chat):
+    """The events of messages held by a pause before their first step saved anything (hold_message)."""
+    return [event for event in inbox(chat) if event.get('held')]
 
 
 @_locked_chat

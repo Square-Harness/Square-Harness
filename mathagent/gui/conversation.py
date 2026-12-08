@@ -61,8 +61,8 @@ def startable(chat):
     held_any = any(state.get('held') for state in store.open_chains(chat))
 
     def can_start(event):
-        if event.get('kind') not in STARTABLE:
-            return False
+        if event.get('kind') not in STARTABLE or event.get('held'):
+            return False  # a message held by a pause before its first step saved anything waits for Resume all
         if event.get('kind') in RUN_EVENTS:
             state = store.chain_state(chat, event.get('chain')) or {}
             if state.get('held') or _batch_open(chat, event, records):

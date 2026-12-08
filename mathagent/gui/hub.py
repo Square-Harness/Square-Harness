@@ -876,9 +876,13 @@ class Hub:
             if task.kind == 'chat' and getattr(task, 'chain', None):
                 self.loop.step_ended(task.target, task)
 
+    PAUSE_NOTICE = 'Assistant paused. Its reply continues with Resume all.'
+
     def _step_finished(self, task):
         """A step ended: the events it took but no checkpoint removed leave the inbox now, so that the loop never
-        starts them again by itself. A message whose chain saved nothing is kept, marked not added."""
+        starts them again by itself. A message whose first step was paused before it saved anything stays, held
+        until Resume all answers it (a shutdown leaves it as it is: the next poke answers it); one that was stopped
+        or failed is kept, marked not added."""
         try:
             chat = store.load_chat(self.root, task.target)
         except (OSError, ValueError, store.NotFound):
@@ -894,7 +898,16 @@ class Hub:
                 store.hold_events(self.root, task.target, task.chain, [e['id'] for e in pending if e['id'] not in keep], keep)
                 self.bus.publish('chat_saved', chat=task.target)
                 return
-            reason = task.error or 'it was paused before the answer started.'
+            if task.state == 'paused' and not task.killed and not task.error:
+                if not self._closing:
+                    told = any(i.get('role') == 'notice' and i.get('chain') == task.chain
+                               and i.get('content') == self.PAUSE_NOTICE for i in chat['transcript'])
+                    store.hold_message(self.root, task.target, task.chain, [e['id'] for e in pending],
+                                       None if told else self.PAUSE_NOTICE)
+                    self.bus.publish('chat_saved', chat=task.target)
+                    self._publish_runs(task.target)
+                return
+            reason = task.error or ('you stopped this reply.' if task.killed else 'it was paused before the answer started.')
             store.drop_message(self.root, task.target, task.chain, [e['id'] for e in pending], reason)
             self.bus.publish('chat_saved', chat=task.target)
         except (OSError, ValueError, store.NotFound):
@@ -1770,7 +1783,7 @@ class Hub:
             _, applied, refused = store.apply_runs(
                 self.root, chat_id, changes, live=self.runs.live_check,
                 chains={c['id']: {'held': None} for c in chains},
-                events=[('resume', ident, {}) for ident in sorted(paused_chains)])
+                events=[('resume', ident, {}) for ident in sorted(paused_chains)], release=True)
         except BaseException:
             for handle in handles.values():
                 self.runs._forget(handle)
@@ -1823,12 +1836,15 @@ class Hub:
                           and (store.investigation_run(chat, c['id']) or {}).get('id') not in carried]
         closing = [c for c in closing if not c.get('investigation') and not store.investigation_run(chat, c['id'])]
         ids = {c['id'] for c in closing}
+        # A message held by a pause before its first step saved anything is stopped like a reply paused later.
+        held = list(dict.fromkeys(e.get('chain') for e in store.held_messages(chat) if e.get('chain')
+                                  and store.chain_state(chat, e.get('chain')) is None))
         _, applied, _ = store.apply_runs(
             self.root, chat_id, changes, live=self.runs.live_check,
             chains={c['id']: {'status': 'stopped', 'held': None} for c in closing},
-            take=[e['id'] for e in store.inbox(chat) if e.get('chain') in ids],
+            take=[e['id'] for e in store.inbox(chat) if e.get('chain') in ids or e.get('chain') in held],
             items=[{'role': 'notice', 'discarded': True, 'time': store._now(), 'content': self.STOP_NOTICE,
-                    'chain': c['id']} for c in closing])
+                    'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held)
         for chain in investigations:
             self._stop_investigation(chat_id, chain)
         if live and not keep_step:
@@ -1949,7 +1965,8 @@ class Hub:
         # Resume all has something to do for the chains: one paused during a step, or one held with events waiting;
         # or, after a restart, an event this process has not delivered yet (nothing starts at boot, 3.8).
         booted = datetime.fromtimestamp(self.started_at, timezone.utc).isoformat()
-        resumable = (paused or any(c.get('held') and c.get('id') in events for c in chains)
+        held_messages = store.held_messages(chat)
+        resumable = (paused or bool(held_messages) or any(c.get('held') and c.get('id') in events for c in chains)
                      or (not live and any(e.get('kind') in conversation.STARTABLE and str(e.get('time') or '') < booted
                                           for e in store.inbox(chat))))
         status = saved.get('status')
@@ -1977,11 +1994,11 @@ class Hub:
                          'kind': getattr(step, 'step_kind', None) if live else None,
                          'started_at': datetime.fromtimestamp(step.started, timezone.utc).isoformat()
                          if live and getattr(step, 'started', None) else None},
-                'waiting_message': live and any(e.get('kind') == 'message' for e in pending),
+                'waiting_message': live and any(e.get('kind') == 'message' and not e.get('held') for e in pending),
                 'chains': listed_chains, 'turn': turn, 'runs': listed,
                 'finished_runs': len(records) - len(open_runs),
-                'inbox': {'pending': sum(e.get('chain') not in held for e in pending),
-                          'held': sum(e.get('chain') in held for e in pending)},
+                'inbox': {'pending': sum(e.get('chain') not in held and not e.get('held') for e in pending),
+                          'held': sum(e.get('chain') in held or bool(e.get('held')) for e in pending)},
                 'controls': runs.controls(turn, open_runs),
                 'counts': {'proposed': sum(r.get('state') == 'proposed' for r in open_runs),
                            'scheduled': sum(r.get('state') == 'scheduled' for r in open_runs),
@@ -3151,6 +3168,10 @@ class Hub:
         chat = store.load_chat(self.root, chat_id)
         chain = next((state for state in store.open_chains(chat)
                       if state.get('status') in ('interrupted', 'running', 'incomplete') or state.get('held')), None)
+        if chain is None and store.held_messages(chat):
+            # A message paused before its reply saved anything: Resume all answers it.
+            self.control(chat_id, 'resume')
+            return wait_for(lambda: self.loop.step_task(chat_id), 5)
         if chain is None:
             raise ValueError('This Assistant turn is not paused or recoverable.')
         if chain.get('investigation') or store.investigation_run(chat, chain['id']):
@@ -3734,7 +3755,7 @@ class Hub:
             except KeyboardInterrupt:
                 checkpoint()
                 if not task.killed:  # a stopped turn gets its own notice when it is closed (Hub._run)
-                    store.append_items(root, chat_id, [{'role': 'notice', 'content': 'Assistant paused. Its reply continues with Resume all.',
+                    store.append_items(root, chat_id, [{'role': 'notice', 'content': self.PAUSE_NOTICE,
                                                         'time': store._now(), 'chain': chain_id}])
                 self.bus.publish('chat_saved', chat=chat_id)
                 raise
