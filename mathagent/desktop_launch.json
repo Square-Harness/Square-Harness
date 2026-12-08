@@ -30,5 +30,7 @@
     "SQUARE_OPENAI_STRUCTURED_THINKING_FRACTION",
     "SQUARE_OPENAI_PROFILE"
   ],
-  "desktop_environment": {}
+  "desktop_environment": {
+    "SQUARE_NUMERICS_BACKEND": "local"
+  }
 }

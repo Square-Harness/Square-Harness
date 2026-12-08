@@ -191,8 +191,185 @@ def _alive(pid):
     return True
 
 
-class DockerExecutor:
+class SandboxExecutor:
+    """What every backend shares: the protocol checks on code and arguments, and the decoding of
+    the runner's framed result and files. Subclasses run the runner (`_execute`)."""
+
+    engine = 'The sandbox'
+    startup_seconds = STARTUP_SECONDS
+
+    @staticmethod
+    def _checked(code, seed, parameters):
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError('Provide nonempty Python source code')
+        if len(code.encode('utf-8')) > PROTOCOL_BYTES:
+            raise ValueError(f'Python source is limited to {PROTOCOL_BYTES} bytes')
+        if seed is not None and (type(seed) is not int or not 0 <= seed < 2 ** 63):
+            raise ValueError('seed must be a nonnegative integer')
+        parameters = {} if parameters is None else parameters
+        if not isinstance(parameters, dict):
+            raise ValueError('parameters must be a JSON object')
+        return parameters
+
+    @staticmethod
+    def _request(code, nonce, limits, seed, parameters):
+        request = json.dumps({'code': code, 'nonce': nonce, 'timeout': limits.timeout_seconds, 'seed': seed,
+                              'parameters': parameters or {},
+                              'limits': {'output_bytes': limits.output_bytes, 'cpus': limits.cpus,
+                                         'artifact_bytes': limits.artifact_bytes}}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        if len(request) > PROTOCOL_BYTES:
+            raise ValueError(f'The encoded Python request exceeds the {PROTOCOL_BYTES}-byte sandbox protocol limit')
+        return request
+
+    def run(self, code, limits, *, seed=None, parameters=None, cancel=None):
+        """Execute ``code`` under ``limits``; user errors come back in the result, never as exceptions."""
+        parameters = self._checked(code, seed, parameters)
+        try:
+            self.probe(cancel=cancel)
+            return self._execute(code, limits, seed=seed, parameters=parameters, cancel=cancel)
+        except AdmissionCancelled:
+            return ExperimentResult('cancelled', message='Cancelled while waiting for a numerical worker.')
+
+    def _result(self, out, err, nonce, returncode, outcome, limits, ran):
+        stderr = err.decode('utf-8', 'replace').strip()[-4000:]
+        timeout = {'type': 'TimeoutError', 'message': f'Execution exceeded the {limits.timeout_seconds:g} s limit',
+                   'traceback': ''}
+        if outcome == 'cancelled':
+            return ExperimentResult('cancelled', exit_code=returncode, message=f'Cancelled; {self.removed}.')
+        if outcome == 'output_limit':
+            return ExperimentResult('output_limit', exit_code=returncode,
+                                    message='The run wrote more output than the sandbox returns; it was stopped.')
+        if outcome == 'startup':
+            return ExperimentResult('sandbox_error', exit_code=returncode,
+                                    message=f'{self.what} did not start within {self.startup_seconds} s. {stderr}'.strip())
+        if outcome == 'timeout':
+            return ExperimentResult('timeout', exit_code=returncode, error=timeout,
+                                    message='Killed at the time limit; the code ignored the interruption, output was lost.')
+        head, tail = f'<<<SQH-RESULT {nonce}>>>\n'.encode(), f'\n<<<SQH-END {nonce}>>>'.encode()
+        start = out.find(head)
+        stop = out.find(tail, start + len(head)) if start >= 0 else -1
+        if start < 0 or stop < 0:
+            # 152 = SIGXCPU; 137 (SIGKILL) after the time limit = the hard CPU-time limit.
+            if returncode == 152 or (returncode == 137 and ran is not None and ran >= limits.timeout_seconds):
+                return ExperimentResult('timeout', exit_code=returncode, error=timeout,
+                                        message='Killed at the CPU-time limit; output was lost.')
+            if returncode == 137:
+                return ExperimentResult('memory', exit_code=returncode, message='Killed at the memory limit; output was lost.',
+                                        error={'type': 'MemoryError', 'traceback': '',
+                                               'message': f'Killed at the {limits.memory_mb} MB memory limit'})
+            if returncode in (125, 126, 127) or f'<<<SQH-START {nonce}>>>'.encode() not in out:
+                return ExperimentResult('sandbox_error', exit_code=returncode,
+                                        message=f'{self.failed} {stderr}'.strip())
+            return ExperimentResult('error', exit_code=returncode, message=stderr,
+                                    error={'type': 'ProcessExit', 'traceback': '',
+                                           'message': f'The interpreter exited with status {returncode} before reporting'})
+        try:
+            data = json.loads(out[start + len(head):stop].decode('utf-8'))
+            if not isinstance(data, dict) or data.get('status') not in ('ok', 'error', 'timeout', 'memory'):
+                raise ValueError('unexpected result shape')
+        except ValueError as exc:
+            return ExperimentResult('sandbox_error', exit_code=returncode, message=f'Unreadable sandbox result: {exc}')
+        result = ExperimentResult(data['status'], exit_code=returncode, elapsed_seconds=float(data.get('elapsed_seconds') or 0))
+        if data['status'] == 'memory':  # The runner survived its code's kill and kept the output.
+            result.exit_code = 137
+            result.message = f'Killed at the {limits.memory_mb} MB memory limit; what it printed before is kept.'
+        elif data['status'] == 'timeout' and (data.get('error') or {}).get('message', '').endswith('was killed'):
+            result.message = 'Killed at the time limit; what it printed before is kept.'
+        for key in ('stdout', 'stderr'):
+            text = data.get(key) if isinstance(data.get(key), str) else ''
+            setattr(result, key, text[:limits.output_bytes + 200])
+            setattr(result, key + '_truncated', bool(data.get(key + '_truncated')) or len(text) > limits.output_bytes + 200)
+        if isinstance(data.get('error'), dict):
+            result.error = {k: str(data['error'].get(k, ''))[:limits.output_bytes] for k in ('type', 'message', 'traceback')}
+        result.result = data.get('result')
+        remaining = limits.output_bytes
+        for warning in data.get('warnings') or []:
+            message = str(warning)
+            size = len(message.encode('utf-8'))
+            if size > remaining:
+                result.warnings.append('Further diagnostics exceeded the configured output allowance.')
+                break
+            result.warnings.append(message)
+            remaining -= size
+        size = len(json.dumps(result.result, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+        if size > max(limits.output_bytes, limits.artifact_bytes):
+            result.result = {'unavailable': True, 'reason': 'Structured result exceeded the configured return bytes.'}
+        elif size > limits.output_bytes:
+            limits = replace(limits, artifact_bytes=limits.artifact_bytes - size)
+        result.artifacts = self._artifacts(data.get('artifacts') or [], limits, result.warnings)
+        return result
+
+    @staticmethod
+    def _artifacts(items, limits, warnings):
+        """Keep only well-named, well-formed files of the allowed types, within the artifact budget."""
+        accepted, names, total = [], set(), 0
+        if len(items) > MAX_ARTIFACTS:
+            warnings.append(f'Only the first {MAX_ARTIFACTS} artifacts fit the sandbox file-count limit.')
+        for item in items[:MAX_ARTIFACTS]:
+            name = item.get('name') if isinstance(item, dict) else None
+            if not isinstance(name, str) or not ARTIFACT_NAME.match(name) or name in names:
+                warnings.append('Rejected an output with an invalid or duplicate name')
+                continue
+            suffix = os.path.splitext(name)[1].lower()
+            try:
+                data = base64.b64decode(item.get('b64', ''), validate=True)
+            except (ValueError, TypeError):
+                warnings.append(f'Rejected {name}: invalid encoding')
+                continue
+            if suffix not in ARTIFACT_TYPES or total + len(data) > limits.artifact_bytes:
+                warnings.append(f'Rejected {name}: unsupported type or over the artifact budget')
+                continue
+            width = height = None
+            if suffix == '.png':
+                if (size := _png_size(data)) is None:
+                    warnings.append(f'Rejected {name}: not a PNG image')
+                    continue
+                width, height = size
+            elif suffix == '.pdf':
+                if not data.startswith(b'%PDF-'):
+                    warnings.append(f'Rejected {name}: not a PDF document')
+                    continue
+            else:
+                try:
+                    text = data.decode('utf-8')
+                except UnicodeDecodeError:
+                    warnings.append(f'Rejected {name}: text files must be UTF-8')
+                    continue
+                if suffix == '.svg' and '<svg' not in text[:4096]:
+                    warnings.append(f'Rejected {name}: not an SVG image')
+                    continue
+            summary = item.get('summary') if isinstance(item.get('summary'), dict) else None
+            if name.endswith(charts.SUFFIX):
+                # A chart the interface draws: say what is wrong now, while the script can still be fixed.
+                try:
+                    summary = charts.summary(text)
+                except ValueError as exc:
+                    warnings.append(f'Rejected {name}: {exc}. A chart file is {charts.FORMAT}')
+                    continue
+            total += len(data)
+            if summary is not None:
+                size = len(json.dumps(summary, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+                if total + size <= limits.artifact_bytes:
+                    total += size
+                else:
+                    warnings.append(f'The full metadata for {name} exceeded the artifact allowance; its file was kept.')
+                    summary = None
+            names.add(name)
+            accepted.append(Artifact(name, ARTIFACT_TYPES[suffix][0], data, summary, width, height))
+        return accepted
+
+    what = 'The sandbox'
+    removed = 'the sandbox was stopped'
+    failed = 'The sandbox could not run the experiment.'
+
+
+class DockerExecutor(SandboxExecutor):
     """The shared Docker backend; one instance per process, safe across threads."""
+
+    engine = 'Docker'
+    what = 'The container'
+    removed = 'the container was removed'
+    failed = 'Docker could not run the sandbox container.'
 
     def __init__(self, image=IMAGE, startup_seconds=STARTUP_SECONDS, concurrency=DEFAULT_CONCURRENCY):
         if not isinstance(image, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}', image):
@@ -349,23 +526,6 @@ class DockerExecutor:
                 names.append(name)
         return names
 
-    def run(self, code, limits, *, seed=None, parameters=None, cancel=None):
-        """Execute ``code`` under ``limits``; user errors come back in the result, never as exceptions."""
-        if not isinstance(code, str) or not code.strip():
-            raise ValueError('Provide nonempty Python source code')
-        if len(code.encode('utf-8')) > PROTOCOL_BYTES:
-            raise ValueError(f'Python source is limited to {PROTOCOL_BYTES} bytes')
-        if seed is not None and (type(seed) is not int or not 0 <= seed < 2 ** 63):
-            raise ValueError('seed must be a nonnegative integer')
-        parameters = {} if parameters is None else parameters
-        if not isinstance(parameters, dict):
-            raise ValueError('parameters must be a JSON object')
-        try:
-            self.probe(cancel=cancel)
-            return self._execute(code, limits, seed=seed, parameters=parameters, cancel=cancel)
-        except AdmissionCancelled:
-            return ExperimentResult('cancelled', message='Cancelled while waiting for a numerical worker.')
-
     def _execute(self, code, limits, *, seed=None, parameters=None, cancel=None, runtime_nnp=None):
         # Both readiness calibration and user computations start containers here.
         try:
@@ -378,12 +538,7 @@ class DockerExecutor:
     def _run_container(self, code, limits, *, seed, parameters, cancel, runtime_nnp):
         nonce = uuid.uuid4().hex
         name = f'sqh-py-{uuid.uuid4().hex[:16]}'
-        request = json.dumps({'code': code, 'nonce': nonce, 'timeout': limits.timeout_seconds, 'seed': seed,
-                              'parameters': parameters or {},
-                              'limits': {'output_bytes': limits.output_bytes, 'cpus': limits.cpus,
-                                         'artifact_bytes': limits.artifact_bytes}}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-        if len(request) > PROTOCOL_BYTES:
-            raise ValueError(f'The encoded Python request exceeds the {PROTOCOL_BYTES}-byte sandbox protocol limit')
+        request = self._request(code, nonce, limits, seed, parameters)
         marker = f'<<<SQH-START {nonce}>>>'.encode()
         out, err = bytearray(), bytearray()
         overflow, started = threading.Event(), threading.Event()
@@ -454,131 +609,3 @@ class DockerExecutor:
         if begin is not None and not result.elapsed_seconds:
             result.elapsed_seconds = round(end - begin, 3)
         return result
-
-    def _result(self, out, err, nonce, returncode, outcome, limits, ran):
-        stderr = err.decode('utf-8', 'replace').strip()[-4000:]
-        timeout = {'type': 'TimeoutError', 'message': f'Execution exceeded the {limits.timeout_seconds:g} s limit',
-                   'traceback': ''}
-        if outcome == 'cancelled':
-            return ExperimentResult('cancelled', exit_code=returncode, message='Cancelled; the container was removed.')
-        if outcome == 'output_limit':
-            return ExperimentResult('output_limit', exit_code=returncode,
-                                    message='The run wrote more output than the sandbox returns; it was stopped.')
-        if outcome == 'startup':
-            return ExperimentResult('sandbox_error', exit_code=returncode,
-                                    message=f'The container did not start within {self.startup_seconds} s. {stderr}'.strip())
-        if outcome == 'timeout':
-            return ExperimentResult('timeout', exit_code=returncode, error=timeout,
-                                    message='Killed at the time limit; the code ignored the interruption, output was lost.')
-        head, tail = f'<<<SQH-RESULT {nonce}>>>\n'.encode(), f'\n<<<SQH-END {nonce}>>>'.encode()
-        start = out.find(head)
-        stop = out.find(tail, start + len(head)) if start >= 0 else -1
-        if start < 0 or stop < 0:
-            # 152 = SIGXCPU; 137 (SIGKILL) after the time limit = the hard CPU-time limit.
-            if returncode == 152 or (returncode == 137 and ran is not None and ran >= limits.timeout_seconds):
-                return ExperimentResult('timeout', exit_code=returncode, error=timeout,
-                                        message='Killed at the CPU-time limit; output was lost.')
-            if returncode == 137:
-                return ExperimentResult('memory', exit_code=returncode, message='Killed at the memory limit; output was lost.',
-                                        error={'type': 'MemoryError', 'traceback': '',
-                                               'message': f'Killed at the {limits.memory_mb} MB memory limit'})
-            if returncode in (125, 126, 127) or f'<<<SQH-START {nonce}>>>'.encode() not in out:
-                return ExperimentResult('sandbox_error', exit_code=returncode,
-                                        message=f'Docker could not run the sandbox container. {stderr}'.strip())
-            return ExperimentResult('error', exit_code=returncode, message=stderr,
-                                    error={'type': 'ProcessExit', 'traceback': '',
-                                           'message': f'The interpreter exited with status {returncode} before reporting'})
-        try:
-            data = json.loads(out[start + len(head):stop].decode('utf-8'))
-            if not isinstance(data, dict) or data.get('status') not in ('ok', 'error', 'timeout', 'memory'):
-                raise ValueError('unexpected result shape')
-        except ValueError as exc:
-            return ExperimentResult('sandbox_error', exit_code=returncode, message=f'Unreadable sandbox result: {exc}')
-        result = ExperimentResult(data['status'], exit_code=returncode, elapsed_seconds=float(data.get('elapsed_seconds') or 0))
-        if data['status'] == 'memory':  # The runner survived its code's kill and kept the output.
-            result.exit_code = 137
-            result.message = f'Killed at the {limits.memory_mb} MB memory limit; what it printed before is kept.'
-        elif data['status'] == 'timeout' and (data.get('error') or {}).get('message', '').endswith('was killed'):
-            result.message = 'Killed at the time limit; what it printed before is kept.'
-        for key in ('stdout', 'stderr'):
-            text = data.get(key) if isinstance(data.get(key), str) else ''
-            setattr(result, key, text[:limits.output_bytes + 200])
-            setattr(result, key + '_truncated', bool(data.get(key + '_truncated')) or len(text) > limits.output_bytes + 200)
-        if isinstance(data.get('error'), dict):
-            result.error = {k: str(data['error'].get(k, ''))[:limits.output_bytes] for k in ('type', 'message', 'traceback')}
-        result.result = data.get('result')
-        remaining = limits.output_bytes
-        for warning in data.get('warnings') or []:
-            message = str(warning)
-            size = len(message.encode('utf-8'))
-            if size > remaining:
-                result.warnings.append('Further diagnostics exceeded the configured output allowance.')
-                break
-            result.warnings.append(message)
-            remaining -= size
-        size = len(json.dumps(result.result, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
-        if size > max(limits.output_bytes, limits.artifact_bytes):
-            result.result = {'unavailable': True, 'reason': 'Structured result exceeded the configured return bytes.'}
-        elif size > limits.output_bytes:
-            limits = replace(limits, artifact_bytes=limits.artifact_bytes - size)
-        result.artifacts = self._artifacts(data.get('artifacts') or [], limits, result.warnings)
-        return result
-
-    @staticmethod
-    def _artifacts(items, limits, warnings):
-        """Keep only well-named, well-formed files of the allowed types, within the artifact budget."""
-        accepted, names, total = [], set(), 0
-        if len(items) > MAX_ARTIFACTS:
-            warnings.append(f'Only the first {MAX_ARTIFACTS} artifacts fit the sandbox file-count limit.')
-        for item in items[:MAX_ARTIFACTS]:
-            name = item.get('name') if isinstance(item, dict) else None
-            if not isinstance(name, str) or not ARTIFACT_NAME.match(name) or name in names:
-                warnings.append('Rejected an output with an invalid or duplicate name')
-                continue
-            suffix = os.path.splitext(name)[1].lower()
-            try:
-                data = base64.b64decode(item.get('b64', ''), validate=True)
-            except (ValueError, TypeError):
-                warnings.append(f'Rejected {name}: invalid encoding')
-                continue
-            if suffix not in ARTIFACT_TYPES or total + len(data) > limits.artifact_bytes:
-                warnings.append(f'Rejected {name}: unsupported type or over the artifact budget')
-                continue
-            width = height = None
-            if suffix == '.png':
-                if (size := _png_size(data)) is None:
-                    warnings.append(f'Rejected {name}: not a PNG image')
-                    continue
-                width, height = size
-            elif suffix == '.pdf':
-                if not data.startswith(b'%PDF-'):
-                    warnings.append(f'Rejected {name}: not a PDF document')
-                    continue
-            else:
-                try:
-                    text = data.decode('utf-8')
-                except UnicodeDecodeError:
-                    warnings.append(f'Rejected {name}: text files must be UTF-8')
-                    continue
-                if suffix == '.svg' and '<svg' not in text[:4096]:
-                    warnings.append(f'Rejected {name}: not an SVG image')
-                    continue
-            summary = item.get('summary') if isinstance(item.get('summary'), dict) else None
-            if name.endswith(charts.SUFFIX):
-                # A chart the interface draws: say what is wrong now, while the script can still be fixed.
-                try:
-                    summary = charts.summary(text)
-                except ValueError as exc:
-                    warnings.append(f'Rejected {name}: {exc}. A chart file is {charts.FORMAT}')
-                    continue
-            total += len(data)
-            if summary is not None:
-                size = len(json.dumps(summary, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
-                if total + size <= limits.artifact_bytes:
-                    total += size
-                else:
-                    warnings.append(f'The full metadata for {name} exceeded the artifact allowance; its file was kept.')
-                    summary = None
-            names.add(name)
-            accepted.append(Artifact(name, ARTIFACT_TYPES[suffix][0], data, summary, width, height))
-        return accepted

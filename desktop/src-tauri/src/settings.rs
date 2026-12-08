@@ -91,6 +91,17 @@ impl Paths {
     pub fn pid_file(&self) -> PathBuf {
         self.data.join("harness.pid")
     }
+    /// The Python Lab sandbox helper, installed next to the bundled Python.
+    pub fn sandbox_helper(&self) -> PathBuf {
+        self.python
+            .parent()
+            .map(|resources| resources.join("sandbox").join("sqh-sandbox"))
+            .unwrap_or_default()
+    }
+    /// Scratch folders of Python Lab runs and the sandbox's Matplotlib cache.
+    pub fn sandbox_root(&self) -> PathBuf {
+        self.data.join("sandbox")
+    }
     pub fn certifi(&self) -> PathBuf {
         self.python
             .join("lib/python3.12/site-packages/certifi/cacert.pem")

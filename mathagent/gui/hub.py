@@ -565,7 +565,7 @@ class ChatCapture:
 class Hub:
     def __init__(self, args, bus=None):
         self.args = args
-        # Shared Docker sandbox for automatic numerical sanity checks.
+        # Shared Python sandbox (Docker, or the desktop helper) for automatic numerical sanity checks.
         self.sandbox = PythonSandbox.from_args(args)
         self.root = Path(args.workspace).resolve(strict=True)
         # Folders can be browsed and opened at or below this root only.

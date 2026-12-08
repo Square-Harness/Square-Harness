@@ -10,6 +10,11 @@ stdout/stderr go to files on the size-limited tmpfs and come back as head+tail
 excerpts, also when the child is killed at the memory or CPU limit (status
 ``memory``/``timeout``). This script is not the security boundary; the container
 is, and the host kills it on overrun.
+
+Docker runs it with no arguments: everything happens under ``/tmp``, the container's tmpfs.
+The desktop app's local sandbox runs it as ``runner.py --root DIR --mpl-template DIR``: the
+private scratch folder of the run takes the place of ``/tmp`` (``sqh-sandbox`` is then the
+boundary).
 """
 import base64
 import io
@@ -27,11 +32,12 @@ import time
 import traceback
 
 MAX_INPUT = 512 * 1024
-WORK = '/tmp/.sqh'
-OUTPUT_DIR = '/tmp/outputs'
+ROOT = '/tmp'
+WORK = ROOT + '/.sqh'
+OUTPUT_DIR = ROOT + '/outputs'
 MPL_TEMPLATE = '/opt/sandbox/mplconfig'
 # Files a run may return, validated again by the host. The code runs in OUTPUT_DIR;
-# files saved there (one subfolder deep) or directly in /tmp are collected.
+# files saved there (one subfolder deep) or directly in ROOT (/tmp) are collected.
 KINDS = {'.png': 'figure', '.svg': 'figure', '.pdf': 'document', '.html': 'page',
          '.csv': 'data', '.txt': 'data', '.json': 'data'}
 MAX_FIGURES = 8
@@ -175,9 +181,9 @@ def _entries(folder):
 
 
 def output_files():
-    """(name, entry) of the files in OUTPUT_DIR, its subfolders (as folder-name) and /tmp."""
+    """(name, entry) of the files in OUTPUT_DIR, its subfolders (as folder-name) and ROOT."""
     found = []
-    for folder in (OUTPUT_DIR, '/tmp'):
+    for folder in (OUTPUT_DIR, ROOT):
         for entry in _entries(folder):
             if entry.name.startswith('.') or entry.path in (OUTPUT_DIR, WORK):
                 continue
@@ -257,8 +263,11 @@ def forbid_privilege_gain():
     """prctl(PR_SET_NO_NEW_PRIVS) before any user code: irreversible and inherited.
 
     Docker's own no-new-privileges option breaks exec on some engines (snap Docker);
-    this keeps the guarantee everywhere.
+    this keeps the guarantee everywhere on Linux. On macOS (the desktop app's local sandbox)
+    there is no such call; the Seatbelt profile applied before this script is the boundary.
     """
+    if not sys.platform.startswith('linux'):
+        return
     import ctypes
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
@@ -379,7 +388,23 @@ def stopped_result(status_code, timeout, elapsed, limits, streams, killed_at_dea
     return result
 
 
+def configure(argv):
+    """``--root DIR`` and ``--mpl-template DIR`` (the local sandbox); none for Docker."""
+    global ROOT, WORK, OUTPUT_DIR, MPL_TEMPLATE
+    arguments = list(argv)
+    while arguments:
+        option, value = arguments.pop(0), (arguments.pop(0) if arguments else '')
+        if option not in ('--root', '--mpl-template') or not os.path.isabs(value):
+            raise SystemExit('usage: runner.py [--root DIR] [--mpl-template DIR] (absolute paths)')
+        if option == '--root':
+            ROOT = os.path.realpath(value)
+            WORK, OUTPUT_DIR = ROOT + '/.sqh', ROOT + '/outputs'
+        else:
+            MPL_TEMPLATE = value
+
+
 def main():
+    configure(sys.argv[1:])
     forbid_privilege_gain()  # Fails closed: no result, so the host reports a sandbox error.
     protocol = os.fdopen(os.dup(1), 'wb', buffering=0)  # Not inherited by subprocesses (O_CLOEXEC).
     raw = sys.stdin.buffer.read(MAX_INPUT + 1)

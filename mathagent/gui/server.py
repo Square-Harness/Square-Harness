@@ -313,6 +313,8 @@ def status(h, body):
            'ollama': hub.models(), 'root': str(hub.base),
            'workspace_path': '' if hub.root == hub.base else hub.root.relative_to(hub.base).as_posix(),
            'read': store.load_settings(hub.root)['read'], 'latex': shutil.which('latexmk') is not None,
+           # Whether Python Lab and the automatic checks can run here (checked in the background).
+           'python_lab': hub.sandbox.capability(),
            'recent': store.recent_folders(hub.base)}
     if os.environ.get('SH_DEEPINFRA_QUOTA_FILE'):
         from ..hosted_quota import quota_status

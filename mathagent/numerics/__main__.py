@@ -3,8 +3,8 @@
 
 """Manage the Python sandbox: ``python -m mathagent.numerics <command>``.
 
-  build              Build the pinned sandbox image
-  doctor             Check Docker, the image and a test run
+  build              Build the pinned sandbox image (Docker)
+  doctor             Check the sandbox (Docker and its image, or the desktop helper) and a test run
   list / show ID     Inspect the saved experiments of a workspace
   rerun ID           Re-execute a saved experiment with its code, seed, parameters and limits
   clean              Remove leftover sandbox containers (stopped, or left by a server that is gone;
@@ -20,12 +20,15 @@ import sys
 from .artifacts import ExperimentStore
 from .executor import CONTENT_LABEL, DOCKER_DIR, IMAGE, DockerExecutor, SandboxUnavailable, content_digest, docker_environment
 from .policy import SANITY_DEFAULTS, Limits
+from .session import BACKENDS, make_executor
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog='python -m mathagent.numerics', description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--image', default=IMAGE, help='Sandbox image (default: %(default)s)')
+    p.add_argument('--backend', choices=BACKENDS, help='docker (default) or local (the desktop sandbox helper); '
+                   'default: SQUARE_NUMERICS_BACKEND, else docker')
     sub = p.add_subparsers(dest='command', required=True)
     build = sub.add_parser('build')
     build.add_argument('--platform', help='e.g. linux/amd64 or linux/arm64 (default: this machine)')
@@ -37,7 +40,7 @@ def main(argv=None):
         command.add_argument('--workspace', type=Path, default=Path('.'))
     sub.add_parser('clean')
     args = p.parse_args(argv)
-    executor = DockerExecutor(args.image)
+    executor = DockerExecutor(args.image) if args.command == 'build' else make_executor(args.image, backend=args.backend)
     try:
         if args.command == 'build':
             command = [executor._cli(), 'build', '--tag', args.image, '--label', f'{CONTENT_LABEL}={content_digest()}',

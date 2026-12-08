@@ -9,6 +9,7 @@ but cannot choose a skill, policy, image or container flag. ``python-lab`` is a
 user-requested skill, bound by a selected command or a validated routing decision.
 """
 import json
+import os
 import sys
 import threading
 import time
@@ -21,6 +22,22 @@ from .admission import AdmissionCancelled
 from .. import charts
 from .artifacts import ExperimentStore
 from .executor import DEFAULT_CONCURRENCY, IMAGE, PROTOCOL_BYTES, DockerExecutor, SandboxAdmissionUnavailable, SandboxUnavailable
+
+BACKEND_ENV = 'SQUARE_NUMERICS_BACKEND'
+BACKENDS = ('docker', 'local')
+
+
+def make_executor(image=IMAGE, concurrency=DEFAULT_CONCURRENCY, backend=None):
+    """The executor of this process: Docker unless the desktop app (SQUARE_NUMERICS_BACKEND=local) or
+    --python-backend local chose the local sandbox helper. An explicit local choice never falls back to
+    Docker or to unconfined Python: without the helper the sandbox is unavailable."""
+    backend = backend or os.environ.get(BACKEND_ENV) or 'docker'
+    if backend == 'local':
+        from .local import LocalExecutor
+        return LocalExecutor(concurrency=concurrency)
+    if backend == 'docker':
+        return DockerExecutor(image, concurrency=concurrency)
+    raise ValueError(f'Unknown Python sandbox backend {backend!r}; use ' + ' or '.join(BACKENDS))
 from .policy import LAB, REVIEW, SANITY, PolicyError, load_policies, resolve, review_policy
 
 TOOL_NAMES = ('execute_python', 'read_experiment', 'read_skill_reference')
@@ -338,12 +355,15 @@ class PythonSandbox:
     """Process-wide sandbox configuration: one executor, the policies and availability."""
 
     def __init__(self, *, enabled=True, automatic=True, image=IMAGE, limits_file=None, executor=None, policies=None,
-                 concurrency=DEFAULT_CONCURRENCY):
+                 concurrency=DEFAULT_CONCURRENCY, backend=None):
         self.enabled, self.automatic = enabled, automatic
         self.policies = policies or load_policies(limits_file)
-        self.executor = executor or DockerExecutor(image, concurrency=concurrency)
+        self.executor = executor or make_executor(image, concurrency, backend)
         self._failure = None
         self._lock = threading.Lock()
+        self._capability = {'state': 'checking', 'reason': None}
+        self._checked_at = None
+        self._checker = None
 
     @classmethod
     def from_args(cls, args):
@@ -351,7 +371,8 @@ class PythonSandbox:
                    automatic=not getattr(args, 'no_numerical_checks', False),
                    image=getattr(args, 'python_image', None) or IMAGE,
                    limits_file=getattr(args, 'python_limits', None),
-                   concurrency=getattr(args, 'python_concurrency', DEFAULT_CONCURRENCY))
+                   concurrency=getattr(args, 'python_concurrency', DEFAULT_CONCURRENCY),
+                   backend=getattr(args, 'python_backend', None))
 
     def unavailable(self, cancel=None):
         """None when the sandbox can run, else why (a failure is rechecked after 30 s)."""
@@ -373,6 +394,26 @@ class PythonSandbox:
             self._failure = failure
         return failure and failure[1]
 
+    def capability(self):
+        """Python Lab's state for the interface, without waiting for Docker or the helper: off, checking,
+        available or unavailable (with the reason). An unavailable sandbox is checked again after 30 s."""
+        backend = 'local' if getattr(self.executor, 'image', None) == 'local' else 'docker'
+        if not self.enabled:
+            return {'backend': backend, 'state': 'off', 'reason': 'The Python sandbox is disabled (--no-python-sandbox).'}
+        with self._lock:
+            stale = self._checked_at is None or (self._capability['state'] == 'unavailable'
+                                                 and time.monotonic() - self._checked_at >= 30)
+            if stale and (self._checker is None or not self._checker.is_alive()):
+                self._checker = threading.Thread(target=self._check, name='python-lab-check', daemon=True)
+                self._checker.start()
+            return {'backend': backend, **self._capability}
+
+    def _check(self):
+        reason = self.unavailable()
+        with self._lock:
+            self._capability = {'state': 'unavailable' if reason else 'available', 'reason': reason}
+            self._checked_at = time.monotonic()
+
     def bind(self, skill_name, workspace_root, *, explicit, routed=False, approve=None, cancel=None):
         """A session for ``skill_name``; only code reacting to the user's own command passes explicit=True."""
         skill = skill_catalog.load(skill_name)
@@ -389,7 +430,7 @@ class PythonSandbox:
 
     def review_session(self, workspace_root, role, cancel=None):
         """The binding of one referee or judge of a paper review (policy "review": its own run count, 30 s a run),
-        or None when the sandbox is off, automatic checks are off (--no-numerical-checks) or Docker is unavailable.
+        or None when the sandbox is off, automatic checks are off (--no-numerical-checks) or the sandbox is unavailable.
         The review's controller binds it; the model cannot choose another skill or policy."""
         if not (self.enabled and self.automatic):
             return None

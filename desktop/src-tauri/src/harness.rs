@@ -175,6 +175,9 @@ impl Harness {
         for (name, value) in &contract.desktop_environment {
             command.env(name, value);
         }
+        // Python Lab runs under the app's own sandbox helper (the contract selects the backend).
+        command.env("SQUARE_SANDBOX_HELPER", self.paths.sandbox_helper());
+        command.env("SQUARE_SANDBOX_ROOT", self.paths.sandbox_root());
         if let Some(ref key_file) = _runtime_key {
             command.env(&contract.key_file_env, key_file.path());
         }

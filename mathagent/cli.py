@@ -21,7 +21,7 @@ from .format_request import markdown_conversion_request
 from .explore_samples import MAX_EXPLORE_SAMPLES
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS, apply_defaults, hosted_profile
 from .prompts import FRESH_REVIEW, MODES, SANDBOX_MODES
-from .numerics import IMAGE, PythonSandbox, SandboxUnavailable
+from .numerics import BACKENDS, IMAGE, PythonSandbox, SandboxUnavailable
 from . import skill_catalog
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
@@ -124,7 +124,7 @@ HELP = '''Commands
                                       result of the --research-file manuscript, e.g. "Lemma 3.2"
   /explain [query]                     Explain a result, a passage or a whole paper from its source
   /writeup [instructions]             LaTeX write-up of --research-file notes in the --template-file style
-  /python-lab [request or code]       Run Python computations and plots in the Docker sandbox
+  /python-lab [request or code]       Run Python computations and plots in the sandbox
   /experiments                       List saved sandbox experiments
   /investigate <question>              Plan and run a bounded multi-mode investigation
   /investigations                     List saved investigations
@@ -148,7 +148,7 @@ HELP = '''Commands
   /help, /quit
 Ctrl+C pauses proof work at its saved checkpoint; /resume continues it.
 In ordinary chat, the unfinished turn is discarded. Approved actions remain.
-Sandboxed Python (Docker, no network or files): /python-lab, and automatic checks in Explore, Proof and /review.
+Sandboxed Python (Docker or the desktop sandbox; no network or files): /python-lab, and automatic checks in Explore, Proof and /review.
 Unsandboxed Python is opt-in (--allow-python) and approved per call.
 Manuscript writes require approval. Proof checkpoints save automatically in .mathagent/.
 Proof status means model review, never formal verification.
@@ -228,11 +228,14 @@ def parser():
     p.add_argument('--no-think', action='store_true')
     p.add_argument('--show-thinking', action='store_true')
     p.add_argument('--allow-python', action='store_true', help='Offer unsandboxed Python with per-call approval')
-    sandbox = p.add_argument_group('Python sandbox (Docker; see docs/guide.md)')
+    sandbox = p.add_argument_group('Python sandbox (Docker by default; see docs/guide.md)')
     sandbox.add_argument('--no-numerical-checks', action='store_true',
                          help='Do not offer automatic numerical sanity checks in chat (/python-lab remains)')
     sandbox.add_argument('--no-python-sandbox', action='store_true',
-                         help='Disable the Docker Python sandbox entirely (python-lab and numerical checks)')
+                         help='Disable the Python sandbox entirely (python-lab and numerical checks)')
+    sandbox.add_argument('--python-backend', choices=BACKENDS,
+                         help='Where sandboxed Python runs: docker (default) or local, the desktop app\'s helper '
+                              '(sqh-sandbox, named by SQUARE_SANDBOX_HELPER). Default: SQUARE_NUMERICS_BACKEND, else docker')
     sandbox.add_argument('--python-image', metavar='TAG', help=f'Sandbox image (default: {IMAGE})')
     sandbox.add_argument('--python-limits', type=Path, metavar='FILE',
                          help='JSON file with sanity-check and python-lab limits, bounded by built-in maxima')

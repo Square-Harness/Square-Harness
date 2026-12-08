@@ -255,6 +255,8 @@ fn verify_live_endpoints(
         return Err("Expected JSON object from /api/settings.".into());
     }
 
+    lab_through_harness(bind_host, port, &token)?;
+
     // Private log must exist with mode 0600 and redact both the pairing token and fake key.
     let log_meta =
         fs::metadata(paths.log_file()).map_err(|e| format!("Missing harness log: {e}"))?;
@@ -269,10 +271,130 @@ fn verify_live_endpoints(
     Ok(())
 }
 
+/// `SQUARE_SELF_TEST_LAB=optional` accepts a computer that cannot confine Python Lab (it is then
+/// reported, not failed): for kernels without Landlock.
+fn lab_optional() -> bool {
+    std::env::var("SQUARE_SELF_TEST_LAB").as_deref() == Ok("optional")
+}
+
+/// The harness must report Python Lab on the local sandbox and available (its own probe and a
+/// confined Matplotlib run have passed).
+fn lab_through_harness(host: &str, port: u16, token: &str) -> Result<(), String> {
+    let until = std::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        let (code, body) = http_get(host, port, "/api/status", Some(token))?;
+        if code != 200 {
+            return Err(format!("Expected 200 for /api/status, got {code}"));
+        }
+        let status: Value =
+            serde_json::from_str(&body).map_err(|e| format!("Invalid /api/status JSON: {e}"))?;
+        let lab = &status["python_lab"];
+        if lab["backend"] != "local" {
+            return Err(format!(
+                "Python Lab does not use the desktop sandbox: {lab}"
+            ));
+        }
+        match lab["state"].as_str() {
+            Some("available") => return Ok(()),
+            Some("unavailable") if lab_optional() => {
+                println!(
+                    "Python Lab is unavailable on this computer: {}",
+                    lab["reason"]
+                );
+                return Ok(());
+            }
+            Some("unavailable") => {
+                return Err(format!("Python Lab is unavailable: {}", lab["reason"]))
+            }
+            _ if std::time::Instant::now() > until => {
+                return Err("Python Lab was still being checked after 90 s".into())
+            }
+            _ => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
+}
+
+/// The installed helper confines the bundled Python: the numerical libraries load, a plot is
+/// saved in the scratch folder, and a file outside it cannot be read.
+fn lab_directly(python: &Path, helper: &Path) -> Result<String, String> {
+    if !helper.is_file() {
+        return Err(format!(
+            "The Python Lab sandbox helper is missing ({})",
+            helper.display()
+        ));
+    }
+    let scratch = TempDir::new().map_err(|e| format!("Cannot create scratch directory: {e}"))?;
+    fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    let probe = std::process::Command::new(helper)
+        .args(["probe", "--scratch"])
+        .arg(scratch.path())
+        .output()
+        .map_err(|e| format!("Cannot run the sandbox helper: {e}"))?;
+    let report = String::from_utf8_lossy(&probe.stdout).trim().to_string();
+    if !probe.status.success() {
+        if lab_optional() {
+            return Ok(format!("Python Lab unavailable here: {report}"));
+        }
+        return Err(format!("The sandbox probe failed: {report}"));
+    }
+    let outside = TempDir::new().map_err(|e| format!("Cannot create a folder: {e}"))?;
+    fs::write(outside.path().join("secret.txt"), "private").map_err(|e| e.to_string())?;
+    let code = "import sys, numpy, scipy, sympy, mpmath, matplotlib\n\
+                matplotlib.use('Agg')\n\
+                import matplotlib.pyplot as plt\n\
+                plt.plot([0, 1], [1, 0]); plt.savefig('plot.png')\n\
+                try:\n    open(sys.argv[1]).read(); print('ESCAPED')\n\
+                except OSError:\n    print('confined', numpy.__version__, scipy.__version__)";
+    let bundle = python.parent().and_then(Path::parent).unwrap_or(python);
+    let run = std::process::Command::new(helper)
+        .args(["run", "--scratch"])
+        .arg(scratch.path())
+        .arg("--read")
+        .arg(bundle)
+        .args(["--memory-mb", "2048", "--wall-seconds", "120", "--"])
+        .arg(python)
+        .args(["-I", "-B", "-c", code])
+        .arg(outside.path().join("secret.txt"))
+        .output()
+        .map_err(|e| format!("Cannot run the sandbox helper: {e}"))?;
+    let text = String::from_utf8_lossy(&run.stdout).trim().to_string();
+    if !run.status.success()
+        || !text.starts_with("confined")
+        || !scratch.path().join("plot.png").is_file()
+    {
+        return Err(format!(
+            "The sandboxed Python check failed ({}): {text} {}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr).trim()
+        ));
+    }
+    Ok(format!("{} ({report})", text))
+}
+
 pub fn run() -> i32 {
-    match locate_python_bundle().and_then(run_against) {
+    let python = match locate_python_bundle() {
+        Ok(python) => python,
+        Err(error) => {
+            eprintln!("Square Harness desktop self-test failed: {error}");
+            return 1;
+        }
+    };
+    let helper = Paths {
+        data: PathBuf::new(),
+        python: python.clone(),
+    }
+    .sandbox_helper();
+    match lab_directly(&python.join("bin/python3.12"), &helper) {
+        Ok(summary) => println!("Python Lab sandbox: {summary}"),
+        Err(error) => {
+            eprintln!("Square Harness desktop self-test failed: {error}");
+            return 1;
+        }
+    }
+    match run_against(python) {
         Ok(()) => {
-            println!("Square Harness desktop self-test passed (openrouter contract, status, settings, redaction, shutdown, cleanup).");
+            println!("Square Harness desktop self-test passed (openrouter contract, status, settings, Python Lab sandbox, redaction, shutdown, cleanup).");
             0
         }
         Err(error) => {
