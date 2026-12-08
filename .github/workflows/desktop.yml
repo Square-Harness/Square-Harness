@@ -152,8 +152,8 @@ jobs:
           export SQH_REQUIRE_PYTHON=1
           cargo build --locked -p sqh-sandbox
           scratch="$RUNNER_TEMP/probe"; mkdir -m 700 "$scratch"
-          target/debug/sqh-sandbox probe --scratch "$scratch" || true
-          if [ "$RUNNER_OS" = macOS ]; then
+          if ! target/debug/sqh-sandbox probe --scratch "$scratch" && [ "$RUNNER_OS" = macOS ]; then
+            # Which Seatbelt operations are missing (see the script).
             target/debug/sqh-sandbox profile --scratch "$scratch"
             sandbox/ci/seatbelt-bisect.sh target/debug/sqh-sandbox "$scratch" || true
           fi

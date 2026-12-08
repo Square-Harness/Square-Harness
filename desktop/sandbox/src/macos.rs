@@ -94,7 +94,7 @@ const SYSCTLS: &str = "(sysctl-name-prefix \"hw.\") (sysctl-name-prefix \"machde
      (sysctl-name \"kern.secure_kernel\") (sysctl-name \"kern.hv_vmm_present\") \
      (sysctl-name \"kern.clockrate\") (sysctl-name \"kern.memorystatus_level\") \
      (sysctl-name \"vm.loadavg\") (sysctl-name \"vm.footprint_suppressed\") \
-     (sysctl-name \"sysctl.proc_translated\") (sysctl-name \"sysctl.proc_native\")";
+     (sysctl-name \"sysctl.proc_translated\") (sysctl-name \"security.mac.lockdown_mode_state\") (sysctl-name \"sysctl.proc_native\")";
 
 pub fn prepare_supervisor(_parent: libc::pid_t) {
     // macOS has no parent-death signal: the watch loop checks the parent at each poll.
@@ -217,7 +217,8 @@ fn filters(paths: &[PathBuf]) -> String {
         .collect()
 }
 
-/// The Seatbelt profile of a run. Everything not allowed here is refused.
+/// The Seatbelt profile of a run. Everything not allowed here is refused. dyld reads the root
+/// folder itself (its listing, not what is beneath): without it every program aborts.
 pub fn profile(scratch: &Path, read: &[PathBuf]) -> String {
     // Not filtered by existence: some system paths cannot be checked from here (the cryptex).
     let mut readable: Vec<PathBuf> = SYSTEM_READ.iter().map(PathBuf::from).collect();
@@ -235,6 +236,7 @@ pub fn profile(scratch: &Path, read: &[PathBuf]) -> String {
          (allow sysctl-read {SYSCTLS})\n\
          (allow ipc-posix-sem (ipc-posix-name-prefix \"/mp-\"))\n\
          (allow file-read-metadata)\n\
+         (allow file-read-data (literal \"/\"))\n\
          (allow file-read*{read})\n\
          (allow file-map-executable{read})\n\
          (allow file-read* file-write* (subpath {scratch}))\n\
