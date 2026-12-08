@@ -32,8 +32,8 @@ from .jsonutil import complete_fields, loads
 from .ledger import _atomic_write, _bytes
 from .literature import ARXIV_ID, UNLIMITED_SOURCE, LiteratureError, _fold, _crossref_title
 from .model_limits import is_ds4, substantive_output, workflow_budget, HOSTED_DS4
-from .deepinfra import (DeepInfraGenerationError, DeepInfraRateLimit, DeepInfraSilentStart, generation_attempts,
-                        rejected_before_inference)
+from .deepinfra import (DeepInfraGenerationError, DeepInfraRateLimit, DeepInfraSilentStart, generation_window,
+                        refusal_notices, rejected_before_inference)
 from .assistant_budget import AssistantBudget
 from .reporting import usage_footer
 from .research import (ResearchRunner, ResearchBudget, _job_directory, _read_state, _reference_prompt,
@@ -1289,9 +1289,10 @@ class ReviewRunner(ResearchRunner):
                 raise ResearchBudget(f'The {role} phase deadline was reached')
             try:
                 replacement = any(self._failure_count(role, key) for key in units or (role,))
-                with self._timeout():
-                    result = self._started(role, prompt, deadline=deadline, replacement=replacement, cap=cap,
-                                           schema=schema, units=units, answer_only=answer_only, repeated_provider=repeated_provider)
+                with self._timeout(), generation_window(self.agent.client, replacement=replacement, deadline=deadline), \
+                        refusal_notices(getattr(self, 'emit', None)):
+                    result = self._started(role, prompt, cap=cap, schema=schema, units=units, answer_only=answer_only,
+                                           repeated_provider=repeated_provider)
                     if attempt == 0 and result.get('stopped') == 'reasoning_limit':
                         # The first call delivered no answer. The same prompt and source passage
                         # still need a verdict, under the original cumulative and elapsed limits.
@@ -1317,14 +1318,8 @@ class ReviewRunner(ResearchRunner):
                         elif role == 'recover-check':
                             self.state['core_recovery']['stage'] = 'proposed'
                         raise
-                    # Count the failed unit once, after all of its private attempts have ended.
-                    with self._mutex:
-                        failures = self.state.setdefault('generation_failures', {}).setdefault(role, {})
-                        for key in units or (role,):
-                            failures[str(key)] = failures.get(str(key), 0) + 1
-                        self._save()
                     may_recover = exc.retry_before_output
-                    first_failure = not replacement
+                    first_failure = all(self._failure_count(role, key) == 1 for key in units or (role,))
                     if units:
                         # Prefer unaffected work before a single fresh, separately admitted request.
                         deferred = may_recover and first_failure
@@ -1346,26 +1341,18 @@ class ReviewRunner(ResearchRunner):
                 self._warn(f'The model server failed on a {role} call ({str(exc)[:120]}); it was asked again.')
                 time.sleep(3)
 
-    def _started(self, role, prompt, *, deadline, replacement, **options):
-        """Replay a broken private stream. Keep one silent-start allowance across those replays.
-        A terminal provider error before output still follows the unit deferral policy in _ask."""
-        def replay(exc):
-            return not self._provider_pause and (exc.started or exc.category == 'interrupted')
-
-        silent = 0
-        with generation_attempts(self.agent.client, self.emit, before_retry=replay, deadline=deadline,
-                                 replacement=replacement) as attempts:
-            for attempt in attempts:
-                with attempt:
-                    while True:
-                        try:
-                            return self._ask_once(role, prompt, resubmission=silent, **options)
-                        except DeepInfraSilentStart:
-                            if silent == RESUBMISSIONS or self._provider_pause:
-                                raise
-                            silent += 1
-                            self._cancel()
-                            self._warn(f'A {role} call was accepted by the provider but did not start; it was submitted again.')
+    def _started(self, role, prompt, **options):
+        """Submit again, at once, a call the hosted provider accepted and never began to answer. Every silent
+        start keeps its reservation and counts towards the pause after three failed streams in a row; only
+        the last one counts as a failed unit."""
+        for resubmission in range(RESUBMISSIONS + 1):
+            try:
+                return self._ask_once(role, prompt, resubmission=resubmission, **options)
+            except DeepInfraSilentStart:
+                if resubmission == RESUBMISSIONS or self._provider_pause:
+                    raise
+                self._cancel()
+                self._warn(f'A {role} call was accepted by the provider but did not start; it was submitted again.')
 
     def _ask_once(self, role, prompt, *, cap, schema, units=(), answer_only=False, resubmission=0,
                   repeated_provider=None):
@@ -1485,6 +1472,11 @@ class ReviewRunner(ResearchRunner):
                     if isinstance(exc, DeepInfraRateLimit) or exc.category in ('quota', 'auth', 'rate_limit'):
                         self._provider_pause = exc
                     else:
+                        if not (isinstance(exc, DeepInfraSilentStart) and resubmission < RESUBMISSIONS):
+                            # A silent start that _started submits again is not yet a failed unit.
+                            failures = self.state.setdefault('generation_failures', {}).setdefault(role, {})
+                            for key in units or (role,):
+                                failures[str(key)] = failures.get(str(key), 0) + 1
                         self._generation_failure_streak += 1
                         if self._generation_failure_streak >= 3:
                             self._provider_pause = exc
