@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // Status is a square: the mathematician's end-of-proof mark in its states.
+import { useMemo, type CSSProperties } from 'react'
 import type { Candidate, ReviewIssue } from '../api'
 
 export type Variant =
@@ -10,9 +11,16 @@ export type Variant =
 
 const BOX = { x: 2.75, y: 2.75, width: 10.5, height: 10.5, rx: 1 }
 
+/** The working square's cycle (shell.css: sq-pulse, sq-turn), in ms. */
+export const WORKING_CYCLE = 4200
+
 export function Square({ variant, size = 14, label }: { variant: Variant; size?: number; label?: string }) {
+  // Every working square on screen is at the same point of the cycle, whenever it appeared: the animation starts at
+  // its element's arrival, so it is moved back by the time elapsed since a multiple of the cycle on the clock.
+  const running = variant === 'running'
+  const phase = useMemo(() => running ? { '--sq-phase': `-${Date.now() % WORKING_CYCLE}ms` } as CSSProperties : undefined, [running])
   return (
-    <svg className={`sq sq-${variant}`} width={size} height={size} viewBox="0 0 16 16"
+    <svg className={`sq sq-${variant}`} width={size} height={size} viewBox="0 0 16 16" style={phase}
       role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
       {label && <title>{label}</title>}
       {variant === 'complete' ? (

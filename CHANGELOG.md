@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Squares that work at the same time turn together: a skill started later joins the others at the same point
+  of their cycle.
+
 ## 1.2.0 — 2026-12-08
 
 **Memory** lets the Assistant carry preferences and project decisions from
