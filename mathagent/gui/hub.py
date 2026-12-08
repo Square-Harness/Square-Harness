@@ -3541,6 +3541,8 @@ class Hub:
             main.unavailable_source_files = unavailable_sources
             main.personal_context = personal_context
             main.proof_offer_open = proof_offer_open
+            # What routing must know to leave a message about that work to the Assistant (first steps only).
+            main.current_work = None if resume else self._routing_work(fresh)
             main.project_context = projects.context(project_snapshot)
             # The standing context: the user's instructions, the project notebook and the list of the
             # Assistant's notes, in one message frozen for the turn. A turn resumes with the message it started
@@ -4034,6 +4036,21 @@ class Hub:
             child.update(kept, run=handle.run_id)
             save()
         return {'status': 'started', 'run': handle.run_id}
+
+    @staticmethod
+    def _routing_work(chat):
+        """The conversation's work not ended, for the routing step (proof_routing.CURRENT_WORK): run id, skill, state
+        and request; an investigation's plan tasks belong to its run and are left out."""
+        found = []
+        for record in store.run_records(chat).values():
+            if record.get('state') in runs.FINAL or (record.get('origin') or {}).get('by') == 'investigation':
+                continue
+            action = store.planned_action(record) if record.get('state') in runs.PLANNED else {}
+            found.append({'run': record.get('id'),
+                          'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
+                          'state': record.get('state'),
+                          'request': ((action or {}).get('request') or record.get('request') or '')[:300]})
+        return found or None
 
     @staticmethod
     def _due_match(parent, action, child):

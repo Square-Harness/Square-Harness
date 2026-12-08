@@ -24,7 +24,7 @@ from .refcheck import standalone_reference_request, precise_reference_request
 from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
 
-POLICY_VERSION = 18
+POLICY_VERSION = 19
 OUTPUT_TOKENS = MODEL_OUTPUT_TOKENS
 SCHEMA = {
     'type': 'object',
@@ -49,6 +49,8 @@ SCHEMA = {
         'remember': {'type': 'boolean'},
         # Given only when the material holds open_proof_offer (route_request's ``proof_offer``).
         'accepts_offer': {'type': 'boolean'},
+        # Given only when the material holds current_work (route_request's ``current_work``).
+        'about_current_work': {'type': 'boolean'},
         'inspect': {'type': 'array', 'items': {
             'type': 'object', 'properties': {
                 'tool': {'type': 'string', 'enum': ['search_text', 'read_file']},
@@ -95,6 +97,18 @@ EARLIER = ('The user has earlier conversations with the Assistant, saved apart f
            'starts that work itself, with what it found. Such a reference to the past is not something to keep. '
            'This concerns those requests only: every other request, a follow-up to this conversation included, is '
            'routed exactly as it would be without this paragraph.')
+
+# Sent only when the conversation has work started or planned (route_request, current_work). Without it, "Actually,
+# don't run the write-up. Just the proof." sent while a Proof ran and its write-up waited was routed as a new Proof
+# (live): the Assistant, which alone can cancel, stop or pause that work, never saw the message.
+CURRENT_WORK = ('current_work lists the work of this conversation that has not ended: running, paused, scheduled to '
+                'start after other work, or proposed to the user, each with its run id, skill and request. Give '
+                '"about_current_work": true when the current message asks to cancel, stop, pause, resume, not run, '
+                'drop or change any of that work, also when it names a skill to keep ("don\'t run the write-up, just '
+                'the proof": the proof is already there) and also when it asks for something else as well: the '
+                'Assistant then handles the whole message itself, with its own tools for that work, and starts any '
+                'new work itself. Give false when the message asks only for new work, a question or anything else; '
+                'route it then exactly as you would without this paragraph.')
 
 POLICY = """Classify the CURRENT USER REQUEST for a mathematical research assistant.
 Return only the requested JSON decision. Do not solve the problem, write a
@@ -760,7 +774,8 @@ def _inspection(inspect, request):
 def route_request(client, model, query, history=(), files=(), ctx=1_048_576, current_images=None, suggested_mode=None,
                   overview='', known_files=(), inspect=None, notebook_inspection=False, *,
                   temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
-                  notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None):
+                  notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
+                  current_work=None):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -778,6 +793,9 @@ the user's projects (`other_projects`: their names) and, with `earlier_conversat
 conversations.
 `proof_offer`: the statement whose Proof the previous reply offered (a famous open problem); the decision then says
 whether the current request accepts that offer (``accepts_offer``, true only when the model says so).
+`current_work`: the conversation's work not ended (a list of {run, skill, state, request}); the decision then says
+whether the message is about that work (``about_current_work``). Such a message routes nothing: route direct, no
+tasks, so that the Assistant's own call, which can cancel, stop or pause that work, handles it.
 """
     timeout = getattr(client, 'timeout', None)
     if (timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
@@ -806,6 +824,9 @@ whether the current request accepts that offer (``accepts_offer``, true only whe
                                     'routed to their usual specialists when also requested.')
     if isinstance(proof_offer, str) and proof_offer.strip():
         material['open_proof_offer'] = proof_offer
+    if current_work:
+        material['current_work'] = list(current_work)
+        material['current_work_rule'] = CURRENT_WORK
     if keeps_notes:
         material['assistant_notes'] = REMEMBER
     if keeps_notes or notebooks:
@@ -927,7 +948,14 @@ whether the current request accepts that offer (``accepts_offer``, true only whe
         if fmt:
             decision = {**decision, 'route': 'workers', 'reason': 'The user requested a new text file.',
                         'tasks': [{'mode': 'document', 'format': fmt, 'request': query, 'files': []}]}
+    if 'current_work' in material and decision.get('about_current_work') is True:
+        # The message is about work already started or planned: no task is started for it; the Assistant's own call
+        # (with cancel_run, stop_run, pause_run and delegate) handles the whole message.
+        decision = {'route': 'direct', 'effort': decision['effort'], 'tasks': [], 'about_current_work': True,
+                    'reason': decision['reason']}
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}
+    if decision.get('about_current_work') is True:
+        flags['about_current_work'] = True
     if keeps_notes and decision.get('remember') is True:
         flags['remember'] = True
     if (decision['route'] == 'prove' and 'open_proof_offer' in material and decision.get('accepts_offer') is True):

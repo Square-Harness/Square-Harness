@@ -1357,6 +1357,7 @@ class ModeOrchestrator(Orchestrator):
                                              web_context={'as_of_utc': state.get('as_of'),
                                                           'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
                                              proof_offer=(offer or {}).get('request'),
+                                             current_work=getattr(self.agent, 'current_work', None),
                                              **({'office_context': True} if office is not None and office.offered else {}),
                                              **({'keeps_notes': self.agent.memory.writable, 'notebooks': True,
                                                  'other_projects': self.agent.memory.other_names(),
