@@ -1151,9 +1151,11 @@ hidden, `frontend/src/attention.ts` puts ended work in the tab title from the
 Conversation titles run after successful work, one at a time, at the lowest
 priority: the title waits (without registering as an inference owner) until
 a model-request slot is free and no request waits (`InferencePool.free`),
-and once admitted is not interrupted by new work. Their
-separate budget permits at most 4,096 conservatively counted input tokens,
-64 output tokens and 15 seconds, with thinking disabled and no tools. A title
+and once admitted is not interrupted by new work. Their separate budget
+permits at most 4,096 conservatively counted input tokens and no tools.
+A title requests 64 answer tokens with thinking disabled and a 15-second
+deadline. Models requiring reasoning get the same total output cap as
+other reasoning calls within context and use the transport stall timeout. A title
 reads the first message's own words (1,400 bytes) and, of the LaTeX documents
 it pastes or attaches, only their title and abstract (`store.title_material`):
 a preamble sent alone made DeepSeek write titles in Chinese. The first 1,400
@@ -1164,8 +1166,8 @@ updates use the existing chat lock and cannot overwrite a manual rename or
 transcript. The hosted adapter
 validates a strict internal bounded-title payload before counting its input with
 the smaller bound (`_bounded_input_tokens`); ordinary calls keep the full count.
-The transport-only `_start_seconds` that `DeepInfra.stream` adds is not part of
-the bounded title or routing shape. A failed title is printed to stderr.
+The internal limits `_start_seconds` and `_sh_output_limit` add no input to
+the bounded title or routing request. A failed title is printed to stderr.
 
 `images.py` freezes explicitly attached PNG/JPEG/static WebP bytes in the private
 workspace's content-addressed `.mathagent/images` cache. JSON histories and job
