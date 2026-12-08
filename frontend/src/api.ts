@@ -730,7 +730,7 @@ export type TranscriptItem = AgentOrigin & {
   request?: string
   reason?: string
   question?: string
-  status?: 'proposed' | 'scheduled' | 'starting' | 'queued' | 'started' | 'done' | 'failed' | 'cancelled' | 'stopped' | 'dismissed'
+  status?: 'proposed' | 'scheduled' | 'starting' | 'queued' | 'started' | 'done' | 'failed' | 'cancelled' | 'stopped' | 'paused' | 'dismissed'
   job_id?: string
   answer_id?: string
   /** A Document's or a Revision's `document` (and `pdf`, for LaTeX) are paths relative to the open folder; a write-up's

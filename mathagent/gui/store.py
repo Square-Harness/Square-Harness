@@ -941,9 +941,27 @@ def _read_chat(path):
     return json.loads(data.decode('utf-8'))
 
 
+def _paused_cards(chat):
+    """A run's card says `paused` while its run is paused (Resume all continues it), never `stopped`, the word of a
+    run that ended stopped (the workers and the Task updates write `stopped` for both, as before runs), nor `started`
+    for a run a crash left paused (its record is saved paused by the first write after the restart)."""
+    records = chat.get('runs') if isinstance(chat.get('runs'), dict) else None
+    if not records:
+        return
+    for item in chat.get('transcript') or []:
+        if not isinstance(item, dict) or item.get('role') != 'route' or not item.get('run'):
+            continue
+        state = (records.get(item['run']) or {}).get('state')
+        if state == 'paused' and item.get('status') in ('stopped', 'started', 'starting', 'queued'):
+            item['status'] = 'paused'
+        elif state != 'paused' and item.get('status') == 'paused':
+            item['status'] = 'stopped'
+
+
 def _save_chat(root, chat, touch=True):
     """`touch`: the change is the conversation's own (it moves up the list and counts as its last change). A
     background record about it, such as the memory review's, is saved with False."""
+    _paused_cards(chat)
     if touch:
         chat['updated_at'] = _now()
     data = json.dumps(chat, ensure_ascii=False, indent=1).encode('utf-8')
@@ -1926,7 +1944,7 @@ def _update_card(item, fields):
         if status == 'started':
             fields.setdefault('started_at', item.get('started_at') or fields['status_time'])
             fields['ended_at'] = None
-        elif status in ('done', 'failed', 'stopped', 'cancelled', 'dismissed'):
+        elif status in ('done', 'failed', 'stopped', 'paused', 'cancelled', 'dismissed'):
             fields['ended_at'] = fields['status_time']
     item.update(fields)
 
@@ -1935,7 +1953,7 @@ def _update_card(item, fields):
 
 BOOT = runs.BOOT
 # A route card's status word in the conversation text, for a card with a run (conversation_text).
-_RUN_CARD_STATUS = {'waiting': 'queued', 'running': 'started', 'pausing': 'started', 'paused': 'stopped',
+_RUN_CARD_STATUS = {'waiting': 'queued', 'running': 'started', 'pausing': 'started', 'paused': 'paused',
                     'finished': 'done', 'failed': 'failed', 'stopped': 'stopped', 'proposed': 'proposed',
                     'scheduled': 'scheduled', 'cancelled': 'cancelled'}
 

@@ -351,7 +351,7 @@ def actions(record, records, *, starting=False):
 # -- records derived from conversations saved before runs existed (lazy migration) -----------------------------
 
 PAUSED_TURN = ('interrupted', 'running', 'incomplete')
-CARD_STATES = ('starting', 'queued', 'started', 'stopped')
+CARD_STATES = ('starting', 'queued', 'started', 'stopped', 'paused')
 
 
 def _child_error(child):

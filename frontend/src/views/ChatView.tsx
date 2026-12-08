@@ -1186,7 +1186,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
     } else if (item.role === 'notice') {
       // Older saved turns repeat a paused worker's card as a discarded message.
       if (item.discarded && steps.some(({ item: card }) => card.role === 'route' && card.orchestrated &&
-          card.status === 'stopped' && card.error && item.content === 'Not added to the conversation: ' + card.error)) continue
+          (card.status === 'stopped' || card.status === 'paused') && card.error && item.content === 'Not added to the conversation: ' + card.error)) continue
       if (item.content.startsWith(PAUSE_NOTICE)) {
         // While paused, the line under the conversation says it once, with this time; afterwards this is history.
         if (index === hiddenPause) continue
@@ -1307,7 +1307,7 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
   else if (run?.state === 'paused') { headline = `${info.label} paused`; status = run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume all continues it' : 'Resume all continues it'; variant = 'paused' }
   else if (running && task?.state === 'pausing') { headline = `Stopping ${info.noun}`; status = 'At the next checkpoint'; variant = 'running' }
   else if (running) { headline = kind === 'answer' && !item.orchestrated ? 'Answering here' : kind === 'check' && !item.orchestrated ? 'Checking references' : `${item.job_id || item.orchestrated ? 'Running' : 'Starting'} ${info.noun}`; status = ''; variant = 'running' }
-  else if (item.status === 'stopped') { headline = kind === 'answer' && !item.orchestrated ? 'The answer was stopped' : `${info.label} stopped`; status = status || 'Paused'; variant = 'paused' }
+  else if (item.status === 'stopped' || item.status === 'paused') { headline = kind === 'answer' && !item.orchestrated ? 'The answer was stopped' : `${info.label} stopped`; status = status || 'Paused'; variant = 'paused' }
   else if (item.orchestrated && item.status === 'done') { headline = `${info.label} returned`; if (!item.job_id) { status = ''; variant = 'ready' } }
   else if (item.orchestrated) { headline = `${info.label} awaiting resume`; status = 'Paused'; variant = 'paused' }
   else if (kind === 'answer') { headline = 'Answered below'; status = ''; variant = 'complete' }
@@ -1338,7 +1338,7 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
           {item.outputs?.revision ? <RevisionActions outputs={item.outputs} />
             : item.outputs?.document ? <DocumentActions outputs={item.outputs} />
             : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} lead={!queued && !running}
-              partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
+              partial={item.status === 'stopped' || item.status === 'paused' || !!research?.has_preliminary || research?.status === 'partial'} />}
           {link && <a className="btn btn-small btn-quiet" href={link.url}>{link.label}</a>}
           {mode !== 'critic' && mode !== 'free' && !item.orchestrated && !item.planned && ['proposed', 'failed', 'cancelled'].includes(item.status || '') && (
             <button type="button" className="btn btn-small" disabled={acting} onClick={() => start(mode)}>
@@ -1355,7 +1355,7 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
           </Collapse>
         </div>
         {item.answer_id && <SavedWorkerAnswer key={item.answer_id} chat={chatId} id={item.answer_id} />}
-        {item.outcome && item.outcome !== error && !(item.status === 'stopped' && error && item.outcome.includes(error)) &&
+        {item.outcome && item.outcome !== error && !((item.status === 'stopped' || item.status === 'paused') && error && item.outcome.includes(error)) &&
           <p className="muted small">{item.outcome}</p>}
         <ErrorNote>{error}</ErrorNote>
       </div>
