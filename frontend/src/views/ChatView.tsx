@@ -774,7 +774,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             <EnterIcon size={18} /></button>}
           {!start && !keyed && <div className="composer-actions" ref={sideButtons}>
           {free ? <div className="composer-actions-pair">
-            {firstControl === 'pause' ? <button type="button" className="btn composer-send" disabled={!controls?.pause_all || !!acting}
+            {firstControl === 'pause' ? <button type="button" className="btn composer-send" disabled={!controls?.pause_all || !!acting || pausingAll}
               onClick={() => { void control('pause') }}
               title="Pause the reply being written and every job of this conversation at their next checkpoint: the work is saved and can be resumed">
               {pausingAll || acting === 'pause' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{pausingAll || acting === 'pause' ? 'Pausing…' : 'Pause'}</span>
@@ -782,7 +782,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
               onClick={() => { void control('resume') }} title="Resume the paused reply and every paused job of this conversation">
               <PlayIcon size={16} /> <span>{acting === 'resume' ? 'Resuming…' : 'Resume'}</span>
             </button>}
-            {stopControl && <button type="button" className="btn btn-delete composer-send" disabled={!controls?.stop_all || !!acting}
+            {stopControl && <button type="button" className="btn btn-delete composer-send" disabled={!controls?.stop_all || !!acting || stoppingAll}
               onClick={() => { void control('stop') }}
               title={data?.investigation?.current ? 'Stop the reply being written and every job of this conversation for good; the investigation reports on the evidence collected so far'
                 : 'Stop the reply being written and every job of this conversation for good, scheduled ones included. Jobs keep their saved work.'}>
