@@ -1,0 +1,52 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* Reply (ReplyQuote.tsx): passages of the Assistant's replies quoted in the next message, or answered at once. */
+
+/* A final reply: marked for Reply without changing its layout. */
+.reply-quotable { display: contents; }
+
+/* The button under a passage selected, then the bubble, fixed in the window: they follow the passage as the
+   conversation scrolls. Both are opaque, hovered or not (the shared hover tint is translucent: it is laid over the
+   card's colour). */
+.reply-quote-pop { position: fixed; z-index: 40; }
+.reply-quote-button { display: inline-flex; align-items: center; gap: 6px; background: var(--sheet); box-shadow: 0 6px 18px rgb(0 0 0 / 0.16); }
+.reply-quote-button:hover { background: linear-gradient(var(--hover), var(--hover)), var(--sheet); }
+
+.reply-quote-bubble { position: fixed; z-index: 40; display: grid; gap: 6px; width: min(520px, calc(100vw - 16px));
+  padding: 10px 10px 8px 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--sheet);
+  color: var(--text); box-shadow: 0 10px 28px rgb(0 0 0 / 0.2); font-family: var(--font-ui); }
+/* The passage, on one line, beside a bar. */
+.reply-quote-excerpt { padding-left: 10px; border-left: 3px solid var(--line-strong); color: var(--text-2); font: var(--small); }
+.reply-quote-excerpt p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reply-quote-row { display: flex; align-items: flex-end; gap: 4px; }
+.reply-quote-field { flex: 1; min-width: 0; min-height: 36px; max-height: 40vh; padding: 7px 0; border: 0; outline: 0; resize: none;
+  background: transparent; color: var(--text); font: var(--ui); field-sizing: content; }
+.reply-quote-field::placeholder { color: var(--text-3); }
+
+/* Add to message, Send reply: icons, each with its label and key above it on hover or keyboard focus. */
+.reply-quote-action { position: relative; }
+.reply-quote-action:disabled { opacity: 0.4; cursor: default; background: transparent; }
+.reply-quote-action-primary:not(:disabled) { color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
+.reply-quote-tip { position: absolute; bottom: calc(100% + 8px); right: 0; display: none; align-items: center; gap: 8px;
+  padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet); color: var(--text);
+  font: var(--small); white-space: nowrap; box-shadow: 0 4px 12px rgb(0 0 0 / 0.14); pointer-events: none; }
+.reply-quote-tip kbd { font: inherit; color: var(--text-3); }
+.reply-quote-action:hover .reply-quote-tip, .reply-quote-action:focus-visible .reply-quote-tip { display: inline-flex; }
+::highlight(reply-quote) { background-color: color-mix(in srgb, var(--ink) 24%, transparent); }
+
+/* The quotes: in the message box, removable; above a sent message, as it was sent. A long passage shows its first
+   lines, all of it on hover; a click shows it in its reply. */
+.reply-quotes { display: grid; gap: 6px; }
+.reply-quotes-draft { padding: 0 2px; }
+.message-user .reply-quotes { margin-bottom: 8px; }
+.reply-quote { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px 6px; min-width: 0;
+  padding: 4px 4px 4px 10px; border-left: 3px solid var(--line-strong); border-radius: 0 var(--r-control) var(--r-control) 0;
+  background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.reply-quote-text { grid-column: 1; min-width: 0; color: var(--text-2); font: var(--small); overflow-wrap: anywhere; cursor: pointer;
+  max-height: 5.5em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 4.3em, transparent 5.5em); }
+.reply-quote-text:hover, .reply-quote-text:focus-visible { max-height: none; mask-image: none; color: var(--text); }
+.reply-quote-text .prose, .reply-quote-text p, .reply-quote-excerpt .prose, .reply-quote-excerpt p { font: inherit; margin: 0; }
+.reply-quote-text .katex-display, .reply-quote-excerpt .katex-display { margin: 2px 0; }
+.reply-quote-comment { grid-column: 1; font: var(--small); color: var(--text); }
+.reply-quote .chip-remove { grid-column: 2; grid-row: 1; }

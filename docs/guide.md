@@ -913,6 +913,19 @@ run ("simulate…", "plot…", "compute… numerically"). A suggestion in a docu
 in an earlier turn or from the model never starts it, and neither does a
 message that declines it ("do not run code", "by hand").
 
+**Reply to a passage.** Select part of a reply with the mouse (or the keyboard,
+or a touch screen's handles) and a **Reply** button appears under it. Click it:
+a bubble recalls the passage and takes your words about it. Enter (**Add to
+message**) puts the passage and your comment, if any, in the message box, to
+send later with other passages, files and your message. Ctrl+Enter (⌘+Enter on
+a Mac, **Send reply**) sends your words at once as a reply to that passage,
+with what the message box already quotes or attaches; the text typed in the box
+stays there. Escape closes the bubble. Formulas are quoted as their TeX source.
+The Assistant and its workers read each passage and its comment before your
+message, and later turns still see them. With the box empty, the last comment
+is sent as the message. A sent message shows its passages above it, and a
+click on a passage scrolls to its reply.
+
 If you ask how to prove a specific proposition in your draft, the Assistant
 assigns the mathematical work to Proof. You can ask for an outline and say
 whether a related result would also help. If you ask to append the steps,

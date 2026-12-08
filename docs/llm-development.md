@@ -2434,6 +2434,30 @@ Numeric table columns are set flush right by `rehypeNumericColumns` in
 `Markdown.tsx`. `markdown_tex.py` refuses a `chart` block as it refuses an
 image: a formatting-only conversion cannot carry a figure.
 
+### Reply to a passage of a reply
+
+Reply (`components/ReplyQuote.tsx`, `mathagent/quotes.py`) quotes passages of the
+Assistant's replies in a message. It uses the browser's own selection: a reply is
+rendered Markdown and KaTeX, not numbered lines. `ChatView` wraps each final Assistant
+reply of an Assistant conversation in `[data-reply=<transcript index>]` (`display:
+contents`); a selection with both ends in one of them shows the button once the pointer
+is released (or on `selectionchange` without a pointer down). `quotedText` widens the
+range to whole formulas and writes each one as its TeX (KaTeX's `annotation`). In the
+bubble, Enter calls `onQuote` (the passage and the comment join `quotes`, shown by
+`QuoteChips` in the message box) and Ctrl/⌘+Enter calls `onSend`, which is
+`send(text, undefined, quote)`: the typed words are the message, sent with that passage
+and with the box's quotes and attachments, and the box's text stays (`sent` is empty).
+With an empty box, `send` makes the last comment the message (taken off its passage).
+The request carries `quotes: [{reply, text, comment}]`: `quotes.checked` validates their
+shape, `quotes.check_replies` that each `reply` is an Assistant item of the transcript,
+which is append-only, so the index is stable. The user item keeps the typed `content`
+and `quotes` (`QuotedPassages` shows them). `Hub._assistant_turn` gives the planners
+`quotes.request(content, quotes)` (the passages, then the message) as the turn's query:
+`parent.run` and `source_request` read it, so the routing step, the workers, the saved
+history and a resumed turn all have the quotes. The heuristics on the user's own words
+(sources named, compile and conversion requests, project lookups) still read `content`.
+A queued follow-up carries the quotes in `task.followup`.
+
 ### Change how a skill works
 
 - **Wording of the method** (what the model is told): edit its `SKILL.md`, then

@@ -119,7 +119,12 @@ type ChatSubmission = {
   files: string[]
   upload_ids: string[]
   reasoning_effort?: ThinkingLevel | 'none'
+  /** Passages of earlier replies quoted with the message (Reply, components/ReplyQuote.tsx; mathagent/quotes.py). */
+  quotes?: ReplyQuote[]
 }
+/** A passage of a reply of the Assistant quoted in a message: the reply's index in the transcript, the passage as the
+ * interface showed it (formulas as their TeX) and the user's comment on it (possibly empty). */
+export type ReplyQuote = { reply: number; text: string; comment: string }
 
 export type Status = {
   version: string
@@ -616,6 +621,8 @@ export type RouteMode = 'investigate' | 'prove' | 'explore' | 'check' | 'literat
   | 'python_lab' | 'sanity_check' | 'web_research'
 
 export type TranscriptItem = AgentOrigin & {
+  /** A message of the user: the passages of earlier replies it quoted (Reply). */
+  quotes?: ReplyQuote[]
   investigation_id?: string
   synthesis?: string
   synthesis_steps?: string[]

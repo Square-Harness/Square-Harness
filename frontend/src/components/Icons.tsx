@@ -80,6 +80,10 @@ export const StackIcon = (p: IconProps) => <Icon {...p}><rect x="4" y="9" width=
 export const InfoIcon = (p: IconProps) => <Icon {...p}><rect x="4" y="4" width="16" height="16" rx="2.5" /><path d="M12 11v5.5M12 7.6v.4" /></Icon>
 export const NotesIcon = (p: IconProps) => <Icon {...p}><rect x="5" y="3.5" width="14" height="17" rx="2" /><path d="M9 8.5h6M9 12h6M9 15.5h3.5" /></Icon>
 export const CommentIcon = (p: IconProps) => <Icon {...p}><path d="M4.5 5.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H12l-4.5 3.5v-3.5h-3a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z" /></Icon>
+/** A speech bubble with a plus: add to the message being written (Reply). */
+export const CommentAddIcon = (p: IconProps) => <Icon {...p}><path d="M12 5.5H4.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3V20l4.5-3.5h7.5a1 1 0 0 0 1-1V12" /><path d="M18 3v6m-3-3h6" /></Icon>
+/** An arrow turning back: reply to a passage. */
+export const ReplyIcon = (p: IconProps) => <Icon {...p}><path d="M9.5 7 4.5 12l5 5" /><path d="M4.5 12h9a6 6 0 0 1 6 6v1" /></Icon>
 // A lightbulb: the Explain skill's mark.
 /** Proof Check: the end-of-proof square, ticked. */
 export const ProofCheckIcon = (p: IconProps) => <Icon {...p}><rect x="4" y="4" width="16" height="16" rx="1.5" /><path d="M8 12.5l3 3 5.2-6.5" /></Icon>

@@ -46,7 +46,7 @@ from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
 from ..openrouter import model_choices
-from .. import images, revisions
+from .. import images, quotes, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, store, texsync
 from .hub import Busy, Hub
@@ -847,7 +847,8 @@ def chat_route(h, body, id):
         raise ValueError('Unknown button')
     task = h.server.hub.route(id, content, _files(body, 'files'), required_mode=mode,
                               required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'), queue=bool(_flag(body, 'queue')),
-                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'), button=button)
+                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'), button=button,
+                              quotes=quotes.checked(body.get('quotes')))
     # A follow-up queued behind the running turn has state 'queued'; cancel it with /api/queue/<task>/cancel.
     return {'ok': True, 'task': task.summary()}
 

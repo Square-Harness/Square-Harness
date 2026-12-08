@@ -56,7 +56,7 @@ from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import bibcheck, briefs, images, revisions
+from .. import bibcheck, briefs, images, quotes as reply_quotes, revisions
 from . import effort, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -841,7 +841,7 @@ class Hub:
             self._schedule_title(self.root, finished.origin_chat)
 
     def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids=(),
-                        button=None):
+                        button=None, quotes=None):
         """Hold a message sent while the conversation is busy; None when it can start now."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
@@ -861,7 +861,7 @@ class Hub:
             with self._publish_uploads(chat, content, files, upload_ids, model) as accepted:
                 image_paths = [name for name in accepted if images.is_image(name)]
                 frozen = images.snapshot(self.root, image_paths) if upload_ids and image_paths else []
-                task.followup = (content, accepted, required_mode, required_effort, frozen, button)
+                task.followup = (content, accepted, required_mode, required_effort, frozen, button, quotes)
                 self.followups[chat_id] = task
         if upload_ids:
             self.bus.publish('files')
@@ -870,11 +870,11 @@ class Hub:
         return task
 
     def _start_followup(self, task):
-        content, files, mode, effort, frozen, button = task.followup
+        content, files, mode, effort, frozen, button, quoted = task.followup
         task.followup = None  # from here on an ordinary Assistant turn with the same ID
         try:
             self._assistant_turn(task.target, content, files, required_mode=mode, required_effort=effort, task=task,
-                                 queued_images=frozen, button=button)
+                                 queued_images=frozen, button=button, quotes=quoted)
         except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
             with self._lock:
                 task.state, task.error, task.finished = 'error', str(exc), time.time()
@@ -2078,22 +2078,25 @@ class Hub:
     # -- Assistant: bounded main agent and existing workers -----------------
 
     def route(self, chat_id, content, files=(), *, required_mode=None, required_effort=None, queue=False,
-              reasoning_effort=None, upload_ids=(), model=None, button=None):
+              reasoning_effort=None, upload_ids=(), model=None, button=None, quotes=None):
         """Start an Assistant turn; with ``queue``, a busy conversation runs it after its current turn. ``button``:
-        the button of the interface that sent this message (orchestrator.TURN_BUTTONS)."""
+        the button of the interface that sent this message (orchestrator.TURN_BUTTONS); ``quotes``: passages of earlier
+        replies quoted with it (quotes.py)."""
         model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
+        reply_quotes.check_replies(store.load_chat(self.root, chat_id).get('transcript') or [], quotes)
         with self._lock:
             waiting = self.followups.get(chat_id)
         if waiting is not None:
             raise Busy('A follow-up message is already queued for this conversation. Cancel it to send another.')
         if queue:
             task = self._queue_followup(chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids,
-                                        button)
+                                        button, quotes)
             if task is not None:
                 return task
         return self._assistant_turn(chat_id, content, files, required_mode=required_mode, required_effort=required_effort,
-                                    reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model, button=button)
+                                    reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model, button=button,
+                                    quotes=quotes)
 
     def resume_assistant(self, chat_id):
         return self._assistant_turn(chat_id, '', resume=True)
@@ -2171,10 +2174,15 @@ class Hub:
                 'report': previous['draft'], 'followup': not full_review_requested(content)}
 
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
-                        reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None):
+                        reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, quotes=None):
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
+        if not resume:
+            reply_quotes.check_replies(chat.get('transcript') or [], quotes)
+        # What the planners read: the message with the passages of earlier replies it quotes (quotes.py). The checks
+        # on the user's own words below read `content`; a resumed turn's saved query already holds the quotes.
+        query = content if resume else reply_quotes.request(content, quotes)
         saved = chat.get('assistant_state') or {}
         resumable = ('interrupted', 'running', 'incomplete')
         if resume:
@@ -2191,6 +2199,7 @@ class Hub:
             if saved.get('images') and not self.image_support(model):
                 raise ProviderChanged(images.UNSUPPORTED)
             content, files = saved['query'], saved.get('files', ())
+            query = content
             reasoning_effort = saved.get('reasoning_effort')
         model = self.selected_model(task.model if task is not None else model)
         reasoning_effort = task.reasoning_effort if task is not None else self._reasoning_effort(reasoning_effort)
@@ -2312,6 +2321,7 @@ class Hub:
                                   **({'reasoning_effort': reasoning_effort} if reasoning_effort is not None else {}),
                                   **({'local_conversion': True} if local_conversion else {}),
                                   **({'compile_job': compile_job} if compile_job else {}),
+                                  **({'quotes': quotes} if quotes else {}),
                                   'images': attached_images, 'project_snapshot': project_snapshot, 'time': store._now()})
                     store.append_items(self.root, chat_id, items,
                                        images=None if local_conversion or compile_job else image_refs,
@@ -2337,7 +2347,7 @@ class Hub:
                 previous = copy.deepcopy(previous)
                 for key in ('history', 'messages'):
                     previous[key] = store.image_history(fresh, previous[key])
-            source_request = previous['query'] if previous else content
+            source_request = previous['query'] if previous else query
             main, _ = self._engine(task, mode='explore', think=False, source_request=source_request)
             if resume:
                 if previous is None or previous.get('id') != saved.get('id'):
@@ -2513,7 +2523,7 @@ class Hub:
                 if not resume and history and history[-1]['role'] == 'user':
                     history.pop()  # the current message is added by the controller
             try:
-                result = parent.run(content, files=files, history=history, state=previous)
+                result = parent.run(query, files=files, history=history, state=previous)
                 if result.get('status') == 'handoff' and result['mode'] == 'investigate':
                     routed = parent.state
                     parent = investigation(routed['proof_routing']['effort'])
