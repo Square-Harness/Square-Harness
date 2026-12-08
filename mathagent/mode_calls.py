@@ -280,8 +280,14 @@ def _receipt(message):
 
 
 def waiting_routed_tasks(state):
-    """Deferred objectives no delegate of this turn took, as far as the controller can tell (see routed_attempts)."""
-    return routed_attempts(state)[1]
+    """Deferred objectives no delegate of this turn took, as far as the controller can tell (see routed_attempts).
+    A later task that is a scheduled run (`later_runs`, stage 3) is left out: its Scheduled card shows it."""
+    waiting = routed_attempts(state)[1]
+    later = (state.get('proof_routing') or {}).get('later') or []
+    runs = state.get('later_runs') or []
+    planned = [(task.get('mode'), task.get('request')) for task, run in zip(later, runs)
+               if run and isinstance(task, dict)]
+    return [task for task in waiting if (task.get('mode'), task.get('request')) not in planned]
 
 
 def _recap_proof_target(state, args, selected):
