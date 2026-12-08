@@ -46,7 +46,7 @@ from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
 from ..openrouter import model_choices
-from .. import images, memory, revisions
+from .. import images, memory, quotes, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
 from . import effort, personalization, projects, runs, store, texsync
 from .agent_views import RUN_STATUS
@@ -885,7 +885,7 @@ def chat_route(h, body, id):
     posted = h.server.hub.post_message(id, content, _files(body, 'files'), required_mode=mode,
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
-                                       button=button)
+                                       button=button, quotes=quotes.checked(body.get('quotes')))
     return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
             'waiting_for_reply': posted['waiting_for_reply']}
 

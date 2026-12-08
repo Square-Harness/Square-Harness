@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { api, ApiError, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { activeTasks, assistantStep, capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
@@ -11,6 +11,7 @@ import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
+import { QuoteChips, QuotedPassages, ReplySelection, restoredQuotes, storedQuotes } from '../components/ReplyQuote'
 import { ModelMark, ThinkingLine } from '../components/ModelMark'
 import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
@@ -27,7 +28,7 @@ import { MemoryNotice } from '../components/Memory'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
-import { loadDraft, saveDraft } from '../drafts'
+import { loadDraft, loadDraftQuotes, saveDraft, saveDraftQuotes } from '../drafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
@@ -191,6 +192,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   useEffect(() => { saveDraft(id, draft) }, [id, draft])
   const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
+  // Passages of replies quoted in the next message (Reply, components/ReplyQuote.tsx).
+  const [quotes, setQuotes] = useState<ReplyQuote[]>(() => restoredQuotes(loadDraftQuotes(id)))
+  useEffect(() => { saveDraftQuotes(id, storedQuotes(quotes)) }, [id, quotes])
+  // The quote whose chip was clicked, edited in the Reply bubble; an edit ends when its quote leaves the box.
+  const [editing, setEditing] = useState<ReplyQuote | null>(null)
+  useEffect(() => { if (editing && !quotes.includes(editing)) setEditing(null) }, [quotes, editing])
+  const endEdit = useCallback(() => setEditing(null), [])
   // Proposed names are display labels. Draft bytes can only be read or discarded by upload ID.
   const staged = useRef(new Map(kept?.staged))
   const inFlight = useRef(new Set<string>())
@@ -500,7 +508,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const stepPausing = step?.status === 'pausing'
   const pausingAll = stepPausing && !own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && !run.stop_requested)
   const stoppingAll = stepPausing && !!own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && run.stop_requested)
-  const send = async (text?: string, button?: TurnButton) => {
+  /** Sends the message box, or `text` for the user (a button's answer; with `reply`, the reply typed under a passage
+   * of a reply, sent with that passage). */
+  const send = async (text?: string, button?: TurnButton, reply?: ReplyQuote) => {
     const model = app.selectedModel?.id
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
@@ -520,9 +530,19 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     // server accepts at that place; it is taken out of the message there. What was typed is what is remembered.
     const content = modeCall && call && raw.slice(call.start + 1, call.end) !== call.mode
       ? raw.slice(0, call.start) + '@' + call.mode + raw.slice(call.end) : typed
-    if (!content.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return
+    // Passages quoted with Reply go with a message typed in the box or under a passage. With nothing typed, the last
+    // comment is the message (and is no longer repeated beside its passage).
+    const sentQuotes = free && (text === undefined || reply) ? quotes : []
+    let quoted = reply ? [...sentQuotes, reply] : sentQuotes, body = content
+    if (quoted.length && !body.trim()) {
+      let at = quoted.length - 1
+      while (at >= 0 && !quoted[at].comment) at--
+      if (at >= 0) { body = quoted[at].comment; quoted = quoted.map((quote, index) => index === at ? { ...quote, comment: '' } : quote) }
+    }
+    if (!body.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return
     const submitted = new Set(attachments)
-    const sent = draft
+    // A reply typed under a passage takes the box's quotes and attachments with it, but leaves the text typed there.
+    const sent = reply ? '' : draft
     const uploads = attachments.flatMap(path => {
       const upload = staged.current.get(path)
       return upload ? [upload] : []
@@ -534,10 +554,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     try {
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
-      const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button }
+      const message = { content: body, files: attachments, upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
+        ...(quoted.length ? { quotes: quoted } : {}) }
       if (free) await api.route(chatId, message, modeCall)
       else await api.send(chatId, message)
-      if (text === undefined) rememberMessage(typed)
+      if ((text === undefined || reply) && typed.trim()) rememberMessage(typed)
+      if (sentQuotes.length) setQuotes((now) => now.filter((quote) => !sentQuotes.includes(quote)))
       // Text typed while the message was being sent stays. At once: a first message's view leaves the start page
       // before the draft effect runs, and takes that text to its conversation.
       saveDraft(id, !id && !departed.current ? '' : unsent(loadDraft(id), sent))
@@ -551,6 +573,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       else if (!id) depart(chatId, typed)
     } catch (reason) {
       const message = (reason as Error).message
+      // A reply typed under a passage is kept, as a quote with its comment, in the message box.
+      if (reply) setQuotes((now) => [...now, { ...reply, comment: text || '' }])
       if (departed.current) {
         // The view was left meanwhile: the message, its attachments and the error go to the next view of this
         // conversation (of a new one, for a first message); a view already open takes them at once.
@@ -663,7 +687,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // Nothing running, paused or queued: no Send button, only the Enter key at the end of the field.
   const keyed = free && id ? !sideControls
     : !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
-  const ready = !(blocked || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support))
+  // A message can go now (whatever the box holds): a reply typed under a passage is sent at once when it can.
+  const sendable = !(blocked || sending || resuming || projectSaving || !!uploading || (hasImages && !app.status?.image_support))
+  const ready = sendable && !(!draft.trim() && !hasImages && !quotes.some((quote) => quote.comment))
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
   // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
@@ -689,6 +715,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       {/* The start page scrolls as a whole column: its thin bar is the column's, not the inner sheet's. */}
       {start && <ScrollThumb key="start-thumb" />}
       <PaneFigure key="figure" chat={id} work={atWork} />
+      <ReplySelection key="reply-quote" root={scroller} enabled={free && !!id} sendable={sendable} editing={editing}
+        onEdit={(quote, changed) => setQuotes((now) => changed ? now.map((item) => item === quote ? changed : item) : now.filter((item) => item !== quote))}
+        onEditEnd={endEdit}
+        onQuote={(quote) => {
+          setQuotes((now) => [...now, quote])
+          composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true })
+        }}
+        onSend={(quote, text) => { void send(text, undefined, quote) }} />
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
@@ -764,6 +798,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </p>}
         <div className="composer-box">
         {!start && chips}
+        <QuoteChips key="quotes" quotes={quotes} disabled={sending} editing={editing} onEdit={setEditing} onRemove={(at) => setQuotes((now) => now.filter((_, index) => index !== at))} />
         {attachments.some((path) => !isImagePath(path)) && <div key="attached" className="composer-attached" role="group" aria-label="Attached to your next message">
           {attachments.filter((path) => !isImagePath(path)).map((path) => (
             <AttachedChip key={path} path={path} size={14} upload={staged.current.get(path)}>
@@ -1087,6 +1122,7 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
           {cover && <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>}
           <strong>@{callName(picked)}</strong>{call?.effort && effortKind(picked as RouteMode) ? <span> · {effortLabel(call.effort)} effort</span> : null}
         </p>}
+        {!!item.quotes?.length && <QuotedPassages quotes={item.quotes} />}
         <Markdown quiet>{literalUnderscores(item.content)}</Markdown>
         {attached.length > 0 && (
           <div className="attachments" role="group" aria-label="Attached to this message">{attached.map(path =>
@@ -1194,8 +1230,11 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
               <pre className="plain">{results[n]?.content ?? 'No result was recorded.'}</pre>
             </Collapse>
           ))}
-          {item.content && (item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
-            : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>)}
+          {item.content && (() => {
+            const body = item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
+              : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>
+            return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
+          })()}
           {index === officeIndex && officeCard}
           {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'
             && step.item.job_id && !step.item.chain).map(step => step.item.job_id!), ...(reviewOffers?.get(index) || [])])]

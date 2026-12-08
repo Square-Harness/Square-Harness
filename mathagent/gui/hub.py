@@ -58,7 +58,7 @@ from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import bibcheck, briefs, images, memory, revisions
+from .. import bibcheck, briefs, images, memory, quotes as reply_quotes, revisions
 from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
@@ -3103,26 +3103,28 @@ class Hub:
     # -- Assistant: bounded main agent and existing workers -----------------
 
     def route(self, chat_id, content, files=(), *, required_mode=None, required_effort=None, queue=False,
-              reasoning_effort=None, upload_ids=(), model=None, button=None):
+              reasoning_effort=None, upload_ids=(), model=None, button=None, quotes=None):
         """Send a message to the Assistant (post_message): it is saved at once and answered by a step of the
         conversation loop, after the reply in progress if one is being written. ``queue`` is accepted and ignored.
         Returns the Task of the step that will answer it."""
         return self.post_message(chat_id, content, files, required_mode=required_mode, required_effort=required_effort,
                                  reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model,
-                                 button=button)['task']
+                                 button=button, quotes=quotes)['task']
 
     def post_message(self, chat_id, content, files=(), *, required_mode=None, required_effort=None,
-                     reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=()):
+                     reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=(), quotes=None):
         """Save a user message and its `message` event in one write (W1) and poke the loop (3.2). Returns
         {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}. `starts`: the planned run
         this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
         is drawn as a short line and never read as the user's words (`notes_off`); `taking`: the inbox events the
-        same write removes (W11)."""
+        same write removes (W11). `quotes`: passages of earlier replies quoted with it (quotes.py), checked against
+        the transcript here and kept on the saved message."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
         if not isinstance(content, str) or not content.strip():
             raise ValueError('Write a nonempty message.')
+        reply_quotes.check_replies(chat.get('transcript') or [], quotes)
         model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
         with self._lock:
@@ -3142,6 +3144,7 @@ class Hub:
                     **({'required_mode': required_mode} if required_mode else {}),
                     **({'required_effort': required_effort} if required_effort else {}),
                     **({'button': button} if button else {}),
+                    **({'quotes': quotes} if quotes else {}),
                     **({'starts': starts, 'start_kind': 'scheduled' if taking else 'card'} if starts else {}),
                     # the memory review never keeps anything from a message sent with notes off
                     **({'notes_off': True} if notes_off else {}),
@@ -3307,7 +3310,8 @@ class Hub:
                     required_mode=item.get('required_mode'), required_effort=item.get('required_effort'), task=task,
                     queued_images=item.get('queued_images') or (),
                     button=None if item.get('starts') else item.get('button'),
-                    chain_id=chain_id, events=ids, during_step=bool(item.get('during_step')), starts=item.get('starts'))
+                    chain_id=chain_id, events=ids, during_step=bool(item.get('during_step')), starts=item.get('starts'),
+                    quotes=None if item.get('starts') else item.get('quotes'))
             except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
                 store.drop_message(self.root, chat_id, chain_id, ids, str(exc))
                 with self._lock:
@@ -3462,7 +3466,7 @@ class Hub:
 
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
                         reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, *,
-                        chain_id=None, events=(), during_step=False, wake=False, carrier=None, starts=None):
+                        chain_id=None, events=(), during_step=False, wake=False, carrier=None, starts=None, quotes=None):
         """One step of a chain, started by the conversation loop (`chain_id`, the inbox `events` it takes): the first
         step of a saved message, a resume step of a paused chain (`resume`), or a wake-up of a waiting chain (`resume`
         and `wake`). `during_step`: the message was sent while another reply was being written.
@@ -3491,6 +3495,10 @@ class Hub:
                 raise ProviderChanged(images.UNSUPPORTED)
             content, files = saved['query'], saved.get('files', ())
             reasoning_effort = saved.get('reasoning_effort')
+        # What the planners read: the message with the passages of earlier replies it quotes (quotes.py), checked when
+        # the message was saved. The checks on the user's own words below read `content`; a resumed step's saved query
+        # already holds the quotes.
+        query = content if resume else reply_quotes.request(content, quotes)
         model = self.selected_model(task.model if task is not None else model)
         reasoning_effort = task.reasoning_effort if task is not None else self._reasoning_effort(reasoning_effort)
         if not isinstance(content, str) or not content.strip():
@@ -3641,7 +3649,7 @@ class Hub:
             # Outside the hub lock: the investigation run is created (taking the message's events) and this Task
             # carries it (5.10). A failed write leaves the Task registered but never launched: unregister it.
             try:
-                rid = self._carry_investigation(task, chat_id, chain_id, carrier, request=content, files=files,
+                rid = self._carry_investigation(task, chat_id, chain_id, carrier, request=query, files=files,
                                                 effort=required_effort or saved.get('required_effort'), taking=events)
             except BaseException:
                 self._advance(task)
@@ -3665,7 +3673,7 @@ class Hub:
                 previous = copy.deepcopy(previous)
                 for key in ('history', 'messages'):
                     previous[key] = store.image_history(fresh, previous[key])
-            source_request = previous['query'] if previous else content
+            source_request = previous['query'] if previous else query
             main, _ = self._engine(task, mode='explore', think=False, source_request=source_request)
             if resume:
                 if previous is None or previous.get('id') != saved.get('id'):
@@ -3990,12 +3998,12 @@ class Hub:
                             **({'images': copy.deepcopy(i.get('images', []))} if i['role'] == 'user' else {})}
                            for i in context['transcript'] if i.get('role') in ('user', 'assistant') and not i.get('discarded')]
             try:
-                result = parent.run(content, files=files, history=history, state=previous, wake=wake)
+                result = parent.run(query, files=files, history=history, state=previous, wake=wake)
                 if result.get('status') == 'handoff' and result['mode'] == 'investigate':
                     routed = parent.state
                     # The routed request becomes an investigation run carried by this Task (5.10); the conversation
                     # loop is free from here on.
-                    self._carry_investigation(task, chat_id, chain_id, None, request=content, files=files,
+                    self._carry_investigation(task, chat_id, chain_id, None, request=query, files=files,
                                               effort=routed['proof_routing']['effort'], taking=list(taking))
                     taking.clear()
                     self.runs.step_ended(task)
