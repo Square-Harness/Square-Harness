@@ -1083,7 +1083,8 @@ message that declines it ("do not run code", "by hand").
    the reply being written included. A reply paused before it wrote anything
    keeps your message, and **Resume all** answers it. When the model provider
    pauses a job (busy, rate limit), a line or the Assistant says so, and
-   **Resume all** continues it. After a restart, work that was running comes
+   **Resume all** continues it. A job whose progress cannot be saved (a full
+   disk) pauses the same way before its next model call. After a restart, work that was running comes
    back paused and nothing starts until **Resume all**; work begun on another
    model endpoint waits, with a line (or, for a job, its card) saying why, until
    you resume it there.

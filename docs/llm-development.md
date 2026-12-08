@@ -1446,7 +1446,11 @@ keeps its chain's `transport`; Resume all compares it with the current one (`Hub
 instead of `resume`: the run stays `paused/retryable_error` with a `provider_changed` error its card shows, nothing
 is launched, and Resume all tries again. `Hub._run_delegated` checks the same before building its client. Paths:
 `Memory._names` takes `projects/<slug>` or `projects/<id>` only as a whole path component (`projects/core` is not in
-`projects/corelab/…`), for `named_notebooks` and the not-named check.
+`projects/corelab/…`), for `named_notebooks` and the not-named check. Saves: a run checkpoint that cannot be written
+(`RunContext.save` → `RunContext.failed`) sets the handle's `save_error` and its cancel, so the worker's client refuses
+its next call; `RunExecutor._execute` then ends the run `pause_by_itself` with a `save_failed` error (its chain is
+woken with `run_paused`), and Resume all continues from the last saved checkpoint. A run already pausing or stopping
+keeps that end.
 
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
 (`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,

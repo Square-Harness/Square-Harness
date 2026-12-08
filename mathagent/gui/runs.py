@@ -476,6 +476,7 @@ class RunHandle:
         self.cancel = threading.Event()           # this run only
         self.killed = False
         self.reason = 'user'                      # reason of the pause in progress
+        self.save_error = None                    # why its checkpoint could not be saved (RunContext.failed)
         self.job_id = None
         self.final_card = {}                      # card fields run_worker asked for at its end
         self.done = threading.Event()
@@ -570,6 +571,18 @@ class RunContext:
             store.save_run_checkpoint(self.hub.root, self.chat_id, self.run_id, saved)
         except (OSError, ValueError, store.NotFound) as exc:
             print(f'Run {self.run_id}: checkpoint not saved: {exc}', file=sys.stderr, flush=True)
+            self.failed(exc)
+
+    def failed(self, exc):
+        """A checkpoint that could not be saved stops the worker before its next model call (its client, its slot and
+        its tools check the run's cancel), so that no more work goes unsaved: the run then pauses by itself with the
+        reason (RunExecutor._execute) and Resume all continues it from its last saved checkpoint. The worker's own
+        last save (Hub._run_delegated) tries again. A run already pausing or stopping keeps that end."""
+        handle = self.handle
+        if handle.cancel.is_set():
+            return
+        handle.save_error = getattr(exc, 'strerror', None) or type(exc).__name__
+        handle.cancel.set()
 
 
 class RunExecutor:
@@ -1087,8 +1100,15 @@ class RunExecutor:
                 self._end(chat_id, run_id, event, value=value, result=result, card=card, **kwargs)
             except KeyboardInterrupt:
                 handle.outcome = ('interrupt', None)
-                self._end(chat_id, run_id, 'interrupted', card=dict(handle.final_card) or None,
-                          reason=handle.reason if handle.cancel.is_set() else 'interrupted')
+                if handle.save_error and not handle.killed:
+                    # Stopped because its checkpoint could not be saved (RunContext.failed): paused, with the reason.
+                    self._end(chat_id, run_id, 'pause_by_itself', card=dict(handle.final_card) or None, error={
+                        'code': 'save_failed', 'retryable': True,
+                        'message': f'Its progress could not be saved ({handle.save_error}), so it paused before its '
+                                   'next model call. Resume all continues it from its last saved step.'})
+                else:
+                    self._end(chat_id, run_id, 'interrupted', card=dict(handle.final_card) or None,
+                              reason=handle.reason if handle.cancel.is_set() else 'interrupted')
             except BaseException as exc:  # noqa: BLE001 - recorded on the run, then raised in the turn
                 handle.outcome = ('error', exc)
                 self._end(chat_id, run_id, 'fail', card=dict(handle.final_card) or None,
