@@ -4175,7 +4175,8 @@ class Hub:
                 return 0
 
         def describe(record):
-            name = store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work')
+            name = ('Investigation' if record.get('kind') == 'investigation'
+                    else store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'))
             owner = record.get('for')
             if record.get('kind') in ('card', 'page'):
                 whose = 'started from its card'
@@ -4266,6 +4267,8 @@ class Hub:
                              'user asks):')
                 lines.extend(proposals)
             for ident, state in chains.items():
+                if state.get('investigation') or store.investigation_run(chat, ident):
+                    continue  # an investigation is a run, listed under "Work not finished" (5.10)
                 if ident != chain_id and state.get('status') in ('interrupted', 'incomplete', 'running') \
                         and store.chain_open(chat, state):
                     lines.append(f'A request paused before its reply: "{(state.get("query") or "")[:300]}" '
