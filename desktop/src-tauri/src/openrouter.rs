@@ -179,15 +179,46 @@ enum RequestOutcome {
     Complete(Result<String, CallbackError>),
 }
 
-fn handle_callback_connection(mut stream: TcpStream, expected_state: &str) -> RequestOutcome {
+/// The request head (up to the blank line, at most 8 KiB). On macOS an accepted socket inherits
+/// the listener's non-blocking mode, so blocking reads with a timeout are set first: otherwise a
+/// browser whose request had not arrived yet would be dropped without an answer.
+fn read_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    stream.set_nonblocking(false).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let mut buf = [0u8; 8192];
-    let n = match stream.read(&mut buf) {
-        Ok(n) if n > 0 => n,
-        _ => return RequestOutcome::Ignore,
+    let mut head = Vec::new();
+    let mut buf = [0u8; 2048];
+    while head.len() < 8192 && !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => head.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    (!head.is_empty()).then_some(head)
+}
+
+/// Answer, then close without a reset: say we are done writing and drain what the browser
+/// still sends (a reset can make it show an error instead of the page).
+fn finish(mut stream: TcpStream) {
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut buf = [0u8; 1024];
+    while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+}
+
+fn handle_callback_connection(mut stream: TcpStream, expected_state: &str) -> RequestOutcome {
+    let outcome = answer_callback(&mut stream, expected_state);
+    finish(stream);
+    outcome
+}
+
+fn answer_callback(stream: &mut TcpStream, expected_state: &str) -> RequestOutcome {
+    let Some(buf) = read_head(stream) else {
+        return RequestOutcome::Ignore;
     };
-    let head = String::from_utf8_lossy(&buf[..n]);
+    let head = String::from_utf8_lossy(&buf);
     let Some(first_line) = head.lines().next() else {
         return RequestOutcome::Ignore;
     };
@@ -197,7 +228,7 @@ fn handle_callback_connection(mut stream: TcpStream, expected_state: &str) -> Re
     };
     if method != "GET" {
         write_html(
-            &mut stream,
+            stream,
             "405 Method Not Allowed",
             "Method not allowed",
             "This local callback accepts GET requests only.",
@@ -206,7 +237,7 @@ fn handle_callback_connection(mut stream: TcpStream, expected_state: &str) -> Re
     }
     let Ok(parsed) = Url::parse(&format!("http://127.0.0.1{target}")) else {
         write_html(
-            &mut stream,
+            stream,
             "400 Bad Request",
             "Invalid request",
             "Could not parse the callback URL.",
@@ -215,7 +246,7 @@ fn handle_callback_connection(mut stream: TcpStream, expected_state: &str) -> Re
     };
     if parsed.path() != "/callback" {
         write_html(
-            &mut stream,
+            stream,
             "404 Not Found",
             "Not found",
             "Waiting for the OpenRouter sign-in callback.",
@@ -238,7 +269,7 @@ fn handle_callback_connection(mut stream: TcpStream, expected_state: &str) -> Re
     if let Some(err) = error {
         let detail = error_description.unwrap_or(err);
         write_html(
-            &mut stream,
+            stream,
             "200 OK",
             "Sign-in cancelled",
             "OpenRouter did not authorize Square Harness. You can close this tab and return to the app.",
@@ -250,7 +281,7 @@ fn handle_callback_connection(mut stream: TcpStream, expected_state: &str) -> Re
         .is_some_and(|s| constant_time_eq(s.as_bytes(), expected_state.as_bytes()));
     if !state_ok {
         write_html(
-            &mut stream,
+            stream,
             "400 Bad Request",
             "Sign-in could not be verified",
             "The sign-in state did not match. Close this tab and try connecting again from Square Harness.",
@@ -259,7 +290,7 @@ fn handle_callback_connection(mut stream: TcpStream, expected_state: &str) -> Re
     }
     let Some(code) = code.filter(|c| !c.trim().is_empty()) else {
         write_html(
-            &mut stream,
+            stream,
             "400 Bad Request",
             "Missing authorization code",
             "OpenRouter did not include an authorization code. Close this tab and try connecting again.",
@@ -267,7 +298,7 @@ fn handle_callback_connection(mut stream: TcpStream, expected_state: &str) -> Re
         return RequestOutcome::Complete(Err(CallbackError::MissingCode));
     };
     write_html(
-        &mut stream,
+        stream,
         "200 OK",
         "Connected to Square Harness",
         "Authorization received. You can close this tab and return to Square Harness.",
@@ -552,6 +583,37 @@ mod tests {
             handle.join().unwrap(),
             Err(CallbackError::Refused("User cancelled".into()))
         );
+    }
+
+    #[test]
+    fn a_request_that_arrives_after_the_connection_is_still_answered() {
+        // A browser may open the connection before sending its request; on macOS the accepted
+        // socket starts non-blocking, which once dropped such a request without an answer.
+        let prepared = prepare_oauth(None, None).unwrap();
+        let port = prepared.listener.local_addr().unwrap().port();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        let expected = prepared.pkce.state.clone();
+        let state = expected.clone();
+        let handle = thread::spawn(move || {
+            wait_for_callback(
+                prepared.listener,
+                &expected,
+                &cancel_bg,
+                Duration::from_secs(5),
+            )
+        });
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        stream
+            .write_all(format!("GET /callback?code=late&state={state} HTTP/1.1\r\n").as_bytes())
+            .unwrap();
+        thread::sleep(Duration::from_millis(100));
+        stream.write_all(b"Host: localhost\r\n\r\n").unwrap();
+        let mut out = String::new();
+        stream.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        assert_eq!(handle.join().unwrap(), Ok("late".to_string()));
     }
 
     #[test]
