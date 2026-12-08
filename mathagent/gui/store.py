@@ -1486,12 +1486,18 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
 
 
 @_locked_chat
-def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), taking=()):
+def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), taking=(), expire_before=None,
+                live=None):
     """The end of a step of a chain, in one write (W5): its new messages (``messages[committed:]`` without the
     foreign ones) appended to the history with ``chain`` and shown as transcript items (``commit``; a step that did
     not finish adds only ``items``, its discarded reply and notice), its notices, the chain's state with ``committed``
     and ``seen_history``, the events it took removed, the chains settled. A chain that ended its step with runs
-    still open or events pending is saved ``waiting``. Returns the saved state."""
+    still open or events pending is saved ``waiting``. Returns the saved state.
+
+    Stage 3 (W12): a committed step's proposals (``state['proposals']`` entries without ``run``) become proposed
+    records with their cards after the step's items, and each entry gets its ``run``; a first step that started or
+    scheduled work (``state['expires_proposals']``) expires the proposals made before ``expire_before`` (the time of
+    the chain's user message; None for a start message: nothing expires)."""
     chat = load_chat(root, chat_id)
     state = copy.deepcopy(state)
     chain = state.get('id')
@@ -1514,6 +1520,8 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
         if item.get('role') != 'user':
             item.setdefault('chain', chain)
     chat['transcript'].extend(new_items)
+    if commit:
+        _commit_proposals(chat, state, expire_before, live)
     state['seen_history'] = len(chat['history'])
     take_events(chat, taking)
     _step_status(chat, state)
@@ -1521,6 +1529,27 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
     _bump(chat)
     _save_chat(root, chat)
     return state
+
+
+def _commit_proposals(chat, state, expire_before, live):
+    """W12, in commit_step's write: expiry first (P11, 4.4), then the step's proposals as records and cards."""
+    chain = state.get('id')
+    entries = [entry for entry in state.get('proposals') or [] if isinstance(entry, dict)]
+    expires = state.pop('expires_proposals', None)
+    if not expires and not entries:
+        return
+    records = _ensure_runs(chat, live)
+    if expires and expire_before is not None:
+        expire_proposals(chat, expire_before)
+    fresh = [entry for entry in entries if not entry.get('run') and isinstance(entry.get('action'), dict)]
+    if not fresh:
+        return
+    made = _make_planned(chat, records, [{
+        'event': 'propose', 'action': {**entry['action'], **({'reason': entry['reason']} if entry.get('reason') else {})},
+        'origin': {'by': 'proposal', 'chain': chain, 'call': entry.get('call')}, 'for': None, 'exact': True,
+        'card': {'chain': chain}} for entry in fresh])
+    for entry, record in zip(fresh, made):
+        entry['run'] = record['id']
 
 
 def _step_status(chat, state):
@@ -2280,6 +2309,16 @@ def create_planned(root, chat_id, specs, *, live=None, items=()):
     chat = load_chat(root, chat_id)
     records = _ensure_runs(chat, live)
     chat['transcript'].extend(dict(item) for item in items)
+    made = _make_planned(chat, records, specs)
+    _settle_chains(chat)
+    _bump(chat)
+    _save_chat(root, chat)
+    return chat, [copy.deepcopy(chat['runs'][r['id']]) for r in made]
+
+
+def _make_planned(chat, records, specs):
+    """In the caller's write: the planned records of `specs` (create_planned) and their cards. Returns the records
+    (an existing one for a spec whose call already made it)."""
     made = []
     stamp = _now()
     for spec in specs:
@@ -2306,10 +2345,7 @@ def create_planned(root, chat_id, specs, *, live=None, items=()):
                                        'effort': action.get('effort'), 'reason': action.get('reason'), 'planned': True,
                                        'time': stamp, **card, 'run': rid})
         made.append(record)
-    _settle_chains(chat)
-    _bump(chat)
-    _save_chat(root, chat)
-    return chat, [copy.deepcopy(chat['runs'][r['id']]) for r in made]
+    return made
 
 
 @_locked_chat

@@ -278,6 +278,13 @@ After starting work, end your reply without writing anything: the user sees the 
 reaches you as a read_result call and a delegate result; then report it, or start the next work. Do not wait, poll or
 repeat a run that is still working; the work status line lists them. Pause or stop runs only when the user asks in
 words, with pause_run or stop_run.
+
+Work can also be proposed or scheduled. Delegate what the user asks for. Use propose_run for work you suggest
+yourself or that is costly; the user starts it with its button or in words. When the user asks for work to follow
+other work ("then write it up"), delegate the first part and schedule the rest with schedule_run in the same reply.
+Scheduled work waits for the runs it names; when they have ended you get a read_result that says it is due, with
+their results: start it with start_run, writing in its request what it needs from them. Start, schedule or cancel
+work only when the user asks in words (start_run, schedule_run, cancel_run); a proposal keeps its skill.
 """
 
 # The Assistant's controls on the user's words (7.3 of the stage-2 specification): offered only in a step that answers
@@ -1087,18 +1094,123 @@ class Orchestrator:
                          if e.get('run') and e.get('origin') != 'investigation')
         return list(dict.fromkeys(found))
 
+    def _proposable(self):
+        """The skills a proposal or a scheduled run may name: those the user could call in this interface (4.1)."""
+        from .router import EXPLICIT_MODES, OFFERED_MODES
+        return [*OFFERED_MODES, *EXPLICIT_MODES, *(['python_lab'] if self._numerics() is not None else [])]
+
     def _planned_tools(self):
-        """The run-state tools offered in this step (6.2); none with a skill the user selected."""
+        """The run-state tools offered in this step (6.2); none with a skill the user selected. propose_run in every
+        step; start_run for due runs (and, in a step that answers the user's message, every planned record);
+        schedule_run and cancel_run only in a step that answers the user's message."""
         if self.state.get('required_mode') or not getattr(self, 'background_runs', False):
             return []
-        tools = []
+        run_tools = getattr(self, 'run_tools', None) or {}
+        first = run_tools.get('step_kind') == 'first'
+        skills = self._proposable()
+        files = {'type': 'array', 'items': {'type': 'string'}}
+        effort = {'type': 'string', 'enum': ['low', 'medium', 'high']}
+        run = {'type': 'string', 'description': 'Its id from the work status line, such as r7.'}
+        tools = [schema('propose_run', 'Propose work the user did not ask for, or costly work: a card with Start '
+                        'buttons appears under your reply. The user starts it.', {
+                            'skill': {'type': 'string', 'enum': skills}, 'request': {'type': 'string'}, 'files': files,
+                            'effort': effort,
+                            'reason': {'type': 'string', 'description': 'One sentence for the card: why this work.'}},
+                        ['skill', 'request'])]
         if self._startable_runs():
             tools.append(schema('start_run', 'Start a proposed or scheduled run: when the user asks for it, or when '
                                 'scheduled work is due. It keeps its skill.', {
-                                    'run': {'type': 'string', 'description': 'Its id from the work status line, such as r7.'},
+                                    'run': run,
                                     'request': {'type': 'string', 'description':
                                                 'The request for the worker; omit it to keep the saved one.'}}, ['run']))
+        if first and callable(run_tools.get('schedule')):
+            tools.append(schema('schedule_run', 'Schedule work to start by itself after runs of this conversation have '
+                                'ended, when the user asks for that ("then write it up"). Name a proposal by run, or '
+                                'give skill and request.', {
+                                    'run': copy.deepcopy(run), 'skill': {'type': 'string', 'enum': list(skills)},
+                                    'request': {'type': 'string'}, 'files': copy.deepcopy(files),
+                                    'effort': copy.deepcopy(effort),
+                                    'after': {'type': 'array', 'items': {'type': 'string'}, 'description':
+                                              'Run ids to wait for; default: the runs working or paused now, and '
+                                              'those started in this reply.'}}, []))
+        if first and callable(run_tools.get('cancel')):
+            tools.append(schema('cancel_run', 'Cancel a proposed or scheduled run. Only when the user asks for it.',
+                                {'run': copy.deepcopy(run)}, ['run']))
         return tools
+
+    def _planned_action(self, args, name):
+        """A proposal's or a new scheduled run's action from propose_run / schedule_run arguments, checked as a
+        delegation is (skill among those the user could call, files readable); raises ValueError."""
+        skill = args.get('skill')
+        if skill not in self._proposable():
+            raise ValueError(f'{name} requires a skill among: ' + ', '.join(self._proposable()))
+        request = args.get('request')
+        if not isinstance(request, str) or not request.strip():
+            raise ValueError(f'{name} requires a nonempty request')
+        effort = args.get('effort', 'high')
+        if effort not in ('low', 'medium', 'high'):
+            raise ValueError('effort must be low, medium or high')
+        files = args.get('files', [])
+        if not isinstance(files, list):
+            raise ValueError('files must be a list of workspace references')
+        reason = args.get('reason') if isinstance(args.get('reason'), str) and args['reason'].strip() else \
+            'Proposed by the assistant.' if name == 'propose_run' else 'Scheduled at the user\'s request.'
+        check = {'mode': 'explore' if skill == 'python_lab' else skill, 'request': request.strip(), 'files': list(files),
+                 'effort': effort, 'reason': reason}
+        Orchestrator._validate_delegate(self, check)
+        return {'mode': skill, 'request': request.strip(), 'files': check['files'], 'effort': effort, 'reason': reason}
+
+    def _batch_runs(self):
+        """The runs started by the delegations of the batch being completed (schedule_run's default `after`)."""
+        calls = {p['call'].get('id') for p in self.state.get('pending_calls') or []}
+        return [c['run'] for c in self.state['children']
+                if c.get('run') and (c.get('call_id') in calls) and c.get('status') == 'running']
+
+    def _note_start(self):
+        """A run started or scheduled by this step (under the state lock): the step ends after its round; a step that
+        answers the user's message expires the older proposals at its commit (P11, 4.4)."""
+        self._started_runs += 1
+        if (getattr(self, 'run_tools', None) or {}).get('step_kind') == 'first':
+            self.state['expires_proposals'] = True
+
+    def _planned_call(self, name, args, pending):
+        """propose_run, schedule_run, cancel_run (4.1). A proposal is kept in the state and written at the step's
+        end (W12); schedule_run and cancel_run act through the interface's hooks at once."""
+        run_tools = getattr(self, 'run_tools', None) or {}
+        call_id = pending['call'].get('id')
+        if name == 'propose_run':
+            if set(args) - {'skill', 'request', 'files', 'effort', 'reason'}:
+                raise ValueError('propose_run takes skill, request, and optionally files, effort and reason')
+            action = self._planned_action(args, name)
+            with self._state_lock:
+                proposals = self.state.setdefault('proposals', [])
+                if not any(p.get('call') == call_id for p in proposals):
+                    proposals.append({'call': call_id, 'action': action, 'reason': action['reason']})
+                self._save()
+            return {'status': 'proposed', 'note': 'Its card, with Start buttons, is shown under your reply. The user '
+                                                  'starts it.'}
+        if name == 'cancel_run':
+            if set(args) != {'run'} or not isinstance(args['run'], str) or not args['run'].strip():
+                raise ValueError('cancel_run requires the run id')
+            return run_tools['cancel'](args['run'].strip())
+        if set(args) - {'run', 'skill', 'request', 'files', 'effort', 'after'}:
+            raise ValueError('schedule_run takes run, or skill and request (files, effort), and optionally after')
+        after = args.get('after')
+        if after is not None and (not isinstance(after, list) or not all(isinstance(a, str) and a.strip() for a in after)):
+            raise ValueError('after must be a list of run ids')
+        spec = {'call': call_id, 'after': [a.strip() for a in after] if after is not None else None,
+                'batch': self._batch_runs()}
+        if args.get('run') is not None:
+            if not isinstance(args['run'], str) or not args['run'].strip() or set(args) - {'run', 'after'}:
+                raise ValueError('schedule_run with run takes only run and after')
+            spec['run'] = args['run'].strip()
+        else:
+            spec['action'] = self._planned_action(args, name)
+        result = run_tools['schedule'](spec)
+        with self._state_lock:
+            self._note_start()
+            self._save()
+        return result
 
     def _workspace_excerpt(self, workspace, name, args):
         """A failed ordinary read of a selected PDF enables page-by-page OCR for the Assistant."""
@@ -2165,7 +2277,7 @@ class Orchestrator:
                     with self._state_lock:
                         child['status'] = 'running'
                         child['run'] = value['run']
-                        self._started_runs += 1
+                        self._note_start()
                         self._save()
                     return {'run': value['run'], 'child_id': child['id'], 'mode': child['action']['mode'],
                             'job_id': child.get('job_id'), 'status': 'started',
@@ -2273,6 +2385,16 @@ class Orchestrator:
                     raise ValueError(f'Run {rid} cannot be started in this step: it is unknown, already started or '
                                      'ended, or not due.')
                 result = self._start_planned_child(rid, (args.get('request') or '').strip() or None, pending=pending)
+                with self._state_lock:
+                    pending['result'] = copy.deepcopy(result)
+                    self._save()
+                return result
+            if name in ('propose_run', 'schedule_run', 'cancel_run'):
+                if name not in {item['function']['name'] for item in self._tools()}:
+                    raise ValueError(f'{name} is not available in this step')
+                if isinstance(pending.get('result'), dict):
+                    return copy.deepcopy(pending['result'])  # Resumed: never act twice.
+                result = self._planned_call(name, args, pending)
                 with self._state_lock:
                     pending['result'] = copy.deepcopy(result)
                     self._save()
@@ -2480,9 +2602,30 @@ class Orchestrator:
 
     def _complete_pending(self, allow_tools=True):
         self._plan_pending()
+        # Two passes (6.2): the run-state tools run after the batch's other calls, so that schedule_run's default
+        # `after` includes the runs this reply just delegated. Results are matched to calls by id.
+        for planned_pass in (False, True):
+            self._complete_pass(allow_tools, planned_pass)
+        # A model can react only after the whole round. Save the decision together with clearing
+        # the batch, so resuming between two results neither loses nor counts progress twice.
+        batch = self.state['pending_calls']
+        if batch:
+            self.state['stagnant_rounds'] = (0 if any(p.get('progress', True) for p in batch)
+                                              else self.state['stagnant_rounds'] + 1)
+            self.state['pending_calls'] = []
+            if self.state['stagnant_rounds'] >= 3:
+                self.state['force_final'] = True
+                if not self._has_findings():
+                    self._warning('The last three rounds failed or repeated earlier work. Reporting what remains unresolved.')
+        self._save()
+
+    def _complete_pass(self, allow_tools, planned_pass):
         offset = 0
         while offset < len(self.state['pending_calls']):
             pending = self.state['pending_calls'][offset]
+            if (pending['call']['function']['name'] in PLANNED_TOOLS) != planned_pass:
+                offset += 1
+                continue
             if self.concurrency > 1 and pending['call']['function']['name'] == 'delegate':
                 end = offset + 1
                 while (end < len(self.state['pending_calls'])
@@ -2509,18 +2652,6 @@ class Orchestrator:
                 self._save()
             result = self._execute(pending)
             self._append_result(pending, result)
-        # A model can react only after the whole round. Save the decision together with clearing
-        # the batch, so resuming between two results neither loses nor counts progress twice.
-        batch = self.state['pending_calls']
-        if batch:
-            self.state['stagnant_rounds'] = (0 if any(p.get('progress', True) for p in batch)
-                                              else self.state['stagnant_rounds'] + 1)
-            self.state['pending_calls'] = []
-            if self.state['stagnant_rounds'] >= 3:
-                self.state['force_final'] = True
-                if not self._has_findings():
-                    self._warning('The last three rounds failed or repeated earlier work. Reporting what remains unresolved.')
-        self._save()
 
     def _made_progress(self, pending, result):
         """Track fresh work, including evidence returned by an incomplete public lookup."""
@@ -3143,7 +3274,7 @@ class Orchestrator:
                 child['status'] = 'running'
                 child['run'] = value['run']
                 child.pop('start', None)
-                self._started_runs += 1
+                self._note_start()
                 drop()
                 self._save()
             return {'run': value['run'], 'child_id': child['id'], 'mode': child['action']['mode'],

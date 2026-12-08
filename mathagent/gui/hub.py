@@ -1536,6 +1536,92 @@ class Hub:
         return {'state': {k: v for k, v in view.items() if k != 'run_states'}, 'run_states': view['run_states'],
                 **({'task': task.summary()} if task is not None else {})}
 
+    @staticmethod
+    def _planned_runs(chat):
+        """The planned records a step that answers the user's message may start with start_run (6.2): every proposal
+        and scheduled record not of an investigation, with its saved action."""
+        found = []
+        for rid, record in store.run_records(chat).items():
+            origin = (record.get('origin') or {}).get('by')
+            if record.get('state') in runs.PLANNED and origin != 'investigation':
+                found.append({'run': rid, 'skill': record.get('skill'), 'action': store.planned_action(record),
+                              'state': record.get('state'), 'reason': record.get('reason'), 'for': record.get('for'),
+                              'offer': record.get('offer'), 'exact': bool(record.get('exact')), 'origin': origin})
+        return found
+
+    def schedule_runs(self, chat_id, chain_id, spec):
+        """The Assistant's schedule_run (4.1 of the stage-3 specification): a proposal named by `run` (W13), or a new
+        scheduled record with its card (W14), for this chain, after the runs named (default: those waiting, running,
+        pausing or paused, and those the same reply started). Raises ValueError (a tool error) on a refusal."""
+        with self._control_lock(chat_id):
+            chat, seen = self._seen_runs(chat_id)
+            rid = spec.get('run')
+            if rid is not None:
+                record = seen.get(rid)
+                if record is None:
+                    raise ValueError(f'There is no run {rid} in this conversation.')
+                if record.get('state') != 'proposed' or (record.get('origin') or {}).get('by') == 'investigation':
+                    raise ValueError(f'Run {rid} is not a proposal ({record.get("state")}): only a proposal can be '
+                                     'scheduled; give skill and request for new work.')
+            if spec.get('after') is None:
+                after = [other for other, r in seen.items()
+                         if r.get('state') in ('waiting', 'running', 'pausing', 'paused')]
+                after += [other for other in spec.get('batch') or [] if other in seen]
+            else:
+                after = []
+                for other in spec['after']:
+                    found = seen.get(other)
+                    if found is None:
+                        raise ValueError(f'There is no run {other} in this conversation.')
+                    if found.get('state') not in runs.CURRENT_WORK:
+                        raise ValueError(f'Run {other} is {found.get("state")}: name runs that are waiting, running, '
+                                         'paused or scheduled.')
+                    after.append(other)
+            after = [other for other in dict.fromkeys(after) if other != rid]
+            if not after:
+                raise ValueError('Nothing is running: start it now with delegate or start_run.')
+            if rid is not None:
+                try:
+                    _, record, _ = store.run_change(self.root, chat_id, rid, 'schedule', kwargs={'after': after},
+                                                card={'status': 'scheduled'}, live=self.runs.live_check,
+                                                fields={'for': chain_id, 'exact': False, 'origin': {
+                                                    'by': 'schedule', 'chain': chain_id, 'call': spec.get('call'),
+                                                    'from': copy.deepcopy(record.get('origin'))}})
+                except runs.Refused as exc:
+                    raise ValueError(f'Run {rid} cannot be scheduled now.') from exc
+            else:
+                _, made = store.create_planned(self.root, chat_id, [{
+                    'event': 'schedule', 'action': spec['action'], 'after': after, 'for': chain_id,
+                    'origin': {'by': 'schedule', 'chain': chain_id, 'call': spec.get('call')},
+                    'card': {'chain': chain_id}}], live=self.runs.live_check)
+                record = made[0]
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+        return {'run': record['id'], 'status': 'scheduled', 'after': list(record.get('after') or after),
+                'note': 'Its card says it is scheduled. It starts by itself once these runs have ended.'}
+
+    def cancel_planned(self, chat_id, rid):
+        """The Assistant's cancel_run: a proposed or scheduled record is cancelled (W13, no version). Started work is
+        stopped with stop_run. Raises ValueError (a tool error) on a refusal."""
+        with self._control_lock(chat_id):
+            chat, seen = self._seen_runs(chat_id)
+            record = seen.get(rid)
+            if record is None:
+                raise ValueError(f'There is no run {rid} in this conversation.')
+            if record.get('state') not in runs.PLANNED:
+                raise ValueError(f'Run {rid} is {record.get("state")}: only proposed or scheduled work can be '
+                                 'cancelled; stop started work with stop_run.')
+            if (record.get('origin') or {}).get('by') == 'investigation':
+                raise ValueError(f'Run {rid} belongs to the investigation plan.')
+            try:
+                store.run_change(self.root, chat_id, rid, 'cancel', kwargs={'reason': 'user'},
+                                 card={'status': 'cancelled'}, live=self.runs.live_check)
+            except runs.Refused as exc:
+                raise ValueError(f'Run {rid} cannot be cancelled now.') from exc
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+        return {'run': rid, 'state': 'cancelled'}
+
     def _run_view(self, chat_id):
         """The conversation state with the run states of its cards (a run button's answer, or its 409)."""
         chat = store.load_chat(self.root, chat_id)
@@ -3473,14 +3559,24 @@ class Hub:
                     state['notes_context'] = main.notes_context
                 return state
 
+            # Proposals older than this chain's message expire at its first step's commit when that step starts or
+            # schedules work; never for a start message (4.4 of the stage-3 specification).
+            user_at = store.chain_user_index(fresh, chain_id) if chain_id else len(fresh['transcript'])
+            user_item = fresh['transcript'][user_at] if user_at < len(fresh['transcript']) else {}
+            expire_before = None if user_item.get('starts') else user_item.get('time')
+
             def commit(calls, notices, *, items=(), committing=True):
-                # The step's end (W5): its messages, items and notices, the chain's state, the events it took.
+                # The step's end (W5): its messages, items and notices, the chain's state, the events it took, its
+                # proposals as records and cards (W12).
                 with checkpoint_lock:
                     saved = store.commit_step(root, chat_id, snapshot(), calls, notices, commit=committing,
-                                              items=items, taking=taking)
+                                              items=items, taking=taking, expire_before=expire_before,
+                                              live=self.runs.live_check)
                     taking.clear()
-                    for key in ('committed', 'seen_history', 'status'):
-                        parent.state[key] = saved.get(key)
+                    for key in ('committed', 'seen_history', 'status', 'proposals'):
+                        if key in saved or key in parent.state:
+                            parent.state[key] = saved.get(key)
+                    parent.state.pop('expires_proposals', None)
                 self.bus.publish('chat_saved', chat=chat_id)
 
             def checkpoint(state=None, *, ending=False):
@@ -3571,10 +3667,17 @@ class Hub:
                     parent.starts = self._starts_info(fresh, starts)
             if selected_mode != 'investigate':
                 parent.background_runs = True  # delegate returns at once (5.1)
-                if getattr(task, 'step_kind', None) == 'first':
+                step_kind = getattr(task, 'step_kind', None)
+                if step_kind == 'first':
                     # pause_run / stop_run only in a step that answers the user's message (7.3), never in a wake-up
                     # or resume step; _tools leaves them out with an @skill.
                     parent.run_controls = lambda run, action: self.control_run(chat_id, run, action)
+                # The run-state tools (6.2 of the stage-3 specification): schedule_run and cancel_run only in a step
+                # that answers the user's message; start_run may then start any planned record listed here.
+                parent.run_tools = {'step_kind': step_kind, **({
+                    'schedule': lambda spec: self.schedule_runs(chat_id, chain_id, spec),
+                    'cancel': lambda run: self.cancel_planned(chat_id, run)} if step_kind == 'first' else {})}
+                parent.planned_runs = self._planned_runs(fresh) if step_kind == 'first' else []
             parent.seen_history = len(fresh.get('history') or [])
             wake_inputs = (self._wake_inputs(fresh, chain_id, previous, task.events)
                            if resume and previous is not None and chain_id else None)
@@ -4037,23 +4140,71 @@ class Hub:
                 where = 'paused'
             return f'- {record.get("id")} {name}, {whose}, {where}.'
 
+        def name_of(record):
+            return store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work')
+
+        def scheduled(record):
+            # The Scheduled section (6.1 of the stage-3 specification): whose, and what it waits for.
+            owner = record.get('for')
+            if (record.get('origin') or {}).get('by') == 'button':
+                whose = 'started from a card'
+            elif owner == chain_id:
+                whose = 'for this request'
+            elif owner:
+                whose = f'for the request "{((chains.get(owner) or {}).get("query") or "")[:160]}"'
+            else:
+                whose = 'started from a card'
+            waited = [other for other in record.get('after') or []]
+
+            def named(other):
+                found = records.get(other) or {}
+                return f'{other} {name_of(found)} ({found.get("state") or "finished"})'
+            if record.get('reason') == 'due':
+                where = 'due now: start it with start_run'
+            elif record.get('reason') == 'predecessor_stopped':
+                stopped = [other for other in waited if (records.get(other) or {}).get('state') in ('stopped', 'cancelled')]
+                where = ('waiting for the user: ' + ', '.join(stopped or waited)
+                         + (', which it waited for, was stopped' if len(stopped or waited) == 1
+                            else ', which it waited for, were stopped'))
+            else:
+                where = 'after ' + ' and '.join(named(other) for other in waited) if waited else 'after the current work'
+            return f'- {record.get("id")} {name_of(record)}, {whose}, {where}.'
+
+        def proposal(record):
+            if record.get('offer') == 'open_problem':
+                return f'- {record.get("id")} {name_of(record)} of the open problem, offered under the reply at ' \
+                       f'{clock(record.get("created_at"))}.'
+            action = store.planned_action(record)
+            return (f'- {record.get("id")} {name_of(record)}, proposed at {clock(record.get("created_at"))}: '
+                    f'"{(action.get("request") or "")[:160]}".')
+
         def text():
             lines = []
             if woke and item:
                 lines.append(f'You are replying about the request sent at {clock(item.get("time"))}: '
                              f'"{(item.get("content") or "")[:300]}".'
                              + (' Later messages in the conversation were answered separately.' if later else ''))
-            open_runs = [describe(r) for r in records.values() if r.get('state') not in runs.FINAL]
+            open_runs = [describe(r) for r in records.values()
+                         if r.get('state') not in runs.FINAL and r.get('state') not in runs.PLANNED]
             if open_runs:
                 lines.append('Work not finished:')
                 lines.extend(open_runs)
+            planned_later = [scheduled(r) for r in records.values() if r.get('state') == 'scheduled']
+            if planned_later:
+                lines.append('Scheduled (they start by themselves; cancel_run only when the user asks):')
+                lines.extend(planned_later)
+            proposals = [proposal(r) for r in records.values() if r.get('state') == 'proposed']
+            if proposals:
+                lines.append('Open proposals (the user starts them: a button, or start_run / schedule_run when the '
+                             'user asks):')
+                lines.extend(proposals)
             for ident, state in chains.items():
                 if ident != chain_id and state.get('status') in ('interrupted', 'incomplete', 'running') \
                         and store.chain_open(chat, state):
                     lines.append(f'A request paused before its reply: "{(state.get("query") or "")[:300]}" '
                                  '(it continues with Resume all).')
             ended = [r for r in records.values() if r.get('state') in runs.FINAL and r.get('kind') == 'delegated'
-                     and r.get('ended_at') and (last_reply is None or r['ended_at'] > last_reply)]
+                     and r.get('started_at') and r.get('ended_at') and (last_reply is None or r['ended_at'] > last_reply)]
             if ended:
                 lines.append("Ended since this conversation's previous reply: " + '; '.join(
                     f'{r["id"]} {store.ROUTE_NAMES.get(r.get("skill"), r.get("skill") or "Work")} {r.get("state")}'
