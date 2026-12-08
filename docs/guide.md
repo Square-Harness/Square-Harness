@@ -311,7 +311,9 @@ stops offering Undo. While work goes on in the background, any message you send
 counts, so the window can be short. A note deleted on the Memory page is erased at once. Deleting
 a project erases the notes the Assistant kept for it. Nothing of a forgotten note
 then remains on this installation except its name, which keeps the review after
-the reply from saving it again. A note is a
+the reply from saving it again. A reply or a job that was paused or waiting when
+you deleted or edited a note continues with the notes as they are then, never with
+the deleted or replaced text. A note is a
 reminder written by a model. It is never evidence for a mathematical statement, and
 the Assistant cannot change your instructions or your project notes, which only you
 write. A note written in a turn that had read files or web pages is marked

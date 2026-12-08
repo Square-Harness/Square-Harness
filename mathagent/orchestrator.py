@@ -590,6 +590,50 @@ def _without_notes(messages):
     return kept
 
 
+def _without_note_paths(messages, paths):
+    """The conversation without the memory exchanges about the notes at `paths` (a call that names one, or whose
+    result does): notes forgotten or changed since the chain held them (memory.Memory.stale). Only the name of a
+    forgotten note remains (the guide); a call and its result go together, as in _without_notes."""
+    paths = {memory.canonical(path) for path in paths or () if isinstance(path, str)}
+
+    def names(text):
+        return isinstance(text, str) and any(path in text for path in paths)
+
+    dropped_ids = set()
+    for message in messages:
+        if message.get('role') == 'tool' and message.get('tool_name') == 'memory' and names(message.get('content')):
+            dropped_ids.add(message.get('tool_call_id'))
+        for call in message.get('tool_calls') or ():
+            function = call.get('function') or {}
+            arguments = function.get('arguments')
+            if isinstance(arguments, str):
+                try:
+                    arguments = loads(arguments)
+                except (TypeError, ValueError):
+                    arguments = {}
+            if function.get('name') == 'memory' and isinstance(arguments, dict) and (
+                    memory.canonical(arguments.get('path')) in paths or names(json.dumps(arguments, ensure_ascii=False))):
+                dropped_ids.add(call.get('id'))
+    if not dropped_ids:
+        return messages
+    kept = []
+    for message in messages:
+        if message.get('role') == 'tool' and message.get('tool_name') == 'memory' and message.get('tool_call_id') in dropped_ids:
+            continue
+        calls = message.get('tool_calls')
+        dropped = [call for call in calls or () if (call.get('function') or {}).get('name') == 'memory'
+                   and call.get('id') in dropped_ids]
+        if dropped:
+            calls = [call for call in calls if call not in dropped]
+            if not calls and not (message.get('content') or '').strip():
+                continue
+            message = {key: value for key, value in message.items() if key != 'tool_calls'}
+            if calls:
+                message['tool_calls'] = calls
+        kept.append(message)
+    return kept
+
+
 def _delegate_schema(background=False):
     return {'type': 'function', 'function': {
         'name': 'delegate',
@@ -1333,6 +1377,10 @@ class Orchestrator:
         messages = with_notebook_evidence([{key: value for key, value in message.items() if key not in LOOP_KEYS}
                                            for message in copy.deepcopy(self.state['messages'])],
                                           self.state.get('notebook_source'), self.state.get('history_prefix_count', 0))
+        if self.state.get('dropped_notes'):
+            # Notes forgotten or changed while this chain waited (the hub's resume step): what it read or wrote of
+            # them is not sent again.
+            messages = _without_note_paths(messages, self.state['dropped_notes'])
         return _without_notes(messages) if self._notes_dropped() else messages
 
     def _notes_dropped(self):

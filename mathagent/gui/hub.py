@@ -3598,12 +3598,25 @@ class Hub:
                            if previous is None or previous.get('memory_tool') else None)
             # Notes switched off while the turn was paused leave its standing context and its workers on resume.
             notes_on = main.memory is not None and main.memory.writable
-            fresh_context = previous is None or (main.memory is not None and not notes_on)
+            # A note forgotten or changed while the chain waited (on the Memory page, in another conversation, by
+            # this chain itself) is not sent again from what the chain saved: its context is built again from the
+            # notes as they are, and what the chain read or wrote of that note leaves its messages (dropped_notes).
+            # Otherwise the context stays frozen for the chain (the prompt stays stable). A chain saved without the
+            # list of the notes it holds (`notes_seen`) is built again.
+            stale = set()
+            if previous is not None and main.memory is not None:
+                seen = previous.get('notes_seen')
+                stale = main.memory.stale(seen) if isinstance(seen, dict) else {''}
+                main.memory.seen = {path: revision for path, revision in (seen or {}).items() if path not in stale}
+                dropped = sorted(set(previous.get('dropped_notes') or ()) | (stale - {''}))
+                if dropped:
+                    previous['dropped_notes'] = dropped
+            fresh_context = previous is None or (main.memory is not None and not notes_on) or bool(stale)
             main.standing_context = (memory.standing(personal_context, main.project_context, main.memory.context(
                 memory.context_chars(main.workspace.result_chars)) if main.memory is not None else '')
                 if fresh_context else previous.get('standing_context', ''))
             # The same notes for the workers that receive the user's instructions (workers.run_worker), frozen like them.
-            main.notes_context = '' if not notes_on else saved_notes if saved_notes is not None else (
+            main.notes_context = '' if not notes_on else saved_notes if saved_notes is not None and not stale else (
                 main.memory.context(memory.context_chars(main.workspace.result_chars), worker=True))
             images.bind(main, image_refs)
             main.turn_image_refs = attached_images
@@ -3648,6 +3661,10 @@ class Hub:
                     state['standing_context'], state['memory_tool'] = main.standing_context, main.memory is not None
                 if main.notes_context:
                     state['notes_context'] = main.notes_context
+                else:
+                    state.pop('notes_context', None)  # notes dropped or forgotten since the chain saved them
+                if main.memory is not None:
+                    state['notes_seen'] = dict(main.memory.seen)
                 return state
 
             # Proposals older than this chain's message expire at its first step's commit when that step starts or
@@ -3734,6 +3751,7 @@ class Hub:
                     return self._delegate_run(task, chat_id, parent, action, child, save, frozen=lambda: {
                         'personal_context': personal_context,
                         'notes_context': '' if parent._notes_dropped() else main.notes_context,
+                        **({'notes_seen': dict(main.memory.seen)} if main.memory is not None else {}),
                         'selected_only': selected_only, 'source_request': source_request,
                         'reasoning_effort': task.reasoning_effort, 'concurrency': concurrency})
                 return self.runs.delegate_blocking(
@@ -4319,7 +4337,7 @@ class Hub:
             raise ValueError('This run has no saved work to continue.')
         agent, _ = self._engine(handle, mode='explore', think=False, source_request=frozen.get('source_request') or '')
         agent.personal_context = frozen.get('personal_context', '')
-        agent.notes_context = frozen.get('notes_context', '')
+        agent.notes_context = self._run_notes(chat_id, frozen, view, agent)
         agent.scope_chat_id = chat_id
         agent.index_view = view.get('index_view')
         if agent.index_view and (view.get('project_snapshot') or agent.index_view.get('entries')
@@ -4346,6 +4364,19 @@ class Hub:
             usage = budget.snapshot()
             handle.usage = {'input_tokens': usage.get('input_tokens', 0), 'output_tokens': usage.get('measured_tokens', 0),
                             'seconds': round(usage.get('seconds', 0), 1)}
+
+    def _run_notes(self, chat_id, frozen, view, agent):
+        """The notes a run's worker receives when it starts or resumes: those frozen at its delegation, unless a note
+        among them was forgotten or changed since (memory.Memory.stale); then the notes as they are now. A record
+        saved without the list of the notes it holds gets the notes as they are now."""
+        notes = frozen.get('notes_context', '')
+        if not notes:
+            return ''
+        seen = frozen.get('notes_seen')
+        current = self._memory(self.root, chat_id, view.get('project_snapshot'), conversations=False)
+        if isinstance(seen, dict) and not current.stale(seen):
+            return notes
+        return current.context(memory.context_chars(agent.workspace.result_chars), worker=True)
 
     def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock,
                           run=None):

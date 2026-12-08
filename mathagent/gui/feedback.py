@@ -292,7 +292,7 @@ def _redact(value):
     if isinstance(value, dict):
         value = {key: item for key, item in value.items() if key not in (
             'index_view', 'dependency_entries', 'standing_context', 'notes_context', 'tool_cache',
-            'personal_context', 'memory_tool', 'frozen')}
+            'personal_context', 'memory_tool', 'frozen', 'notes_seen', 'dropped_notes')}
         for key in ('brief', 'solver_leads'):
             if isinstance(value.get(key), dict):
                 value[key] = {k: v for k, v in value[key].items() if k in ('entries', 'omitted', 'sha256')}

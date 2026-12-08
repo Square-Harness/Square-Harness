@@ -1431,6 +1431,15 @@ earlier pass wrote (`_schedule_later(existing_only=True)`; resume steps get the 
 all resumes the runs a paused chain already names, and leaves to its resume step only the delegations still pending.
 A talk design read in the background stays `fresh` when its work update arrives after a message of the user.
 
+**Edges settled after the review of the memory branch.** Forgotten notes: `memory.Memory.seen` holds the revision
+of every note whose line or text the tree put before a model (its context blocks, the tool's results and writes; a
+deletion leaves its `deleted:` revision), saved as `notes_seen` in the chain checkpoint and in a run's `frozen`. A
+resume or wake-up step calls `Memory.stale`: when a note it holds was deleted or changed since, the standing context
+and the workers' notes are built again from the notes as they are, and the chain's `dropped_notes` keeps the memory
+exchanges naming that note out of its later requests (`orchestrator._without_note_paths`); otherwise the context
+stays frozen for the chain. A run's worker gets its frozen notes unless `Hub._run_notes` finds one stale. A
+checkpoint saved without `notes_seen` is built again.
+
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
 (`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,
 `effective`, `summary`, `controls`, `derive_runs`) and the store's run writes (`store.create_run`,

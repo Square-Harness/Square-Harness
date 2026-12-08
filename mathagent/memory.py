@@ -800,6 +800,10 @@ class Memory:
         self.by = by
         self._full = set()  # the scopes a create found full in this turn: nothing more is written there (FULL)
         self.request, self._asked = request, set()  # the other projects NOT_NAMED was already said for
+        # {path: revision} of every note whose line or text this tree has put before a model (the context blocks, the
+        # tool's results and writes; a deletion leaves its `_gone` revision): a saved turn resumed later checks them
+        # (stale), so that a note forgotten or changed since is never sent again from what the turn saved.
+        self.seen = {}
         self._refresh()
         self.writable = bool(self.scopes)
 
@@ -883,6 +887,33 @@ class Memory:
         # Kind and date before the description: put after it, a model copied them into the descriptions it wrote.
         return f'{path} ({note["type"]}, {note["modified"][:10]}) — {note["description"]}'
 
+    def _saw(self, path, note):
+        self.seen[path] = note['revision']
+
+    def stale(self, seen):
+        """The paths of `seen` (a turn's saved `self.seen`) whose note is gone or holds another revision now: what
+        the turn saved of them (a context block, a tool result) must not reach a model again. The switches do not
+        matter here; a project that no longer exists, or is renamed, makes its notes stale."""
+        found = set()
+        for path, revision in (seen or {}).items():
+            parts = canonical(path).split('/')  # ['', 'memories', scope..., 'notes', name]
+            try:
+                if len(parts) == 5 and parts[2] == 'user' and parts[3] == 'notes':
+                    folder = user_notes(self.base)
+                elif len(parts) == 5 and parts[2] == 'project' and parts[3] == 'notes' and self.project_id:
+                    folder = project_notes(self.root, self.project_id)
+                elif len(parts) == 6 and parts[2] == 'projects' and parts[4] == 'notes':
+                    folder = project_notes(self.root, self._other(f'projects/{parts[3]}')['id'])
+                else:
+                    raise ValueError(path)
+                _named(parts[-1])
+                current = _load(folder, parts[-1])[2] if _folder(folder) and (folder / parts[-1]).is_file() else None
+            except (OSError, ValueError):
+                current = None
+            if current != revision:
+                found.add(path)
+        return found
+
     def context(self, chars, *, worker=False):
         """The notes for the prompt, within `chars`: each note's line and, under it, its text. A model does not
         reliably open a note on the strength of its description (live runs: a saved convention was ignored), so
@@ -941,6 +972,9 @@ class Memory:
             if len(body) + 1 <= room + len(closed):
                 full[path] = body
                 room -= len(body) + 1 - len(closed)
+        for scope, path, note in rows:
+            if path in (full if worker else listed):
+                self._saw(path, note)
         if worker:
             lines = [line for scope, path, note in rows if path in full for line in (self._listed(path, note), full[path])]
             return WORKER + '\n'.join(lines) if lines else ''
@@ -1139,6 +1173,7 @@ class Memory:
                 # Final for the turn: a model told the folder is full made room in it (FULL).
                 self._full.add(scope)
                 raise
+            self._saw(path, saved)
             return self._changed('saved', scope, name, path, saved)
         if command == 'delete':
             try:
@@ -1146,6 +1181,7 @@ class Memory:
                 revision = remove(folder, name)
             except FileNotFoundError:
                 raise ValueError(f'{path} does not exist') from None
+            self.seen[path] = revision  # never a note's revision: what the turn holds of it is stale from now on
             return self._changed('deleted', scope, name, path, {'description': description, 'revision': revision})
         old, new = args.get('old_str'), args.get('new_str', '')
         if not isinstance(old, str) or not old or not isinstance(new, str):
@@ -1168,6 +1204,7 @@ class Memory:
         saved = write(folder, name, description=args.get('description', note['description']), kind=note['type'],
                       text=note['text'].replace(old, new), revision=note['revision'], chat=self.chat_id, sources=sources,
                       by=self.by)
+        self._saw(path, saved)
         return self._changed('updated', scope, name, path, saved)
 
     def _changed(self, action, scope, name, path, note):
@@ -1228,14 +1265,17 @@ class Memory:
                 return {'folder': f'{ROOT}/projects', 'projects': others, 'note': OTHER_PROJECTS}
             scopes = [scope] if scope else list(self.scopes)
             talks = folder == TALKS
+            notes_ = [] if talks else [(path, note) for s in scopes for path, note in self._entries(s)]
             entries = ([self._talk_line(path, row) for path, row in self._talks(scope)] if talks else
-                       [self._listed(path, note) for s in scopes for path, note in self._entries(s)])
+                       [self._listed(path, note) for path, note in notes_])
             shown, size = [], 0
             for entry in entries:
                 size += len(entry) + 1
                 if shown and size > budget:
                     break
                 shown.append(entry)
+            for path, note in notes_[:len(shown)]:
+                self._saw(path, note)
             if talks:
                 return {'folder': f'{ROOT}/{scope}/{TALKS}', 'conversations': shown, 'total': len(entries),
                         'note': 'Read-only, most recent first.' + (
@@ -1279,6 +1319,7 @@ class Memory:
             note = read(self._folder(scope), name)
         except FileNotFoundError:
             raise ValueError(f'{ROOT}/{scope}/notes/{name} does not exist') from None
+        self._saw(f'{ROOT}/{scope}/notes/{name}', note)
         return {'path': f'{ROOT}/{scope}/notes/{name}', 'description': note['description'], 'type': note['type'],
                 'modified': note['modified'][:10], **self._window(note['text'], args, budget),
                 **({'written_with_sources': 'This note was written in a turn that had read files or web pages.'}
@@ -1338,6 +1379,7 @@ class Memory:
                     continue  # deleted since it was listed
                 lines = [('description', note['description']), *enumerate(body.splitlines(), 1)]
                 if holds(fold('\n'.join(text for _, text in lines))):
+                    self._saw(path, note)
                     keep(row(path, lines))
         # The conversations of every scope searched, newest first, so that the reading allowance skips the oldest.
         talks = sorted(((path, talk) for s in ([scope] if scope else self.scopes) for path, talk in
