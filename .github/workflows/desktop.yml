@@ -117,6 +117,44 @@ jobs:
           path: desktop/dist/${{ matrix.target }}/
           if-no-files-found: error
 
+  # The sandbox helper on each system, with a plain Python 3.12 and the numerical packages: a
+  # quick check of the confinement itself, without building the packages.
+  sandbox:
+    name: sandbox-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+          - name: macos-x64
+            os: macos-15-intel
+          - name: ubuntu-22.04
+            os: ubuntu-22.04
+          - name: ubuntu-24.04
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Numerical packages
+        run: python -m pip install numpy scipy sympy mpmath matplotlib pillow
+      - name: Run the sandbox tests
+        working-directory: desktop
+        shell: bash
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup override set 1.93.1
+          uname -a
+          export SQH_TEST_PYTHON="$(python -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+          export SQH_REQUIRE_PYTHON=1
+          cargo build --locked -p sqh-sandbox
+          scratch="$RUNNER_TEMP/probe"; mkdir -m 700 "$scratch"
+          target/debug/sqh-sandbox probe --scratch "$scratch" || true
+          cargo test --locked -p sqh-sandbox -- --test-threads 2
+
   release:
     name: Attach to the release
     needs: build

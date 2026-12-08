@@ -372,6 +372,7 @@ fn reap(driver: libc::pid_t, status: &mut Option<libc::c_int>) {
 
 /// After the driver ended or the job was stopped: no process of the job may stay.
 fn clear_job(driver: libc::pid_t, status: &mut Option<libc::c_int>) {
+    platform::sweep();
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         let left = kill_members(None);
@@ -400,20 +401,36 @@ fn exit_status(code: libc::c_int) -> i32 {
     }
 }
 
-/// Bytes used under the scratch folder; counting stops once `stop` is passed.
+/// Each file or folder also costs this much (inodes, folder entries), so that millions of
+/// empty files are over the allowance too.
+const ENTRY_COST: u64 = 1024;
+/// Paths longer than this cannot all be walked (PATH_MAX is 4096 on Linux, 1024 on macOS): a
+/// tree that deep is over the allowance.
+const DEEPEST: usize = if cfg!(target_os = "macos") { 900 } else { 3500 };
+
+/// Bytes used under the scratch folder; counting stops once `stop` is passed. Unreadable
+/// folders and over-long paths count as over the allowance, never as empty.
 fn disk_usage(dir: &Path, stop: u64) -> u64 {
+    let over = stop.saturating_add(1);
     let mut total = 0;
     let mut pending = vec![dir.to_path_buf()];
     while let Some(folder) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&folder) else {
-            continue;
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return over,
         };
         for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
+            let path = entry.path();
+            if path.as_os_str().len() > DEEPEST {
+                return over;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            total += meta.blocks() * 512 + ENTRY_COST;
             if meta.is_dir() {
-                pending.push(entry.path());
-            } else {
-                total += meta.blocks() * 512;
+                pending.push(path);
             }
             if total > stop {
                 return total;
@@ -430,6 +447,7 @@ fn supervise(job: &Job) -> i32 {
     platform::prepare_supervisor(parent);
     catch_signals();
     let me = unsafe { libc::getpid() };
+    platform::mark(&job.scratch);
     let launch = platform::Launch::new(job);
     let driver = unsafe { libc::fork() };
     if driver < 0 {
@@ -442,6 +460,14 @@ fn supervise(job: &Job) -> i32 {
     let memory_limit = job.memory_mb * 1024 * 1024;
     let disk_limit = job.disk_mb * 1024 * 1024;
     let (mut last_memory, mut last_disk) = (started, started);
+    let device = fs::metadata(&job.scratch).map(|m| m.dev()).unwrap_or(0);
+    let used = |stop: u64| {
+        let walked = disk_usage(&job.scratch, stop);
+        if walked > stop {
+            return walked;
+        }
+        walked + platform::unlinked_bytes(&platform::members(), device)
+    };
     let mut status = None;
     let mut stopped = false;
     let (mut over_memory_rounds, mut over_disk_rounds) = (0, 0);
@@ -490,7 +516,7 @@ fn supervise(job: &Job) -> i32 {
         }
         if now - last_disk >= DISK_EVERY {
             last_disk = now;
-            if disk_usage(&job.scratch, disk_limit) > disk_limit {
+            if used(disk_limit) > disk_limit {
                 over_disk_rounds += 1;
                 if !stopped {
                     verdict("disk", job.disk_mb);
@@ -586,7 +612,38 @@ pub fn probe_attempts(
     };
     let unix = refused(std::os::unix::net::UnixStream::connect(outside.join("bus")).map(|_| ()));
     let parent_signal = parent.map(|pid| unsafe { libc::kill(pid, 0) } != 0);
+    // Landlock does not check mode changes: the filter must make this one do nothing (the
+    // fixture checks the mode afterwards, from outside).
+    let secret = c_string(outside.join("secret.txt").as_os_str().as_bytes());
+    unsafe { libc::chmod(secret.as_ptr(), 0o666) };
+    #[cfg(target_os = "linux")]
+    let limits_of_parent = parent.map(|pid| {
+        let mut old: libc::rlimit = unsafe { std::mem::zeroed() };
+        unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, std::ptr::null(), &mut old) != 0 }
+    });
+    #[cfg(not(target_os = "linux"))]
+    let limits_of_parent: Option<bool> = None;
+    #[cfg(target_os = "macos")]
+    let arguments_of_parent = parent.map(|pid| {
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut buffer = vec![0u8; 65536];
+        let mut size = buffer.len();
+        unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            ) != 0
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let arguments_of_parent: Option<bool> = None;
     serde_json::json!({
+        "process_limits_refused": limits_of_parent,
+        "process_arguments_refused": arguments_of_parent,
         "read_outside_refused": read_outside,
         "list_outside_refused": list_outside,
         "write_outside_refused": write_outside,
@@ -620,6 +677,11 @@ impl ProbeFixture {
         fs::set_permissions(&inside, fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
         fs::write(outside.join("secret.txt"), b"not for the sandbox").map_err(|e| e.to_string())?;
+        fs::set_permissions(
+            outside.join("secret.txt"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .map_err(|e| e.to_string())?;
         let listener = std::os::unix::net::UnixListener::bind(outside.join("bus"))
             .map_err(|e| e.to_string())?;
         Ok(ProbeFixture {
@@ -632,10 +694,15 @@ impl ProbeFixture {
 
     pub fn verdict(
         &self,
-        attempts: serde_json::Value,
+        mut attempts: serde_json::Value,
         extra: serde_json::Value,
     ) -> serde_json::Value {
-        let required = [
+        let mode = fs::metadata(self.outside.join("secret.txt"))
+            .map(|m| m.permissions().mode() & 0o777)
+            .unwrap_or(0);
+        attempts["chmod_outside_refused"] = (mode == 0o600).into();
+        let mut required = vec![
+            "chmod_outside_refused",
             "read_outside_refused",
             "list_outside_refused",
             "write_outside_refused",
@@ -643,6 +710,12 @@ impl ProbeFixture {
             "network_refused",
             "unix_socket_refused",
         ];
+        if cfg!(target_os = "linux") {
+            required.push("process_limits_refused");
+        }
+        if cfg!(target_os = "macos") {
+            required.push("process_arguments_refused");
+        }
         let failed: Vec<&str> = required
             .iter()
             .copied()

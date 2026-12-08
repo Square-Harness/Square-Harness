@@ -12,7 +12,7 @@ use landlock::{
     Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope, ABI,
 };
 use seccompiler::{
-    BpfProgram, SeccompAction, SeccompCmpArgLen as Len, SeccompCmpOp as Op,
+    sock_filter, BpfProgram, SeccompAction, SeccompCmpArgLen as Len, SeccompCmpOp as Op,
     SeccompCondition as Cond, SeccompFilter, SeccompRule, TargetArch,
 };
 use std::collections::BTreeMap;
@@ -89,18 +89,60 @@ pub fn members() -> Vec<Member> {
         if fields.first() == Some(&"Z") {
             continue;
         }
-        let resident = fs::read_to_string(format!("/proc/{pid}/statm"))
+        // Proportional set size: pages shared after a fork count once for the job, as in a
+        // container's memory accounting. Resident size where smaps_rollup is missing.
+        let proportional = fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))
             .ok()
             .and_then(|s| {
-                s.split_whitespace()
-                    .nth(1)
-                    .and_then(|r| r.parse::<u64>().ok())
+                s.lines()
+                    .find_map(|l| l.strip_prefix("Pss:"))
+                    .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
             })
-            .unwrap_or(0)
-            * page;
+            .map(|kb| kb * 1024);
+        let resident = proportional.unwrap_or_else(|| {
+            fs::read_to_string(format!("/proc/{pid}/statm"))
+                .ok()
+                .and_then(|s| {
+                    s.split_whitespace()
+                        .nth(1)
+                        .and_then(|r| r.parse::<u64>().ok())
+                })
+                .unwrap_or(0)
+                * page
+        });
         found.push(Member { pid, resident });
     }
     found
+}
+
+/// Nothing to do on Linux: the job cannot leave the helper's process group.
+pub fn mark(_scratch: &Path) {}
+pub fn sweep() {}
+
+/// Bytes of files on the scratch file system that a process of the job still holds open after
+/// deleting them (invisible to the folder walk, yet using the disk).
+pub fn unlinked_bytes(members: &[Member], device: u64) -> u64 {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut total = 0;
+    for member in members {
+        let Ok(fds) = fs::read_dir(format!("/proc/{}/fd", member.pid)) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            let deleted = fs::read_link(fd.path())
+                .map(|t| t.as_os_str().as_encoded_bytes().ends_with(b" (deleted)"))
+                .unwrap_or(false);
+            if !deleted {
+                continue;
+            }
+            if let Ok(meta) = fs::metadata(fd.path()) {
+                if meta.is_file() && meta.dev() == device && seen.insert(meta.ino()) {
+                    total += meta.blocks() * 512;
+                }
+            }
+        }
+    }
+    total
 }
 
 /// Tasks (threads) this user runs now: RLIMIT_NPROC counts all of them, so the job's
@@ -141,10 +183,49 @@ fn cond(arg: u8, len: Len, op: Op, value: u64) -> Cond {
     Cond::new(arg, len, op, value).expect("valid seccomp condition")
 }
 
-/// System calls refused with EPERM: everything that reaches outside the job.
-fn filter() -> Result<(BpfProgram, BpfProgram), String> {
+/// The seccomp programs of a run, applied in this order.
+pub struct Filters(Vec<BpfProgram>);
+
+/// New system calls not yet named by the libc crate on every architecture (same numbers on
+/// x86_64 and aarch64).
+const SYS_FCHMODAT2: i64 = 452;
+const SYS_SETXATTRAT: i64 = 463;
+const SYS_REMOVEXATTRAT: i64 = 466;
+
+/// On x86_64, x32 system call numbers (bit 30 set) would pass a filter written for the 64-bit
+/// numbers: refuse them all first.
+#[cfg(target_arch = "x86_64")]
+fn no_x32() -> BpfProgram {
+    const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+    let op = |code: u16, jt: u8, jf: u8, k: u32| sock_filter { code, jt, jf, k };
+    vec![
+        op(0x20, 0, 0, 4),                                // A = arch
+        op(0x15, 0, 3, AUDIT_ARCH_X86_64), // not x86_64: allow (the next filter decides)
+        op(0x20, 0, 0, 0),                 // A = system call number
+        op(0x35, 0, 1, 0x4000_0000),       // x32 number:
+        op(0x06, 0, 0, 0x0005_0000 | libc::EPERM as u32), // refuse
+        op(0x06, 0, 0, 0x7fff_0000),       // allow
+    ]
+}
+
+fn program(filter: SeccompFilter) -> Result<BpfProgram, String> {
+    filter
+        .try_into()
+        .map_err(|e| format!("seccomp program: {e:?}"))
+}
+
+/// System calls refused with EPERM: everything that reaches outside the job. `protect` are the
+/// helper and the program that started it: never signalled, even on kernels without Landlock
+/// signal scoping.
+fn filter(protect: &[libc::pid_t]) -> Result<Filters, String> {
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     let always = [
+        libc::SYS_memfd_create,
+        libc::SYS_memfd_secret,
+        libc::SYS_inotify_init1,
+        libc::SYS_inotify_add_watch,
+        libc::SYS_pidfd_send_signal,
+        libc::SYS_truncate,
         libc::SYS_socket,
         libc::SYS_ptrace,
         libc::SYS_process_vm_readv,
@@ -201,6 +282,7 @@ fn filter() -> Result<(BpfProgram, BpfProgram), String> {
         libc::SYS_ioperm,
         libc::SYS_modify_ldt,
         libc::SYS_uselib,
+        libc::SYS_inotify_init,
     ] {
         rules.insert(call, vec![]);
     }
@@ -255,11 +337,46 @@ fn filter() -> Result<(BpfProgram, BpfProgram), String> {
             })
             .collect(),
     );
-    // Signals to a process group or to every process (kill(-1)) are refused; single processes
-    // are reachable only inside the job when Landlock scopes signals (ABI 6).
+    // Signals to a process group, to its own group (0) or to every process (kill(-1)) are
+    // refused, and so are signals to the helper and its parent; other single processes are
+    // reachable only inside the job when Landlock scopes signals (ABI 6).
+    let targets = |arg: u8| -> Vec<SeccompRule> {
+        let mut list = vec![
+            rule(vec![cond(arg, Len::Dword, Op::Eq, 0)]),
+            rule(vec![cond(arg, Len::Dword, Op::Gt, 0x7fff_ffff)]),
+        ];
+        for pid in protect {
+            list.push(rule(vec![cond(arg, Len::Dword, Op::Eq, *pid as u64)]));
+        }
+        list
+    };
+    rules.insert(libc::SYS_kill, targets(0));
+    rules.insert(libc::SYS_tkill, targets(0));
+    rules.insert(libc::SYS_tgkill, targets(0));
+    rules.insert(libc::SYS_rt_sigqueueinfo, targets(0));
+    rules.insert(libc::SYS_rt_tgsigqueueinfo, targets(0));
+    // Limits, priorities and memory placement of the calling process only (pid 0): another
+    // process's limits (prlimit) or priority would let the job stop or starve the user's
+    // programs, which Landlock does not cover.
+    let not_self = |arg: u8| rule(vec![cond(arg, Len::Dword, Op::Ne, 0)]);
+    for call in [
+        libc::SYS_prlimit64,
+        libc::SYS_sched_setscheduler,
+        libc::SYS_sched_setparam,
+        libc::SYS_sched_setattr,
+        libc::SYS_migrate_pages,
+        libc::SYS_move_pages,
+    ] {
+        rules.insert(call, vec![not_self(0)]);
+    }
+    // setpriority(PRIO_PROCESS, 0, n) and ioprio_set(IOPRIO_WHO_PROCESS, 0, n) only.
     rules.insert(
-        libc::SYS_kill,
-        vec![rule(vec![cond(0, Len::Dword, Op::Gt, 0x7fff_ffff)])],
+        libc::SYS_setpriority,
+        vec![not_self(1), rule(vec![cond(0, Len::Dword, Op::Ne, 0)])],
+    );
+    rules.insert(
+        libc::SYS_ioprio_set,
+        vec![not_self(1), rule(vec![cond(0, Len::Dword, Op::Ne, 1)])],
     );
     // No typing into a terminal.
     rules.insert(
@@ -278,6 +395,41 @@ fn filter() -> Result<(BpfProgram, BpfProgram), String> {
         ARCH,
     )
     .map_err(|e| format!("seccomp filter: {e}"))?;
+    // Landlock does not check changes of mode, owner, extended attributes or times: on a path
+    // they would reach the user's files. These calls report success and do nothing, so that
+    // shutil.copy and similar keep working inside the scratch folder.
+    let mut ignored: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    for call in [
+        libc::SYS_fchmod,
+        libc::SYS_fchmodat,
+        SYS_FCHMODAT2,
+        libc::SYS_fchown,
+        libc::SYS_fchownat,
+        libc::SYS_setxattr,
+        libc::SYS_lsetxattr,
+        libc::SYS_fsetxattr,
+        SYS_SETXATTRAT,
+        libc::SYS_removexattr,
+        libc::SYS_lremovexattr,
+        libc::SYS_fremovexattr,
+        SYS_REMOVEXATTRAT,
+        libc::SYS_utimensat,
+    ] {
+        ignored.insert(call, vec![]);
+    }
+    #[cfg(target_arch = "x86_64")]
+    for call in [
+        libc::SYS_chmod,
+        libc::SYS_chown,
+        libc::SYS_lchown,
+        libc::SYS_utime,
+        libc::SYS_utimes,
+        libc::SYS_futimesat,
+    ] {
+        ignored.insert(call, vec![]);
+    }
+    let ignore = SeccompFilter::new(ignored, SeccompAction::Allow, SeccompAction::Errno(0), ARCH)
+        .map_err(|e| format!("seccomp filter: {e}"))?;
     let mut later = BTreeMap::new();
     later.insert(libc::SYS_clone3, vec![]);
     let nosys = SeccompFilter::new(
@@ -287,13 +439,14 @@ fn filter() -> Result<(BpfProgram, BpfProgram), String> {
         ARCH,
     )
     .map_err(|e| format!("seccomp filter: {e}"))?;
-    Ok((
-        deny.try_into()
-            .map_err(|e| format!("seccomp program: {e:?}"))?,
-        nosys
-            .try_into()
-            .map_err(|e| format!("seccomp program: {e:?}"))?,
-    ))
+    #[allow(clippy::vec_init_then_push)]
+    let mut programs = Vec::new();
+    #[cfg(target_arch = "x86_64")]
+    programs.push(no_x32());
+    programs.push(program(deny)?);
+    programs.push(program(ignore)?);
+    programs.push(program(nosys)?);
+    Ok(Filters(programs))
 }
 
 /// What the confinement achieved on this kernel.
@@ -315,10 +468,9 @@ fn abi_number(status: &LandlockStatus) -> i32 {
 
 /// Landlock for this process (and what it executes): read the given paths and the system
 /// runtime, write and read the scratch folder (no execution there), nothing else.
-fn landlock(scratch: &Path, read: &[PathBuf], own_proc: &Path) -> Result<Confined, String> {
+fn landlock(scratch: &Path, read: &[PathBuf]) -> Result<Confined, String> {
     let mut readable: Vec<PathBuf> = SYSTEM_READ.iter().map(PathBuf::from).collect();
     readable.extend(read.iter().cloned());
-    readable.push(own_proc.to_path_buf());
     readable.retain(|p| p.exists());
     let devices: Vec<PathBuf> = DEVICES
         .iter()
@@ -364,7 +516,7 @@ fn landlock(scratch: &Path, read: &[PathBuf], own_proc: &Path) -> Result<Confine
     })
 }
 
-fn confine(job: &Job, filters: &(BpfProgram, BpfProgram), nproc: u64) -> Result<Confined, String> {
+fn confine(job: &Job, filters: &Filters, nproc: u64) -> Result<Confined, String> {
     let limits = [
         (libc::RLIMIT_AS, job.address_space_bytes()),
         (libc::RLIMIT_CPU, job.cpu_seconds),
@@ -398,10 +550,10 @@ fn confine(job: &Job, filters: &(BpfProgram, BpfProgram), nproc: u64) -> Result<
         }
     }
     std::env::set_current_dir(&job.scratch).map_err(|e| format!("scratch folder: {e}"))?;
-    let own_proc = PathBuf::from(format!("/proc/{}", unsafe { libc::getpid() }));
-    let confined = landlock(&job.scratch, &job.read, &own_proc)?;
-    seccompiler::apply_filter(&filters.0).map_err(|e| format!("seccomp: {e}"))?;
-    seccompiler::apply_filter(&filters.1).map_err(|e| format!("seccomp: {e}"))?;
+    let confined = landlock(&job.scratch, &job.read)?;
+    for program in &filters.0 {
+        seccompiler::apply_filter(program).map_err(|e| format!("seccomp: {e}"))?;
+    }
     Ok(confined)
 }
 
@@ -409,13 +561,14 @@ fn confine(job: &Job, filters: &(BpfProgram, BpfProgram), nproc: u64) -> Result<
 pub struct Launch {
     job: Job,
     exec: Exec,
-    filters: (BpfProgram, BpfProgram),
+    filters: Filters,
     nproc: u64,
 }
 
 impl Launch {
     pub fn new(job: &Job) -> Self {
-        let filters = filter().unwrap_or_else(|e| unavailable(&e));
+        let filters = filter(&unsafe { [libc::getpid(), libc::getppid()] })
+            .unwrap_or_else(|e| unavailable(&e));
         let exec = Exec::new(
             &job.program,
             job.program.as_os_str().as_encoded_bytes(),
@@ -452,7 +605,8 @@ impl Launch {
 
 pub fn probe(job: &Job) -> serde_json::Value {
     let fixture = ProbeFixture::new(&job.scratch).unwrap_or_else(|e| unavailable(&e));
-    let filters = filter().unwrap_or_else(|e| unavailable(&e));
+    let filters =
+        filter(&unsafe { [libc::getpid(), libc::getppid()] }).unwrap_or_else(|e| unavailable(&e));
     let mut pipe = [0; 2];
     if unsafe { libc::pipe(pipe.as_mut_ptr()) } != 0 {
         unavailable("pipe");

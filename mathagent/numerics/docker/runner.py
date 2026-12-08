@@ -27,6 +27,7 @@ import re
 import resource
 import shutil
 import signal
+import stat
 import sys
 import time
 import traceback
@@ -106,11 +107,31 @@ def structured_result(value, limit):
     return json.loads(body), len(body)
 
 
+def open_regular(path):
+    """Open a file the experiment may have written, for reading: never through a link, and never
+    a FIFO or device put there by a process that outlived the experiment (it would block)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f'{os.path.basename(path)} is not a regular file')
+    return os.fdopen(fd, 'rb')
+
+
+def copy_plain(source, target):
+    """Copy a folder's files without their modes or times (the local sandbox ignores chmod and
+    utime calls, which shutil.copytree would make)."""
+    for folder, _, names in os.walk(source):
+        here = os.path.join(target, os.path.relpath(folder, source))
+        os.makedirs(here, mode=0o700, exist_ok=True)
+        for name in names:
+            shutil.copyfile(os.path.join(folder, name), os.path.join(here, name), follow_symlinks=False)
+
+
 def read_capped(path, limit):
     """Head and tail of a captured stream so neither the start nor the end is lost."""
     try:
-        size = os.path.getsize(path)
-        with open(path, 'rb') as stream:
+        with open_regular(path) as stream:
+            size = os.fstat(stream.fileno()).st_size
             if size <= limit:
                 return stream.read().decode('utf-8', 'replace'), False
             half = max(limit // 2, 1)
@@ -247,8 +268,7 @@ def collect(limits, warnings):
             warnings.append(f'Ignored {name[:80]}: use simple file names (letters, digits, . _ -)')
             continue
         try:
-            fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW)
-            with os.fdopen(fd, 'rb') as stream:
+            with open_regular(entry.path) as stream:
                 data = stream.read(max(budget - total, 0) + 1)
         except OSError as exc:
             warnings.append(f'Could not read {name}: {exc}'[:300])
@@ -272,9 +292,8 @@ def forbid_privilege_gain():
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
         raise OSError(ctypes.get_errno(), 'cannot set no_new_privs')
-    with open('/proc/self/status') as status:
-        if 'NoNewPrivs:\t1' not in status.read():
-            raise OSError('no_new_privs is not in effect')
+    if libc.prctl(39, 0, 0, 0, 0) != 1:  # PR_GET_NO_NEW_PRIVS (no /proc needed)
+        raise OSError('no_new_privs is not in effect')
 
 
 def run_experiment(request, code, timeout, seed, limits, streams):
@@ -418,7 +437,7 @@ def main():
     os.makedirs(WORK, mode=0o700, exist_ok=True)
     os.makedirs(OUTPUT_DIR, mode=0o700, exist_ok=True)
     if os.path.isdir(MPL_TEMPLATE):
-        shutil.copytree(MPL_TEMPLATE, WORK + '/mpl', dirs_exist_ok=True)
+        copy_plain(MPL_TEMPLATE, WORK + '/mpl')
         os.environ['MPLCONFIGDIR'] = WORK + '/mpl'
     streams = {}
     for fd, label in ((1, 'stdout'), (2, 'stderr')):
@@ -467,7 +486,7 @@ def main():
     body = None
     if os.WIFEXITED(status_code) and os.WEXITSTATUS(status_code) == 0 and not killed:
         try:
-            with open(result_path, 'rb') as stream:
+            with open_regular(result_path) as stream:
                 body = stream.read()
         except OSError:
             body = None

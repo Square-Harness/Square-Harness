@@ -64,6 +64,22 @@ def _private(path):
     return path
 
 
+def _remove_tree(path):
+    """Delete a run folder whatever the experiment left in it (shutil.rmtree recurses, so a
+    tree a few hundred folders deep raises RecursionError; rm -rf does not)."""
+    try:
+        shutil.rmtree(path, ignore_errors=True)
+    except Exception:
+        pass
+    if os.path.lexists(path):
+        try:
+            subprocess.run(['rm', '-rf', '--', str(path)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+                           env={'PATH': os.defpath})
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
 def _locked(lock_path):
     """True when a run holds this lock (its process is alive)."""
     try:
@@ -139,7 +155,7 @@ class LocalExecutor(SandboxExecutor):
         _private(root / 'runs')
         self.reap_stale()
         scratch = root / 'probe'
-        shutil.rmtree(scratch, ignore_errors=True)
+        _remove_tree(scratch)
         _private(scratch)
         try:
             done = subprocess.run([helper, 'probe', '--scratch', str(scratch), *self._reads()],
@@ -148,7 +164,7 @@ class LocalExecutor(SandboxExecutor):
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise SandboxUnavailable(f'The Python Lab sandbox helper did not answer: {exc}') from None
         finally:
-            shutil.rmtree(scratch, ignore_errors=True)
+            _remove_tree(scratch)
         try:
             report = json.loads(done.stdout.decode('utf-8', 'replace') or 'null')
         except ValueError:
@@ -207,7 +223,7 @@ class LocalExecutor(SandboxExecutor):
                 try:
                     staged.rename(template)
                 except OSError:  # Another instance finished first.
-                    shutil.rmtree(staged, ignore_errors=True)
+                    _remove_tree(staged)
                 versions_file.write_text(json.dumps(versions), encoding='utf-8')
                 self.template = template
             return versions
@@ -225,7 +241,7 @@ class LocalExecutor(SandboxExecutor):
 
     def _release(self, name, lock):
         runs = self.root / 'runs'
-        shutil.rmtree(runs / name, ignore_errors=True)
+        _remove_tree(runs / name)
         self._mine.discard(name)
         try:
             os.unlink(runs / f'{name}.lock')
@@ -262,10 +278,21 @@ class LocalExecutor(SandboxExecutor):
                 proc.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
                 pass
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        LocalExecutor._clear_group(proc.pid)
+
+    @staticmethod
+    def _clear_group(pgid):
+        """Kill the run's process group until it is empty. The helper normally leaves nothing,
+        but if it was itself stopped, processes of the job may remain (on Linux they cannot
+        leave the group)."""
+        for _ in range(100):
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                return
+            time.sleep(0.02)
 
     def _run_local(self, code, limits, *, seed, parameters, cancel):
         nonce = uuid.uuid4().hex
@@ -326,6 +353,7 @@ class LocalExecutor(SandboxExecutor):
                         proc.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         pass
+                self._clear_group(proc.pid)  # Even after a normal end: no process of the job outlives it.
                 for pipe in (proc.stdin, proc.stdout, proc.stderr):
                     try:
                         pipe.close()
@@ -391,7 +419,7 @@ class LocalExecutor(SandboxExecutor):
             return
         if _locked(runs / f'{name}.lock'):
             return
-        shutil.rmtree(runs / name, ignore_errors=True)
+        _remove_tree(runs / name)
         try:
             os.unlink(runs / f'{name}.lock')
         except OSError:

@@ -433,3 +433,149 @@ fn concurrent_jobs_do_not_see_each_other() {
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "isolated");
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn modes_limits_and_priorities_outside_the_job_are_out_of_reach() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new();
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&secret, "private").unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let modified = std::fs::metadata(&secret).unwrap().modified().unwrap();
+    // Another program of the user, outside the job.
+    let mut other = Command::new("sleep").arg("60").spawn().unwrap();
+    let niceness = unsafe { libc::getpriority(libc::PRIO_PROCESS, other.id()) };
+    let code = r#"
+import ctypes, os, resource, shutil, subprocess, sys
+secret, other, parent = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+libc = ctypes.CDLL(None, use_errno=True)
+def checked(result):
+    if result < 0:
+        raise OSError(ctypes.get_errno(), 'refused')
+def attempt(name, fn):
+    try:
+        fn(); print('ESCAPE', name)
+    except Exception as e:
+        print('refused', name, type(e).__name__)
+# Reported as done, but nothing changes (checked from outside).
+os.chmod(secret, 0o777); os.utime(secret, (0, 0))
+try:
+    os.setxattr(secret, 'user.sqh', b'1')
+except OSError:
+    pass
+attempt('truncate', lambda: os.truncate(secret, 0))
+attempt('prlimit-other', lambda: resource.prlimit(other, resource.RLIMIT_CPU))
+attempt('prlimit-parent', lambda: resource.prlimit(parent, resource.RLIMIT_CPU, (1, 1)))
+attempt('setpriority-other', lambda: os.setpriority(os.PRIO_PROCESS, other, 19))
+attempt('setpriority-user', lambda: os.setpriority(os.PRIO_USER, 0, 19))
+attempt('scheduler-other', lambda: os.sched_setscheduler(other, os.SCHED_IDLE, os.sched_param(0)))
+attempt('ioprio-other', lambda: checked(libc.syscall(251, 1, other, 7)))
+attempt('signal-own-group', lambda: os.kill(0, 0))
+attempt('signal-parent', lambda: os.kill(parent, 0))
+attempt('memfd', lambda: os.memfd_create('x'))
+attempt('inotify', lambda: checked(libc.inotify_init1(0)))
+attempt('x32-socket', lambda: checked(libc.syscall(0x40000000 | 41, 1, 1, 0)))
+attempt('own-proc', lambda: open('/proc/self/status').read())
+attempt('new-session', lambda: subprocess.Popen(['/bin/sleep', '30'], start_new_session=True))
+# The calling process itself, and ordinary file work in the scratch folder, still work.
+open('a', 'w').write('x'); os.chmod('a', 0o600); shutil.copy('a', 'b'); shutil.copy2('a', 'c')
+os.nice(1); resource.setrlimit(resource.RLIMIT_NOFILE, (100, 100))
+print('inside ok', open('c').read())
+"#;
+    let output = run(
+        &python,
+        &scratch,
+        &[],
+        code,
+        &[
+            secret.to_str().unwrap(),
+            &other.id().to_string(),
+            &std::process::id().to_string(),
+        ],
+    );
+    let text = stdout(&output);
+    assert!(text.contains("inside ok x"), "{text}");
+    for check in [
+        "truncate",
+        "prlimit-other",
+        "prlimit-parent",
+        "setpriority-other",
+        "setpriority-user",
+        "scheduler-other",
+        "ioprio-other",
+        "signal-own-group",
+        "signal-parent",
+        "memfd",
+        "inotify",
+        "x32-socket",
+        "own-proc",
+        "new-session",
+    ] {
+        assert!(
+            text.contains(&format!("refused {check} ")),
+            "{check} was not refused:\n{text}"
+        );
+    }
+    let meta = std::fs::metadata(&secret).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert_eq!(meta.modified().unwrap(), modified);
+    assert_eq!(std::fs::read_to_string(&secret).unwrap(), "private");
+    let priority = unsafe { libc::getpriority(libc::PRIO_PROCESS, other.id()) };
+    assert_eq!(priority, niceness, "the other program was reniced");
+    assert!(
+        other.try_wait().unwrap().is_none(),
+        "the other program died"
+    );
+    other.kill().unwrap();
+    let _ = other.wait();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn deleted_files_held_open_count_against_the_disk_allowance() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new();
+    let code = "import os, time\nkept = []\nfor i in range(60):\n    f = open(f'f{i}', 'wb'); f.write(b'x' * 1_000_000); f.flush(); os.unlink(f'f{i}'); kept.append(f)\ntime.sleep(3)\nprint('kept', len(kept))";
+    let output = run(&python, &scratch, &["--disk-mb", "20"], code, &[]);
+    assert!(
+        stderr(&output).contains(r#""stopped":"disk""#),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_tree_too_deep_to_walk_is_over_the_allowance() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new();
+    let code = "import os, time\nfor i in range(60):\n    os.mkdir('d' * 200); os.chdir('d' * 200)\ntime.sleep(3)\nprint('deep')";
+    let output = run(&python, &scratch, &[], code, &[]);
+    assert!(
+        stderr(&output).contains(r#""stopped":"disk""#),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_process_in_a_new_session_does_not_outlive_the_job() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new();
+    // Linux refuses setsid; macOS allows it, and the helper must still find the process.
+    let code = "import os, time\nr, w = os.pipe()\nif os.fork() == 0:\n    try:\n        os.setsid()\n    except OSError:\n        pass\n    if os.fork() == 0:\n        os.write(w, str(os.getpid()).encode()); time.sleep(60); os._exit(0)\n    os._exit(0)\ntime.sleep(1)\nprint('pid', os.read(r, 32).decode())";
+    let output = run(&python, &scratch, &["--wall-seconds", "20"], code, &[]);
+    let pid: libc::pid_t = stdout(&output)
+        .trim()
+        .rsplit(' ')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .expect("the job printed its grandchild");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_ne!(
+        unsafe { libc::kill(pid, 0) },
+        0,
+        "process {pid} outlived the job"
+    );
+}

@@ -5,12 +5,58 @@
 //! (files: the system runtime and the `--read` paths for reading, the scratch folder for reading
 //! and writing; no network; signals only within the sandbox), resource limits, and the helper's
 //! accounting of the job's memory (`phys_footprint`, since macOS does not enforce RLIMIT_AS) and
-//! processes. A process that leaves the helper's process group is still followed through its
-//! parent.
+//! processes. A process that leaves the helper's process group (`setsid`, which Seatbelt does
+//! not refuse) is found among the user's processes as one confined by this run's profile:
+//! `sandbox_check` says it may write this run's own scratch folder.
 
 use crate::{child_fail, close_from, set_limit, unavailable, Exec, Job, Member, ProbeFixture};
 use std::collections::BTreeSet;
+use std::ffi::CString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+extern "C" {
+    /// libsystem_sandbox: 0 when `pid` may perform `operation` on the filter's argument.
+    fn sandbox_check(
+        pid: libc::pid_t,
+        operation: *const libc::c_char,
+        kind: libc::c_int,
+        ...
+    ) -> libc::c_int;
+}
+const SANDBOX_FILTER_NONE: libc::c_int = 0;
+const SANDBOX_FILTER_PATH: libc::c_int = 1;
+const SANDBOX_CHECK_NO_REPORT: libc::c_int = 0x4000_0000;
+
+/// This run's scratch folder, set before the job starts (the marker of its profile).
+static SCRATCH: OnceLock<CString> = OnceLock::new();
+/// Processes of the job found outside its process group; followed from then on.
+static ESCAPED: Mutex<BTreeSet<libc::pid_t>> = Mutex::new(BTreeSet::new());
+static CALLS: AtomicU32 = AtomicU32::new(0);
+/// The full scan of the user's processes runs on every this many calls (each costs a few
+/// system calls per process), and on every call after `sweep`.
+const SCAN_EVERY: u32 = 8;
+
+/// Look at every process of the user on the next calls (the job is being cleared).
+pub fn sweep() {
+    CALLS.store(u32::MAX - 1_000_000, Ordering::SeqCst);
+}
+
+fn confined_by_this_run(pid: libc::pid_t, scratch: &CString) -> bool {
+    unsafe {
+        // Not sandboxed at all: not ours.
+        if sandbox_check(pid, std::ptr::null(), SANDBOX_FILTER_NONE) != 1 {
+            return false;
+        }
+        sandbox_check(
+            pid,
+            c"file-write-data".as_ptr(),
+            SANDBOX_FILTER_PATH | SANDBOX_CHECK_NO_REPORT,
+            scratch.as_ptr(),
+        ) == 0
+    }
+}
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const PROC_PGRP_ONLY: u32 = 2;
@@ -25,6 +71,9 @@ const SYSTEM_READ: &[&str] = &[
     "/Library/Fonts",
     "/private/var/db/timezone",
     "/private/var/db/dyld",
+    // The dyld shared cache on macOS 13 and later lives in the OS cryptex.
+    "/System/Volumes/Preboot/Cryptexes",
+    "/private/preboot/Cryptexes",
     "/private/etc/localtime",
     "/dev/null",
     "/dev/zero",
@@ -32,9 +81,26 @@ const SYSTEM_READ: &[&str] = &[
     "/dev/urandom",
 ];
 const SYSTEM_EXEC: &[&str] = &["/usr/bin", "/bin"];
+/// The only kernel settings a run may read: hardware and OS facts the numerical libraries ask
+/// for. Never the process table (`kern.proc`, `kern.procargs2`: other programs' arguments and
+/// environment).
+const SYSCTLS: &str = "(sysctl-name-prefix \"hw.\") (sysctl-name-prefix \"machdep.\") \
+     (sysctl-name-prefix \"kern.os\") (sysctl-name \"kern.version\") (sysctl-name \"kern.hostname\") \
+     (sysctl-name \"kern.argmax\") (sysctl-name \"kern.maxfilesperproc\") (sysctl-name \"kern.maxproc\") \
+     (sysctl-name \"kern.ngroups\") (sysctl-name \"kern.usrstack64\") (sysctl-name \"kern.boottime\") \
+     (sysctl-name \"kern.secure_kernel\") (sysctl-name \"kern.hv_vmm_present\") \
+     (sysctl-name \"kern.clockrate\") (sysctl-name \"kern.memorystatus_level\") \
+     (sysctl-name \"vm.loadavg\") (sysctl-name \"vm.footprint_suppressed\") \
+     (sysctl-name \"sysctl.proc_translated\") (sysctl-name \"sysctl.proc_native\")";
 
 pub fn prepare_supervisor(_parent: libc::pid_t) {
     // macOS has no parent-death signal: the watch loop checks the parent at each poll.
+}
+
+/// The run's scratch folder (canonical), which marks the processes of its sandbox.
+pub fn mark(scratch: &Path) {
+    let canonical = std::fs::canonicalize(scratch).unwrap_or_else(|_| scratch.to_path_buf());
+    let _ = SCRATCH.set(CString::new(canonical.as_os_str().as_encoded_bytes()).unwrap_or_default());
 }
 
 fn pids(kind: u32, info: u32) -> Vec<libc::pid_t> {
@@ -71,12 +137,31 @@ fn footprint(pid: libc::pid_t) -> u64 {
     }
 }
 
-/// The processes of the job: the helper's process group and every descendant of the helper.
+/// The processes of the job: the helper's process group, every descendant of the helper, the
+/// processes found confined by this run's profile and their descendants.
 pub fn members() -> Vec<Member> {
     let me = unsafe { libc::getpid() };
     let mut found: BTreeSet<libc::pid_t> = pids(PROC_PGRP_ONLY, me as u32).into_iter().collect();
+    let mut escaped = ESCAPED.lock().unwrap();
+    escaped.retain(|pid| unsafe { libc::kill(*pid, 0) } == 0);
+    if CALLS
+        .fetch_add(1, Ordering::SeqCst)
+        .is_multiple_of(SCAN_EVERY)
+        || CALLS.load(Ordering::SeqCst) > u32::MAX - 2_000_000
+    {
+        if let Some(scratch) = SCRATCH.get().filter(|s| !s.as_bytes().is_empty()) {
+            for pid in pids(PROC_UID_ONLY, unsafe { libc::getuid() }) {
+                if pid != me && !found.contains(&pid) && confined_by_this_run(pid, scratch) {
+                    escaped.insert(pid);
+                }
+            }
+        }
+    }
+    found.extend(escaped.iter().copied());
     let mut seen = BTreeSet::new();
-    let mut pending = vec![me];
+    let mut pending: Vec<libc::pid_t> =
+        std::iter::once(me).chain(escaped.iter().copied()).collect();
+    drop(escaped);
     while let Some(parent) = pending.pop() {
         if !seen.insert(parent) || seen.len() > 100_000 {
             continue;
@@ -94,6 +179,11 @@ pub fn members() -> Vec<Member> {
             resident: footprint(pid),
         })
         .collect()
+}
+
+/// Not measured on macOS (the folder walk and the per-file limit apply).
+pub fn unlinked_bytes(_members: &[Member], _device: u64) -> u64 {
+    0
 }
 
 fn quoted(path: &Path) -> String {
@@ -141,10 +231,11 @@ pub fn profile(scratch: &Path, read: &[PathBuf]) -> String {
          (allow process-exec{exec})\n\
          (allow signal (target same-sandbox))\n\
          (allow process-info* (target same-sandbox))\n\
-         (allow sysctl-read)\n\
-         (allow ipc-posix-sem)\n\
+         (allow sysctl-read {SYSCTLS})\n\
+         (allow ipc-posix-sem (ipc-posix-name-prefix \"/mp-\"))\n\
          (allow file-read-metadata)\n\
          (allow file-read*{read})\n\
+         (allow file-map-executable{read})\n\
          (allow file-read* file-write* (subpath {scratch}))\n\
          (allow file-write-data (literal \"/dev/null\") (literal \"/dev/zero\"))\n\
          (allow file-ioctl (literal \"/dev/null\"))\n",
