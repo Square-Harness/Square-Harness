@@ -11,6 +11,8 @@
   remove the comment. While a bubble is open, selecting another passage moves the comment to it. Part of a formula
   can be quoted (the TeX of that part). The quoted passages stay with the unsent message when you visit another
   conversation.
+- Squares that work at the same time turn together: a skill started later joins the others at the same point
+  of their cycle.
 
 ## 1.2.0 — 2026-12-08
 
