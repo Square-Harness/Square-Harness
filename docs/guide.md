@@ -1068,32 +1068,36 @@ run ("simulate…", "plot…", "compute… numerically"). A suggestion in a docu
 in an earlier turn or from the model never starts it, and neither does a
 message that declines it ("do not run code", "by hand").
 
-**Work in the background.** A job the Assistant starts runs in the background
-with its card; the Assistant ends its reply and you can go on writing. When the
-job ends, the Assistant reads its result and reports it in a new message (or
-starts the next piece of work), without you asking. Several messages can have
-work going on at once; each result goes back to the message it answers. Two jobs
-that write the same file take turns. When the model provider pauses a job (busy,
-rate limit), the Assistant says so and **Resume all** continues it. You can ask
-the Assistant in words to pause or stop a job ("pause the proof", "stop
-everything"); it does so only when you ask.
+**Work during work** follows a few rules.
 
-**Proposals and scheduled work.** The Assistant can propose a job instead of
-starting it: its card waits for you with **Start now**, **Start after the current
-work** (it then waits for the jobs running now) and **Dismiss**. A proposal lasts
-until you start other work, with a message that starts or schedules a job or with
-another proposal's button; a question does not end it. You can also ask for work
-to run later ("when the proof is done, write it up"): the Assistant schedules it
-after the job it needs, its card says so, and it starts by itself when that job
-has ended, then the Assistant reports it like any other job. **Run now** starts a
-scheduled job at once; **Cancel** drops it. If the job it waits for fails, it
-still starts, and the Assistant knows what failed. If that job is paused, it keeps
-waiting (**Resume all** continues both). If you stopped that job, it does not
-start by itself: its card says it is waiting for you, with **Run now** and
-**Cancel**. **Stop all** stops scheduled jobs too and leaves proposals open. When
-one message needs several jobs in order (a proof, then its write-up), the later
-ones appear at once as scheduled cards and start as their inputs are ready. You
-can ask the Assistant in words to start, schedule or cancel planned work.
+1. **The text box always works.** A job the Assistant starts runs in the
+   background with its card; the reply ends at once and you can go on writing. A
+   message sent while a reply is being written is answered right after it.
+2. **Results come back by themselves.** When a job ends, the Assistant reads its
+   result and reports it in a new message, or starts the next piece of work.
+   Each result goes back to the message it answers.
+3. **Pause all, Resume all and Stop all** act on everything in the conversation,
+   the reply being written included. A reply paused before it wrote anything
+   keeps your message, and **Resume all** answers it. When the model provider
+   pauses a job (busy, rate limit), a line or the Assistant says so, and
+   **Resume all** continues it. After a restart, work that was running comes
+   back paused and nothing starts until **Resume all**; work begun on another
+   model endpoint waits, with a line saying why, until you resume it there.
+4. **In words**, you can ask the Assistant to pause, stop, start, schedule or
+   cancel a job ("pause the proof", "don't run the write-up"). It acts only when
+   you ask, and says what now waits for you.
+5. **Proposals.** The Assistant can propose a job instead of starting it: its
+   card offers **Start now**, **Start after the current work** and **Dismiss**.
+   A proposal lasts until you start other work; a question does not end it.
+6. **Scheduled work.** "When the proof is done, write it up" schedules the
+   write-up after the proof: its card says what it waits for, **Run now** starts
+   it at once and **Cancel** drops it. A message that needs several jobs in
+   order gets the later ones as scheduled cards at once. A scheduled job starts
+   by itself when the job it waits for ends, even if that job failed (the
+   Assistant knows what failed); it keeps waiting while that job is paused; if
+   you stopped that job, it waits for you. **Stop all** stops scheduled jobs too
+   and leaves proposals open.
+7. **Files.** Two jobs that write the same file take turns.
 
 If you ask how to prove a specific proposition in your draft, the Assistant
 assigns the mathematical work to Proof. You can ask for an outline and say

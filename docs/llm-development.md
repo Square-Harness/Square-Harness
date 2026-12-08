@@ -1410,6 +1410,27 @@ due), `delegate_blocking` starts it, a skipped task's record is `cancelled/skipp
 investigation ends. The work status lists **Scheduled** (not an investigation's tasks) and **Open proposals**. The page: a work strip above the box,
 status words from the run state, a Scheduled group in the lanes, and the chat list's `work` per Assistant row.
 
+**Edges settled in stage 4.** A first step paused before its first checkpoint (Pause all in the first seconds of a
+reply: the chain has no state yet) keeps its message: `store.hold_message` marks the message's inbox events `held`
+and adds `Hub.PAUSE_NOTICE`, in one write; `conversation.can_start` skips held events; Resume all releases them
+(`apply_runs(release=True)`) and Stop all discards them (`discard`, the Stop notice); a shutdown leaves them unheld.
+A chain whose step raises `ProviderChanged` (a restart on another endpoint, images on a model without images) is
+held the same way, with one line giving the reason, and Resume all tries again; a saved chain is still never sent to
+another endpoint unasked. Routing gets the conversation's work not ended (`Hub._routing_work`: run, skill, state,
+request; `route_request(current_work=)`, `proof_routing.CURRENT_WORK`, policy 19): a request about that work
+(cancel, stop, pause or change it) answers `about_current_work`, and the decision becomes `direct` with no tasks,
+so the Assistant acts with its run tools. `stop_run` and `cancel_run` answer `stopping`/`stopped`/`cancelled` and
+name the scheduled runs that now wait for the user (`Hub._dependents`, `scheduled_after_it`); `pause_run` says they
+keep waiting. An investigation paused by a provider error records `task.pause_error`, so its run is
+`paused/retryable_error` (`runs._task_update`), with a notice; no step is woken (its chain has none). A card says
+`paused` while its run is paused (`store._paused_cards`, at every save), never `stopped`. Every chat step's end
+publishes a `runs` event (other pages' chat-list rows). `waiting_routed_tasks` leaves out later tasks that are
+scheduled runs. Crash and pause windows (STAGE3 10.2): a resumed step re-delegates a child still marked `start`
+without its `run` (the record is found by its child and resumed); a resumed routed step names the later records an
+earlier pass wrote (`_schedule_later(existing_only=True)`; resume steps get the `schedule_later` hook too); Resume
+all resumes the runs a paused chain already names, and leaves to its resume step only the delegations still pending.
+A talk design read in the background stays `fresh` when its work update arrives after a message of the user.
+
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
 (`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,
 `effective`, `summary`, `controls`, `derive_runs`) and the store's run writes (`store.create_run`,

@@ -27,6 +27,13 @@
 - **Two jobs on one file take turns.** A job that must write a file another job of the conversation is writing
   waits for it, and its card says which job it waits for. When the model provider pauses a job, the Assistant
   says so and Resume all continues it.
+- **Work during work, edge cases.** A message caught by Pause all in the first seconds of its reply is kept and
+  answered by Resume all (Stop all drops it). "Don't run the write-up" or "stop the proof" is left to the Assistant
+  instead of being routed as new work; after a stop or a cancel it says which scheduled jobs now wait for you. A
+  paused job's card says paused, after a restart too. An investigation paused by the provider says so and Resume all
+  continues it. Work begun on another model endpoint waits after a restart, with a line saying why, until it is
+  resumed there. A pause or a crash in the instant a job starts no longer leaves it unstarted after Resume all, and
+  one Resume all resumes everything. The reply's steps name the run tools in short words.
 - **Investigations run in the background.** An `@investigate` question no longer occupies the conversation: other
   messages are answered meanwhile and the Plan tab follows it.
 - **Memory with background work.** The review after the reply now also runs while jobs work in the background,
