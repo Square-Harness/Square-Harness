@@ -549,3 +549,104 @@ prefix of tlmgr lines (`LaTeX setup:` instead of a doubled `tlmgr:`).
   repository fallback written, test once around April).
 - **Checkpoint:** the plan asks for Louis's review here, before task 4
   (Python Lab on Linux).
+
+## Tasks 4–6 and task 7 preparation on 2026-12-08
+
+Revisions `02e2b0b` (helper), `3171e1a` (local executor), `419653f` and `d6ea522`
+(security review fixes), `2175115` and `4cc1e02` (Lab status, signed updates),
+`e9e2668` (1.1.1rc1 preparation, docs, human checklists), on `desktop-linux`.
+Development host: Ubuntu, Linux 7.0, Landlock ABI 8, x86_64.
+
+### Task 4: the sandbox helper (`desktop/sandbox`)
+
+`sqh-sandbox run|probe` confines one job: Landlock (read the system runtime and
+the bundle, read/write the private scratch folder without execute; TCP, signals
+and abstract sockets scoped on ABI 6) and seccomp, rlimits, CPU affinity, its own
+process group, polling of memory (Pss), processes and disk, a wall deadline, and
+removal of every process at the end. macOS: deny-default Seatbelt profile through
+`sandbox-exec`, libproc accounting, setsid escapees found with `sandbox_check`.
+
+An independent security review (read-only, before the fixes) found nine issues;
+all are fixed with one test each:
+
+| Finding | Fix |
+| --- | --- |
+| chmod/chown/xattr/utime/truncate on paths reach the user's files (Landlock does not check them) | These calls report success without effect; `truncate(path)` refused; template copy without chmod. |
+| prlimit/setpriority/scheduler/ioprio on other processes; `kill(0)` | Caller only; own group, helper and its parent never signalled. |
+| Job processes outliving a killed helper | The executor always clears the run's process group. |
+| Disk bypasses: deleted-but-open files, memfd, over-deep trees, inode floods | Deleted files held open counted; memfd and inotify refused; deep trees and every entry count. |
+| `shutil.rmtree` RecursionError breaking Lab for good | Fallback to `rm -rf`. |
+| `/proc/<driver>` readable (host network tables, pipe reopen) | Not readable; runner uses `PR_GET_NO_NEW_PRIVS`. |
+| x32 system calls bypass the filter | Refused first by a raw BPF prefilter. |
+| macOS: `setsid` + double fork escapes tracking | `sandbox_check` against the run's scratch folder, every 8th poll and at the end. |
+| macOS: broad sysctl reads, global POSIX semaphores | Hardware/OS sysctls only; semaphores under `/mp-`. |
+| macOS: other processes' arguments and environment (`KERN_PROCARGS2`) | Seatbelt allows `process-info*` even under `deny default` (CI showed another process's environment); now denied except within the sandbox. |
+
+Also: before Landlock ABI 6 the job's signal calls go to the helper (seccomp
+user notification) and reach only the job's process group.
+
+| Check | Result |
+| --- | --- |
+| `SQH_REQUIRE_PYTHON=1 cargo test -p sqh-sandbox` (bundled Python 3.12) | 17 passed: probe; shared scratch refused; numerical stack and plot; outside files, folders, network refused; fixed environment; memory, fork bomb, disk, single file, deadline, cancel, concurrency; modes/limits/priorities (14 escape attempts); deleted files; deep tree; new session; signals answered by the helper (`--vet-signals`). |
+| CI `sandbox-ubuntu-22.04` and `sandbox-ubuntu-24.04` (plain Python 3.12 from setup-python) | Passed (run 48041255314 and later). |
+| CI `sandbox-macos-arm64` (macOS 26.7, Apple chip) and `sandbox-macos-x64` (macOS 15.7, Intel) | Passed in run 48045269911 (`a3b05ab`): probe ok with every check refused, 14 tests (the Linux-only ones skipped). Two fixes found on CI: dyld must read the root folder itself (`file-read-data` on `/`; without it every program aborted), and the `process-info*` deny above. `kill(-1)` returns success under Seatbelt but a watcher outside the sandbox received nothing (`desktop/sandbox/ci/seatbelt-diagnose.sh`, run 48044787641), so the test requires its refusal on Linux only. |
+
+### Task 5: the local executor (`mathagent/numerics/local.py`)
+
+`SQUARE_NUMERICS_BACKEND=local` (set by the launcher only) or
+`--python-backend local`; Docker stays the default, and without a working
+helper the sandbox is unavailable, never unconfined.
+
+| Check | Result |
+| --- | --- |
+| Parity fixture, local vs Docker (`square-harness/python-numerics:3-desktop-test` built from this branch) | Seeded results and artifacts identical (mean −0.028891550996, `hist.png` 640×480, `values.csv`); scalar, error, timeout, memory, process and disk limits, network and home refused, cancel in 1.5 s, concurrency 2, no leftovers. Runs take 0.3–0.4 s with the Matplotlib cache template. |
+| After the security fixes | Same fixture unchanged; a 1,500-deep tree is removed and the next run works. |
+| `test_python_sandbox` against the rebuilt test image | Passed. Docker users must rebuild their image (runner digest changed). |
+| Python suite | 17 run, 2 skipped (gateway dependency; Docker image digest of the default tag). |
+| Known differences | No `/dev/shm`: `multiprocessing` pools fail. Disk sampled every 0.2 s (one file capped by RLIMIT_FSIZE). |
+
+### Task 6
+
+1. **Capability reporting.** `/api/status` has `python_lab` (`backend`,
+   `state`, `reason`); the launcher runs the helper's probe at start and shows
+   it on the folder page and in **Workspace → Python Lab Status**; normal
+   servers keep Docker.
+2. **Signed updates.** `tauri-plugin-updater` 2.14.1 for the AppImage and the
+   Mac app, `requireSignedVersion`, key and endpoint at package time,
+   `cargo xtask feed` checks every signature. Local test with a disposable key
+   and a feed on 127.0.0.1 (nested Xephyr display, disposable profile; the user
+   namespace for a loopback-only network is now refused by AppArmor, so the
+   profile used the system LaTeX to avoid downloads):
+
+   | Scenario | Result |
+   | --- | --- |
+   | `Square-Harness-1.1.0-Linux-x86_64.AppImage` (233,712,120 bytes, SHA-256 `14f85e94…3946`) with the work open, **Check for Updates…** | "1.1.1-rc.1 is available (you have 1.1.0)"; download and signature check; **Restart Now** stopped the harness, replaced the AppImage in place (now SHA-256 `1c601c01…d50c`, the new build) and started 1.1.1-rc.1; a second check says it is the latest. |
+   | Feed unreachable | "Could not check for updates: error sending request…", Releases offered. |
+   | Package altered by one byte | "The signature verification failed", nothing changed (hash still `14f85e94…`). |
+   | `.deb` copy, build without key | Point to the `.deb` / the Releases page (code paths; to observe in the human tests). |
+
+   The restarted process lost the test's private D-Bus session
+   (`dbus-run-session` ends with its first child), which does not happen in a
+   desktop session.
+3. **CI.** `desktop.yml` builds on pushes to `desktop-linux`, runs the
+   launcher's tests with `SQH_REQUIRE_PYTHON=1`, self-tests the installed
+   `.dmg`/`.deb`, and runs the quick sandbox job on both Macs and Ubuntu
+   22.04/24.04. Run 48045269911 (`a3b05ab`, 2026-12-08) passed every job: the
+   three packages were built and verified, and the installed app's
+   `--self-test` passed on macOS 26.7 (Apple chip), macOS 15.7 (Intel) and
+   Ubuntu, each with "Python Lab sandbox: confined" (every probe check
+   refused). Its artifacts are the packages for the human tests (kept until
+   2027-03-08).
+4. **macOS.** The Seatbelt helper passes on both CI Macs (above) but is
+   untested on a real Mac with the app (Vincent's step 3 and 7); the
+   callback-socket fix (`5f81317`) passed on macOS CI.
+
+### Task 7 preparation
+
+Version 1.1.1rc1 (`mathagent/__init__.py`, `CITATION.cff`, frontend
+`1.1.1-rc.1`); guide, install and development guides, README and changelog
+updated for the desktop Python Lab and updates; `HUMAN-TESTS.md` holds the
+checklists for Louis (Linux) and Vincent (Mac). No tag, release or merge.
+Local packages: `Square-Harness-1.1.1-rc.1-Linux-x86_64.deb` 117,407,198 bytes
+(SHA-256 `01392ee1…39df`) and `.AppImage` 233,728,504 bytes (`1c601c01…d50c`),
+signed with the disposable key, built before `d6ea522`.
