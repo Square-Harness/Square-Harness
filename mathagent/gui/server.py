@@ -46,9 +46,10 @@ from ..ledger import _directory
 from ..proof import MAX_ADD_ROUNDS, MAX_ADD_TOKENS
 from ..model_limits import HOSTED_DS4
 from ..openrouter import model_choices
-from .. import images, revisions
+from .. import images, memory, revisions
 from ..literature import DOC_ID, UNLIMITED_SOURCE
-from . import effort, personalization, projects, store, texsync
+from . import effort, personalization, projects, runs, store, texsync
+from .agent_views import RUN_STATUS
 from .hub import Busy, Hub
 from .watch import Watcher
 
@@ -518,36 +519,61 @@ def proof_start(h, body):
 
 
 def _owner_task(hub, job_id):
+    """The live carrier of the run that owns a job: the turn task for a delegated run, the Task of a card or page run."""
+    owner = hub.runs.job_owner(job_id)
+    if owner is None:
+        return None
+    carrier = runs.owner(owner[2]) if not isinstance(owner[2], str) else hub.runs.live_step(owner[0])
+    if carrier is None or not hasattr(carrier, 'summary'):
+        return None
+    try:
+        chat = store.load_chat(hub.root, owner[0])
+    except (ValueError, OSError, store.NotFound):
+        return None
     with hub._lock:
-        for task in hub._tasks.values():
-            if task.kind != 'chat' or task.state not in ('starting', 'running', 'pausing'):
-                continue
-            try:
-                chat = store.load_chat(hub.root, task.target)
-            except (ValueError, OSError, store.NotFound):
-                continue
-            if any(c.get('job_id') == job_id and c.get('status') == 'running' for c in (chat.get('assistant_state') or {}).get('children', [])):
-                return {**task.summary(), 'chat': task.target, 'title': chat.get('title') or task.title}
-    return None
+        summary = carrier.summary()
+    return {**summary, 'chat': owner[0], 'title': chat.get('title') or summary.get('title') or ''}
+
+
+def _chat_hint(h):
+    value = (h.query.get('chat') or [None])[0]
+    return value if isinstance(value, str) and store._ID.fullmatch(value) else None
+
+
+def _job_run(h, result, kind, id):
+    """The run of a conversation job (6.5 of the stage-1 specification) and its conversation's page state."""
+    hub = h.server.hub
+    result['owner_task'] = _owner_task(hub, id)
+    result['run'], result['conversation_state'] = hub.job_view(kind, id, _chat_hint(h))
+    return result
+
+
+def _resume_options(body):
+    version, chat = body.get('version'), body.get('chat')
+    if version is not None and (type(version) is not int or version < 0):
+        raise ValueError('version must be a nonnegative integer')
+    if chat is not None and (not isinstance(chat, str) or not store._ID.fullmatch(chat)):
+        raise ValueError('Invalid conversation ID')
+    return version, chat
 
 
 @route('GET', '/api/proofs/' + UUID)
 def proof(h, body, id):
     result = store.proof_detail(h.server.hub.root, id, h.active('proof'))
-    result['owner_task'] = _owner_task(h.server.hub, id)
-    return result
+    return _job_run(h, result, 'proof', id)
 
 
 @route('POST', '/api/proofs/' + UUID + '/resume')
 def proof_resume(h, body, id):
-    unknown = set(body) - {'queue', 'add_tokens', 'add_seconds', 'add_rounds'}
+    unknown = set(body) - {'queue', 'add_tokens', 'add_seconds', 'add_rounds', 'version', 'chat'}
     if unknown:
         raise ValueError('Unknown resume options: ' + ', '.join(sorted(unknown)))
-    task = h.server.hub.resume_proof(id, queue=bool(_flag(body, 'queue')),
-                                     add_tokens=_int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0,
-                                     add_seconds=_added_seconds(body, 'add_seconds'),
-                                     add_rounds=_int(body, 'add_rounds', 0, MAX_ADD_ROUNDS) or 0)
-    return {'task': task.summary(), 'id': id}
+    version, chat = _resume_options(body)
+    result = h.server.hub.resume_job('proof', id, version=version, chat_hint=chat, queue=bool(_flag(body, 'queue')),
+                                     additions={'tokens': _int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0,
+                                                'seconds': _added_seconds(body, 'add_seconds'),
+                                                'rounds': _int(body, 'add_rounds', 0, MAX_ADD_ROUNDS) or 0})
+    return {'task': result['task'], 'id': id, 'conversation_state': result['state']}
 
 
 @route('DELETE', '/api/proofs/' + UUID)
@@ -600,8 +626,7 @@ def research_start(h, body):
 @route('GET', '/api/research/' + UUID)
 def research(h, body, id):
     result = store.research_detail(h.server.hub.root, id, h.active('research'))
-    result['owner_task'] = _owner_task(h.server.hub, id)
-    return result
+    return _job_run(h, result, 'research', id)
 
 
 @route('POST', '/api/research/' + UUID + '/resume')
@@ -611,9 +636,11 @@ def research_resume(h, body, id):
     if body.get('add_seconds') is not None and body.get('additional_seconds') is not None:
         raise ValueError('Give add_seconds or additional_seconds, not both')
     seconds = _added_seconds(body, 'add_seconds') or _seconds(body, 'additional_seconds') or 0
-    task = h.server.hub.resume_research(id, queue=bool(_flag(body, 'queue')), additional_seconds=seconds,
-                                        additional_tokens=_int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0)
-    return {'task': task.summary(), 'id': id}
+    version, chat = _resume_options(body)
+    result = h.server.hub.resume_job('research', id, version=version, chat_hint=chat, queue=bool(_flag(body, 'queue')),
+                                     additions={'seconds': seconds,
+                                                'tokens': _int(body, 'add_tokens', 0, MAX_ADD_TOKENS) or 0})
+    return {'task': result['task'], 'id': id, 'conversation_state': result['state']}
 
 
 @route('GET', '/api/research/' + UUID + '/review-evidence')
@@ -643,7 +670,7 @@ def chats(h, body):
     if len(query) > 200:
         raise ValueError('Search for at most 200 characters')
     search = {} if query else None
-    rows = store.list_chats(hub.root, hub.base, query=query or None, search=search)
+    rows = store.list_chats(hub.root, hub.base, query=query or None, search=search, live=hub.runs.live_check)
     live = {t.target for t in hub.active_tasks() if t.kind == 'chat'}
     for row in rows:
         if row['id'] not in live:
@@ -768,12 +795,15 @@ def chat(h, body, id):
     hub = h.server.hub
     saved = store.load_chat(hub.root, id)
     result = _chat_view(saved, hub.root)
+    # The runs' effective states with this process's carriers (the view above reads every record as live).
+    if saved['mode'] == 'free':
+        result['conversation_state'] = hub.conversation_state(id, saved)
+        result['run_states'] = _run_states(saved, lambda record: hub.runs.live_check(saved, record))
     result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)
     snapshot = hub.snapshot()
-    result['queued_followup'] = next(({'task': task['id'], 'content': task['title']} for task in snapshot['queue']
-                                      if task.get('followup') and task['target'] == id), None)
-    if any(task['target'] == id and task['state'] == 'queued' and not task.get('followup') for task in snapshot['queue']):
+    result['queued_followup'] = None  # follow-ups are ordinary messages now: saved at once, answered in turn
+    if any(task['target'] == id and task['state'] == 'queued' and task.get('kind') == 'chat' for task in snapshot['queue']):
         # A queued turn has not saved its state yet: the previous turn's status would show (B8).
         result['assistant_status'], result['assistant_resumable'], result['assistant_progress'] = 'queued', False, None
     elif result['assistant_status'] == 'running':
@@ -785,7 +815,7 @@ def chat(h, body, id):
             for lane in result['agents']:
                 if lane['turn_id'] == turn and lane['status'] in ('running', 'waiting'):
                     lane['status'] = 'stopped'
-            if result['investigation'] and (saved.get('assistant_state') or {}).get('investigation'):
+            if result['investigation'] and store.investigation_chain(saved) is not None:
                 from ..investigation import TERMINAL
                 result['investigation']['can_stop'] = result['investigation']['phase'] not in TERMINAL
                 for step in result['investigation']['tasks']:
@@ -794,6 +824,12 @@ def chat(h, body, id):
             tokens = result['assistant_budget']['tokens']
             tokens['uncertain'] += tokens['reserved']
             tokens['reserved'] = 0
+    for lane in result.get('agents') or []:
+        run = lane.get('run')
+        seen = (result.get('run_states') or {}).get(run['id']) if run else None
+        if seen is not None:  # a lane with a run takes its state from the run's effective state
+            lane['run'] = {**run, **{key: seen[key] for key in ('state', 'reason', 'error')}}
+            lane['status'] = RUN_STATUS.get(seen['state'], lane['status'])
     return result
 
 
@@ -845,11 +881,13 @@ def chat_route(h, body, id):
     button = body.get('button')
     if button is not None and (button not in TURN_BUTTONS or mode is not None):
         raise ValueError('Unknown button')
-    task = h.server.hub.route(id, content, _files(body, 'files'), required_mode=mode,
-                              required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'), queue=bool(_flag(body, 'queue')),
-                              reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'), button=button)
-    # A follow-up queued behind the running turn has state 'queued'; cancel it with /api/queue/<task>/cancel.
-    return {'ok': True, 'task': task.summary()}
+    _flag(body, 'queue')  # accepted and ignored: a message is always saved and answered in turn
+    posted = h.server.hub.post_message(id, content, _files(body, 'files'), required_mode=mode,
+                                       required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
+                                       reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
+                                       button=button)
+    return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
+            'waiting_for_reply': posted['waiting_for_reply']}
 
 
 @route('POST', '/api/chats/' + UUID + '/investigation/stop')
@@ -860,14 +898,52 @@ def investigation_stop(h, body, id):
     return h.server.hub.stop_investigation(id, expected)
 
 
+def _version(body):
+    version = body.get('version')
+    if version is not None and (type(version) is not int or version < 0):
+        raise ValueError('version must be a nonnegative integer')
+    return version
+
+
 @route('POST', '/api/chats/' + UUID + '/assistant/stop')
 def assistant_stop(h, body, id):
-    return h.server.hub.stop_assistant(id)
+    """The old Stop route: Stop all, version optional."""
+    result = h.server.hub.control(id, 'stop', _version(body))
+    return {'status': result.get('status'), 'state': result['state']}
 
 
 @route('POST', '/api/chats/' + UUID + '/assistant/resume')
 def assistant_resume(h, body, id):
-    return {'task': h.server.hub.resume_assistant(id).summary()}
+    """The old Resume route: Resume all, version optional; `task` is the turn when it started (else null)."""
+    result = h.server.hub.control(id, 'resume', _version(body))
+    return {'task': result.get('task'), 'state': result['state']}
+
+
+@route('POST', '/api/chats/' + UUID + '/step/stop')
+def chat_step_stop(h, body, id):
+    """The composer's Stop while a reply is being written (7.2 of the stage-2 specification); 409 when none is."""
+    return h.server.hub.stop_step(id)
+
+
+@route('GET', '/api/chats/' + UUID + '/state')
+def chat_state(h, body, id):
+    return h.server.hub.conversation_state(id)
+
+
+@route('POST', '/api/chats/' + UUID + '/pause-all')
+def chat_pause_all(h, body, id):
+    return h.server.hub.control(id, 'pause', _version(body))
+
+
+@route('POST', '/api/chats/' + UUID + '/resume-all')
+def chat_resume_all(h, body, id):
+    result = h.server.hub.control(id, 'resume', _version(body))
+    return {'state': result['state'], 'task': result.get('task')}
+
+
+@route('POST', '/api/chats/' + UUID + '/stop-all')
+def chat_stop_all(h, body, id):
+    return h.server.hub.control(id, 'stop', _version(body))
 
 
 @route('POST', '/api/chats/' + UUID + r'/routes/(?P<index>\d{1,6})/start')
@@ -888,7 +964,22 @@ def route_start(h, body, id, index):
 
 @route('POST', '/api/chats/' + UUID + r'/routes/(?P<index>\d{1,6})/cancel')
 def route_cancel(h, body, id, index):
-    return {'task': h.server.hub.cancel_route(id, int(index)).summary()}
+    result = h.server.hub.cancel_route(id, int(index))
+    return result if isinstance(result, dict) else {'task': result.summary()}
+
+
+@route('POST', '/api/chats/' + UUID + r'/runs/(?P<rid>r\d{1,6})')
+def run_action(h, body, id, rid):
+    """A run card's button (Start now, Start after the current work, Dismiss, Run now, Cancel) with the run's
+    version; 409 with the conversation state and its run states when it no longer applies."""
+    action = body.get('action')
+    if not isinstance(action, str):
+        raise ValueError('action must be a string')
+    version = _version(body)
+    if version is None:
+        raise ValueError('version is required')
+    return h.server.hub.run_action(id, rid, action, version, model=body.get('model'),
+                                   reasoning_effort=body.get('reasoning_effort'))
 
 
 @route('POST', '/api/chats/' + UUID + r'/routes/(?P<index>\d{1,6})/dismiss')
@@ -953,6 +1044,192 @@ def preferences_save(h, body):
                                  macros=body.get('macros'), revision=body.get('revision'))
     hub.bus.publish('personalization')
     return value
+
+
+def _notes_folder(hub, scope, project):
+    """Where one scope's notes are kept. A project's notes are reachable only while the project is listed."""
+    if scope == 'user':
+        return memory.user_notes(hub.base)
+    if scope != 'project':
+        raise ValueError('The scope is user or project')
+    try:
+        projects.read_project(hub.root, project)
+    except FileNotFoundError:
+        raise store.NotFound('Unknown project') from None
+    return memory.project_notes(hub.root, project)
+
+
+def _note(function, hub, body):
+    try:
+        return function(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'))
+    except FileNotFoundError as exc:
+        raise store.NotFound(str(exc)) from None
+
+
+@route('GET', '/api/memory')
+def memory_overview(h, body):
+    """The Assistant's notes: the user's, then each listed project's, with whether notes are switched on."""
+    hub = h.server.hub
+    settings = memory.load_settings(hub.base)
+    return {**settings, 'user': memory.notes(memory.user_notes(hub.base)),
+            'projects': [{'id': project['id'], 'name': project['name'],
+                          'notes': memory.notes(memory.project_notes(hub.root, project['id']))}
+                         for project in projects.list_projects(hub.root)]}
+
+
+@route('POST', '/api/memory/settings')
+def memory_settings(h, body):
+    hub = h.server.hub
+    value = memory.save_settings(hub.base, enabled=body.get('enabled'), projects_off=body.get('projects_off'))
+    hub.restart_review()  # a review running when notes go off stops at once, without spending a call to find out
+    hub.bus.publish('memory')
+    return value
+
+
+@route('POST', '/api/memory/read')
+def memory_read(h, body):
+    return _note(memory.read, h.server.hub, body)
+
+
+@route('POST', '/api/memory/save')
+def memory_save(h, body):
+    """The user's own edit of a note, or a note they write themselves (`revision` '' for a new one)."""
+    hub = h.server.hub
+    folder = _notes_folder(hub, body.get('scope'), body.get('project'))
+    value = memory.write(folder, body.get('name'),
+                         description=body.get('description'), kind=body.get('type'), text=body.get('text'),
+                         revision=body.get('revision') if isinstance(body.get('revision'), str) else '', by='user')
+    # The user's own edit has no Undo here: the version it replaced, which may be what they just took out, is not kept.
+    try:
+        memory.erase(folder, body.get('name'), value.get('revision'))
+    except (OSError, ValueError):
+        pass  # kept until the application starts again (Hub.start_memory)
+    hub.restart_review()
+    hub.bus.publish('memory')
+    return value
+
+
+def _revision(body):
+    """The version of a note the user's editor loaded, or None from a client that does not send it."""
+    return body.get('revision') if isinstance(body.get('revision'), str) else None
+
+
+def _mark_removed(hub, body, chat, revision=None):
+    """Mark the lines of the conversation that announced this note as undone: the review after a turn never saves
+    again what the user removed (memory_review), and the line no longer offers Undo."""
+    if isinstance(chat, str) and chat:
+        try:
+            if store.mark_memory_undone(hub.root, chat, body.get('scope'), body.get('project') if body.get('scope') == 'project'
+                                        else None, body.get('name'), revision):
+                hub.bus.publish('chat_saved', chat=chat)
+        except (OSError, ValueError, store.NotFound):
+            pass  # the conversation is gone: nothing to mark
+
+
+@route('POST', '/api/memory/delete')
+def memory_delete(h, body):
+    hub = h.server.hub
+    note = _note(memory.read, hub, body)
+    # The user's own Delete erases the text at once: nothing of it is kept for an undo.
+    _note(lambda folder, name: memory.remove(folder, name, revision=_revision(body), keep=False), hub, body)
+    _mark_removed(hub, body, note['chat'])
+    hub.restart_review()
+    hub.bus.publish('memory')
+    return {'deleted': True}
+
+
+@route('POST', '/api/memory/promote')
+def memory_promote(h, body):
+    """The user moves a note into the file they write themselves: their standing instructions for a note about
+    them, the project notebook for a project's note. Only the user does this; the Assistant never writes those files."""
+    hub = h.server.hub
+    scope, project = body.get('scope'), body.get('project')
+    folder = _notes_folder(hub, scope, project)
+    try:
+        note = memory.read(folder, body.get('name'))
+    except FileNotFoundError as exc:
+        raise store.NotFound(str(exc)) from None
+    if _revision(body) not in (None, note['revision']):
+        raise memory.StaleNote('This note changed in the meantime. Reopen it to load the saved version.')
+    if scope == 'user':
+        current = personalization.load(hub.base)
+        personalization.save(hub.base, macros=current['macros'], revision=current['revision'],
+                             instructions='\n\n'.join(part for part in (current['instructions'].rstrip(), note['text'].strip()) if part))
+        hub.bus.publish('personalization')
+    else:
+        current = projects.read_project(hub.root, project)
+        hub.update_project(project, revision=current['revision'],
+                           notes='\n\n'.join(part for part in (current['notes'].rstrip(), note['text'].strip()) if part))
+        hub.bus.publish('projects')
+    memory.remove(folder, body.get('name'), revision=note['revision'], keep=False)  # its text is in the user's file now
+    hub.restart_review()
+    hub.bus.publish('memory')
+    return {'moved': True}
+
+
+@route('POST', '/api/memory/undo')
+def memory_undo(h, body):
+    """Put back what the last change of this note replaced (the Undo of a "Saved to memory" line)."""
+    hub = h.server.hub
+    try:
+        exists = memory.undo(_notes_folder(hub, body.get('scope'), body.get('project')), body.get('name'), _revision(body))
+    except (FileNotFoundError, store.NotFound, memory.StaleNote) as exc:
+        # This Undo is no longer possible: what it needed was erased (the conversation went on, or the application
+        # started again), the note changed again since, or its project was deleted. The line stops offering it.
+        chat = body.get('chat')
+        try:
+            if isinstance(chat, str) and chat and store.mark_memory_expired(hub.root, chat, [(
+                    body.get('scope'), body.get('project') if body.get('scope') == 'project' else None,
+                    body.get('name'), _revision(body))]):
+                hub.bus.publish('chat_saved', chat=chat)
+        except (OSError, ValueError, store.NotFound):
+            pass
+        if isinstance(exc, memory.StaleNote):
+            raise
+        raise store.NotFound(str(exc)) from None
+    _mark_removed(hub, body, body.get('chat'), _revision(body))
+    hub.restart_review()
+    hub.bus.publish('memory')
+    return {'exists': exists}
+
+
+def _notes_on(hub, scope=None, project=None):
+    """Refuse an import while the user has notes switched off, everywhere or for the project it would go to."""
+    settings = memory.load_settings(hub.base)
+    if not settings['enabled'] or (scope == 'project' and project in settings['projects_off']):
+        raise ValueError('Notes are switched off' + (' for this project' if settings['enabled'] else '')
+                         + '. Switch them on to import notes.')
+
+
+@route('POST', '/api/memory/import/propose')
+def memory_import_propose(h, body):
+    """Notes proposed from a memory file of another assistant, for the user to tick. Nothing is saved here."""
+    _notes_on(h.server.hub)
+    return h.server.hub.propose_import(body.get('text'), body.get('model'))
+
+
+@route('POST', '/api/memory/import/save')
+def memory_import_save(h, body):
+    """Save the proposals the user ticked, each as a new note marked as imported."""
+    hub = h.server.hub
+    _notes_on(hub, body.get('scope'), body.get('project'))
+    folder = _notes_folder(hub, body.get('scope'), body.get('project'))
+    chosen = body.get('notes')
+    if not isinstance(chosen, list) or not chosen or not all(isinstance(note, dict) for note in chosen):
+        raise ValueError('Tick the notes to import')
+    saved = memory.import_notes(folder, [(note.get('description'), note.get('type'), note.get('text')) for note in chosen])
+    hub.restart_review()
+    hub.bus.publish('memory')
+    return {'saved': len(saved)}
+
+
+@route('POST', '/api/memory/export')
+def memory_export(h, body):
+    hub = h.server.hub
+    data = memory.archive(hub.base, hub.root, projects.list_projects(hub.root))
+    h.send_bytes(200, data, 'application/zip', [('Content-Disposition', 'attachment; filename="memories.zip"'),
+                                              ('Cache-Control', 'private, no-store')])
+    return Streamed
 
 
 @route('POST', '/api/files/upload', raw=True, body_limit=store.UPLOAD_BYTES)
@@ -1422,7 +1699,7 @@ def _investigation_view(record, can_stop=False, *, current=False, usage=None):
 
 
 def _chat_view(chat, root):
-    state = chat.get('assistant_state') or {}
+    state = store.investigation_chain(chat) or chat.get('assistant_state') or {}
     investigation = state.get('investigation')
     can_stop = bool(investigation and state.get('status') in ('paused', 'interrupted', 'incomplete'))
     if not investigation:
@@ -1451,7 +1728,13 @@ def _chat_view(chat, root):
             'project_id': chat.get('project_id'), 'title_source': chat.get('title_source'),
             'images': store.chat_images(chat),
             'created_at': chat['created_at'], 'updated_at': chat['updated_at'],
-            'transcript': transcript, 'context_messages': len(chat['history']), **store.assistant_view(chat, root)}
+            'transcript': transcript, 'context_messages': len(chat['history']), 'run_states': _run_states(chat),
+            **store.assistant_view(chat, root)}
+
+
+def _run_states(chat, live=None):
+    """{run id: state, ...} for every run a transcript card names (store.run_states)."""
+    return store.run_states(chat, live)
 
 
 # -- HTTP plumbing ------------------------------------------------------------
@@ -1594,9 +1877,16 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('The offline setting was retired. To restrict this task to your material, '
                                      'remove the setting and include “Do not search the web” in the request.')
             result = function(self, body, **match.groupdict())
+        except runs.StaleState as exc:
+            state = exc.state
+            if isinstance(state, dict) and 'run_states' in state:
+                # A run button's refusal: the conversation state and its cards' run states, as its answer has them.
+                state = {key: value for key, value in state.items() if key != 'run_states'}
+                return self.json(409, {'error': str(exc), 'state': state, 'run_states': exc.state['run_states']})
+            return self.json(409, {'error': str(exc), 'state': state})
         except Busy as exc:
             return self.error(409, str(exc))
-        except (projects.StaleProject, personalization.StalePersonalization) as exc:
+        except (projects.StaleProject, personalization.StalePersonalization, memory.StaleNote) as exc:
             return self.error(409, str(exc))
         except FileExistsError as exc:
             return self.error(409, _os_message(exc))
@@ -1811,6 +2101,7 @@ def serve(args):
     token = workspace_token(base)
     hub = Hub(args)
     hub.folder_lock = folder_lock(root)
+    hub.start_memory()
     server = bind(args.gui_host, args.gui_port, hub, token)
     port = server.server_address[1]
     if args.gui_port and port != args.gui_port:

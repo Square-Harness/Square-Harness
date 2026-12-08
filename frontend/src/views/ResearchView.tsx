@@ -14,7 +14,7 @@ import { go, useRouteValue } from '../router'
 import { activeTasks, taskForJob } from '../concurrency'
 import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, RunningFor, StreamBody, roleInfo, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, RunningFor, StreamBody, roleInfo, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
 import { FIXED_VARIANTS, READINGS_PIPELINE, PIPELINE_STEPS, VARIANT_CAVEATS, VARIANT_NAMES, VARIANT_STEP_NAMES, VARIANT_STEPS, VERDICTS, resumeAdditionalSeconds } from '../review'
 
 const STEPS = ['plan', 'investigate', 'draft', 'review', 'revise', 'done']
@@ -41,7 +41,8 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
   const tick = useTick(id)
   // The conversation the page is shown in, as a notebook tab: it need not name itself.
   const shownIn = useRouteValue((route) => embedded ? route.id : null)
-  const { data, error } = useLoad(() => api.research(id), [id, tick])
+  const hint = useChatHint(shownIn)
+  const { data, error } = useLoad(() => api.research(id, hint), [id, tick, hint])
   const sources = useLoad(() => api.researchSources(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
   const [cite, setCite] = useState<string | null>(null)
@@ -63,15 +64,19 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
   const additionalSeconds = resumeAdditionalSeconds(data.budget.seconds)
   const additionalMinutes = additionalSeconds / 60
   const extensionLabel = Number.isInteger(additionalMinutes) ? additionalMinutes : additionalMinutes.toFixed(1)
-  const resumable = (data.progress?.resumable ?? researchResumable(data.status)) || (data.status === 'budget_exhausted' && additionalSeconds > 0)
-  const extendable = !ours && !data.running && (resumable || data.status === 'budget_exhausted') && data.kind !== 'style'
+  const standalone = (data.progress?.resumable ?? researchResumable(data.status)) || (data.status === 'budget_exhausted' && additionalSeconds > 0)
+  // A job a conversation owns resumes with its conversation (Resume all), or continues once its run has ended.
+  const resumable = control.resumable(standalone)
+  const extendable = !ours && !data.running && (standalone || data.status === 'budget_exhausted') && data.kind !== 'style'
   const kindName = data.variant ? VARIANT_NAMES[data.variant] : data.kind === 'referee' ? 'Review' : data.pipeline === REVIEW_PIPELINE ? 'Literature review' : data.pipeline ? 'Reading list' : 'Literature report'
   const sentence = jobSentence(control, 'Working', resumable && look.variant === 'paused', look.label)
   const partialReview = !['complete', 'reviewed'].includes(data.status)
   const download = data.outputs?.review ? <a className="btn" href={api.reviewMarkdownUrl(data.id)} download>{partialReview ? 'Download partial review (.md)' : 'Download review (.md)'}</a>
     : data.outputs?.bib ? <a className="btn" href={api.researchBibDownloadUrl(data.id)} download>BibTeX (.bib)</a> : null
   const action = ours ? null
-    : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true, additionalSeconds))}
+    : resumable ? control.run ? <ResumeButton queued={queued} busy={busy} onResume={() => control.resume(() => api.resumeResearch(data.id, true))}
+        what="work" label={control.resumeLabel} conversation={control.run.chat_title} />
+      : <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true, additionalSeconds))}
         alone={!!shownIn} what="work" name={kindName.toLowerCase()} extra={additionalSeconds ? ` (+${extensionLabel} min)` : ''} />
     : download
   const evidence = data.review_evidence_count ?? data.evidence.length
@@ -99,7 +104,7 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
           {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} pipeline={data.pipeline} taskId={task?.id} />}
-          {data.running && <RunningFor owner={owner} shownIn={shownIn} />}
+          {data.running && <RunningFor owner={owner} shownIn={shownIn} title={control.run?.chat_title} />}
           {data.running && !ours && !owner && <p className="muted small">Running in another process, such as a terminal.</p>}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
           <JobErrors action={control.actionError} refresh={error} />
@@ -148,7 +153,7 @@ function ResearchDetails({ data, kindName, queued, extendable, onArtifact }: { d
     </dl>
     <Request goal={data.goal} label="The request" more="Show all of it" />
     <div className="sk-acts">
-      {extendable && <ResumeMore kind="research" id={data.id} disabled={queued} usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds }} />}
+      {extendable && <ResumeMore kind="research" id={data.id} disabled={queued} run={data.run} usage={{ tokens: data.budget.tokens, seconds: data.budget.seconds }} />}
       {data.artifacts.length > 0 && <button type="button" className="btn" aria-expanded={files} onClick={() => setFiles(!files)}>All files of this run ({data.artifacts.length})</button>}
     </div>
     {files && <Files names={data.artifacts} onOpen={onArtifact} />}

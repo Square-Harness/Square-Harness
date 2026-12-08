@@ -69,6 +69,25 @@ export type Account = {
 
 export type ChatShare = { url: string | null; shared_at: string | null }
 
+export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
+/** One note of the Assistant's memory, as listed: `name` has no `.md`; `sources` marks a note written in a turn that
+ * had read files or web pages. */
+export type MemoryNote = { name: string; description: string; type: MemoryType; created: string; modified: string; chat: string; sources: boolean; chars: number; revision: string
+  /** Who wrote its current text; '' for a note older than the field. */
+  by: '' | 'user' | 'assistant' | 'review' | 'import' }
+export type MemoryRef = { scope: 'user' | 'project'; project: string | null; name: string }
+/** What a "Saved to memory" line of a conversation carries: the note, and the version that change left. With
+ * `read`, the line says that the Assistant read the notes of another project (`project`), which it can show, or
+ * an earlier conversation (`chat`, of kind `kind`), which it can open. */
+export type MemoryChange = MemoryRef & { action: 'saved' | 'updated' | 'deleted' | 'read'; revision?: string; first?: boolean;
+  chat?: string; kind?: 'critic' | 'explore' | 'free'
+  /** `undone`: the user undid this change, or deleted the note since. `review`: written by the review after the reply.
+   * `expired`: the text this Undo needed was erased (the conversation went on). */
+  undone?: boolean; review?: boolean; expired?: boolean }
+/** A note proposed from another assistant's memory, which the user ticks to keep. */
+export type MemoryProposal = { description: string; type: MemoryType; text: string }
+export type MemoryOverview = { enabled: boolean; projects_off: string[]; user: MemoryNote[]; projects: { id: string; name: string; notes: MemoryNote[] }[] }
+
 export type Personalization = {
   instructions: string
   macros: string
@@ -218,6 +237,8 @@ export type StyleProfile = {
 export type TaskState = 'queued' | 'starting' | 'running' | 'pausing' | 'paused' | 'done' | 'error' | 'cancelled'
 
 export type TaskSummary = {
+  /** A reply controlled by its Assistant conversation, even before the chat list loads. */
+  assistant_step?: boolean
   /** A message queued to run after its conversation's current turn. */
   followup?: boolean
   /** The user stopped this task for good: it pauses, then its Assistant turn is closed instead of awaiting Resume. */
@@ -227,7 +248,8 @@ export type TaskSummary = {
   queued_at?: number | null
   slot?: boolean
   id: string
-  kind: 'proof' | 'research' | 'chat'
+  /** `run`: the carrier of a piece of an Assistant conversation's work (its `origin_chat`). */
+  kind: 'proof' | 'research' | 'chat' | 'run'
   target: string | null
   origin_chat?: string | null
   label: string
@@ -237,6 +259,8 @@ export type TaskSummary = {
   result_status: string | null
   started: number
   finished: number | null
+  /** [conversation id, run id] when this task carries a run of an Assistant conversation. */
+  run?: [string, string] | null
 }
 
 export type Approval = {
@@ -246,6 +270,58 @@ export type Approval = {
   target: string | null
   kind: 'write' | 'python' | 'confirm'
   preview: string
+  /** [conversation id, run id] of the run that asks, when it is one. */
+  run?: [string, string] | null
+}
+
+/** The state of one piece of an Assistant conversation's work (a run). */
+export type RunState = 'proposed' | 'scheduled' | 'waiting' | 'running' | 'pausing' | 'paused' | 'finished' | 'failed'
+  | 'stopped' | 'cancelled'
+/** A run card's buttons (the run's `actions`): Start now, Start after the current work, Dismiss, Run now, Cancel. */
+export type RunAction = 'start' | 'start_after' | 'dismiss' | 'run_now' | 'cancel'
+export type RunError = { code?: string; message?: string; retryable?: boolean } | null
+export type RunSummary = {
+  id: string; kind: 'delegated' | 'card' | 'page' | 'investigation'; skill: string; state: RunState; reason: string | null
+  error: RunError; stop_requested: boolean; for: string | null; job: { kind: string; id: string | null } | null
+  started_at: string | null; ended_at: string | null; seconds: number
+  /** A run waiting for a file another run writes (reason `file`). */
+  target?: { path: string | null; holder: string | null } | null
+  actions: { resume: boolean; continue: boolean }
+  /** A planned run's buttons, and its version (sent with each button); the runs a scheduled run starts after. */
+  run_actions?: RunAction[]; version?: number; after?: string[]; offer?: string | null
+}
+/** An Assistant conversation's page state: its live step (the Assistant writing a reply), its open chains (one per
+ * message still at work), the runs not ended, its inbox, the controls allowed and its version. `turn` is kept for
+ * older pages. */
+export type ConversationState = {
+  chat: string
+  version: number
+  step?: { live: boolean; task?: string | null; status: string | null; chain: string | null; kind: 'first' | 'wake' | 'resume' | null; started_at?: string | null }
+  /** A message waits while a reply is being written: it is read as soon as that reply ends. */
+  waiting_message?: boolean
+  chains?: { id: string; status: string; held: boolean; runs: string[] }[]
+  inbox?: { pending: number; held: number }
+  turn: { id: string | null; status: string; resumable: boolean; live: boolean; investigation: boolean }
+  runs: RunSummary[]
+  finished_runs: number
+  controls: { pause_all: boolean; resume_all: boolean; stop_all: boolean }
+  busy: boolean
+  /** Since when the conversation has had work going on (ISO time), or null. */
+  busy_since?: string | null
+}
+/** The run of a conversation job, on its page (null for a standalone job). */
+export type JobRun = {
+  chat: string; chat_title: string; id: string; kind: 'delegated' | 'card' | 'page'; state: RunState
+  reason: string | null; error: RunError; version: number; actions: { resume: boolean; continue: boolean }
+}
+export type CardRunState = {
+  state: RunState; reason: string | null; error: RunError; stop_requested: boolean
+  /** A run waiting (reason `file`) for another run to finish writing a file. */
+  target?: { path: string | null; holder: string | null; holder_skill: string | null }
+  /** The run's version (sent with each button), its buttons, the runs a scheduled run starts after, and its kind of
+   * offer ('open_problem') or exact start. */
+  version?: number; actions?: RunAction[]; after?: { id: string; skill: string | null; state: RunState }[]
+  offer?: string | null; exact?: boolean
 }
 
 export type LiveStep =
@@ -261,7 +337,7 @@ export type AgentOrigin = {
 export type Activity = AgentOrigin & {
   kind: 'notice' | 'tool' | 'result'; text: string; time: number; job?: string; id?: string | null
 }
-export type AgentStatus = 'waiting' | 'running' | 'finished' | 'failed' | 'stopped'
+export type AgentStatus = 'scheduled' | 'waiting' | 'running' | 'finished' | 'failed' | 'stopped'
 export type Agent = {
   id: string; turn_id: string; batch_id: string; mode: string; objective: string; effort: string
   status: AgentStatus; card_index: number | null; job_id: string | null; answer_id: string | null
@@ -271,6 +347,8 @@ export type Agent = {
   outcome: string; timeline: Activity[]
   /** The skill working for this agent right now: a Proof's reference check. */
   using?: { mode: string; role?: string | null } | null
+  /** The run behind this lane (its effective state), when the conversation has runs. */
+  run?: { id: string; state: RunState; reason: string | null; error: RunError; after?: string[] } | null
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }
@@ -377,6 +455,9 @@ export type ProofListItem = {
 
 export type ProofDetail = {
   owner_task?: TaskSummary | null
+  /** The run of the conversation that owns this job (null for a standalone job), and that conversation's state. */
+  run?: JobRun | null
+  conversation_state?: ConversationState | null
   id: string
   kind: 'proof'
   version: number
@@ -510,6 +591,9 @@ export type ReviewCoverage = {
 
 export type ResearchDetail = {
   owner_task?: TaskSummary | null
+  /** The run of the conversation that owns this job (null for a standalone job), and that conversation's state. */
+  run?: JobRun | null
+  conversation_state?: ConversationState | null
   id: string
   kind: 'literature' | 'referee' | 'writeup' | 'style'
   goal: string
@@ -578,8 +662,12 @@ export type ResearchDetail = {
   saved_to?: string | null
 }
 
+/** An Assistant conversation's work on its chat-list row: the skills running, and how many runs wait, are paused,
+ * are scheduled (and due). Null when nothing is open. */
+export type ChatWork = { running: string[]; waiting: number; paused: number; scheduled: number; due: number }
 export type ChatListItem = {
   agent_statuses?: Pick<Agent, 'id' | 'mode' | 'status'>[]
+  work?: ChatWork | null
   project_id?: string | null
   id: string
   kind: 'critic' | 'explore' | 'free'
@@ -624,6 +712,16 @@ export type TranscriptItem = AgentOrigin & {
   ended_at?: string
   error_code?: string
   role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment'
+  /** In an Assistant conversation: the chain (the message at work) this item belongs to. */
+  chain?: string
+  /** The live task this saved Assistant step replaces. A chain can contain several steps. */
+  stream_task?: string
+  /** A message sent while another reply of the conversation was being written. */
+  during_step?: boolean
+  /** A tool item that brought a run's end to its chain (a work update): the run's id. */
+  work_update?: string
+  /** On a notice: the Assistant changed this note of its memory. */
+  memory?: MemoryChange
   content: string
   time: string
   thinking?: string
@@ -638,7 +736,7 @@ export type TranscriptItem = AgentOrigin & {
   request?: string
   reason?: string
   question?: string
-  status?: 'proposed' | 'starting' | 'queued' | 'started' | 'done' | 'failed' | 'cancelled' | 'stopped' | 'dismissed'
+  status?: 'proposed' | 'scheduled' | 'starting' | 'queued' | 'started' | 'done' | 'failed' | 'cancelled' | 'stopped' | 'paused' | 'dismissed'
   job_id?: string
   answer_id?: string
   /** A Document's or a Revision's `document` (and `pdf`, for LaTeX) are paths relative to the open folder; a write-up's
@@ -647,6 +745,16 @@ export type TranscriptItem = AgentOrigin & {
   outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string
     revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string }
   task?: string
+  /** On a user item: the planned run this start message started (drawn as a short line, not as the user's words). */
+  starts?: string
+  /** How a start message started its run: 'card' (Start now) or 'scheduled' (due work with no message at work). */
+  start_kind?: 'card' | 'scheduled'
+  required_mode?: string
+  /** A card created as a proposal or a scheduled run (stage 3). */
+  planned?: boolean
+  /** On a card: the run that carries its work (its state is in the chat's `run_states`). On a reply saying that a
+   * requested proof is a famous open problem: the Proof offered anyway (a proposed run with `offer`). */
+  run?: string
   error?: string | null
   missing?: string[]
   effort?: string
@@ -727,6 +835,10 @@ export type Chat = {
   queued_followup?: { task: string; content: string } | null
   /** Usage over every turn of the conversation, provider-reported where available. */
   usage_total?: { input_tokens: number; output_tokens: number; seconds: number } | null
+  /** Assistant conversations: the page state (turn, open runs, controls, version). */
+  conversation_state?: ConversationState
+  /** The state of every run a transcript card names. */
+  run_states?: Record<string, CardRunState>
 }
 
 export type StreamChunk = {
@@ -778,12 +890,18 @@ export type FolderFiles = { path: string; crumbs: { name: string; path: string }
 export type ProjectFile = { path: string; name: string; size: number; updated_at: string }
 /** An explicit extra allowance for resuming a job: recorded in its state and report. */
 export type AllowanceAdditions = { add_tokens?: number; add_seconds?: number; add_rounds?: number }
+export type JobResumeOptions = { version?: number; chat?: string }
+/** `task` is null when a conversation job's Resume only resumed its conversation's turn later or waits for it. */
+export type JobResumeResult = { task: TaskSummary | null; id: string; conversation_state?: ConversationState | null }
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  /** The parsed error body (a conversation action's 409 carries the current `state`). */
+  data: Record<string, unknown> | null
+  constructor(status: number, message: string, data: Record<string, unknown> | null = null) {
     super(message)
     this.status = status
+    this.data = data
   }
 }
 
@@ -861,7 +979,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
-    throw new ApiError(response.status, (data && data.error) || response.statusText)
+    throw new ApiError(response.status, (data && data.error) || response.statusText, data && typeof data === 'object' ? data : null)
   }
   return data as T
 }
@@ -969,29 +1087,47 @@ export const api = {
   imageUrl: (sha256: string) => `/api/images/${encodeURIComponent(sha256)}`,
 
   proofs: () => get<{ jobs: ProofListItem[] }>('/api/proofs'),
-  proof: (id: string) => get<ProofDetail>(`/api/proofs/${id}`),
+  /** `chat`: the conversation the page was opened from, a hint to find the job's run. */
+  proof: (id: string, chat?: string | null) => get<ProofDetail>(`/api/proofs/${id}` + (chat ? '?chat=' + encodeURIComponent(chat) : '')),
   proofReport: (id: string) => get<{ report: string; ledger: string }>(`/api/proofs/${id}/report`),
   proofSources: (id: string) => get<{ sources: { path: string; sha256?: string; content: string }[] }>(`/api/proofs/${id}/sources`),
   proofArtifact: (id: string, name: string) => get<Artifact>(`/api/proofs/${id}/artifacts/${name}`),
   proofStream: (id: string, name: string, from = 0) => get<StreamChunk>(`/api/proofs/${id}/stream/${name}?from=${from}`),
   startProof: (body: Record<string, unknown>) => post<StartResult>('/api/proofs', body),
-  resumeProof: (id: string, queue = false, additions: AllowanceAdditions = {}) => post<StartResult>(`/api/proofs/${id}/resume`, { queue, ...additions }),
+  /** `run`: for a conversation job, the conversation's version and id (its Resume follows the conversation). */
+  resumeProof: (id: string, queue = false, additions: AllowanceAdditions = {}, run: JobResumeOptions = {}) =>
+    post<JobResumeResult>(`/api/proofs/${id}/resume`, { queue, ...additions, ...run }),
   deleteProof: (id: string) => request<{ ok: boolean }>('DELETE', `/api/proofs/${id}`),
 
   researches: () => get<{ jobs: ResearchListItem[] }>('/api/research'),
-  research: (id: string) => get<ResearchDetail>(`/api/research/${id}`),
+  research: (id: string, chat?: string | null) => get<ResearchDetail>(`/api/research/${id}` + (chat ? '?chat=' + encodeURIComponent(chat) : '')),
   reviewEvidence: (id: string) => get<{ items: ReviewEvidence[] }>(`/api/research/${id}/review-evidence`),
   researchSources: (id: string) => get<{ sources: { id: string; path: string; sha256: string; content: string }[] }>(`/api/research/${id}/sources`),
   researchArtifact: (id: string, name: string) => get<Artifact>(`/api/research/${id}/artifacts/${name}`),
   researchStream: (id: string, name: string, from = 0) => get<StreamChunk>(`/api/research/${id}/stream/${name}?from=${from}`),
   startResearch: (body: Record<string, unknown>) => post<StartResult>('/api/research', body),
-  resumeResearch: (id: string, queue = false, additionalSeconds = 0, additions: AllowanceAdditions = {}) => post<StartResult>(`/api/research/${id}/resume`, { queue, ...(additionalSeconds > 0 ? { additional_seconds: additionalSeconds } : {}), ...additions }),
+  resumeResearch: (id: string, queue = false, additionalSeconds = 0, additions: AllowanceAdditions = {}, run: JobResumeOptions = {}) =>
+    post<JobResumeResult>(`/api/research/${id}/resume`, { queue, ...(additionalSeconds > 0 ? { additional_seconds: additionalSeconds } : {}), ...additions, ...run }),
 
   folders: (path = '') => get<FolderListing>('/api/folders?path=' + encodeURIComponent(path)),
   createFolder: (path: string, name: string) => post<{ path: string }>('/api/folders', { path, name }),
   openFolder: (path: string) => post<{ workspace: string }>('/api/workspace', { path }),
   personalization: () => get<Personalization>('/api/personalization'),
   savePersonalization: (value: Personalization) => post<Personalization>('/api/personalization', value),
+  memory: () => get<MemoryOverview>('/api/memory'),
+  memorySettings: (value: { enabled: boolean; projects_off: string[] }) => post<{ enabled: boolean; projects_off: string[] }>('/api/memory/settings', value),
+  memoryRead: (note: MemoryRef) => post<MemoryNote & { text: string }>('/api/memory/read', note),
+  memorySave: (note: MemoryRef & { description: string; type: MemoryType; text: string; revision: string }) => post<MemoryNote & { text: string }>('/api/memory/save', note),
+  memoryDelete: (note: MemoryRef & { revision: string }) => post<{ deleted: boolean }>('/api/memory/delete', note),
+  /** The user moves a note into their own file: their instructions, or the project notebook. */
+  memoryPromote: (note: MemoryRef & { revision: string }) => post<{ moved: boolean }>('/api/memory/promote', note),
+  /** `chat`: the conversation whose line is undone, which then records it. */
+  memoryUndo: (note: MemoryRef & { revision: string; chat?: string }) => post<{ exists: boolean }>('/api/memory/undo', note),
+  memoryImportPropose: (text: string, model?: string) => post<{ proposals: MemoryProposal[]; refused: number; redacted: boolean;
+    usage: { input_tokens: number; output_tokens: number; seconds: number } }>('/api/memory/import/propose', { text, model }),
+  memoryImportSave: (target: { scope: 'user' | 'project'; project: string | null; notes: MemoryProposal[] }) =>
+    post<{ saved: number }>('/api/memory/import/save', target),
+  memoryExport: () => zip('/api/memory/export', {}),
   /** `pending`: dropped on a message box, so the file stays only once that message is sent. */
   upload: async (file: File, project_id?: string | null, pending = false) => {
     const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(file.name) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
@@ -1035,8 +1171,10 @@ export const api = {
   reviewMarkdownUrl: (id: string) => `/api/research/${id}/download.md`,
   reviewBibtexUrl: (id: string) => `/api/research/${id}/download.bib`,
   cancelQueued: (task: string) => post<{ task: TaskSummary }>(`/api/queue/${task}/cancel`),
-  route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, queue = false) =>
-    post<{ ok: boolean; task?: TaskSummary }>(`/api/chats/${id}/route`, { ...message, mode_call, queue }),
+  /** Send a message to an Assistant conversation: saved at once and read by the conversation's next step, never
+   * refused because work is going on. */
+  route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }) =>
+    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { ...message, mode_call }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
   chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
@@ -1049,11 +1187,25 @@ export const api = {
       `/api/chats/${chat}/revisions/${revision}/revert`, block === undefined ? { force } : { force, block }),
   stopInvestigation: (id: string, expectedId?: string) => post<{ status: string; answer: string }>(
     `/api/chats/${id}/investigation/stop`, expectedId ? { investigation_id: expectedId } : {}),
-  resumeAssistant: (id: string) => post<{ task: TaskSummary }>(`/api/chats/${id}/assistant/resume`),
-  stopAssistant: (id: string) => post<{ status: string }>(`/api/chats/${id}/assistant/stop`),
+  resumeAssistant: (id: string) => post<{ task: TaskSummary | null; state: ConversationState }>(`/api/chats/${id}/assistant/resume`),
+  /** An Assistant conversation's page state, and its three actions. Each sends the version the page shows: a stale
+   * Stop all is refused (409 with the current `state`); Pause all and Resume all act if still allowed. */
+  conversationState: (id: string) => get<ConversationState>(`/api/chats/${id}/state`),
+  pauseAll: (id: string, version?: number) => post<{ state: ConversationState }>(`/api/chats/${id}/pause-all`, version === undefined ? {} : { version }),
+  resumeAll: (id: string, version?: number) =>
+    post<{ state: ConversationState; task: TaskSummary | null }>(`/api/chats/${id}/resume-all`, version === undefined ? {} : { version }),
+  stopAll: (id: string, version: number) => post<{ state: ConversationState }>(`/api/chats/${id}/stop-all`, { version }),
+  /** Stop the reply being written (the live step); 409 with the current state when none is. */
+  stopStep: (id: string) => post<{ state: ConversationState }>(`/api/chats/${id}/step/stop`),
+  stopAssistant: (id: string) => post<{ status: string; state: ConversationState }>(`/api/chats/${id}/assistant/stop`),
   startRoute: (id: string, index: number, body: { model?: string; mode: string; request: string; files: string[]; limits?: Record<string, number | null> }) =>
     post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/start`, body),
   cancelRoute: (id: string, index: number) => post<{ task: TaskSummary }>(`/api/chats/${id}/routes/${index}/cancel`),
+  /** A run card's button, with the run's version: 409 with the current `state` and `run_states` when it no longer
+   * applies. */
+  runAction: (id: string, run: string, action: RunAction, version: number, options: { model?: string; reasoning_effort?: string } = {}) =>
+    post<{ state: ConversationState; run_states: Record<string, CardRunState>; task?: TaskSummary }>(
+      `/api/chats/${id}/runs/${run}`, { action, version, ...options }),
   dismissRoute: (id: string, index: number) => post<{ item: TranscriptItem }>(`/api/chats/${id}/routes/${index}/dismiss`),
   chats: (query = '') => get<{ chats: ChatListItem[]; truncated?: boolean }>('/api/chats' + (query ? '?q=' + encodeURIComponent(query) : ''))
     .then((value) => ({ ...value, chats: value.chats.map((chat) => ({ ...chat, title: chatTitle(chat.title) })) })),

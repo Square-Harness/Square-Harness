@@ -15,11 +15,13 @@ behind long jobs.
 import collections
 from contextlib import ExitStack, contextmanager
 import copy
+from datetime import datetime, timezone
 from pathlib import Path
 import socket
 import sys
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
 from ..agent import Agent, AgentError, ModelNotDispatched, Ollama
@@ -56,10 +58,13 @@ from ..numerics import PythonSandbox
 from ..tools import Workspace, is_project_notebook, source_suffix
 from ..writeup import WriteupRunner, requested_package_removal
 from ..worker_errors import WorkerInputError
-from .. import bibcheck, briefs, images, revisions
-from . import effort, office, personalization, projects, store, thinking
+from .. import bibcheck, briefs, images, memory, revisions
+from . import effort, memory_review, office, personalization, projects, store, thinking
 from .uploads import PendingUploads
 from .inference import MAX_CAPACITY, InferencePool
+from . import conversation, runs
+from .runs import Busy, RunExecutor
+from .conversation import ConversationLoop
 from .store import one_line
 
 TASK_SLOTS = 10
@@ -75,10 +80,12 @@ VARIANT_LABELS = {'review': 'Review', 'journal': 'Review', 'typos': LABELS['typo
 class _ChatWorkerHost:
     """GUI effects used by the shared worker adapter."""
 
-    def __init__(self, hub, task, root, chat_id, request):
+    def __init__(self, hub, task, root, chat_id, request, run=None):
         self.hub, self.task, self.root, self.chat_id, self.request = hub, task, root, chat_id, request
         self.online = not excludes_external_sources(request)
-        self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, task.cancel
+        # With a run (runs.RunHandle) the worker stops on the run's own cancel; the turn stays its owner.
+        self.run = run
+        self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, (run.cancel if run else task.cancel)
 
     def check_files(self, files, image_refs=()):
         return self.hub.check_files(files, image_refs=image_refs, model=self.task.model)
@@ -87,11 +94,11 @@ class _ChatWorkerHost:
         return projects.context(snapshot)
 
     def engine(self, mode):
-        return self.hub._engine(self.task, mode=mode, source_request=self.request)[0]
+        return self.hub._engine(self.run or self.task, mode=mode, source_request=self.request)[0]
 
     def bind_sandbox(self, skill, *, routed):
         return self.hub.sandbox.bind(skill, self.root, explicit=not routed, routed=routed, cancel=self.cancel,
-                                     approve=lambda preview: self.hub._approve(self.task, preview))
+                                     approve=lambda preview: self.hub._approve(self.run or self.task, preview))
 
     def show_experiments(self, workspace):
         self.hub._show_experiments(workspace, self.root, self.chat_id, self.task, producer=self.producer)
@@ -112,7 +119,7 @@ class _ChatWorkerHost:
         return self.hub.sandbox
 
     def previous_writeup(self):
-        return self.hub._previous_writeup(self.root, self.chat_id)
+        return self.hub._previous_writeup(self.root, self.chat_id, getattr(self, 'child', {}).get('turn_id'))
 
     def document_folder(self):
         """Where a Document worker saves its file, relative to the open folder: where the conversation's uploads go
@@ -122,8 +129,9 @@ class _ChatWorkerHost:
 
     def writeup_inputs(self, state, previous, material_files):
         root, chat = self.root, self.chat_id
-        transcript = store.load_chat(root, chat)['transcript']
-        start = self.hub._turn_start(root, chat, transcript=transcript)
+        saved = store.load_chat(root, chat)
+        transcript = saved['transcript']
+        start = store.chain_user_index(saved, state.get('id'))  # the request this chain answers
         # A selected workspace file can come from a filename in the request or a delegate.
         # Only user attachments (including one selected again on a later turn) have this provenance.
         attached = {Path(name) for item in transcript[:start + 1] if item.get('role') == 'user' and not item.get('discarded')
@@ -133,12 +141,13 @@ class _ChatWorkerHost:
             # A follow-up uses the frozen picture already in history. It is not re-attached on this turn.
             chosen = conversation_sources(state['query'], [], transcript[:start], mode='writeup')
             material_files = [name for name in chosen if images.is_image(name)]
+        material = store.turn_material(saved, start)
         return dict(attached_files=[name for name in material_files if Path(name) in attached],
-                    reference_records=[] if previous else store.conversation_references(root, chat, skip=start),
-                    conversation='' if previous else store.conversation_record(root, chat, skip=start),
-                    experiment_ids=[] if previous else state.get('previous_experiments') or store.conversation_experiments(root, chat),
+                    reference_records=[] if previous else store.conversation_references(root, material),
+                    conversation='' if previous else store.conversation_record(root, material),
+                    experiment_ids=[] if previous else state.get('previous_experiments') or store.conversation_experiments(material),
                     style_choice={'mode': state['conversion_style_mode']} if state.get('conversion_style_mode') else load_choice(self.base),
-                    waive_needs=self.hub._handed_back(root, chat))
+                    waive_needs=self.hub._handed_back(root, chat, state.get('id')))
 
     def start_card(self, child, action, files, image_refs):
         stamp = store._now()
@@ -146,6 +155,8 @@ class _ChatWorkerHost:
                     child_id=child['id'], turn_id=child.get('turn_id'), batch_id=child.get('batch_id'),
                     started_at=stamp, status_time=stamp, files=files, images=image_refs,
                     effort=action['effort'], reason=action['reason'], orchestrated=True, task=self.task.id, time=stamp)
+        if self.run is not None and self.run.run_id:
+            item['run'] = self.run.run_id  # the card names its run: later updates find it by this field
         if talk_step(action) == TALK_DESIGN:
             item['talk_design'] = True  # the reply that shows this design gets a button that answers yes
         index, job = store.start_worker_card(self.root, self.chat_id, item, child.get('card_index'))
@@ -155,8 +166,18 @@ class _ChatWorkerHost:
             child['job_id'] = job
 
     def update_card(self, child, **changes):
-        store.update_item(self.root, self.chat_id, child['card_index'], child_id=child['id'],
-                          turn_id=child.get('turn_id'), batch_id=child.get('batch_id'), **changes)
+        fields = dict(child_id=child['id'], turn_id=child.get('turn_id'), batch_id=child.get('batch_id'), **changes)
+        if self.run is not None and self.run.run_id:
+            if changes.get('status') in ('done', 'failed', 'stopped'):
+                # A final card is written by the executor together with the run's end (one write).
+                self.run.final_card.update(fields)
+            else:
+                job = changes.get('job_id')
+                store.update_run_card(self.root, self.chat_id, self.run.run_id, fields, job=job)
+                if job:
+                    self.hub.runs.note_job(self.run, job)
+        else:
+            store.update_item(self.root, self.chat_id, child['card_index'], **fields)
         if (changes.get('outputs') or {}).get('document'):
             self.hub.bus.publish('files', path=changes['outputs']['document'])
 
@@ -166,10 +187,6 @@ class _ChatWorkerHost:
 
     def saved(self):
         self.hub.bus.publish('chat_saved', chat=self.chat_id)
-
-
-class Busy(Exception):
-    """A task has no available slot, or its conversation is already active."""
 
 
 class EventBus:
@@ -424,6 +441,27 @@ class InterruptibleLlamaCpp(Interruptible, LlamaCpp):
 INTERRUPTIBLE = {'ollama': InterruptibleOllama, 'openai': InterruptibleOpenAI, 'llamacpp': InterruptibleLlamaCpp}
 
 
+def wait_for(predicate, timeout, step=0.02):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = predicate()
+        if found:
+            return found
+        time.sleep(step)
+    return predicate()
+
+
+def _works_on(task, chat_id):
+    """Whether a Task (not a run's carrier: runs never block a conversation) works on a conversation."""
+    return task.kind != 'run' and (task.origin_chat == chat_id or task.target == chat_id)
+
+
+def _card_tag(task):
+    """The history tag of a card's answer: `card:<run id>` when the task carries a card run, else None."""
+    run = getattr(task, 'run', None)
+    return f'card:{run[1]}' if run else None
+
+
 class Task:
     def __init__(self, kind, target, label, title='', on_update=None, *, model=None, reasoning_effort=None):
         self.id = uuid.uuid4().hex[:12]
@@ -443,6 +481,7 @@ class Task:
         self.resumed = False
         # Set by Hub.kill: the task stops like a pause, then its Assistant turn is closed instead of awaiting Resume.
         self.killed = False
+        self.stop_all = False  # Stop all also discards results waiting behind this step.
         self.granted = threading.Event()
         self.activity = collections.deque(maxlen=200)
         self.waiting_model_calls = 0
@@ -455,14 +494,17 @@ class Task:
         self.investigation_phase = None
         # A queued follow-up holds its content, files, mode, effort, and image refs frozen on upload.
         self.followup = None
+        # (chat id, run id) of the card or page run this task carries (runs.RunExecutor), or None.
+        self.run = None
 
     def summary(self):
         return {'id': self.id, 'kind': self.kind, 'target': self.target, 'label': self.label,
                 'model': self.model, 'title': self.title[:500], 'state': self.state, 'error': self.error,
                 'result_status': self.result_status, 'started': self.started, 'finished': self.finished,
                 'origin_chat': self.origin_chat, 'waiting_model_calls': self.waiting_model_calls,
-                'queued_at': self.queued_at, 'slot': self.slot,
+                'queued_at': self.queued_at, 'slot': self.slot, 'run': list(self.run) if self.run else None,
                 **({'killed': True} if self.killed else {}),
+                **({'assistant_step': True} if getattr(self, 'step_kind', None) and not self.run else {}),
                 **({'followup': True} if self.followup is not None else {})}
 
 
@@ -477,8 +519,9 @@ class Approval:
         self.approved = False
 
     def summary(self):
-        return {'id': self.id, 'task': self.task.id, 'task_kind': self.task.kind,
-                'target': self.task.target, 'kind': self.kind, 'preview': self.preview}
+        owner = runs.owner(self.task)  # a run's approval belongs to its turn, so the page's dialog finds it
+        return {'id': self.id, 'task': owner.id, 'task_kind': owner.kind, 'target': owner.target,
+                'run': getattr(self.task, 'run_id', None), 'kind': self.kind, 'preview': self.preview}
 
 
 class ChatCapture:
@@ -580,15 +623,30 @@ class Hub:
         self._closing = False
         self.queue = collections.deque()
         # At most one queued follow-up message per conversation, started when its current turn ends.
-        self.followups = {}
         self.routing = {}
+        self._message_tasks = {}  # chain id -> the Task that will answer a saved message (route's return value)
         self._approvals = {}
         self._models = (0.0, None)
         self._titles = {}
         self._title_queue = collections.OrderedDict()
+        # The memory review (memory_review): one conversation at a time, after its turn, in the background.
+        self._review = None
+        self._review_queue = collections.OrderedDict()
+        # Conversations whose review failed: read again when the end of another turn brings the review back, not at
+        # once (a provider that is down would be called in a loop).
+        self._review_later = collections.OrderedDict()
         self.uploads = PendingUploads()
         # DS4 default reasoning effort for new work; the interface's Thinking picker sets it.
         self.thinking = thinking.load(self.base)
+        # Runs: delegated workers execute in threads of this executor; it knows which runs something carries.
+        self.runs = RunExecutor(self)
+        self.loop = ConversationLoop(self)
+        # One conversation action (Pause all, Resume all, Stop all) at a time per conversation.
+        self._controls = {}
+        # Job id -> conversation, filled by every lookup of a job's run (job_run).
+        self._job_chats = {}
+        # When this process started: an inbox event older than this waits for Resume all (nothing starts at boot).
+        self.started_at = time.time()
 
     def selected_model(self, model=None):
         """Resolve the model at admission. Only the OpenRouter profile offers a choice."""
@@ -665,7 +723,7 @@ class Hub:
     def _queue_summary(self):
         # Caller holds the lock. Follow-ups wait for their conversation, not for a task slot: listed last.
         return [{**t.summary(), 'position': position}
-                for position, t in enumerate([*self.queue, *self.followups.values()], 1)]
+                for position, t in enumerate(self.queue, 1)]
 
     def _capacity(self):
         return {'chats': TASK_SLOTS, 'requests': self.inference.capacity,
@@ -704,15 +762,23 @@ class Hub:
             if self._closing:
                 raise Busy('The interface is shutting down.')
             origin_chat = target if kind == 'chat' else getattr(on_update, '_origin_chat', None)
+            free = False
             if origin_chat:
                 # Registration and deletion share this lock. An earlier read
                 # of the chat does not authorize work after it was deleted.
-                store.load_chat(self.root, origin_chat)
+                free = store.load_chat(self.root, origin_chat).get('mode') == 'free'
             pending = list(self._tasks.values()) + list(self.queue)
-            if (origin_chat and origin_chat in self.routing
-                    or any((origin_chat and t.origin_chat == origin_chat)
-                           or (target is not None and t.kind == kind and t.target == target)
-                           for t in pending)):
+            if free:
+                # An Assistant conversation runs its steps, runs and cards side by side (4.5): only a second Task on
+                # the same job is refused (steps never come through here).
+                busy = any(t.kind != 'run' and target is not None and target != origin_chat and t.kind == kind
+                           and t.target == target for t in pending)
+            else:
+                busy = (origin_chat and origin_chat in self.routing
+                        or any(t.kind != 'run' and ((origin_chat and t.origin_chat == origin_chat)
+                               or (target is not None and t.kind == kind and t.target == target))
+                               for t in pending))
+            if busy:
                 raise Busy('This conversation or job already has running or queued work.')
             queued = self._held() >= TASK_SLOTS or bool(self.queue)
             if queued and not queue:
@@ -720,6 +786,8 @@ class Hub:
             task = Task(kind, target, label, title, on_update, model=self.selected_model(model),
                         reasoning_effort=self._reasoning_effort(reasoning_effort))
             task.origin_chat = origin_chat
+            # The card or page run this Task carries: its on_update maps the Task's states to the run.
+            task.run = getattr(on_update, '_run', None)
             task.live, task.work = live, prepare_work() if prepare_work else work
             if queued:
                 task.state, task.queued_at = 'queued', time.time()
@@ -727,6 +795,8 @@ class Hub:
             else:
                 task.slot = True
                 self._register(task)
+            if task.run:
+                self.runs.attach_task(task)
         # Promotion may happen immediately after releasing the lock. Only the
         # scheduler launches an enqueued task, even if it already started.
         if queued:
@@ -752,7 +822,12 @@ class Hub:
                 task.thread.start()
         if stopped:
             self._publish_task(task)
+            if task.kind == 'chat':
+                self.runs.step_ended(task)
             self._advance(task)
+            if task.kind == 'chat' and getattr(task, 'chain', None):
+                self.loop.step_ended(task.target, task)
+                self._publish_runs(task.target)
 
     def _run(self, task, work):
         with self._lock:
@@ -786,21 +861,68 @@ class Hub:
                         self._discarded(task.target, '', AgentError(task.error))
                 except (ValueError, OSError, store.NotFound):
                     pass
+            if task.kind == 'chat':
+                # Runs of this turn that nothing carries any more are paused (or stopped), before the turn closes.
+                self.runs.step_ended(task)
             if task.killed and task.kind == 'chat' and task.state == 'paused':
                 try:
-                    with self._lock:
-                        self._close_turn(task.target, notice=True)
+                    self._close_turn(task.target, notice=True, chain_id=getattr(task, 'chain', None),
+                                     stop_all=task.stop_all)
                     self.bus.publish('chat_saved', chat=task.target)
                 except (ValueError, OSError, store.NotFound):
                     pass
+                self._publish_runs(task.target)
+            if task.kind == 'chat' and getattr(task, 'chain', None):
+                self._step_finished(task)
             task.finished = time.time()
             task.ready.set()
             self._publish_task(task)
             self._advance(task)
+            if task.kind == 'chat' and getattr(task, 'chain', None):
+                self.loop.step_ended(task.target, task)
+                # Every tab learns that the reply ended (the sidebar row of a conversation that is not open, too).
+                self._publish_runs(task.target)
+
+    PAUSE_NOTICE = 'Assistant paused. Its reply continues with Resume.'
+
+    def _step_finished(self, task):
+        """A step ended: the events it took but no checkpoint removed leave the inbox now, so that the loop never
+        starts them again by itself. A message whose first step was paused before it saved anything stays, held
+        until Resume all answers it (a shutdown leaves it as it is: the next poke answers it); one that was stopped
+        or failed is kept, marked not added."""
+        try:
+            chat = store.load_chat(self.root, task.target)
+        except (OSError, ValueError, store.NotFound):
+            return
+        taken = set(getattr(task, 'events', ()) or ())
+        pending = [event for event in store.inbox(chat) if event['id'] in taken]
+        if not pending:
+            return
+        try:
+            if store.chain_state(chat, task.chain) is not None:
+                # A wake-up that stopped before its first checkpoint: the run ends wait (held) for Resume all.
+                keep = [e['id'] for e in pending if e.get('kind') in conversation.RUN_EVENTS]
+                store.hold_events(self.root, task.target, task.chain, [e['id'] for e in pending if e['id'] not in keep], keep)
+                self.bus.publish('chat_saved', chat=task.target)
+                return
+            if task.state == 'paused' and not task.killed and not task.error:
+                if not self._closing:
+                    told = any(i.get('role') == 'notice' and i.get('chain') == task.chain
+                               and i.get('content') == self.PAUSE_NOTICE for i in chat['transcript'])
+                    store.hold_message(self.root, task.target, task.chain, [e['id'] for e in pending],
+                                       None if told else self.PAUSE_NOTICE)
+                    self.bus.publish('chat_saved', chat=task.target)
+                    self._publish_runs(task.target)
+                return
+            reason = task.error or ('you stopped this reply.' if task.killed else 'it was paused before the answer started.')
+            store.drop_message(self.root, task.target, task.chain, [e['id'] for e in pending], reason)
+            self.bus.publish('chat_saved', chat=task.target)
+        except (OSError, ValueError, store.NotFound):
+            pass
 
     def _advance(self, finished=None):
         """Fill available task slots in FIFO order, after all final writes."""
-        launch, changed, followup = [], False, None
+        launch, changed = [], False
         with self._lock:
             if finished is not None:
                 self._tasks.pop(finished.id, None)
@@ -809,23 +931,14 @@ class Hub:
                 if finished in self.queue:  # a slot request the turn no longer needs
                     self.queue.remove(finished)
                     changed = True
-                chat = finished.origin_chat
-                # A turn the user paused keeps its follow-up waiting: Resume runs it afterwards, or cancel it.
-                # A turn that stopped by itself (finished, failed, provider pause) lets it start.
-                # A turn the user stopped for good is over too: nothing is left to resume before the follow-up.
-                ended = (finished.state in ('done', 'error') or finished.killed
-                         or finished.state == 'paused' and not finished.cancel.is_set())
-                if (chat in self.followups and ended and not self._closing
-                        and chat not in self.routing
-                        and not any(t.origin_chat == chat or t.target == chat for t in [*self._tasks.values(), *self.queue])):
-                    followup = self.followups.pop(chat)
-                    changed = True
             while not self._closing and self._held() < TASK_SLOTS and self.queue:
                 task = self.queue.popleft()
                 changed = True
                 task.slot = True
                 if task.thread is not None:
-                    task.granted.set()  # a running Assistant turn about to start its first worker
+                    if task.kind == 'run':
+                        self._register(task)  # a run's carrier: counted, and its model calls owned, from now on
+                    task.granted.set()  # a running Assistant turn about to start its first worker, or a run
                     continue
                 task.state = 'starting'
                 self._register(task)
@@ -834,54 +947,18 @@ class Hub:
             self._publish_queue()
         for task in launch:
             self._launch(task)
-        if followup is not None:
-            threading.Thread(target=self._start_followup, args=(followup,), daemon=True,
-                             name='square-followup').start()
+        if finished is not None and finished.kind == 'run':
+            # Its end reaches the page: until then the page counts the run as working (the tab's logo walks,
+            # Parallel work counts it) after it paused, stopped or finished.
+            self._publish_task(finished)
+            return
         if finished is not None and finished.origin_chat and finished.state == 'done':
             self._schedule_title(self.root, finished.origin_chat)
-
-    def _queue_followup(self, chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids=(),
-                        button=None):
-        """Hold a message sent while the conversation is busy; None when it can start now."""
-        chat = store.load_chat(self.root, chat_id)
-        if chat['mode'] != 'free':
-            raise ValueError('Only Assistant conversations orchestrate workers.')
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError('Write a nonempty message.')
-        with self._lock:
-            if self._closing:
-                raise Busy('The interface is shutting down.')
-            if chat_id in self.followups:
-                raise Busy('A follow-up message is already queued for this conversation. Cancel it to send another.')
-            if not (chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id
-                                                   for t in [*self._tasks.values(), *self.queue])):
-                return None
-            task = Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
-            task.state, task.queued_at = 'queued', time.time()
-            with self._publish_uploads(chat, content, files, upload_ids, model) as accepted:
-                image_paths = [name for name in accepted if images.is_image(name)]
-                frozen = images.snapshot(self.root, image_paths) if upload_ids and image_paths else []
-                task.followup = (content, accepted, required_mode, required_effort, frozen, button)
-                self.followups[chat_id] = task
-        if upload_ids:
-            self.bus.publish('files')
-        self._publish_queue()
-        self._publish_task(task)
-        return task
-
-    def _start_followup(self, task):
-        content, files, mode, effort, frozen, button = task.followup
-        task.followup = None  # from here on an ordinary Assistant turn with the same ID
-        try:
-            self._assistant_turn(task.target, content, files, required_mode=mode, required_effort=effort, task=task,
-                                 queued_images=frozen, button=button)
-        except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
-            with self._lock:
-                task.state, task.error, task.finished = 'error', str(exc), time.time()
-                task.ready.set()
-            self._discarded(task.target, content, AgentError('The queued message could not start: ' + str(exc)),
-                            files=files, attached_files=files)
-            self._publish_task(task)
+        if finished is not None and finished.origin_chat and (getattr(finished, 'run', None)
+                                                              or getattr(finished, 'step_kind', None) is None):
+            # A card's end may bring a review; a step's end brings it through the loop, once nothing else is to
+            # start (Hub.loop_idle).
+            self._schedule_review(finished.origin_chat)
 
     def _hold_slot(self, task, budget, waiting=None, resumed=False):
         """Give an Assistant turn a task slot before its first worker starts.
@@ -923,6 +1000,38 @@ class Hub:
                     if withdrawn:
                         self._publish_queue()
                     raise KeyboardInterrupt
+
+    def _hold_run_slot(self, handle):
+        """A run's task slot (4.5): held from its admission to its end, FIFO with other work, a resumed run ahead of
+        new work. The handle is registered when it gets the slot. Pause or stop while waiting withdraws it."""
+        with self._lock:
+            if handle.slot:
+                return
+            if handle.cancel.is_set() or self._closing:
+                raise KeyboardInterrupt
+            if self._held() < TASK_SLOTS and not self.queue:
+                handle.slot = True
+                self._register(handle)
+                handle.granted.set()
+                return
+            handle.queued_at = time.time()
+            self.queue.insert(next((i for i, t in enumerate(self.queue) if handle.resumed and not t.resumed),
+                                   len(self.queue)), handle)
+        self._publish_queue()
+        self._publish_task(handle)
+        while not handle.granted.wait(0.1):
+            if handle.cancel.is_set() or self._closing:
+                with self._lock:
+                    withdrawn = handle in self.queue
+                    if withdrawn:
+                        self.queue.remove(handle)
+                if withdrawn:
+                    self._publish_queue()
+                raise KeyboardInterrupt
+
+    def run_ended(self, handle):
+        """A run's thread ended (after its slot was freed): its end may have woken its chain (W7)."""
+        self.loop.poke(handle.chat_id)
 
     def _schedule_title(self, root=None, chat_id=None):
         """One small cosmetic call at the lowest priority; failure keeps the prompt preview."""
@@ -1003,19 +1112,200 @@ class Hub:
         task.thread = threading.Thread(target=work, daemon=True, name='mathagent-title')
         task.thread.start()
 
-    def cancel_queued(self, task_id):
+    def _chat_busy(self, chat_id):
+        """Whether a step of this conversation is live or starting, or its routing runs (call with self._lock). Runs
+        and the Tasks that carry cards do not count: the review reads while work goes on (decision 21); a startable
+        event in the inbox is checked with the stretch (store._stretch)."""
+        return (chat_id in self.routing or self.loop.step_task(chat_id) is not None
+                or any(_works_on(t, chat_id) and not getattr(t, 'run', None)
+                       for t in [*self._tasks.values(), *self.queue]))
+
+    def _schedule_review(self, chat_id=None):
+        """Read what an idle Assistant conversation said since its last review, for notes its turns did not save
+        (memory_review). One review at a time, at the lowest priority: it waits for a free model-request slot, and a
+        new message in the conversation stops it (_cancel_review). A conversation still busy is left: the end of its
+        turn brings it back, with the stretch grown."""
+        if not getattr(self.args, 'gui_memory_review', True):
+            return
         with self._lock:
-            followup = next((t for t in self.followups.values() if t.id == task_id), None)
-            if followup is not None:
-                # Never started: the message was not added to the conversation.
-                del self.followups[followup.target]
-                followup.state, followup.finished = 'cancelled', time.time()
-                followup.cancel.set()
-                followup.ready.set()
-        if followup is not None:
-            self._publish_queue()
-            self._publish_task(followup)
-            return followup
+            if chat_id is not None:
+                self._review_queue[(str(self.root), chat_id)] = None
+                while self._review_later:
+                    self._review_queue.setdefault(self._review_later.popitem(last=False)[0], None)
+        while True:
+            # The conversation is picked and the review slot reserved under the hub lock; its file is read outside it.
+            with self._lock:
+                if self._closing or self._review is not None:
+                    return
+                picked = None
+                while self._review_queue and picked is None:
+                    (root, chat_id), _ = self._review_queue.popitem(last=False)
+                    if root != str(self.root) or self._chat_busy(chat_id):
+                        continue
+                    picked = root
+                if picked is None:
+                    return
+                reserved = Task('memory', chat_id, 'Memory review')
+                self._review = reserved
+            try:
+                destination = assistant_transport(self.args)
+                claim = store.claim_memory_review(root, chat_id, transport=destination)
+            except (OSError, ValueError, store.NotFound):
+                claim = None
+            with self._lock:
+                if claim is None or self._closing or reserved.cancel.is_set() or self._review is not reserved:
+                    if self._review is reserved:
+                        self._review = None
+                    if self._closing:
+                        return
+                    # Unreadable, or a message came meanwhile (the conversation is busy now and is skipped; the loop's
+                    # next idle moment brings it back): the next conversation in the queue.
+                    continue
+                task = Task('memory', chat_id, 'Memory review', model=claim['model'],
+                            reasoning_effort=claim['reasoning_effort'])
+                self._review = task
+                root = Path(root)
+            break
+
+        def work():
+            outcome, publish, moved = {}, [], False
+
+            def spent():
+                return ({**outcome['usage'], 'runs': 1, **{key: outcome[key] for key in ('calls', 'writes', 'refused')}}
+                        if outcome.get('usage') else None)
+            try:
+                while not self.inference.free():
+                    if task.cancel.wait(0.5):
+                        return
+                with self._lock:
+                    if self._closing or task.cancel.is_set():
+                        return
+                    self.inference.register(task.id)
+                notes, snapshot = self._review_notes(root, chat_id, claim, publish)
+                if notes is False and memory_review.reviewable(claim):
+                    # Notes are off now, and the stretch holds messages sent while they were on. It waits, cursor
+                    # kept, for the review that comes once they are back (the end of a turn, the next start), which
+                    # reads them without the messages sent meanwhile: moving the cursor here lost what they said.
+                    return
+                if not notes or not memory_review.reviewable(claim):
+                    # The project gone, or only messages sent while notes were off: nothing to read.
+                    store.finish_memory_review(root, chat_id, claim['end'], scope=claim['scope'])
+                    moved = True
+                    return
+                agent, _ = self._engine(task)
+                if assistant_transport(agent.client) != destination:
+                    return  # The configured endpoint changed after the claim. Keep the stretch for its owner.
+                # What the user deleted since the stretch began is never saved again, whoever wrote or deleted it.
+                since = next((item['time'] for item in claim['items'] if item.get('role') == 'user'
+                              and isinstance(item.get('time'), str)), '')
+                claim['deleted'] = [{**note, 'scope': scope} for scope, folder in notes.scopes.items()
+                                    for note in memory.removed(folder, since)]
+                claim['scopes'] = list(notes.scopes)
+                if claim['sources']:
+                    available = {p['id'] for p in projects.list_projects(root)} - notes.closed
+                    memory_review.restrict_sources(claim, available)
+
+                def execute(args):
+                    # A new message stops the review before its next write, never in the middle of one.
+                    with self._lock:
+                        if task.cancel.is_set():
+                            raise KeyboardInterrupt
+                        return notes.execute(args, sources=memory_review.read_sources(claim['items']))
+                memory_review.review(agent, claim, self._review_standing(notes, snapshot, agent.ctx), execute, outcome)
+                if not task.cancel.is_set():
+                    store.finish_memory_review(root, chat_id, claim['end'], spent(), scope=claim['scope'])
+                    moved = True
+            except KeyboardInterrupt:
+                pass
+            except store.NotFound:
+                moved = True  # the conversation was deleted meanwhile: nothing is left to read or to record
+            except Exception as exc:
+                # The stretch is kept and read again when the review next comes (the end of a turn, the next start),
+                # so that a busy or failing provider, or an answer cut short, does not lose what the user said. A
+                # failure that cost output is counted, and so is one that is not the model's or the transport's:
+                # a stretch that fails again and again is given up (store.fail_memory_review) rather than paid
+                # for without end. A failure that cost nothing (the provider did not answer) is tried again freely.
+                # `produced`: a stream that died after writing has no usage report, and is not free.
+                counted = (bool((outcome.get('usage') or {}).get('output_tokens')) or bool(outcome.get('produced'))
+                           or not isinstance(exc, (AgentError, OSError)))
+                try:
+                    moved = store.fail_memory_review(root, chat_id, claim['cursor'], claim['end'], spent(),
+                                                     counted=counted, scope=claim['scope'])
+                    recorded = True
+                except (OSError, ValueError, store.NotFound):
+                    recorded = False
+                if not moved:
+                    with self._lock:
+                        self._review_later[(str(root), chat_id)] = None
+                print(f'Memory review failed for conversation {chat_id}: {type(exc).__name__}: {exc}'
+                      + (' (given up: this stretch failed before)' if moved else ''), file=sys.stderr, flush=True)
+                if recorded:
+                    outcome['recorded'] = True
+            finally:
+                if not moved and spent() and not outcome.get('recorded'):
+                    try:  # what a review stopped on the way cost, with the stretch kept
+                        store.finish_memory_review(root, chat_id, None, spent())
+                    except (OSError, ValueError, store.NotFound):
+                        pass
+                with self._lock:
+                    if self._review is task:
+                        self._review = None
+                    self.inference.unregister(task.id)
+                for chat in publish:
+                    self.bus.publish('chat_saved', chat=chat)
+                if publish:
+                    self.bus.publish('memory')
+                if outcome.get('usage'):
+                    usage = outcome['usage']
+                    print(f'Memory review of conversation {chat_id}: {outcome["calls"]} calls, {outcome["writes"]} '
+                          f'writes, {outcome["refused"]} refused, {usage["input_tokens"]} input and '
+                          f'{usage["output_tokens"]} output tokens, {usage["seconds"]} s'
+                          + (' (stopped: the conversation went on or the notes changed)' if task.cancel.is_set()
+                             else '' if moved else ' (stretch kept for the next review)')
+                          + ''.join(f'\n  refused {reason[:300]}' for reason in outcome.get('reasons', ())),
+                          file=sys.stderr, flush=True)
+                self._schedule_review()
+
+        task.thread = threading.Thread(target=work, daemon=True, name='mathagent-memory-review')
+        task.thread.start()
+
+    def _cancel_review(self, chat_id=None):
+        """Stop the review of this conversation (of any, without one). Call with self._lock."""
+        if self._review is not None and chat_id in (None, self._review.target):
+            self._review.cancel.set()
+
+    def restart_review(self):
+        """The user changed the notes (Memory page, Undo, an import): a review running on what they held starts
+        again, with their change in view."""
+        with self._lock:
+            if self._review is not None and not self._review.cancel.is_set():
+                self._review_queue[(str(self.root), self._review.target)] = None
+                self._review.cancel.set()
+
+    def _review_notes(self, root, chat_id, claim, publish):
+        """The tree the review writes through. None when there is nothing to keep notes for (the conversation's
+        project was removed); False when notes are switched off now, for everything or for its project."""
+        try:
+            snapshot = projects.snapshot(root, claim['project_id'])
+        except (FileNotFoundError, store.NotFound):
+            return None, None
+
+        def changed(event):
+            # Under the hub lock (execute): the line is saved here and announced once the review lets the lock go.
+            self._announce(root, chat_id, event, snapshot, review=True)
+            publish.append(chat_id)
+        notes = memory.Memory(self.base, root, (snapshot or {}).get('id'), chat_id=chat_id, on_change=changed,
+                              instructions=personalization.load(self.base)['instructions'],
+                              notebook=(snapshot or {}).get('notes', ''), by='review')
+        return (notes, snapshot) if notes.writable else (False, None)
+
+    def _review_standing(self, notes, snapshot, ctx):
+        """The standing context of the conversation as a turn on this context window receives it now: the user's
+        instructions, the project notebook and the notes."""
+        return memory.standing(personalization.context(personalization.load(self.base)), projects.context(snapshot),
+                               notes.context(memory.context_chars(memory_review.result_budget(ctx))))
+
+    def cancel_queued(self, task_id):
         with self._lock:
             task = next((t for t in self.queue if t.id == task_id), None)
             if task is None:
@@ -1055,80 +1345,694 @@ class Hub:
                 if (task.kind != 'chat' or task.target != chat_id or task.investigation_id != investigation_id
                         or task.investigation_phase not in ('frame', 'planned', 'approval', 'running')):
                     raise Busy('The active task does not belong to this investigation.')
-            task.cancel.set()
-            task.state = 'pausing'
+            if task.kind != 'run':
+                task.cancel.set()
+                task.state = 'pausing'
+        if task.kind == 'run':  # an old task endpoint on a run's carrier: the run pauses (its record first)
+            self.runs.control_handle(task, kill=False)
+            return task
         self._publish_task(task)
+        self._live_change(task)
         return task
 
-    def kill(self, task_id):
+    def _live_change(self, task):
+        """A task of an Assistant conversation or of a run changed its live state: count it in the conversation's
+        version and send the conversation's state."""
+        chat_id = task.run[0] if task.run else task.target if task.kind == 'chat' and self.runs.live_step(task.target) is task else None
+        if chat_id is None:
+            return
+        try:
+            chat = store.bump_state_version(self.root, chat_id)
+        except (OSError, ValueError, store.NotFound):
+            return
+        self._publish_runs(chat_id, chat)
+
+    def kill(self, task_id, *, stop_all=False):
         """Stop a running task for good. It stops as a pause does, so its saved work is kept; an Assistant turn
         is then closed (see _close_turn) instead of awaiting Resume. A job running on its own page stays resumable."""
         with self._lock:
             task = self._tasks.get(task_id)
             if task is None or task.state not in RUNNING:
                 raise ValueError('That task is no longer running.')
-            task.killed = True
-            task.cancel.set()
-            task.state = 'pausing'
+            if task.kind != 'run':
+                task.killed = True
+                task.stop_all = task.stop_all or stop_all
+                task.cancel.set()
+                task.state = 'pausing'
+        if task.kind == 'run':
+            self.runs.control_handle(task, kill=True)
+            return task
         self._publish_task(task)
+        self._live_change(task)
         return task
 
-    def _close_turn(self, chat_id, *, notice=False):
-        """End a paused Assistant turn that will not be resumed. The caller holds the hub lock.
-
-        An investigation closes with its report on the evidence saved so far; any other turn is set aside, and the
-        jobs it started keep their saved work. Returns the closed state, or None when nothing was resumable."""
+    def _close_turn(self, chat_id, *, notice=False, chain_id=None, stop_all=False):
+        """Stop all closes the step and discards its pending events. The composer's Stop (7.2) holds a step
+        with open runs or pending results for Resume all. An investigation closes with its report on the
+        evidence saved so far. Called without the hub lock (the store's write lock orders the writes).
+        Returns the closed state, or None."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             return None
-        state = chat.get('assistant_state') or {}
-        closed = None
-        if state.get('status') in ('interrupted', 'running', 'incomplete'):
-            if state.get('investigation'):
-                return self._stop_investigation(chat_id, state)
-            closed = {**state, 'status': 'set_aside'}
-            store.save_assistant(self.root, chat_id, closed)
-        if closed or notice:
-            store.append_items(self.root, chat_id, [{'role': 'notice', 'discarded': True, 'time': store._now(),
-                'content': 'Not added to the conversation: you stopped this turn. Jobs it started keep their saved work.'}])
-        return closed
+        state = (store.chain_state(chat, chain_id) if chain_id else chat.get('assistant_state')) or {}
+        if state.get('status') not in store.PAUSED:
+            return None
+        if state.get('investigation'):
+            return self._stop_investigation(chat_id, state)
+        if not stop_all and store.chain_open(chat, {**state, 'status': 'complete'}):
+            store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, chains={state['id']: {'held': True}})
+            return {**state, 'held': True}
+        store.apply_runs(self.root, chat_id, [], live=self.runs.live_check,
+                         chains={state['id']: {'status': 'stopped', 'held': None, 'pending_commit': None}},
+                         take=[e['id'] for e in store.inbox(chat) if e.get('chain') == state['id']],
+                         items=[{'role': 'notice', 'discarded': True, 'time': store._now(), 'content': self.STOP_NOTICE,
+                                 'chain': state['id']}] if notice else [])
+        return {**state, 'status': 'stopped'}
+
+    def stop_step(self, chat_id):
+        """Stop the conversation's live step (the composer's Stop, 7.2). Refused (StaleState) when no step is live."""
+        step = self.loop.step_task(chat_id)
+        with self._lock:
+            live = step is not None and step.state in RUNNING
+        if not live:
+            raise runs.StaleState('No reply is being written.', self.conversation_state(chat_id))
+        try:
+            self.kill(step.id)
+        except ValueError as exc:
+            raise runs.StaleState('No reply is being written.', self.conversation_state(chat_id)) from exc
+        state = self.conversation_state(chat_id)
+        self.bus.publish('runs', chat=chat_id, state=state)
+        return {'state': state}
 
     def stop_assistant(self, chat_id):
-        """Stop a paused Assistant turn for good: it leaves the Resume state, as a new message would make it."""
+        """Stop the conversation's work for good (the old Stop route): Stop all without a version."""
+        result = self.control(chat_id, 'stop', None)
+        return {'status': result.get('status'), 'state': result['state']}
+
+    # -- conversation actions: Pause all, Resume all, Stop all -------------------------------------------------------
+
+    NOTHING = {'pause': 'Nothing is running in this conversation.', 'resume': 'Nothing is paused in this conversation.',
+               'stop': 'Nothing to stop in this conversation.'}
+    STALE = 'The conversation changed. The buttons now show its current state.'
+
+    def control(self, chat_id, action, version=None):
+        """One conversation action, under the conversation's control lock. `version`: the page's state version; a
+        stale Stop all is refused, a stale Pause all or Resume all acts if the current state still allows it.
+        Returns {'state': page state, ...} ('task' for resume, 'status' for stop)."""
+        if action not in self.NOTHING:
+            raise ValueError('Unknown conversation action')
+        if version is not None and (type(version) is not int or version < 0):
+            raise ValueError('version must be a nonnegative integer')
         with self._lock:
-            if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id
-                                              for t in [*self._tasks.values(), *self.queue]):
-                raise Busy('The Assistant is still working on this conversation. Stop its running turn instead.')
-            state = self._close_turn(chat_id)
-            if state is None:
-                raise ValueError('This Assistant turn is not paused.')
-            followup = None if self._closing else self.followups.pop(chat_id, None)
+            if self._closing:
+                raise Busy('The interface is shutting down.')
+        with self._control_lock(chat_id):
+            chat = store.load_chat(self.root, chat_id)
+            if chat['mode'] != 'free':
+                raise ValueError('Only Assistant conversations have these controls.')
+            state = self.conversation_state(chat_id, chat)
+            allowed = state['controls'][action + '_all']
+            if version is not None and version != state['version'] and (action == 'stop' or not allowed):
+                raise runs.StaleState(self.STALE, state)
+            if not allowed:
+                raise runs.StaleState(self.NOTHING[action], state)
+            if action == 'stop':
+                try:
+                    result = self._stop_all(chat_id, state, expected_version=version)
+                except runs.Refused as exc:
+                    if exc.code != 'stale':
+                        raise
+                    raise runs.StaleState(self.STALE, self.conversation_state(chat_id)) from exc
+            else:
+                result = getattr(self, '_' + action + '_all')(chat_id, state)
+            try:
+                saved = store.bump_state_version(self.root, chat_id)
+            except (OSError, ValueError, store.NotFound):
+                saved = None
+            state = self.conversation_state(chat_id, saved)
+        self.bus.publish('runs', chat=chat_id, state=state)
         self.bus.publish('chat_saved', chat=chat_id)
-        if followup is not None:  # a message queued behind the paused turn starts now, as after any ended turn
-            self._publish_queue()
-            threading.Thread(target=self._start_followup, args=(followup,), daemon=True, name='square-followup').start()
-        return {'status': state['status']}
+        return {'state': state, **result}
+
+    def _control_lock(self, chat_id):
+        """The lock that orders a conversation's controls (Pause all, Resume all, Stop all, Stop and report)."""
+        with self._lock:
+            return self._controls.setdefault(chat_id, threading.Lock())
+
+    def pause_all(self, chat_id, version=None):
+        return self.control(chat_id, 'pause', version)
+
+    def resume_all(self, chat_id, version=None):
+        return self.control(chat_id, 'resume', version)
+
+    def stop_all(self, chat_id, version=None):
+        return self.control(chat_id, 'stop', version)
+
+    def _seen_runs(self, chat_id):
+        chat = store.load_chat(self.root, chat_id)
+        return chat, {rid: runs.effective(r, store.BOOT, self.runs.live_check(chat, r))
+                      for rid, r in store.run_records(chat).items()}
+
+    def _run_actions(self, chat_id, applied):
+        """The runtime side of transitions already written: cancel or kill what executes, withdraw what waits."""
+        for rid, record, actions in applied:
+            task = self.runs.task_of(chat_id, rid)
+            for action in actions:
+                try:
+                    if action == 'withdraw_start':
+                        with self._lock:
+                            pending = self._message_tasks.pop(record['for'], None)
+                            if pending is not None:
+                                pending.state, pending.finished = 'cancelled', time.time()
+                                pending.ready.set()
+                    elif action in ('cancel', 'kill'):
+                        if record.get('kind') == 'delegated':
+                            self.runs.cancel_handle(chat_id, rid, kill=action == 'kill')
+                        elif task is not None:
+                            (self.kill if action == 'kill' else self.pause)(task.id)
+                    elif action == 'withdraw':
+                        if record.get('kind') == 'delegated':
+                            self.runs.cancel_handle(chat_id, rid)  # it leaves the slot queue
+                            continue
+                        with self._lock:
+                            queued = task is not None and task in self.queue and task.thread is None
+                        if queued:
+                            self.cancel_queued(task.id)
+                except (ValueError, store.NotFound, Busy):
+                    pass  # it ended meanwhile: its own end is recorded by its carrier
+
+    def control_run(self, chat_id, run, action):
+        """The Assistant's pause_run / stop_run (7.3), called from its live step: `run` a run id or 'all'. 'all' is
+        Pause all / Stop all without a version, except that the calling step itself goes on; one run gets the same
+        transition alone. Returns a short fact for the model; a refusal raises ValueError (a tool error)."""
+        if action not in ('pause', 'stop'):
+            raise ValueError('Unknown run action')
+        with self._lock:
+            if self._closing:
+                raise ValueError('The interface is shutting down.')
+        with self._control_lock(chat_id):
+            if run == 'all':
+                state = self.conversation_state(chat_id)
+                if not self._controllable(chat_id, action):
+                    raise ValueError(self.NOTHING[action])
+                getattr(self, '_' + action + '_all')(chat_id, state, step=False)
+                fact = {'run': 'all', 'state': 'pausing' if action == 'pause' else 'stopping'}
+            else:
+                fact = self._control_one(chat_id, run, action)
+                if action == 'stop':
+                    fact['state'] = 'stopped' if fact.get('state') == 'stopped' else 'stopping'
+                fact.update(self._dependents(chat_id, [run], action))
+            try:
+                saved = store.bump_state_version(self.root, chat_id)
+            except (OSError, ValueError, store.NotFound):
+                saved = None
+            state = self.conversation_state(chat_id, saved)
+        self.bus.publish('runs', chat=chat_id, state=state)
+        self.bus.publish('chat_saved', chat=chat_id)
+        return fact
+
+    RUN_ACTIONS = ('start', 'start_after', 'dismiss', 'run_now', 'cancel')
+
+    def run_action(self, chat_id, rid, action, version=None, *, model=None, reasoning_effort=None):
+        """A run card's button (9.2 of the stage-3 specification): Start now, Start after the current work, Dismiss,
+        Run now, Cancel. Under the conversation's control lock; every write checks the run's version (`version`: the
+        page's; None only for the old cancel route). An action the run no longer offers, or another version, raises
+        StaleState with the conversation state and its run states. Returns {'state', 'run_states', 'task'?}."""
+        if action not in self.RUN_ACTIONS:
+            raise ValueError('Unknown run action')
+        if version is not None and (type(version) is not int or version < 0):
+            raise ValueError('version must be a nonnegative integer')
+        chat = store.load_chat(self.root, chat_id)
+        if chat['mode'] != 'free':
+            raise ValueError('Only Assistant conversations have run cards.')
+        if action in ('start', 'start_after', 'run_now'):
+            model = self.selected_model(model)
+        with self._lock:
+            if self._closing:
+                raise Busy('The interface is shutting down.')
+        task = None
+        with self._control_lock(chat_id):
+            chat, seen = self._seen_runs(chat_id)
+            record = seen.get(rid)
+            if record is None:
+                raise store.NotFound('Unknown run')
+            open_records = [r for r in seen.values() if r.get('state') not in runs.FINAL]
+            allowed = runs.actions(record, open_records, starting=rid in store.starting_runs(chat))
+            if action not in allowed or (version is not None and version != int(record.get('version') or 0)):
+                raise runs.StaleState(runs.MESSAGES['stale'], self._run_view(chat_id))
+            try:
+                task = self._run_action(chat_id, record, action, version, open_records, model, reasoning_effort)
+            except runs.Refused as exc:
+                raise runs.StaleState(runs.MESSAGES['stale'] if exc.code == 'stale' else str(exc),
+                                      self._run_view(chat_id)) from exc
+            view = self._run_view(chat_id)
+        self.bus.publish('runs', chat=chat_id, state={k: v for k, v in view.items() if k != 'run_states'})
+        self.bus.publish('chat_saved', chat=chat_id)
+        self.loop.poke(chat_id)
+        return {'state': {k: v for k, v in view.items() if k != 'run_states'}, 'run_states': view['run_states'],
+                **({'task': task.summary()} if task is not None else {})}
+
+    def _model_runs(self, chat):
+        """A waiting request for a different endpoint must not reach routing or another turn's tools."""
+        waiting = {e.get('run') for e in store.inbox(chat) if e.get('kind') == 'due' and e.get('awaiting_endpoint')}
+        # A start message already owns the dispatch, even in older chats without a frozen destination.
+        waiting.update(store.reserved_starts(chat))
+        return {rid: record for rid, record in store.run_records(chat).items()
+                if rid not in waiting and not self._endpoint_refusal(record, chat)}
+
+    def _planned_runs(self, chat):
+        """The planned records a step that answers the user's message may start with start_run (6.2): every proposal
+        and scheduled record not of an investigation, with its saved action."""
+        found = []
+        for rid, record in self._model_runs(chat).items():
+            origin = (record.get('origin') or {}).get('by')
+            if record.get('state') in runs.PLANNED and origin != 'investigation':
+                found.append({'run': rid, 'skill': record.get('skill'), 'action': store.planned_action(record),
+                              'state': record.get('state'), 'reason': record.get('reason'), 'for': record.get('for'),
+                              'offer': record.get('offer'), 'exact': bool(record.get('exact')), 'origin': origin})
+        return found
+
+    def _scheduled_settings(self, model, reasoning_effort):
+        # A scheduled run may outlive its originating chain and need its own start message.
+        return {'model': model, 'frozen': {'transport': assistant_transport(self.args),
+                                           'reasoning_effort': self._reasoning_effort(reasoning_effort)}}
+
+    def schedule_runs(self, chat_id, chain_id, spec, *, settings=None):
+        """The Assistant's schedule_run (4.1 of the stage-3 specification): a proposal named by `run` (W13), or a new
+        scheduled record with its card (W14), for this chain, after the runs named (default: those waiting, running,
+        pausing or paused, and those the same reply started). Raises ValueError (a tool error) on a refusal."""
+        with self._control_lock(chat_id):
+            chat, seen = self._seen_runs(chat_id)
+            rid = spec.get('run')
+            if rid is not None:
+                record = seen.get(rid)
+                if record is None:
+                    raise ValueError(f'There is no run {rid} in this conversation.')
+                if record.get('state') != 'proposed' or (record.get('origin') or {}).get('by') == 'investigation':
+                    raise ValueError(f'Run {rid} is not a proposal ({record.get("state")}): only a proposal can be '
+                                     'scheduled; give skill and request for new work.')
+            if spec.get('after') is None:
+                after = [other for other, r in seen.items()
+                         if r.get('state') in ('waiting', 'running', 'pausing', 'paused')]
+                after += [other for other in spec.get('batch') or [] if other in seen]
+            else:
+                after = []
+                for other in spec['after']:
+                    found = seen.get(other)
+                    if found is None:
+                        raise ValueError(f'There is no run {other} in this conversation.')
+                    if found.get('state') not in runs.CURRENT_WORK:
+                        raise ValueError(f'Run {other} is {found.get("state")}: name runs that are waiting, running, '
+                                         'paused or scheduled.')
+                    after.append(other)
+            after = [other for other in dict.fromkeys(after) if other != rid]
+            if not after:
+                raise ValueError('Nothing is running: start it now with delegate or start_run.')
+            if rid is not None:
+                try:
+                    _, record, _ = store.run_change(self.root, chat_id, rid, 'schedule', kwargs={'after': after},
+                                                card={'status': 'scheduled'}, live=self.runs.live_check,
+                                                fields={**(settings or {}), 'for': chain_id, 'exact': False, 'origin': {
+                                                    'by': 'schedule', 'chain': chain_id, 'call': spec.get('call'),
+                                                    'from': copy.deepcopy(record.get('origin'))}})
+                except runs.Refused as exc:
+                    raise ValueError(f'Run {rid} cannot be scheduled now.') from exc
+            else:
+                _, made = store.create_planned(self.root, chat_id, [{
+                    'event': 'schedule', 'action': spec['action'], 'after': after, 'for': chain_id, 'settings': settings,
+                    'origin': {'by': 'schedule', 'chain': chain_id, 'call': spec.get('call')},
+                    'card': {'chain': chain_id}}], live=self.runs.live_check)
+                record = made[0]
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+        return {'run': record['id'], 'status': 'scheduled', 'after': list(record.get('after') or after),
+                'note': 'Its card says it is scheduled. It starts by itself once these runs have ended.'}
+
+    def schedule_later(self, chat_id, chain_id, specs, existing_only=False, *, settings=None):
+        """Routing's later tasks as scheduled records of this chain, with their cards, in one write (W14, 5.2 of the
+        stage-3 specification). Each spec: {action, after, task, exact}. Returns their run ids, in order.
+        `existing_only`: write nothing; the ids of the records an earlier pass wrote, when every task has one, else []."""
+        if existing_only:
+            made = {(record.get('origin') or {}).get('task'): rid
+                    for rid, record in store.run_records(store.load_chat(self.root, chat_id)).items()
+                    if (record.get('origin') or {}).get('by') == 'routing'
+                    and (record.get('origin') or {}).get('chain') == chain_id}
+            found = [made.get(spec.get('task')) for spec in specs]
+            return found if all(found) else []
+        _, made = store.create_planned(self.root, chat_id, [{
+            'event': 'schedule', 'action': spec['action'], 'after': list(spec.get('after') or []), 'for': chain_id,
+            'settings': settings, 'exact': bool(spec.get('exact')),
+            'origin': {'by': 'routing', 'chain': chain_id, 'task': spec.get('task')},
+            'card': {'chain': chain_id}} for spec in specs], live=self.runs.live_check)
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+        return [record['id'] for record in made]
+
+    def cancel_planned(self, chat_id, rid):
+        """The Assistant's cancel_run: a proposed or scheduled record is cancelled (W13, no version). Started work is
+        stopped with stop_run. Raises ValueError (a tool error) on a refusal."""
+        with self._control_lock(chat_id):
+            chat, seen = self._seen_runs(chat_id)
+            record = seen.get(rid)
+            if record is None:
+                raise ValueError(f'There is no run {rid} in this conversation.')
+            if record.get('state') not in runs.PLANNED:
+                raise ValueError(f'Run {rid} is {record.get("state")}: only proposed or scheduled work can be '
+                                 'cancelled; stop started work with stop_run.')
+            if (record.get('origin') or {}).get('by') == 'investigation':
+                raise ValueError(f'Run {rid} belongs to the investigation plan.')
+            try:
+                _, saved, actions = store.run_change(self.root, chat_id, rid, 'cancel', kwargs={'reason': 'user'},
+                                                     card={'status': 'cancelled'}, live=self.runs.live_check)
+                self._run_actions(chat_id, [(rid, saved, actions)])
+            except runs.Refused as exc:
+                raise ValueError(f'Run {rid} cannot be cancelled now.') from exc
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+        return {'run': rid, 'state': 'cancelled', **self._dependents(chat_id, [rid], 'cancel')}
+
+    def _dependents(self, chat_id, rids, action):
+        """What a stop, cancel or pause of `rids` means for the scheduled runs that wait for them (the Assistant's tool
+        result, so that its reply says it right): a stopped or cancelled predecessor makes them wait for the user; a
+        paused one keeps them waiting."""
+        try:
+            chat = store.load_chat(self.root, chat_id)
+        except (OSError, ValueError, store.NotFound):
+            return {}
+        found = [r for r in store.run_records(chat).values() if r.get('state') == 'scheduled'
+                 and (r.get('origin') or {}).get('by') != 'investigation' and set(r.get('after') or ()) & set(rids)]
+        if not found:
+            return {}
+        named = [{'run': r.get('id'), 'skill': store.ROUTE_NAMES.get(r.get('skill'), r.get('skill') or 'Work')}
+                 for r in found]
+        if action == 'pause':
+            note = ('These scheduled runs keep waiting: they start only after it is resumed and has ended.')
+        else:
+            note = ('These scheduled runs will not start by themselves: they now wait for the user, who can start them '
+                    'with Run now or cancel them on their cards (or ask you: start_run, cancel_run). Leave them as they '
+                    'are unless the user asked about them too: say in your reply that they wait.')
+        return {'scheduled_after_it': named, 'note': note}
+
+    def _run_view(self, chat_id):
+        """The conversation state with the run states of its cards (a run button's answer, or its 409)."""
+        chat = store.load_chat(self.root, chat_id)
+        return {**self.conversation_state(chat_id, chat),
+                'run_states': store.run_states(chat, lambda record: self.runs.live_check(chat, record))}
+
+    def _run_action(self, chat_id, record, action, version, open_records, model, reasoning_effort):
+        rid = record['id']
+        live = self.runs.live_check
+        if action == 'start':
+            planned = store.planned_action(record)
+            # The start message opens a chain that starts this record (W11); the others expire in the same write.
+            posted = self.post_message(chat_id, planned.get('request') or record.get('request') or 'Start this work.',
+                                       [f for f in planned.get('files') or [] if isinstance(f, str)],
+                                       required_mode=record.get('skill'),
+                                       required_effort=planned.get('effort') or 'high', model=model,
+                                       reasoning_effort=reasoning_effort, starts=rid, button='start_run')
+            return posted['task']
+        if action == 'start_after':
+            after = [r['id'] for r in open_records if r.get('id') != rid and r.get('state') in runs.CURRENT_WORK]
+            store.run_change(self.root, chat_id, rid, 'schedule', version=version, kwargs={'after': after},
+                             card={'status': 'scheduled'}, expire=(rid,), live=live,
+                             fields={'for': None, **self._scheduled_settings(model, reasoning_effort),
+                                     'origin': {'by': 'button', 'from': copy.deepcopy(record.get('origin'))}})
+            return None
+        if action == 'dismiss':
+            store.run_change(self.root, chat_id, rid, 'cancel', version=version, kwargs={'reason': 'user'},
+                             card={'status': 'dismissed'}, live=live)
+            return None
+        if action == 'run_now':
+            # Run now changes the timing. A legacy plan without settings takes them at this explicit click.
+            settings = None if record.get('frozen') else self._scheduled_settings(record.get('model') or model, reasoning_effort)
+            store.run_change(self.root, chat_id, rid, None if record.get('reason') == 'due' else 'due',
+                             version=version, push_due=True, live=live, fields=settings)
+            return None
+        # cancel
+        if record.get('state') in runs.PLANNED:
+            _, saved, actions = store.run_change(self.root, chat_id, rid, 'cancel', version=version,
+                                                 kwargs={'reason': 'user'}, card={'status': 'cancelled'}, live=live)
+        else:
+            _, saved, actions = store.run_change(self.root, chat_id, rid, 'stop', version=version,
+                                                 card={'status': 'cancelled'}, live=live)
+        self._run_actions(chat_id, [(rid, saved, actions)])
+        return None
+
+    def _controllable(self, chat_id, action):
+        """Whether 'all' has something to act on besides the calling step: a run to pause, or a run or chain to stop."""
+        chat, seen = self._seen_runs(chat_id)
+        if action == 'pause':
+            return any(r.get('state') in ('waiting', 'running') for r in seen.values())
+        step = self.loop.step_task(chat_id)
+        live_chain = getattr(step, 'chain', None) if step is not None else None
+        return (any(r.get('state') not in (*runs.FINAL, 'proposed')
+                    and not (r.get('state') == 'pausing' and r.get('stop_requested')) for r in seen.values())
+                or any(c.get('status') in store.PAUSED and c['id'] != live_chain for c in store.open_chains(chat)))
+
+    def _control_one(self, chat_id, run, action):
+        """pause_run / stop_run on one run of the conversation: one write, then its carrier is cancelled or killed."""
+        chat, seen = self._seen_runs(chat_id)
+        record = seen.get(run)
+        if record is None:
+            raise ValueError(f'There is no run {run} in this conversation.')
+        current = record.get('state')
+        if current in runs.FINAL:
+            raise ValueError(f'Run {run} has already ended ({current}).')
+        if current in runs.PLANNED:
+            raise ValueError(f'{run} has not started: cancel it with cancel_run.')
+        if action == 'stop' and current == 'pausing' and record.get('stop_requested'):
+            raise ValueError(f'Run {run} is already stopping.')
+        delegated = record.get('kind') == 'delegated'
+        if action == 'pause':
+            if current not in ('waiting', 'running'):
+                raise ValueError(f'Run {run} is not running ({current}).')
+            change = (run, 'pause', {'reason': 'user'},
+                      {'status': 'stopped'} if not delegated and current == 'waiting' else None)
+        else:
+            card = None
+            if not delegated and current in ('waiting', 'paused'):
+                card = {'status': 'cancelled' if current == 'waiting' else 'stopped'}
+            change = (run, 'stop', {}, card)
+        _, applied, refused = store.apply_runs(self.root, chat_id, [change], live=self.runs.live_check)
+        if refused or not applied:
+            raise ValueError(f'Run {run} cannot be {"paused" if action == "pause" else "stopped"} now.')
+        self._run_actions(chat_id, applied)
+        return {'run': run, 'state': applied[0][1].get('state')}
+
+    def _pause_all(self, chat_id, state, step=True):
+        """Pause every waiting or running run, hold every open chain (one write), pause the live step (7.1). `step`
+        false: the live step goes on (the Assistant's pause_run all, 7.3)."""
+        chat, seen = self._seen_runs(chat_id)
+        changes = [(rid, 'pause', {'reason': 'user'}, {'status': 'stopped'} if r.get('kind') != 'delegated'
+                    and r.get('state') == 'waiting' else None)
+                   for rid, r in seen.items() if r.get('state') in ('waiting', 'running')]
+        held = {chain['id']: {'held': True} for chain in store.open_chains(chat)}
+        _, applied, _ = store.apply_runs(self.root, chat_id, changes, live=self.runs.live_check, chains=held)
+        live = self.loop.step_task(chat_id) if step else None
+        if live is not None and live.state in ('starting', 'running'):
+            try:
+                self.pause(live.id)
+            except ValueError:
+                pass
+        self._run_actions(chat_id, applied)
+        return {}
+
+    def _resume_all(self, chat_id, state):
+        """One write: every paused run that Resume all may resume is resumed, no chain is held any more, and a chain
+        paused during a step gets a `resume` event; then the runs' carriers start and the loop is poked (7.1). A run
+        of a chain that resumes its step is re-attached by that step (its pending delegation)."""
+        chat, seen = self._seen_runs(chat_id)
+        step = self.loop.step_task(chat_id)
+        live_chain = getattr(step, 'chain', None) if step is not None else None
+        chains = store.open_chains(chat)
+        paused_chains = {c['id'] for c in chains if c.get('status') in store.PAUSED and c['id'] != live_chain}
+        # An investigation resumes through its run (5.10), never through a resume step; one paused before
+        # investigations were runs gets its run now.
+        investigations = {c['id'] for c in chains if c.get('investigation') or store.investigation_run(chat, c['id'])}
+        unrun = [c for c in paused_chains & investigations if store.investigation_run(chat, c) is None]
+        paused_chains -= investigations
+        # The runs a paused chain already names (its delegation returned before the pause): its resume step does not
+        # delegate them again, so they resume here like any other run.
+        named = {child.get('run') for c in chains if c['id'] in paused_chains for child in c.get('children') or []
+                 if child.get('run')}
+        handles, changes = {}, []
+        for rid, r in seen.items():
+            if not runs.resumable_by_all(r):
+                continue
+            if r.get('kind') == 'delegated':
+                if ((r.get('for') in paused_chains and rid not in named) or r.get('for') in investigations
+                        or (r.get('origin') or {}).get('by') != 'step'):
+                    continue  # its chain's resume step (a pending delegation), or its investigation, re-attaches it
+                refusal = self._endpoint_refusal(r, chat)
+                if refusal is not None:
+                    # Saved for another model endpoint: it stays paused with the reason, never sent here unasked.
+                    changes.append((rid, 'hold_endpoint', {'error': refusal}, None))
+                    continue
+                handle = self.runs.prepare_resume(chat_id, r)
+                if handle is None:
+                    continue
+                handles[rid] = handle
+                changes.append((rid, 'resume', {}, None))
+            else:
+                changes.append((rid, 'resume', {}, {'status': 'queued'}))
+        try:
+            _, applied, refused = store.apply_runs(
+                self.root, chat_id, changes, live=self.runs.live_check,
+                chains={c['id']: {'held': None} for c in chains},
+                events=[('resume', ident, {}) for ident in sorted(paused_chains)], release=True)
+        except BaseException:
+            for handle in handles.values():
+                self.runs._forget(handle)
+            raise
+        for rid, _ in refused:
+            if rid in handles:
+                self.runs._forget(handles.pop(rid))
+        for rid, record, actions in applied:
+            if rid in handles:
+                self.runs.launch_resumed(handles.pop(rid), lambda handle, record: self._run_delegated(handle, record))
+            elif 'resume_carrier' in actions and record.get('kind') != 'delegated':
+                self.runs.resume_card(chat_id, record)
+        for handle in handles.values():  # resumed by nothing (unchanged record): nothing carries it
+            self.runs._forget(handle)
+        for chain_id in sorted(unrun):
+            try:
+                self._investigation_carrier(chat_id, chain_id)
+            except (Busy, ValueError, OSError, AgentError, store.NotFound, ProviderChanged) as exc:
+                print(f'Conversation {chat_id}: investigation {chain_id} not resumed: {exc}', file=sys.stderr, flush=True)
+        self.loop.poke(chat_id)
+        return {'task': None}
+
+    STOP_NOTICE = 'Not added to the conversation: you stopped this reply. Jobs it started keep their saved work.'
+
+    def _stop_all(self, chat_id, state, step=True, *, expected_version=None):
+        """W8: every run not ended is stopped, every paused chain or pending reply closes `stopped` with the Stop notice
+        and loses its events, in one write; the live step is killed. Messages waiting in the inbox stay (7.1). `step`
+        false: the live step goes on and its chain stays open (the Assistant's stop_run all, 7.3)."""
+        chat, seen = self._seen_runs(chat_id)
+        keep_step = not step
+        step = self.loop.step_task(chat_id)
+        live = step is not None and step.state in RUNNING
+        live_chain = getattr(step, 'chain', None) if live else None
+        if expected_version is not None and live_chain != state['step']['chain']:
+            # A new step can attach just before its live-state version is written.
+            raise runs.Refused('stale')
+        changes = []
+        for rid, r in seen.items():
+            if (r.get('state') in runs.FINAL or r.get('state') == 'proposed'
+                    or (r.get('state') == 'pausing' and r.get('stop_requested'))):
+                continue  # proposals stay open (Q4); scheduled work stops with the rest
+            card = None
+            if r.get('state') == 'scheduled':
+                card = {'status': 'stopped'}
+            if r.get('kind') != 'delegated' and r.get('state') in ('waiting', 'paused'):
+                card = {'status': 'cancelled' if r.get('state') == 'waiting' else 'stopped'}
+            changes.append((rid, 'stop', {}, card))
+        # A finished worker can already have a result waiting behind another reply.
+        # Stop it together with paused steps, even when its run is already terminal.
+        pending = {e.get('chain') for e in store.inbox(chat) if e.get('kind') != 'message'}
+        closing = [c for c in store.open_chains(chat) if c['id'] != live_chain and
+                   (c.get('status') in store.PAUSED or (c.get('status') == 'waiting' and c['id'] in pending))]
+        carried = self.runs.carriers(chat_id)
+        # An investigation whose run is carried gets its report when its carrier ends, stopped (Hub._run, _close_turn);
+        # one paused gets it here, after its run is stopped (5.10).
+        investigations = [c for c in closing if c.get('investigation')
+                          and (store.investigation_run(chat, c['id']) or {}).get('id') not in carried]
+        closing = [c for c in closing if not c.get('investigation') and not store.investigation_run(chat, c['id'])]
+        ids = {c['id'] for c in closing}
+        # A message held by a pause before its first step saved anything is stopped like a reply paused later.
+        held = list(dict.fromkeys(e.get('chain') for e in store.held_messages(chat) if e.get('chain')
+                                  and store.chain_state(chat, e.get('chain')) is None))
+        _, applied, _ = store.apply_runs(
+            self.root, chat_id, changes, live=self.runs.live_check,
+            expected_version=expected_version,
+            chains={c['id']: {'status': 'stopped', 'held': None, 'pending_commit': None} for c in closing},
+            take=[e['id'] for e in store.inbox(chat) if e.get('chain') in ids or e.get('chain') in held],
+            items=[{'role': 'notice', 'discarded': True, 'time': store._now(), 'content': self.STOP_NOTICE,
+                    'chain': ident} for ident in [*(c['id'] for c in closing), *held]], discard=held)
+        for chain in investigations:
+            self._stop_investigation(chat_id, chain)
+        if live and not keep_step:
+            try:
+                self.kill(step.id, stop_all=True)  # its chain is closed when the step ends (Hub._run, _close_turn)
+            except ValueError:
+                pass
+        self._run_actions(chat_id, applied)
+        self.loop.poke(chat_id)  # a message saved behind the stopped reply starts now
+        return {'status': 'stopped'}
+
+    def resume_job(self, kind, job_id, *, version=None, chat_hint=None, queue=True, additions=None):
+        """A job page's Resume. A job a conversation owns: Resume all of that conversation, and, when the job's run has
+        ended while the job can go on, continue it as a new page run (the only use of budget additions). A standalone
+        job resumes as before. Returns {'task', 'state'}."""
+        additions = {k: v for k, v in (additions or {}).items() if v}
+        found = self.job_run(kind, job_id, chat_hint, scan=True)
+        if found is None:
+            if kind == 'proof':
+                task = self.resume_proof(job_id, queue=queue, add_tokens=additions.get('tokens', 0),
+                                         add_seconds=additions.get('seconds', 0), add_rounds=additions.get('rounds', 0))
+            else:
+                task = self.resume_research(job_id, queue=queue, additional_seconds=additions.get('seconds', 0),
+                                            additional_tokens=additions.get('tokens', 0))
+            return {'task': task.summary(), 'state': None}
+        chat_id, record = found
+        if record.get('state') in runs.ACTIVE:
+            self._job_owner_refusal(job_id, None, 'proof' if kind == 'proof' else 'job')
+            raise Busy('This job is already running or waiting in its conversation.')
+        can_continue = self.job_can_continue(record)
+        if additions and not can_continue:
+            raise Busy('Resume with more budget is available once this job has ended, or after Stop all.')
+        state = self.conversation_state(chat_id)
+        result, task = {}, None
+        if not additions and state['controls']['resume_all']:
+            result = self.control(chat_id, 'resume', version)
+        elif not can_continue:
+            raise runs.StaleState(self.NOTHING['resume'], state)
+        if can_continue:
+            task = self._continue_job(chat_id, record, additions)
+            if task is None:  # it waits for the turn, or its job refused to resume (the run failed with the reason)
+                latest = self.job_run(kind, job_id, chat_id)
+                if latest is not None and latest[1].get('state') == 'failed':
+                    raise ValueError((runs.summary(latest[1])['error'] or {}).get('message') or 'This job cannot resume.')
+        return {'task': task.summary() if task is not None else result.get('task'),
+                'state': self.conversation_state(chat_id)}
+
+    def job_view(self, kind, job_id, chat_hint=None):
+        """The `run` of a job page (None for a standalone job) and its conversation's page state."""
+        found = self.job_run(kind, job_id, chat_hint)
+        if found is None:
+            return None, None
+        chat_id, record = found
+        try:
+            chat = store.load_chat(self.root, chat_id)
+        except (ValueError, OSError, store.NotFound):
+            return None, None
+        state = self.conversation_state(chat_id, chat)
+        return ({'chat': chat_id, 'chat_title': chat.get('title') or '', 'id': record['id'], 'kind': record.get('kind'),
+                 'state': record.get('state'), 'reason': record.get('reason'),
+                 'error': runs.summary(record)['error'], 'version': state['version'],
+                 'actions': {'resume': bool(state['controls']['resume_all']), 'continue': self.job_can_continue(record)}},
+                state)
 
     def shutdown(self, wait=20):
         self.uploads.close()
         with self._lock:
             self._closing = True
+        self.runs.shutdown()  # every executing run pauses, reason interrupted
+        with self._lock:
             self._title_queue.clear()
+            self._review_queue.clear()
+            self._cancel_review()
             # A running turn waiting for a worker slot pauses with the other running tasks.
             queued = [t for t in self.queue if t.thread is None]
-            waiting = bool(self.queue or self.followups)
+            waiting = bool(self.queue)
             self.queue.clear()
-            for task in self.followups.values():
-                task.state, task.finished = 'cancelled', time.time()
-                task.cancel.set()
-                task.ready.set()
-            self.followups.clear()
             for task in queued:
                 task.state, task.finished = 'cancelled', time.time()
                 task.cancel.set()
                 task.ready.set()
             tasks = list(self._tasks.values())
             tasks.extend(self._titles.values())
+            tasks.extend([self._review] if self._review is not None else [])
             for task in tasks:
                 task.cancel.set()
         for task in queued:
@@ -1140,6 +2044,79 @@ class Hub:
         for task in tasks:
             if task.thread:
                 task.thread.join(max(0, deadline - time.monotonic()))
+
+    # -- runs: the conversation's page state --------------------------------------------------------------------------
+
+    def conversation_state(self, chat_id, chat=None):
+        """The state of an Assistant conversation's work for its page: the turn, the runs not ended (effective
+        states, allowlisted), the controls allowed and the conversation's version. Reads the chat outside the hub lock
+        (or uses the dict a store write returned)."""
+        if chat is None:
+            chat = store.load_chat(self.root, chat_id)
+        step = self.loop.step_task(chat_id)
+        with self._lock:
+            live = step is not None and step.state in RUNNING
+            pausing = live and step.state == 'pausing'
+        live_chain = getattr(step, 'chain', None) if live else None
+        chains = store.open_chains(chat)
+        saved = chains[0] if chains else chat.get('assistant_state') or {}
+        events = {event.get('chain') for event in store.inbox(chat)}
+        records = [runs.effective(record, store.BOOT, self.runs.live_check(chat, record))
+                   for record in store.run_records(chat).values() if isinstance(record, dict)]
+        # A chain whose investigation run works is not paused, though its state says `running` (5.10).
+        investigating = {r.get('for') for r in records if r.get('kind') == 'investigation' and r.get('state') in runs.ACTIVE}
+        paused = any(c.get('status') in store.PAUSED and c.get('id') not in (live_chain, *investigating) for c in chains)
+        # Resume all has something to do for the chains: one paused during a step, or one held with events waiting;
+        # or, after a restart, an event this process has not delivered yet (nothing starts at boot, 3.8).
+        booted = datetime.fromtimestamp(self.started_at, timezone.utc).isoformat()
+        held_messages = store.held_messages(chat)
+        resumable = (paused or bool(held_messages) or any(c.get('held') and c.get('id') in events for c in chains)
+                     or (not live and any(e.get('kind') in conversation.STARTABLE and str(e.get('time') or '') < booted
+                                          for e in store.inbox(chat))))
+        status = saved.get('status')
+        turn_status = ('pausing' if pausing else 'running' if live else 'paused' if paused
+                       else status or 'none')
+        turn = {'id': saved.get('id'), 'status': turn_status, 'resumable': resumable, 'live': live,
+                'investigation': store.investigation_chain(chat) is not None}
+        open_runs = sorted((r for r in records if r.get('state') not in runs.FINAL),
+                           key=lambda r: int(str(r.get('id', 'r0'))[1:] or 0))
+        pending = store.inbox(chat)
+        starting = store.starting_runs(chat, pending)
+        listed = [{**runs.summary(r), 'actions': {'resume': runs.resumable_by_all(r, turn), 'continue': False},
+                   'run_actions': runs.actions(r, open_runs, starting=r.get('id') in starting)}
+                  for r in open_runs]
+        held = {c.get('id') for c in chains if c.get('held')}
+        listed_chains = [{'id': c.get('id'), 'status': c.get('status'), 'held': bool(c.get('held')),
+                          'runs': [r['id'] for r in open_runs if r.get('for') == c.get('id')]} for c in chains]
+        busy = bool(live) or any(r.get('state') in runs.ACTIVE for r in open_runs)
+        since = [r.get('running_since') or r.get('started_at') for r in open_runs if r.get('state') in runs.ACTIVE]
+        if live and getattr(step, 'started', None):
+            since.append(datetime.fromtimestamp(step.started, timezone.utc).isoformat())
+        since = sorted(s for s in since if isinstance(s, str))
+        return {'chat': chat_id, 'version': chat.get('state_version') or 0,
+                'step': {'live': live, 'task': step.id if live else None, 'status': step.state if live else None,
+                         'chain': live_chain,
+                         'kind': getattr(step, 'step_kind', None) if live else None,
+                         'started_at': datetime.fromtimestamp(step.started, timezone.utc).isoformat()
+                         if live and getattr(step, 'started', None) else None},
+                'waiting_message': live and any(e.get('kind') == 'message' and not e.get('held') for e in pending),
+                'chains': listed_chains, 'turn': turn, 'runs': listed,
+                'finished_runs': len(records) - len(open_runs),
+                'inbox': {'pending': sum(e.get('chain') not in held and not e.get('held') for e in pending),
+                          'held': sum(e.get('chain') in held or bool(e.get('held')) for e in pending)},
+                'controls': runs.controls(turn, open_runs),
+                'counts': {'proposed': sum(r.get('state') == 'proposed' for r in open_runs),
+                           'scheduled': sum(r.get('state') == 'scheduled' for r in open_runs),
+                           'due': sum(r.get('state') == 'scheduled' and r.get('reason') == 'due' for r in open_runs)},
+                'busy': busy, 'busy_since': since[0] if busy and since else None}
+
+    def _publish_runs(self, chat_id, chat=None):
+        """Send the conversation's page state after a change of its runs or of its live turn."""
+        try:
+            state = self.conversation_state(chat_id, chat)
+        except (OSError, ValueError, store.NotFound):
+            return
+        self.bus.publish('runs', chat=chat_id, state=state)
 
     def snapshot(self):
         """Current task, its live chat turn, the queue and pending approvals, with the event seq."""
@@ -1163,8 +2140,7 @@ class Hub:
         """The tasks that belong to a conversation (call with self._lock), and whether one is running or queued."""
         route_tasks = {item.get('task') for item in chat['transcript']
                        if item.get('role') == 'route' and item.get('task')}
-        tasks = (list(self._tasks.values()) + ([self.task] if self.task else []) + list(self.queue)
-                 + list(self.followups.values()))
+        tasks = list(self._tasks.values()) + ([self.task] if self.task else []) + list(self.queue)
         def belongs(task):
             return (getattr(task, 'origin_chat', None) == chat_id
                     or (task.kind == 'chat' and task.target == chat_id)
@@ -1179,8 +2155,10 @@ class Hub:
         with self._lock:
             chat = store.load_chat(self.root, chat_id)
             belongs, busy = self._chat_tasks(chat_id, chat)
-            if busy:
+            if busy or self.runs.carriers(chat_id) or self.loop.step_task(chat_id) is not None:
                 raise Busy('This conversation is still running or queued. Pause it and wait for it to stop, or cancel its queued work before deleting it.')
+            self._cancel_review(chat_id)
+            self._erase_kept(self.root, chat['transcript'])  # its lines were the only way to the texts kept for an Undo
             store.delete_chat(self.root, chat_id)
             for item in chat['transcript']:
                 if item.get('role') == 'route':
@@ -1216,9 +2194,19 @@ class Hub:
             pending = list(self._tasks.values()) + list(self.queue)
             if any(chat in self.routing or any(t.origin_chat == chat or t.target == chat for t in pending) for chat in members):
                 raise Busy('A conversation in this project is still running or queued. Pause it or wait for it to finish first.')
+            for chat in members:
+                self._cancel_review(chat)
             projects.delete_project(self.root, project_id)
             for chat in members:
                 store.set_chat_project(self.root, chat, None)
+            # Its notes go with it: nothing reads them any more, and the Memory page no longer lists them to delete.
+            for step in (lambda: memory.discard(memory.project_notes(self.root, project_id)),
+                         lambda: memory.forget_project(self.base, project_id)):
+                try:
+                    step()
+                except (OSError, ValueError) as exc:  # the project is retired already: say so, and finish
+                    print(f'Memory: the notes of the deleted project {project_id} were not all removed: '
+                          f'{type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
         for chat in members:
             self.bus.publish('chat_saved', chat=chat)
         self.bus.publish('projects')
@@ -1230,6 +2218,7 @@ class Hub:
             if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id for t in pending):
                 raise Busy('Wait for this conversation to finish before moving it to a project.')
             result = store.set_chat_project(self.root, chat_id, project_id)
+            self._cancel_review(chat_id)  # it read for the project the conversation leaves
         self.bus.publish('chat_saved', chat=chat_id)
         return result
 
@@ -1238,6 +2227,9 @@ class Hub:
         with self._lock:
             if self._tasks or self.queue or self.routing:
                 raise Busy('Pause all running jobs and clear the queue before opening another folder.')
+            # The review in the background belongs to the folder being left: it stops, and resumes with the next turn there.
+            self._review_queue.clear()
+            self._cancel_review()
             if getattr(self, 'folder_lock', None) is not None and target != self.root:
                 from .server import folder_lock
                 lock = folder_lock(target)  # refuses a folder another interface serves
@@ -1245,6 +2237,7 @@ class Hub:
                 self.folder_lock = lock
             self.root = target
             self.args.workspace = target
+        self.start_memory()
         store.remember_folder(self.base, target.relative_to(self.base).as_posix())
         return target
 
@@ -1254,6 +2247,13 @@ class Hub:
 
     def image_support(self, model=None):
         return self.args.backend == 'openai' and images.supported(getattr(self.args, 'api_profile', None), self.selected_model(model))
+
+    @staticmethod
+    def _combined_images(known, fresh):
+        refs = {ref['sha256']: ref for ref in known + fresh}
+        if len(refs) > images.MAX_IMAGES or sum(ref['bytes'] for ref in refs.values()) > images.MAX_TOTAL_BYTES:
+            raise ValueError('This conversation exceeds the eight-image or 24 MiB limit. Start a new conversation for more images.')
+        return list(refs.values())
 
     def _capture_images(self, selected, chat, *, explicit=(), saved=None, draft=None, queued=(), model=None):
         """Freeze new selections now, retaining original bytes for follow-ups."""
@@ -1272,15 +2272,13 @@ class Hub:
             if len(fresh) > images.MAX_IMAGES or sum(ref['bytes'] for ref in fresh) > images.MAX_TOTAL_BYTES:
                 raise ValueError('Attach at most eight images totalling at most 24 MiB.')
         selected_refs = [next((ref for ref in fresh if ref['name'] == name), by_name.get(name)) for name in paths]
-        refs = {ref['sha256']: ref for ref in known + fresh}
-        if len(refs) > images.MAX_IMAGES or sum(ref['bytes'] for ref in refs.values()) > images.MAX_TOTAL_BYTES:
-            raise ValueError('This conversation exceeds the eight-image or 24 MiB limit. Start a new conversation for more images.')
+        refs = self._combined_images(known, fresh)
         attached = [ref for ref in selected_refs if ref and (ref['name'] in explicit or ref['name'] not in by_name)]
         if draft is not None:
             for ref in known:
                 images.validate(self.root, ref)
-            return list(refs.values()), attached
-        return [images.validate(self.root, ref) for ref in refs.values()], attached
+            return refs, attached
+        return [images.validate(self.root, ref) for ref in refs], attached
 
     def _turn_sources(self, content, supplied, chat, *, mode=None):
         selected = [name for name in conversation_sources(content, list(supplied), chat['transcript'], mode=mode)
@@ -1421,16 +2419,18 @@ class Hub:
             profile = resolve_api_profile(getattr(args, 'api_profile', None))
             client_class = {'default': InterruptibleOpenAI, 'mlx': InterruptibleMLX,
                             'deepinfra': InterruptibleDeepInfra, 'openrouter': InterruptibleOpenRouter}[profile]
+        # A run's calls stop on the run's own cancel and count for its turn (the inference owner) as before runs.
+        owner = runs.owner(task)
         client = client_class(args.host, task.cancel, timeout=args.request_timeout,
-                              pool=self.inference, owner=task.id)
+                              pool=self.inference, owner=owner.id)
         if isinstance(client, DeepInfra) and task.reasoning_effort is not None:
             client.reasoning_effort = task.reasoning_effort
-        if isinstance(client, DeepInfra) and task.kind != 'title':
+        if isinstance(client, DeepInfra) and task.kind not in ('title', 'memory'):  # not background tasks the hub does not list
             def update_wait(waiting):
                 with self.bus._cond:
-                    task.waiting_model_calls += 1 if waiting else -1
-                    if task.state in RUNNING:
-                        self.bus.publish('task', task=task.summary())
+                    owner.waiting_model_calls += 1 if waiting else -1
+                    if owner.state in RUNNING:
+                        self.bus.publish('task', task=owner.summary())
             client.on_model_wait = update_wait
         agent = Agent(client, workspace, model, context, predict,
                       (not args.no_think) if think is None else bool(think), mode, args.max_rounds,
@@ -1455,6 +2455,8 @@ class Hub:
                 return
             if producer is not None:
                 item.update(producer())
+            elif getattr(task, 'chain', None):
+                item['chain'] = task.chain
             if persist:
                 store.append_items(root, chat_id, [item])
                 self.bus.publish('chat_saved', chat=chat_id)
@@ -1491,6 +2493,17 @@ class Hub:
         return value
 
     def _approve(self, task, preview):
+        if getattr(task, 'kind', None) == 'run' and str(preview).startswith('WRITE '):
+            # A run writing a file another open run writes waits for it first (4.7); a pause while waiting denies.
+            path = str(preview)[6:].split('\n', 1)[0].split(' (saved as ', 1)[0].strip()
+            try:
+                relative = Path(path).resolve().relative_to(Path(self.root).resolve()).as_posix()
+            except ValueError:
+                relative = path
+            try:
+                self.runs.claim_file(task, path, relative=relative, running=True)
+            except KeyboardInterrupt:
+                return False
         approval = Approval(task, str(preview))
         self.bus.publish('approval', mutate=lambda: self._approvals.__setitem__(approval.id, approval),
                          state='pending', approval=approval.summary())
@@ -1500,7 +2513,7 @@ class Hub:
                 break
         self.bus.publish('approval', mutate=lambda: self._approvals.pop(approval.id, None),
                          state='approved' if approval.approved else 'denied',
-                         approval={'id': approval.id, 'task': task.id})
+                         approval={'id': approval.id, 'task': runs.owner(task).id, 'run': getattr(task, 'run_id', None)})
         return approval.approved
 
     def decide(self, approval_id, approved):
@@ -1583,19 +2596,18 @@ class Hub:
             self._publish_queue()
         return task
 
-    def _proof_owner(self, proof_id):
-        """The running conversation whose Proof worker is running this job, if any (summary of its task)."""
-        with self._lock:
-            tasks = [t for t in self._tasks.values() if t.kind == 'chat' and t.state in RUNNING]
-        for task in tasks:
-            try:
-                chat = store.load_chat(self.root, task.target)
-            except (ValueError, OSError, store.NotFound):
-                continue
-            if any(c.get('job_id') == proof_id and c.get('status') == 'running'
-                   for c in (chat.get('assistant_state') or {}).get('children', [])):
-                return task
-        return None
+    def _job_owner_refusal(self, job_id, on_update, noun):
+        """Refuse a second execution of a job that a live run of a conversation carries (one run per job), unless
+        `on_update` belongs to that very run (Resume all, or a job page's Resume through the conversation)."""
+        owner = self.runs.job_owner(job_id)
+        if owner is None or getattr(on_update, '_run', None) == owner[:2]:
+            return
+        try:
+            title = store.load_chat(self.root, owner[0]).get('title') or ''
+        except (ValueError, OSError, store.NotFound):
+            title = ''
+        raise Busy(f'A conversation is running this {noun} ({one_line(title or "untitled", 60)}). '
+                   f'Pause that conversation, or wait for it, before resuming the {noun} here.')
 
     def _saved_job_model(self, state):
         settings = state.get('settings') or {}
@@ -1603,15 +2615,12 @@ class Hub:
             return settings.get('model')
         return None
 
-    def resume_proof(self, proof_id, queue=False, *, add_tokens=0, add_seconds=0, add_rounds=0):
+    def resume_proof(self, proof_id, queue=False, *, add_tokens=0, add_seconds=0, add_rounds=0, on_update=None):
+        self._job_owner_refusal(proof_id, on_update, 'proof')  # one run per job: never beside the conversation's
         state = ProofStore.load(self.root, proof_id).state
         if state['version'] != 2:
             raise ValueError('This proof was made by the earlier v0.4 engine. It stays readable here, '
                              'but v0.5 cannot resume it: start a new proof instead.')
-        owner = self._proof_owner(proof_id)
-        if owner is not None:
-            raise Busy(f'A conversation is running this proof ({one_line(owner.title, 60)}). '
-                       'Pause that conversation, or wait for it, before resuming the proof here.')
         additions = {k: v for k, v in (('tokens', add_tokens), ('seconds', add_seconds), ('rounds', add_rounds)) if v}
         if state['status'] in PROOF_TERMINAL:
             if not budget_stop(state):
@@ -1630,7 +2639,7 @@ class Hub:
             runner.emit = self._job_emit(task, runner, 'proof')
             result = runner.resume(proof_id, add_tokens=add_tokens, add_seconds=add_seconds, add_rounds=add_rounds)
             return complete_proof_evidence(runner, result)
-        task = self._begin('proof', proof_id, 'Proof', state['goal'], work, queue=queue,
+        task = self._begin('proof', proof_id, 'Proof', state['goal'], work, queue=queue, on_update=on_update,
                            model=self._saved_job_model(state))
         task.ready.set()
         return task
@@ -1642,7 +2651,7 @@ class Hub:
             pending = list(self._tasks.values()) + list(self.queue)
             if any(t.kind == 'proof' and t.target == proof_id for t in pending):
                 raise Busy('This proof is running or queued. Pause it, or cancel its queued work, before deleting it.')
-        if self._proof_owner(proof_id) is not None or store.locked(directory):
+        if self.runs.job_owner(proof_id) is not None or store.locked(directory):
             raise Busy('This proof is being run by a conversation or another process. Pause it before deleting it.')
         try:
             store.trash_proof(self.root, proof_id)
@@ -1776,7 +2785,8 @@ class Hub:
             return runner.start(goal, name=name, source_files=list(source_files), template_files=list(template_files), **budgets)
         return self._started(self._begin('research', None, LABELS['style'], goal or name, work, queue=queue, on_update=on_update, model=model))
 
-    def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0):
+    def resume_research(self, job_id, queue=False, additional_seconds=0, additional_tokens=0, *, on_update=None):
+        self._job_owner_refusal(job_id, on_update, 'job')  # one run per job: never beside the conversation's
         state = store.research_state(self.root, job_id)
         # Old reading lists go to ReviewRunner too: it keeps them readable and refuses to resume them.
         runner_class = (WriteupRunner if state['kind'] == 'writeup' else StyleRunner if state['kind'] == 'style' else
@@ -1798,7 +2808,7 @@ class Hub:
             return runner.resume(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
         label = (LABELS['summarize'] if state.get('variant') == 'summary' else
                  VARIANT_LABELS.get(store._variant(state)) or LABELS.get(state['kind'], LABELS['writeup']))
-        task = self._begin('research', job_id, label, state['goal'], work, queue=queue,
+        task = self._begin('research', job_id, label, state['goal'], work, queue=queue, on_update=on_update,
                            model=self._saved_job_model(state))
         task.ready.set()
         return task
@@ -1806,7 +2816,7 @@ class Hub:
     def writeup_needs(self, job_id, action):
         """The author's answer, on its page, to a write-up waiting for material: write it anyway, or stop it."""
         WriteupRunner.decide_needs(self.root, job_id, action)
-        return self.resume_research(job_id) if action == 'waive' else None
+        return self._resume_research_job(job_id) if action == 'waive' else None
 
     def writeup_review(self, job_id, action):
         """The author's answer to the review offered with a delivered write-up: run it now, or leave the document."""
@@ -1824,7 +2834,19 @@ class Hub:
         if settings.get('max_tokens') is not None:
             used = state.get('tokens_charged') or 0
             tokens = int(max(0, used - max(0, settings['max_tokens'] - used)))
-        return self.resume_research(job_id, additional_seconds=seconds, additional_tokens=tokens)
+        return self._resume_research_job(job_id, additional_seconds=seconds, additional_tokens=tokens)
+
+    def _resume_research_job(self, job_id, additional_seconds=0, additional_tokens=0):
+        """Resume a research job from its page's own buttons: through its conversation's run when one owns it (a new
+        page run once that run has ended), on its own otherwise."""
+        found = self.job_run('research', job_id, scan=True)
+        if found is None:
+            return self.resume_research(job_id, additional_seconds=additional_seconds, additional_tokens=additional_tokens)
+        chat_id, record = found
+        if record.get('state') not in runs.FINAL:
+            self._job_owner_refusal(job_id, None, 'job')
+            raise Busy('This job belongs to a conversation where it is paused: use Resume there, or Resume all on this page.')
+        return self._continue_job(chat_id, record, {'seconds': additional_seconds, 'tokens': additional_tokens})
 
     # -- conversational modes -----------------------------------------
 
@@ -1872,7 +2894,6 @@ class Hub:
         if not legacy:
             files = [*text_files, *(name for name in files if images.is_image(name))]
         project_snapshot = projects.snapshot(self.root, session.get('project_id'))
-        inspection = projects.inspection_source(self.root, content, attached_files, project_snapshot)
         personal_context = personalization.context(personalization.load(self.base))
         prompt = content + (('\n\nFiles provided by the user (read them with read_file): ' + ', '.join(text_files)) if text_files else '')
 
@@ -1880,14 +2901,18 @@ class Hub:
             # The previous turn may have just been saved before this slot opened.
             fresh = store.load_chat(self.root, chat_id)
             store.save_chat_images(self.root, chat_id, image_refs)
+            read = []
 
             def prepare(agent, emit):
                 agent.history = store.image_history(fresh)
                 agent.turn_image_refs = attached_images
                 agent.personal_context = personal_context
-                agent.project_context = projects.context(project_snapshot)
-                agent.notebook_source = projects.quoted_inspection(inspection)
-                agent.notebook_answer = projects.verbatim_inspection(content, inspection) if not files else None
+                # Read-only here: this path keeps no notes, and reads another project's notebook when asked about it.
+                # The user's message is saved at the end of the turn: what was read is shown under it then.
+                agent.workspace.notes = self._memory(self.root, chat_id, project_snapshot, conversations=False,
+                                                     on_open=read.append, request=content)
+                agent.project_context = '\n\n'.join(part for part in (
+                    projects.context(project_snapshot), agent.workspace.notes.others_context()) if part)
                 images.bind(agent, image_refs)
                 for name in excluded:
                     try:
@@ -1910,8 +2935,7 @@ class Hub:
             previous = previous if (previous.get('signature') == signature
                                     and previous.get('model', self.args.model) == model) else {}
             try:
-                if not agent.notebook_answer or previous:
-                    self._ensure_model(agent)
+                self._ensure_model(agent)
                 if not legacy and (text_files or previous):
                     if previous:
                         check_assistant_transport(previous['transport'], assistant_transport(agent.client))
@@ -1957,9 +2981,9 @@ class Hub:
                 calls = [{'thinking': '', 'stats': dict(agent.last_stats or {})}]
             store.commit_turn(self.root, chat_id, agent.history, calls, capture.notices,
                               echo_user=echo_user, mode=turn_mode, files=files, attached_files=attached_files, source_coverage=coverage,
-                              user_content=content, display_answer=agent.notebook_answer if coverage is None else None,
+                              user_content=content,
                               project_snapshot=project_snapshot, image_refs=attached_images, readings=readings,
-                              reasoning_effort=task.reasoning_effort, model=task.model)
+                              reasoning_effort=task.reasoning_effort, model=task.model, read=read, tag=_card_tag(task))
             self.bus.publish('chat_saved', chat=chat_id)
             return {'status': 'done', 'answer': answer}
         return work
@@ -2014,7 +3038,8 @@ class Hub:
                 answer = f'*The check stopped early ({state.get("stop_reason", state["status"])}).*\n\n' + answer
             answer += f'\n\nFull log: `.mathagent/checks/{result["id"]}/report.md`'
             history = fresh['history'] + [{'role': 'user', 'content': question}, {'role': 'assistant', 'content': answer}]
-            store.commit_turn(root, chat_id, history, [], [], echo_user=False, mode='check', job_id=result['id'])
+            store.commit_turn(root, chat_id, history, [], [], echo_user=False, mode='check', job_id=result['id'],
+                              tag=_card_tag(task))
             self.bus.publish('chat_saved', chat=chat_id)
             return {'status': 'done', 'answer': answer}
         live = {'chat': chat_id, 'kind': 'message', 'user': '', 'steps': [], 'mode': 'check'}
@@ -2079,24 +3104,284 @@ class Hub:
 
     def route(self, chat_id, content, files=(), *, required_mode=None, required_effort=None, queue=False,
               reasoning_effort=None, upload_ids=(), model=None, button=None):
-        """Start an Assistant turn; with ``queue``, a busy conversation runs it after its current turn. ``button``:
-        the button of the interface that sent this message (orchestrator.TURN_BUTTONS)."""
+        """Send a message to the Assistant (post_message): it is saved at once and answered by a step of the
+        conversation loop, after the reply in progress if one is being written. ``queue`` is accepted and ignored.
+        Returns the Task of the step that will answer it."""
+        return self.post_message(chat_id, content, files, required_mode=required_mode, required_effort=required_effort,
+                                 reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model,
+                                 button=button)['task']
+
+    def post_message(self, chat_id, content, files=(), *, required_mode=None, required_effort=None,
+                     reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=()):
+        """Save a user message and its `message` event in one write (W1) and poke the loop (3.2). Returns
+        {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}. `starts`: the planned run
+        this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
+        is drawn as a short line and never read as the user's words (`notes_off`); `taking`: the inbox events the
+        same write removes (W11)."""
+        chat = store.load_chat(self.root, chat_id)
+        if chat['mode'] != 'free':
+            raise ValueError('Only Assistant conversations orchestrate workers.')
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError('Write a nonempty message.')
         model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
         with self._lock:
-            waiting = self.followups.get(chat_id)
-        if waiting is not None:
-            raise Busy('A follow-up message is already queued for this conversation. Cancel it to send another.')
-        if queue:
-            task = self._queue_followup(chat_id, content, files, required_mode, required_effort, reasoning_effort, model, upload_ids,
-                                        button)
-            if task is not None:
-                return task
-        return self._assistant_turn(chat_id, content, files, required_mode=required_mode, required_effort=required_effort,
-                                    reasoning_effort=reasoning_effort, upload_ids=upload_ids, model=model, button=button)
+            if self._closing:
+                raise Busy('The interface is shutting down.')
+            if chat_id in self.routing:
+                raise Busy('A message to this conversation is being saved. Send it again in a moment.')
+            self.routing[chat_id] = time.time()
+        try:
+            project_snapshot = projects.snapshot(self.root, chat.get('project_id'))
+            switches = memory.load_settings(self.base)
+            notes_off = (not switches['enabled'] or (project_snapshot or {}).get('id') in switches['projects_off']
+                         or starts is not None)
+            chain_id = 'assistant_' + uuid.uuid4().hex
+            item = {'role': 'user', 'content': content, 'chain': chain_id, 'model': model,
+                    **({'reasoning_effort': reasoning_effort} if reasoning_effort is not None else {}),
+                    **({'required_mode': required_mode} if required_mode else {}),
+                    **({'required_effort': required_effort} if required_effort else {}),
+                    **({'button': button} if button else {}),
+                    **({'starts': starts, 'start_kind': 'scheduled' if taking else 'card'} if starts else {}),
+                    # the memory review never keeps anything from a message sent with notes off
+                    **({'notes_off': True} if notes_off else {}),
+                    'images': [], 'project_snapshot': project_snapshot, 'time': store._now()}
+            task = Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
+            task.live = {'chat': chat_id, 'kind': 'message', 'user': '', 'steps': [], 'mode': 'free'}
+            task.chain = chain_id
+            with self._lock:
+                self._message_tasks[chain_id] = task
+            try:
+                # Admission ends at the saved message and inbox event. Until then a failed write
+                # must roll back both published files and new image snapshots, keeping drafts usable.
+                with ExitStack() as admission:
+                    if upload_ids:
+                        admission.enter_context(self._lock)
+                    accepted = admission.enter_context(self._publish_uploads(chat, content, files, upload_ids, model))
+                    image_paths = [name for name in accepted if images.is_image(name)]
+                    if image_paths and not upload_ids:
+                        # Uploaded images already have this transaction. Freeze existing images outside the hub lock.
+                        admission.enter_context(images.snapshot_transaction())
+                    frozen = images.snapshot(self.root, image_paths) if image_paths else []
+                    during_step = self.loop.step_task(chat_id) is not None
+                    # A card or schedule supplies job inputs, never a new user attachment.
+                    item.update(files=accepted, attached_files=[] if starts else accepted,
+                                queued_images=frozen, during_step=during_step)
+                    settings = self._scheduled_settings(model, reasoning_effort) if starts else None
+                    destination = settings['frozen']['transport'] if settings else assistant_transport(self.args)
+                    store.append_items(self.root, chat_id, [item], review_from=True, expire=True,
+                                       events=[('message', chain_id, {'transport': destination})],
+                                       live=self.runs.live_check,
+                                       starts=(starts, chain_id, settings) if starts else None, take=taking)
+            except BaseException:
+                with self._lock:
+                    self._message_tasks.pop(chain_id, None)
+                raise
+            if upload_ids:
+                self.bus.publish('files')
+            # The conversation goes on: the Undo texts of the lines the user had before them when they wrote are
+            # erased (`chat` was read before the message was saved). A message sent while a reply is being written
+            # (`followup`) leaves that reply's lines their Undo: they did not exist when it was written.
+            self._erase_kept(self.root, chat['transcript'], chat_id=chat_id, before=len(chat['transcript']),
+                             followup=during_step)
+            with self._lock:
+                self._cancel_review(chat_id)
+        finally:
+            with self._lock:
+                self.routing.pop(chat_id, None)
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+        self.loop.poke(chat_id)
+        return {'chain': chain_id, 'task': task, 'waiting_for_reply': during_step}
+
+    def _destination_ready(self, chat_id, event, saved=None):
+        """Check unsent work before constructing a task, including the first step after a restart."""
+        current = assistant_transport(self.args)
+        destination = event.get('transport', saved)
+        try:
+            check_assistant_transport(destination, current)
+            return True
+        except ProviderChanged as exc:
+            notice = f'This queued request is waiting. {exc} Resume tries again.'
+        if destination is None:
+            # Older queues had no endpoint. Only an explicit Resume on the displayed endpoint releases them.
+            notice = (f'This older queued request has no saved server. Resume to send it to {current["host"]} '
+                      f'({current["backend"]}, {current["api_profile"]}), or Stop to discard it.')
+        store.hold_message(self.root, chat_id, event.get('chain'), [event['id']], notice,
+                           destination=destination if destination is not None else current)
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+        return False
+
+    def _start_due_messages(self, chat_id, events):
+        """Due work with no open chain (Start after the current work, or a chain that closed): each gets a start
+        message that opens a chain for it, taking its `due` event in the same write (W11, 3.3 of the stage-3
+        specification). A record no longer scheduled loses its event; a busy message box leaves the event for the
+        loop's next poke."""
+        for event in events:
+            chat = store.load_chat(self.root, chat_id)
+            record = store.run_records(chat).get(event.get('run')) or {}
+            if record.get('state') != 'scheduled':
+                store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, take=[event['id']])
+                continue
+            frozen = record.get('frozen') or {}
+            if not self._destination_ready(chat_id, event, frozen.get('transport')):
+                continue
+            action = store.planned_action(record)
+            try:
+                self.post_message(chat_id, action.get('request') or record.get('request') or 'Start the scheduled work.',
+                                  [f for f in action.get('files') or [] if isinstance(f, str)],
+                                  required_mode=record.get('skill'), required_effort=action.get('effort'),
+                                  model=record.get('model') or None, reasoning_effort=frozen.get('reasoning_effort'),
+                                  starts=record['id'], taking=[event['id']],
+                                  button='start_run')
+            except Busy:
+                return None
+            except (runs.Refused, ValueError, OSError, store.NotFound) as exc:
+                print(f'Conversation {chat_id}: scheduled {record.get("id")} not started: {exc}', file=sys.stderr, flush=True)
+                store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, take=[event['id']])
+        return None
+
+    def _hold_commit(self, chat_id, chain_id, error, *, taking=()):
+        # Only the failed write needs retrying. Keep later worker events behind it.
+        store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, take=taking,
+                         chains={chain_id: {'status': 'interrupted', 'held': True}},
+                         items=[{'role': 'notice', 'chain': chain_id, 'time': store._now(),
+                                 'content': f'Could not save this step. Resume retries the save. {error}'}])
+        self.bus.publish('chat_saved', chat=chat_id)
+
+    def _retry_commit(self, chat_id, chain_id, events):
+        # The decision thread selected this chain before a possible Pause or Stop.
+        with self._control_lock(chat_id):
+            state = store.chain_state(store.load_chat(self.root, chat_id), chain_id)
+            if not state or state.get('held') or not state.get('pending_commit'):
+                return
+            pending = state.pop('pending_commit')
+            state['status'] = pending['status']
+            resumes = [e['id'] for e in events if e['kind'] == 'resume']
+            try:
+                store.commit_step(self.root, chat_id, state, pending['calls'], pending['notices'], taking=resumes,
+                                  expire_before=pending['expire_before'], live=self.runs.live_check)
+            except (OSError, ValueError) as exc:
+                self._hold_commit(chat_id, chain_id, exc, taking=resumes)
+                return
+        self.bus.publish('chat_saved', chat=chat_id)
+        # A new worker event might still be at the head. It belongs to the next step.
+        self.loop.poke(chat_id)
+
+    def _start_step(self, chat_id, chain_id, events):
+        """Start one step of a chain with the events it takes (called by the loop's decision thread): a first step
+        of a message, a resume step of a paused chain, or a wake-up (3.3, 3.4). Due work of no chain gets a start
+        message instead (`_start_due_messages`)."""
+        if chain_id is None:
+            return self._start_due_messages(chat_id, events)
+        chat = store.load_chat(self.root, chat_id)
+        state = store.chain_state(chat, chain_id)
+        ids = [event['id'] for event in events]
+        message = any(event.get('kind') == 'message' for event in events)
+        if message and state is None:
+            index = store.chain_user_index(chat, chain_id)
+            item = chat['transcript'][index] if index < len(chat['transcript']) else {}
+            with self._lock:
+                task = self._message_tasks.pop(chain_id, None)
+            if item.get('chain') != chain_id or (item.get('starts') and not self._starts_info(chat, item['starts'])):
+                # A cancelled start may already have been selected by the loop, or saved by an older version.
+                store.drop_message(self.root, chat_id, chain_id, ids)
+                if task is not None:
+                    task.state, task.finished = 'cancelled', time.time()
+                    task.ready.set()
+                self.bus.publish('chat_saved', chat=chat_id)
+                return None
+            event = next(e for e in events if e.get('kind') == 'message')
+            if not self._destination_ready(chat_id, event):
+                if task is not None:
+                    task.state, task.finished = 'paused', time.time()
+                    task.ready.set()
+                return None
+            task = task or Task('chat', chat_id, 'Assistant', item.get('content', ''), model=item.get('model'),
+                                reasoning_effort=item.get('reasoning_effort'))
+            task.chain = chain_id
+            try:
+                return self._assistant_turn(
+                    chat_id, item.get('content', ''), item.get('files' if item.get('starts') else 'attached_files') or [],
+                    required_mode=item.get('required_mode'), required_effort=item.get('required_effort'), task=task,
+                    queued_images=item.get('queued_images') or (),
+                    button=None if item.get('starts') else item.get('button'),
+                    chain_id=chain_id, events=ids, during_step=bool(item.get('during_step')), starts=item.get('starts'))
+            except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
+                store.drop_message(self.root, chat_id, chain_id, ids, str(exc))
+                with self._lock:
+                    task.state, task.error, task.finished = 'error', str(exc), time.time()
+                task.ready.set()
+                self._publish_task(task)
+                self.bus.publish('chat_saved', chat=chat_id)
+                return None
+        if state is None:
+            store.drop_message(self.root, chat_id, chain_id, ids)
+            return None
+        if state.get('status') in store.CLOSED_CHAIN:
+            # A closed chain takes no step (a stopped chain's late run end): its events leave the inbox.
+            store.save_assistant(self.root, chat_id, state, taking=ids)
+            self.bus.publish('chat_saved', chat=chat_id)
+            return None
+        if state.get('pending_commit'):
+            return self._retry_commit(chat_id, chain_id, events)
+        if state.get('investigation') or store.investigation_run(chat, chain_id):
+            # An investigation is a run, not a step (5.10): its events leave the inbox; a `resume` event (the old
+            # resume route) resumes it as Resume all does. Only the events are written: its carrier may be saving it.
+            store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, take=ids)
+            self.bus.publish('chat_saved', chat=chat_id)
+            if any(event.get('kind') == 'resume' for event in events) and state.get('status') in store.PAUSED:
+                record = store.investigation_run(chat, chain_id)
+                if record is None:
+                    return self._investigation_carrier(chat_id, chain_id)
+                if runs.effective(record, store.BOOT, self.runs.live_check(chat, record)).get('state') == 'paused':
+                    self.control(chat_id, 'resume')
+            return None
+        # A chain paused or lost during a step continues that step (a resume step); a waiting chain is woken.
+        wake = state.get('status') not in ('interrupted', 'incomplete', 'running')
+        try:
+            return self._assistant_turn(chat_id, '', resume=True, wake=wake, chain_id=chain_id, events=ids)
+        except (Busy, ValueError, OSError, AgentError, store.NotFound, ProviderChanged) as exc:
+            # The paused chain cannot continue now (changed provider, unreadable inputs): its events wait.
+            print(f'Conversation {chat_id}: chain {chain_id} not resumed: {exc}', file=sys.stderr, flush=True)
+            resumes = [e for e in ids if any(ev['id'] == e and ev['kind'] == 'resume' for ev in events)]
+            if isinstance(exc, ProviderChanged):
+                # A saved chain is not sent to another endpoint (or an image to a model without images) unasked: its
+                # events are held with a line that says why, and Resume all tries again (after a change back).
+                store.hold_message(self.root, chat_id, chain_id, [e for e in ids if e not in resumes],
+                                   notice=f'The work of an earlier message is waiting: {exc} Resume tries again.',
+                                   taking=resumes)
+            else:
+                # Retain an undeliverable worker update for Resume and let other messages through.
+                store.hold_events(self.root, chat_id, chain_id, resumes, [e for e in ids if e not in resumes])
+            self.bus.publish('chat_saved', chat=chat_id)
+            return None
+
+    def loop_idle(self, chat_id):
+        """The loop found nothing to start in this conversation: the memory review may read it now (6)."""
+        self._schedule_review(chat_id)
 
     def resume_assistant(self, chat_id):
-        return self._assistant_turn(chat_id, '', resume=True)
+        """Resume the conversation's paused chain (the newest one paused): a `resume` event, then the loop. Returns
+        the step Task once it starts (or None when nothing starts)."""
+        chat = store.load_chat(self.root, chat_id)
+        chain = next((state for state in store.open_chains(chat)
+                      if state.get('status') in ('interrupted', 'running', 'incomplete') or state.get('held')), None)
+        if chain is None and store.held_messages(chat):
+            # A message paused before its reply saved anything: Resume all answers it.
+            self.control(chat_id, 'resume')
+            return wait_for(lambda: self.loop.step_task(chat_id), 5)
+        if chain is None:
+            raise ValueError('This Assistant turn is not paused or recoverable.')
+        if chain.get('investigation') or store.investigation_run(chat, chain['id']):
+            # An investigation resumes as a run (5.10): Resume all, and the Task that carries it again.
+            self.control(chat_id, 'resume')
+            return wait_for(lambda: self._investigation_task(chat_id, chain['id']), 5)
+        store.resume_chain(self.root, chat_id, chain['id'])
+        self.loop.poke(chat_id)
+        found = wait_for(lambda: self.loop.step_task(chat_id), 5)
+        return found
 
     def _check_legacy_child_endpoints(self, state, current):
         # A pending native child can have its own recorded destination even when its parent predates this field.
@@ -2119,26 +3404,31 @@ class Hub:
                                            'backend': settings.get('backend', 'ollama'), 'host': settings['host']}, current)
 
     def stop_investigation(self, chat_id, expected_id=None):
-        """Close a paused investigation using only its saved evidence."""
-        with self._lock:
-            if chat_id in self.routing or any(t.origin_chat == chat_id or t.target == chat_id
-                                              for t in [*self._tasks.values(), *self.queue]):
-                raise Busy('Pause the investigation before requesting its report.')
-            state = store.load_chat(self.root, chat_id).get('assistant_state') or {}
+        """Close a paused investigation using only its saved evidence (Stop and report). Under the conversation's
+        control lock, so that Resume all cannot start its carrier meanwhile; no write under the hub lock."""
+        with self._control_lock(chat_id):
+            chat = store.load_chat(self.root, chat_id)
+            state = store.investigation_chain(chat) or chat.get('assistant_state') or {}
             if not state.get('investigation'):
                 raise ValueError('This conversation has no current investigation.')
             if expected_id is not None and state['investigation']['id'] != expected_id:
                 raise Busy('This investigation has been replaced. Open the current plan before stopping it.')
+            record = store.investigation_run(chat, state.get('id'))
+            step = self.loop.step_task(chat_id)
+            if ((record or {}).get('id') in self.runs.carriers(chat_id) or getattr(step, 'chain', None) == state.get('id')
+                    or self._investigation_task(chat_id, state.get('id')) is not None):
+                raise Busy('Pause the investigation before requesting its report.')
             state = self._stop_investigation(chat_id, state)
         self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
         return {'status': state['status'], 'answer': state['answer']}
 
     def _stop_investigation(self, chat_id, state):
-        # The caller holds the hub lock and has checked that no task of this conversation can still write.
+        # The caller has checked that nothing carries this investigation any more (no step, no carrier).
         from ..investigation import save_record, stop_state
         if state.get('status') != 'complete':
             state = stop_state(self.root, state)
-        store.checkpoint_investigation(self.root, chat_id, state)
+        store.checkpoint_investigation(self.root, chat_id, state, stop_runs=(state.get('id'), 'user'))
         save_record(self.root, state, chat_id)
         return state
 
@@ -2171,12 +3461,21 @@ class Hub:
                 'report': previous['draft'], 'followup': not full_review_requested(content)}
 
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
-                        reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None):
+                        reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, *,
+                        chain_id=None, events=(), during_step=False, wake=False, carrier=None, starts=None):
+        """One step of a chain, started by the conversation loop (`chain_id`, the inbox `events` it takes): the first
+        step of a saved message, a resume step of a paused chain (`resume`), or a wake-up of a waiting chain (`resume`
+        and `wake`). `during_step`: the message was sent while another reply was being written.
+
+        An investigation is not a step but a run (5.10): the first step of an `@investigate` message, and Resume all of
+        a paused investigation (`carrier`: its run id, or 'new' for one paused before investigations were runs), give
+        their Task to the investigation run as its carrier instead of to the conversation loop, so that other messages
+        are answered while it works."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
-        saved = chat.get('assistant_state') or {}
-        resumable = ('interrupted', 'running', 'incomplete')
+        saved = (store.chain_state(chat, chain_id) if resume and chain_id else chat.get('assistant_state')) or {}
+        resumable = ('interrupted', 'running', 'incomplete') + (('waiting',) if wake else ())
         if resume:
             if saved.get('status') not in resumable:
                 raise ValueError('This Assistant turn is not paused or recoverable.')
@@ -2198,35 +3497,46 @@ class Hub:
             raise ValueError('Write a nonempty message.')
 
         def admission_chat():
-            # Caller holds the hub lock. Inputs assembled outside it are valid
-            # only for the conversation snapshot that supplied them.
-            pending = list(self._tasks.values()) + list(self.queue)
-            if (self._closing or chat_id in self.routing
-                    or any(t.origin_chat == chat_id or t.target == chat_id for t in pending)):
-                raise Busy('The Assistant is still working on this conversation.')
+            # Caller holds the hub lock. Steps are serialized by the conversation loop; cards and runs change the
+            # transcript all the time, so the transcript is not compared any more (14, item 9).
+            if self._closing:
+                raise Busy('The interface is shutting down.')
             current = store.load_chat(self.root, chat_id)
-            latest = current.get('assistant_state') or {}
+            latest = (store.chain_state(current, chain_id) if resume and chain_id else current.get('assistant_state')) or {}
             if resume and latest.get('status') not in resumable:
                 raise ValueError('This Assistant turn is no longer paused or recoverable.')
-            if not resume and latest.get('status') in resumable and latest.get('investigation'):
-                raise ValueError('Resume the investigation or choose Stop and report before sending another message.')
-            if (latest != saved or any(current.get(key) != chat.get(key)
-                    for key in ('transcript', 'images', 'project_id'))):
-                raise Busy('The conversation changed while preparing this turn. Try again with its latest state.')
+            if resume and latest.get('id') != saved.get('id'):
+                raise Busy('The paused Assistant turn changed before it could resume.')
             return current
 
+        # The Proof of a famous open problem offered under a reply (a proposed record with `offer`, 4.5 of the stage-3
+        # specification): routing says whether this message accepts it. Only an offer made before the message was
+        # written counts (a message sent while that reply was being written accepts nothing).
+        proof_offer_open = None
+        material = chat
+        if not resume and chain_id:
+            user_at = store.chain_user_index(chat, chain_id)
+            material = store.turn_material(chat, user_at)
+            written = chat['transcript'][user_at].get('time') if user_at < len(chat['transcript']) else None
+            offered = store.open_offer(chat, written) if written else None
+            if offered is not None:
+                action = store.planned_action(offered)
+                proof_offer_open = {'request': action.get('request'), 'files': list(action.get('files') or []),
+                                    'effort': action.get('effort'), 'run': offered['id']}
         personal_context = (saved.get('personal_context', '') if resume else
                             personalization.context(personalization.load(self.base)))
+        saved_notes = saved.get('notes_context', '') if resume else None
         review_reference = (copy.deepcopy(saved.get('review_reference')) if resume else
-                            self._review_reference(chat, content, files) if required_mode == 'referee' else None)
+                            self._review_reference(material, content, files) if required_mode == 'referee' else None)
         previous_markdown = saved.get('previous_markdown') if resume else None
         previous_experiments = saved.get('previous_experiments') if resume else None
         selected_mode = required_mode or (saved.get('required_mode') if resume else None)
+        investigating = carrier is not None or (not resume and selected_mode == 'investigate')
         compile_job = saved.get('compile_job') if resume else None
         if not resume and not (files or upload_ids or queued_images) and selected_mode in (None, 'writeup'):
             remove_package = package_removal_target(content)
             if compile_followup_request(content) or remove_package:
-                compile_job = store.previous_writeup_for_compile(self.root, chat)
+                compile_job = store.previous_writeup_for_compile(self.root, material)
                 if compile_job and remove_package:
                     if not requested_package_removal(store.research_state(self.root, compile_job), content):
                         compile_job = None
@@ -2234,8 +3544,8 @@ class Hub:
         initial_style = initial_style or load_choice(self.base)['mode']
         if (not previous_markdown and not previous_experiments and not files and selected_mode in (None, 'writeup')
                 and previous_markdown_request(content, style_mode='auto' if resume else initial_style)):
-            before = self._turn_start(self.root, chat_id) if resume else None
-            snapshot = store.previous_writeup_source(self.root, chat, before=before)
+            before = store.chain_user_index(chat, chain_id) if resume else None  # R1: the request being answered
+            snapshot = store.previous_writeup_source(self.root, chat, before=before, transcript=material['transcript'])
             if snapshot and 'experiment_ids' in snapshot:
                 if not resume:
                     previous_experiments = snapshot['experiment_ids']
@@ -2257,7 +3567,7 @@ class Hub:
             attached_files = list(files) if not resume else []
             selected = ([name for name in files if not is_project_notebook(name)] if resume else
                         [] if review_reference or previous_markdown or previous_experiments or compile_job else
-                        self._turn_sources(content, files, chat, mode=required_mode))
+                        self._turn_sources(content, files, material, mode=required_mode))
             unavailable_sources = saved.get('unavailable_source_files', []) if resume else []
             if not files and not resume:
                 unavailable_sources = [name for name in selected if not (self.root / name).is_file()]
@@ -2271,14 +3581,17 @@ class Hub:
                     image_refs = [images.validate(self.root, ref) for ref in saved.get('images', [])]
                     attached_images = []
                 else:
-                    image_refs, attached_images = self._capture_images(selected, chat, explicit=files, queued=queued_images, model=model)
+                    image_refs, attached_images = self._capture_images(selected, material, explicit=files, queued=queued_images, model=model)
+                    # Only this turn's images go to the model. Keep the whole conversation's cache and limits.
+                    chat_images = self._combined_images(store.chat_images(chat), image_refs)
                 files = self.check_files(selected, image_refs=image_refs, model=model)
                 if not resume:
                     files = [name for name in files if not images.is_image(name) or any(ref['name'] == name for ref in attached_images)]
             except (ValueError, OSError) as exc:
                 if resume:
                     with self._lock:
-                        failed = admission_chat().get('assistant_state') or {}
+                        current = admission_chat()
+                        failed = (store.chain_state(current, chain_id) if chain_id else current.get('assistant_state')) or {}
                         failed['status'] = 'failed'
                         failed.setdefault('warnings', []).append(str(exc))
                         store.save_assistant(self.root, chat_id, failed)
@@ -2290,40 +3603,51 @@ class Hub:
             if not upload_ids:
                 admission.enter_context(self._lock)
                 current = admission_chat()
-            latest = current.get('assistant_state') or {}
-            project_snapshot = (copy.deepcopy(latest.get('project_snapshot')) if resume else
-                                projects.snapshot(self.root, current.get('project_id')))
+            # Another chain or the chat itself may have moved on. Use the notebook saved with
+            # this chain, or with its queued message before the first step has checkpointed.
             if resume:
-                notebook_source, notebook_answer = latest.get('notebook_source', ''), latest.get('notebook_answer')
+                project_snapshot = copy.deepcopy(saved.get('project_snapshot'))
+            elif chain_id and user_at < len(chat['transcript']) and 'project_snapshot' in chat['transcript'][user_at]:
+                project_snapshot = copy.deepcopy(chat['transcript'][user_at]['project_snapshot'])
             else:
-                inspection = projects.inspection_source(self.root, content, attached_files, project_snapshot)
-                notebook_source = projects.quoted_inspection(inspection)
-                notebook_answer = projects.verbatim_inspection(content, inspection) if not files and selected_mode is None else None
-            set_aside = not resume and latest.get('status') in resumable
-            self.routing[chat_id] = time.time()
+                project_snapshot = projects.snapshot(self.root, current.get('project_id'))
+            self._cancel_review(chat_id)
             try:
                 if not resume:
-                    items = []
-                    if set_aside:
-                        items.append({'role': 'notice', 'discarded': True, 'time': store._now(),
-                                      'content': 'Not added to the conversation: the paused turn was set aside by a new message. '
-                                                 'Jobs it started keep their saved work.'})
-                    items.append({'role': 'user', 'content': content, 'model': model, 'files': files, 'attached_files': attached_files,
-                                  **({'reasoning_effort': reasoning_effort} if reasoning_effort is not None else {}),
-                                  **({'local_conversion': True} if local_conversion else {}),
-                                  **({'compile_job': compile_job} if compile_job else {}),
-                                  'images': attached_images, 'project_snapshot': project_snapshot, 'time': store._now()})
-                    store.append_items(self.root, chat_id, items,
-                                       images=None if local_conversion or compile_job else image_refs,
-                                       assistant_state={**latest, 'status': 'set_aside'} if set_aside else None)
+                    # The message was saved when it was sent (post_message): what its step prepared goes on its item.
+                    # A chain paused earlier stays as it is: chains live side by side (Q8).
+                    store.append_items(self.root, chat_id, [],
+                                       images=None if local_conversion or compile_job else chat_images,
+                                       review_from=True, expire=True,
+                                       user_fields=(chain_id, {
+                                           'files': files, 'images': attached_images,
+                                           **({'local_conversion': True} if local_conversion else {}),
+                                           **({'compile_job': compile_job} if compile_job else {})}))
+                    # The Undo texts the user had before them were erased when the message was accepted
+                    # (post_message); lines added since (a reply that was being written) keep theirs.
                 # A light Assistant task takes no worker slot. Register it in the admission that saved
                 # its message. A shutdown after this point pauses the accepted turn when it launches.
                 task = task or Task('chat', chat_id, 'Assistant', content, model=model, reasoning_effort=reasoning_effort)
                 task.state = 'starting'
+                task.chain, task.events = chain_id, list(events)
+                task.step_kind = 'wake' if wake else 'resume' if resume else 'first'
                 self._register(task)
+                if not investigating:
+                    self.runs.register_step(task)
+                    self.loop.attach(chat_id, task)
             except BaseException:
-                self.routing.pop(chat_id, None)
                 raise
+        if investigating:
+            # Outside the hub lock: the investigation run is created (taking the message's events) and this Task
+            # carries it (5.10). A failed write leaves the Task registered but never launched: unregister it.
+            try:
+                rid = self._carry_investigation(task, chat_id, chain_id, carrier, request=content, files=files,
+                                                effort=required_effort or saved.get('required_effort'), taking=events)
+            except BaseException:
+                self._advance(task)
+                raise
+            events = ()
+        self._live_change(task)  # outside the hub lock: the turn's live state is part of the conversation's version
         if upload_ids:
             self.bus.publish('files')
         root = self.root
@@ -2332,7 +3656,11 @@ class Hub:
 
         def run_turn(task):
             fresh = store.load_chat(root, chat_id)
-            previous = fresh.get('assistant_state') if resume else None
+            start_info = self._starts_info(fresh, starts) if starts else None
+            if starts and not start_info:
+                # Cancel won during admission. Never turn a withdrawn start into an ordinary skill request.
+                return {'status': 'cancelled'}
+            previous = store.chain_state(fresh, chain_id) if resume else None
             if previous:
                 previous = copy.deepcopy(previous)
                 for key in ('history', 'messages'):
@@ -2352,17 +3680,50 @@ class Hub:
                         task.cancel.set()
                         raise KeyboardInterrupt
                     with self._lock:
-                        if store.load_chat(root, chat_id).get('assistant_state') != fresh['assistant_state']:
+                        if store.chain_state(store.load_chat(root, chat_id), chain_id) != store.chain_state(fresh, chain_id):
                             raise Busy('The paused Assistant turn changed while confirming its model endpoint.')
                         previous['transport'] = destination
-                        store.save_assistant(root, chat_id, {**fresh['assistant_state'], 'transport': destination})
+                        store.save_assistant(root, chat_id, {**store.chain_state(fresh, chain_id), 'transport': destination})
                 check_assistant_transport(previous['transport'], destination)
             main.review_reference = review_reference
             main.scope_chat_id = chat_id
             main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
 
-            def earlier_result(job_id, transcript=fresh['transcript']):
-                """What a worker of an earlier turn of this conversation saved (read_result), whatever its outcome."""
+            def earlier_result(job_id, transcript=fresh['transcript'], run=None):
+                """What a worker of an earlier turn of this conversation saved (read_result), whatever its outcome.
+                `run`: a run id (6.4 of the stage-3 specification): its record's job, or the answer its card names
+                (answer-mode jobs of other chains)."""
+                if run is not None:
+                    try:
+                        latest = store.load_chat(root, chat_id)
+                    except (OSError, ValueError, store.NotFound):
+                        return None
+                    record = self._model_runs(latest).get(run)
+                    if not isinstance(record, dict):
+                        return None
+                    result = record.get('result') if isinstance(record.get('result'), dict) else {}
+                    _, card = store._run_card(latest, run)
+                    head = {'run': run, 'mode': record.get('skill'), 'state': record.get('state'),
+                            'status': result.get('status') or record.get('state'),
+                            **({'error': runs.summary(record)['error']} if record.get('error') else {})}
+                    if result.get('answer_id'):
+                        try:
+                            saved = store.saved_chat_answer(root, chat_id, result['answer_id'])
+                        except (OSError, ValueError, store.NotFound):
+                            saved = None
+                        if saved is not None:
+                            room = main.workspace.result_chars
+                            text = saved.get('answer') or ''
+                            return {**head, 'answer': text[:room],
+                                    **({'cut': ['answer'], 'note': 'The saved text is longer than one result.'}
+                                       if len(text) > room else {})}
+                    job = (record.get('job') or {}).get('id')
+                    if job:
+                        found = earlier_result(job, latest['transcript'])
+                        if found is not None:
+                            return {**head, **found}
+                    return {**head, 'outcome': result.get('outcome') or '',
+                            'note': 'No saved text for this run beyond its outcome.'}
                 item = next((entry for entry in transcript if entry.get('role') == 'route' and entry.get('job_id') == job_id), None)
                 if item is None:
                     return None
@@ -2390,22 +3751,46 @@ class Hub:
             main.project_snapshot = project_snapshot
             main.unavailable_source_files = unavailable_sources
             main.personal_context = personal_context
+            main.proof_offer_open = proof_offer_open
+            # What routing must know to leave a message about that work to the Assistant (first steps only).
+            main.current_work = None if resume else self._routing_work(fresh)
             main.project_context = projects.context(project_snapshot)
-            main.notebook_source = notebook_source
-            main.notebook_answer = notebook_answer
+            # The standing context: the user's instructions, the project notebook and the list of the
+            # Assistant's notes, in one message frozen for the turn. A turn resumes with the message it started
+            # with; one saved before that message existed resumes with the two separate ones it had, without notes.
+            main.memory = (self._memory(root, chat_id, project_snapshot, request=source_request)
+                           if previous is None or previous.get('memory_tool') else None)
+            # Notes switched off while the turn was paused leave its standing context and its workers on resume.
+            notes_on = main.memory is not None and main.memory.writable
+            # A note forgotten or changed while the chain waited (on the Memory page, in another conversation, by
+            # this chain itself) is not sent again from what the chain saved: its context is built again from the
+            # notes as they are, and what the chain read or wrote of that note leaves its messages (dropped_notes).
+            # Otherwise the context stays frozen for the chain (the prompt stays stable). A chain saved without the
+            # list of the notes it holds (`notes_seen`) is built again.
+            stale = set()
+            if previous is not None and main.memory is not None:
+                seen = previous.get('notes_seen')
+                stale = main.memory.stale(seen) if isinstance(seen, dict) else {''}
+                main.memory.seen = {path: revision for path, revision in (seen or {}).items() if path not in stale}
+                dropped = sorted(set(previous.get('dropped_notes') or ()) | (stale - {''}))
+                if dropped:
+                    previous['dropped_notes'] = dropped
+            fresh_context = previous is None or (main.memory is not None and not notes_on) or bool(stale)
+            main.standing_context = (memory.standing(personal_context, main.project_context, main.memory.context(
+                memory.context_chars(main.workspace.result_chars)) if main.memory is not None else '')
+                if fresh_context else previous.get('standing_context', ''))
+            # The same notes for the workers that receive the user's instructions (workers.run_worker), frozen like them.
+            main.notes_context = '' if not notes_on else saved_notes if saved_notes is not None and not stale else (
+                main.memory.context(memory.context_chars(main.workspace.result_chars), worker=True))
             images.bind(main, image_refs)
             main.turn_image_refs = attached_images
             text_files = [name for name in files if not images.is_image(name)]
             selected_only = bool(text_files or unavailable_sources) and not requests_workspace_search(content)
-            if project_snapshot and not files and projects.requests_scoped_record(content):
-                # The project's frozen notebook and scoped result index are already available.
-                # An empty record is a valid answer, even if other projects share this folder.
-                selected_only = True
             main.workspace.pin_files(text_files, selected_only=selected_only)
             # This interface draws ```chart blocks, chart files of sandbox runs and ```email blocks.
             main.draws_charts = True
             if selected_mode is None:
-                main.office = office.OfficeTurn(main.workspace, chat_id, self._turn_start(root, chat_id),
+                main.office = office.OfficeTurn(main.workspace, chat_id, store.chain_user_index(fresh, chain_id),
                                                source_request, text_files, task.cancel.is_set)
             self._show_experiments(main.workspace, root, chat_id, task)
             if previous is not None and previous_markdown:
@@ -2416,47 +3801,88 @@ class Hub:
             main.conversion_style_mode = initial_style if local_conversion else None
             # The investigation records its framing checkpoint before contacting
             # the provider, so an unavailable endpoint leaves a paused run to resume.
-            if not main.notebook_answer and not local_conversion and not compile_job and selected_mode != 'investigate':
+            if not local_conversion and not compile_job and selected_mode != 'investigate':
                 self._ensure_model(main)
             checkpoint_lock = threading.RLock()
             parent = None
             budget = None
+            taking = list(events)  # the inbox events this step took: removed by its first checkpoint (W3)
 
-            def checkpoint(state=None):
+            def snapshot():
+                # Child usage and the shared total form one checkpoint;
+                # never combine an earlier child copy with a newer refund.
+                with budget.pool.lock:
+                    state = _copy(parent.state)
+                    state['budget'] = budget.snapshot()
+                state.pop('held', None)  # the controls' flag, kept by the store (store._set_chain)
+                state['model'] = task.model
+                state['web_budget'] = main.workspace.literature.snapshot()
+                if task.reasoning_effort is not None:
+                    state['reasoning_effort'] = task.reasoning_effort
+                if personal_context:
+                    state['personal_context'] = personal_context
+                if main.standing_context:
+                    state['standing_context'], state['memory_tool'] = main.standing_context, main.memory is not None
+                if main.notes_context:
+                    state['notes_context'] = main.notes_context
+                else:
+                    state.pop('notes_context', None)  # notes dropped or forgotten since the chain saved them
+                if main.memory is not None:
+                    state['notes_seen'] = dict(main.memory.seen)
+                return state
+
+            # Proposals older than this chain's message expire at its first step's commit when that step starts or
+            # schedules work; never for a start message (4.4 of the stage-3 specification).
+            user_at = store.chain_user_index(fresh, chain_id) if chain_id else len(fresh['transcript'])
+            user_item = fresh['transcript'][user_at] if user_at < len(fresh['transcript']) else {}
+            expire_before = None if user_item.get('starts') else user_item.get('time')
+
+            def step_notices(state):
+                if state['status'] != 'complete':
+                    return []
+                # A later write-up may have delivered the document.
+                return [n for n in capture.notices if n != WRITEUP_NEEDS or n in state.get('warnings', [])]
+
+            def commit(calls, notices, *, items=(), committing=True):
+                # The step's end (W5): its messages, items and notices, the chain's state, the events it took, its
+                # proposals as records and cards (W12).
+                with checkpoint_lock:
+                    saved = store.commit_step(root, chat_id, snapshot(), calls, notices, commit=committing,
+                                              items=items, taking=taking, expire_before=expire_before,
+                                              live=self.runs.live_check, stream_task=task.id)
+                    taking.clear()
+                    for key in ('committed', 'seen_history', 'status', 'proposals'):
+                        if key in saved or key in parent.state:
+                            parent.state[key] = saved.get(key)
+                    parent.state.pop('expires_proposals', None)
+                self.bus.publish('chat_saved', chat=chat_id)
+
+            def checkpoint(state=None, *, ending=False):
                 with checkpoint_lock:
                     if parent is None or parent.state is None:
                         return
-                    # Child usage and the shared total form one checkpoint;
-                    # never combine an earlier child copy with a newer refund.
-                    with budget.pool.lock:
-                        state = _copy(parent.state)
-                        state['budget'] = budget.snapshot()
-                    state['model'] = task.model
-                    state['web_budget'] = main.workspace.literature.snapshot()
-                    if task.reasoning_effort is not None:
-                        state['reasoning_effort'] = task.reasoning_effort
-                    if personal_context:
-                        state['personal_context'] = personal_context
+                    state = snapshot()
                     if state.get('investigation'):
                         task.investigation_id = state['investigation']['id']
                         task.investigation_phase = state['investigation']['phase']
                         from ..investigation import save_record
-                        store.checkpoint_investigation(root, chat_id, state)
+                        store.checkpoint_investigation(root, chat_id, state, taking=taking)
+                        taking.clear()
                         save_record(root, state, chat_id)
                     else:
-                        store.save_assistant(root, chat_id, state)
+                        if not ending and state.get('status') in ('complete', 'waiting'):
+                            # W4 is still a checkpoint. Only W5 can publish the reply and archive
+                            # the chain. Retain the inputs to that write alongside its messages.
+                            state['pending_commit'] = dict(status=state['status'], calls=capture.calls,
+                                                           notices=step_notices(state), expire_before=expire_before)
+                            state['status'] = 'running'
+                        store.save_assistant(root, chat_id, state, taking=taking, ending=ending)
+                        taking.clear()
                     self.bus.publish('chat_saved', chat=chat_id)
 
             concurrency = getattr(self.args, 'assistant_concurrency', 2) if self.args.backend == 'openai' else 1
-            configured = {key: getattr(self.model_args(task.model), argument, None) for key, argument in (
-                ('max_tokens', 'assistant_tokens'), ('max_input_tokens', 'assistant_input_tokens'),
-                ('max_seconds', 'assistant_seconds'))}
-            adaptive_seconds = max(effort.level(mode, 'high', self.args)['minutes'] * 60 for mode in JOB_MODES) + 300
-            investigation_seconds = 6 * adaptive_seconds + 600
-            if selected_mode == 'investigate':
-                adaptive_seconds = investigation_seconds
-            initial_seconds = configured['max_seconds'] or (PROOF_CALL_SECONDS if is_ds4(main) else 900)
-            adaptive = {'max_seconds': max(initial_seconds, adaptive_seconds)} if configured['max_seconds'] is None else {}
+            configured, initial_seconds, adaptive, investigation_seconds = self._assistant_limits(
+                task.model, main, investigate=selected_mode == 'investigate')
             budget = BudgetClient(main.client, state=store.assistant_accounting(root, previous) if previous else None,
                                   max_tokens=configured['max_tokens'],
                                   max_input_tokens=configured['max_input_tokens'],
@@ -2473,9 +3899,15 @@ class Hub:
             def capture_main(kind, value):
                 if kind == 'tool':
                     name = str(value).split(' ', 1)[0]
-                    message = ('Starting the requested task…' if name == 'delegate' else
+                    message = ('Starting the requested task…' if name in ('delegate', 'start_run') else
+                               'Proposing work…' if name == 'propose_run' else
+                               'Scheduling work…' if name == 'schedule_run' else
+                               'Cancelling scheduled work…' if name == 'cancel_run' else
+                               'Pausing work…' if name == 'pause_run' else
+                               'Stopping work…' if name == 'stop_run' else
                                'Waiting for your approval to save a file…' if name == 'write_file' else
                                'Reading the selected Office file…' if name == 'inspect_office' else
+                               'Reading the Square Harness guide…' if name == 'read_guide' else
                                'Preparing the Office download…' if name == 'create_office' else
                                'Searching the web…' if name in ('web_lookup', 'search_web') else
                                'Reading web sources…' if name in ('open_url', 'read_page', 'search_page', 'read_references')
@@ -2486,9 +3918,26 @@ class Hub:
                     if kind == 'end' and parent is not None and capture.calls:
                         capture.calls[-1]['discarded'] = (parent.state.get('last_call') or {}).get('status') == 'invalid_tool_call'
             def delegate(action, child, save):
-                self._hold_slot(task, budget, lambda: capture.emit('progress', 'Waiting for a free task slot to start a worker…'),
-                                resumed=resume)
-                return self._assistant_worker(task, root, chat_id, parent, budget, action, child, save, source_request, checkpoint_lock)
+                # A step's delegation starts the child's run in its own thread, with its own slot, pool and frozen
+                # view of the chain (runs.RunExecutor.start_delegated), and returns at once: the step ends after its
+                # round and the run's end wakes the chain (5.1, 5.2). `parent` is read late, so the investigation
+                # hand-off below keeps working: an investigation's workers keep the blocking adapter (their child
+                # stays in its state, the turn holds the slot).
+                if not parent.state.get('investigation'):
+                    return self._delegate_run(task, chat_id, parent, action, child, save, frozen=lambda: {
+                        'personal_context': personal_context,
+                        'notes_context': '' if parent._notes_dropped() is not None else main.notes_context,
+                        **({'notes_seen': dict(main.memory.seen)} if main.memory is not None else {}),
+                        # Its destination, as the chain was saved with it: never resumed on another endpoint.
+                        'transport': copy.deepcopy(parent.state.get('transport')),
+                        'selected_only': selected_only, 'source_request': source_request,
+                        'reasoning_effort': task.reasoning_effort, 'concurrency': concurrency})
+                return self.runs.delegate_blocking(
+                    task, chat_id, action, child,
+                    hold=lambda: self._hold_slot(task, budget, lambda: capture.emit(
+                        'progress', 'Waiting for a free task slot to start a worker…'), resumed=resume),
+                    work=lambda handle: self._assistant_worker(task, root, chat_id, parent, budget, action, child, save,
+                                                               source_request, checkpoint_lock, run=handle))
 
             options = dict(emit=capture_main, checkpoint=checkpoint, concurrency=concurrency,
                            max_actions=previous['limits']['actions'] if previous else DEFAULT_ACTIONS,
@@ -2503,19 +3952,55 @@ class Hub:
                 parent = ModeOrchestrator(main, delegate, required_mode=required_mode,
                                           required_effort=required_effort or (previous or {}).get('required_effort'),
                                           local_markdown_conversion=local_conversion, button=button, **options)
+            if not resume:
+                parent.chain_id = chain_id  # the state takes the id its user item already carries
+                if starts:
+                    # A start message (3.3): its first step starts the planned record (exact: as saved, no model call).
+                    parent.starts = start_info
+            if selected_mode != 'investigate':
+                parent.background_runs = True  # delegate returns at once (5.1)
+                step_kind = getattr(task, 'step_kind', None)
+                if step_kind == 'first':
+                    # pause_run / stop_run only in a step that answers the user's message (7.3), never in a wake-up
+                    # or resume step; _tools leaves them out with an @skill.
+                    parent.run_controls = lambda run, action: self.control_run(chat_id, run, action)
+                # The run-state tools (6.2 of the stage-3 specification): schedule_run and cancel_run only in a step
+                # that answers the user's message; start_run may then start any planned record listed here. Routing's
+                # later tasks (not a model tool) also in a resume step, which may finish the routing of a first step.
+                settings = self._scheduled_settings(task.model, task.reasoning_effort)
+                parent.run_tools = {'step_kind': step_kind,
+                                    'schedule_later': lambda specs, **kw: self.schedule_later(
+                                        chat_id, chain_id, specs, settings=settings, **kw),
+                                    **({'schedule': lambda spec: self.schedule_runs(chat_id, chain_id, spec, settings=settings),
+                                        'cancel': lambda run: self.cancel_planned(chat_id, run)} if step_kind == 'first' else {})}
+                parent.planned_runs = self._planned_runs(fresh) if step_kind == 'first' else []
+            parent.seen_history = len(fresh.get('history') or [])
+            wake_inputs = (self._wake_inputs(fresh, chain_id, previous, task.events)
+                           if resume and previous is not None and chain_id else None)
+            parent.wake_inputs = wake_inputs
+            parent.work_status = self._work_status(fresh, chain_id, woke=resume,
+                                                   updates=(wake_inputs or {}).get('updates') or ())
             checkpoint_lock = parent._state_lock
-            history = store.image_history(fresh)
+            # More messages may have arrived since file selection. The controller adds this request once.
+            context = fresh if resume else store.turn_material(fresh, user_at)
+            history = store.image_history(context)
             if not history:
                 # Legacy chats remain useful, without the old character-capped summaries.
                 history = [{'role': i['role'], 'content': i.get('content', ''),
                             **({'images': copy.deepcopy(i.get('images', []))} if i['role'] == 'user' else {})}
-                           for i in fresh['transcript'] if i.get('role') in ('user', 'assistant') and not i.get('discarded')]
-                if not resume and history and history[-1]['role'] == 'user':
-                    history.pop()  # the current message is added by the controller
+                           for i in context['transcript'] if i.get('role') in ('user', 'assistant') and not i.get('discarded')]
             try:
-                result = parent.run(content, files=files, history=history, state=previous)
+                result = parent.run(content, files=files, history=history, state=previous, wake=wake)
                 if result.get('status') == 'handoff' and result['mode'] == 'investigate':
                     routed = parent.state
+                    # The routed request becomes an investigation run carried by this Task (5.10); the conversation
+                    # loop is free from here on.
+                    self._carry_investigation(task, chat_id, chain_id, None, request=content, files=files,
+                                              effort=routed['proof_routing']['effort'], taking=list(taking))
+                    taking.clear()
+                    self.runs.step_ended(task)
+                    self.loop.step_ended(chat_id, task)
+                    self._publish_task(task)  # the run is admitted: its carrier runs
                     parent = investigation(routed['proof_routing']['effort'])
                     parent._state_lock = checkpoint_lock
                     budget.allow_investigation_time(investigation_seconds)
@@ -2523,7 +4008,8 @@ class Hub:
             except KeyboardInterrupt:
                 checkpoint()
                 if not task.killed:  # a stopped turn gets its own notice when it is closed (Hub._run)
-                    store.append_items(root, chat_id, [{'role': 'notice', 'content': 'Assistant paused. Its workers and remaining budget are saved.', 'time': store._now()}])
+                    store.append_items(root, chat_id, [{'role': 'notice', 'content': self.PAUSE_NOTICE,
+                                                        'time': store._now(), 'chain': chain_id}])
                 self.bus.publish('chat_saved', chat=chat_id)
                 raise
             except AgentError as exc:
@@ -2538,34 +4024,34 @@ class Hub:
                     return {'status': 'complete', 'answer': parent.state['answer']}
                 parent.state['status'] = 'budget_exhausted' if exhausted else 'failed' if permanent else 'interrupted'
                 parent.state.setdefault('warnings', []).append(str(exc))
-                checkpoint()
+                checkpoint(ending=exhausted or permanent)
                 if exhausted or permanent:
                     store.append_items(root, chat_id, [{'role': 'notice', 'content': 'Not added to the conversation: ' + str(exc),
                                                         'discarded': True, 'time': store._now()}])
+                elif parent.state.get('investigation'):
+                    # The investigation run pauses by itself, reason retryable_error (runs._task_update reads it).
+                    task.pause_error = str(exc)
+                    store.append_items(root, chat_id, [{'role': 'notice', 'time': store._now(), 'chain': chain_id,
+                                                        'content': 'The investigation paused after a provider error: '
+                                                                   + str(exc) + ' Resume continues it.'}])
                 elif not isinstance(exc, WorkerInterrupted):
                     # A delegated worker already displays its cause on its saved card.
                     store.append_items(root, chat_id, [{'role': 'notice', 'content': str(exc), 'time': store._now()}])
                 self.bus.publish('chat_saved', chat=chat_id)
                 return {'status': parent.state['status'] if exhausted or permanent else 'paused', 'answer': ''}
-            if result['status'] == 'complete':
-                if not parent.state.get('investigation'):
-                    notices = capture.notices
-                    if WRITEUP_NEEDS in notices and WRITEUP_NEEDS not in parent.state.get('warnings', []):
-                        notices = [n for n in notices if n != WRITEUP_NEEDS]  # a later write-up delivered its document
-                    store.commit_turn(root, chat_id, parent.conversation_history(), capture.calls, notices,
-                                      echo_user=False, mode='free', display_answer=(result['answer'] if
-                                          (parent.state.get('answer_source') or {}).get('kind') == 'notebook_display' else None))
-                suggestion = parent.state.get('open_problem_suggestion')
-                if suggestion:
-                    store.append_items(root, chat_id, [self._open_problem_card(suggestion, task.model)])
+            failed_items = [{'role': 'assistant', 'content': result.get('answer', ''), 'mode': 'free', 'time': store._now(),
+                             'discarded': True, 'stats': {'done_reason': 'length'}},
+                            {'role': 'notice', 'content': 'Not added to the conversation: ' +
+                             ('\n'.join(result.get('warnings', [])) or 'The Assistant turn did not finish.'),
+                             'discarded': True, 'time': store._now()}]
+            if parent.state.get('investigation'):
+                if result['status'] != 'complete':
+                    store.append_items(root, chat_id, failed_items)
+                checkpoint()
+            elif result['status'] in ('waiting', 'complete'):
+                commit(capture.calls, step_notices(parent.state))
             else:
-                store.append_items(root, chat_id, [{'role': 'assistant', 'content': result.get('answer', ''),
-                                                  'mode': 'free', 'time': store._now(), 'discarded': True,
-                                                  'stats': {'done_reason': 'length'}},
-                                                 {'role': 'notice', 'content': 'Not added to the conversation: ' +
-                                                  ('\n'.join(result.get('warnings', [])) or 'The Assistant turn did not finish.'),
-                                                  'discarded': True, 'time': store._now()}])
-            checkpoint()
+                commit(capture.calls, [], items=failed_items, committing=False)
             self.bus.publish('chat_saved', chat=chat_id)
             return {'status': result['status'], 'answer': result.get('answer', '')}
 
@@ -2579,58 +4065,569 @@ class Hub:
                 raise
             except Exception as exc:
                 fresh = store.load_chat(root, chat_id)
-                state = fresh.get('assistant_state')
+                # An older chain can wake while a newer one owns assistant_state.
+                state = store.chain_state(fresh, chain_id)
+                if state and state.get('pending_commit') and isinstance(exc, (OSError, ValueError)):
+                    self._hold_commit(chat_id, chain_id, exc)
+                    return {'status': 'paused', 'answer': ''}
                 unreachable = isinstance(exc, AgentError) and not isinstance(exc, CallContextError)
-                ours = bool(state) and (resume or state.get('query') == content)
                 if resume and unreachable:
                     # The model server is down: the turn stays paused, to resume once it is back.
                     store.append_items(root, chat_id, [{'role': 'notice', 'content': str(exc), 'time': store._now()}])
                     self.bus.publish('chat_saved', chat=chat_id)
                     return {'status': 'paused', 'answer': ''}
                 message = 'Not added to the conversation: ' + str(exc)
-                if ours:  # never mark the previous, finished turn as failed
+                if state and state.get('status') not in store.CLOSED_CHAIN:
                     state['status'] = 'failed'
                     state.setdefault('warnings', []).append(str(exc))
                     store.save_assistant(root, chat_id, state)
-                store.append_items(root, chat_id, [{'role': 'notice', 'content': message,
+                store.append_items(root, chat_id, [{'role': 'notice', 'content': message, 'chain': chain_id,
                     'discarded': True, 'time': store._now()}])
                 self.bus.publish('chat_saved', chat=chat_id)
                 raise
 
         task.live = {'chat': chat_id, 'kind': 'message', 'user': '', 'steps': [], 'mode': 'free'}
         task.work = work
+        self._launch(task)
+        return task
+
+    def _carry_investigation(self, task, chat_id, chain_id, carrier, *, request, files=(), effort=None, taking=()):
+        """Make `task` the carrier of a chain's investigation run (5.10): create the run, taking `taking` in the same
+        write, unless `carrier` names an existing one; then register the Task as its carrier. Returns the run id."""
+        def mark(rid):
+            task.run = (chat_id, rid)
+            task.on_update = self.runs.card_update(chat_id, rid, 'investigate', origin_chat=None)
+            task.events = []
+            self.runs.attach_task(task)
+        if carrier not in (None, 'new'):
+            mark(carrier)
+            return carrier
+        _, record = store.create_run(self.root, chat_id, {
+            'kind': 'investigation', 'skill': 'investigate', 'request': request or '', 'effort': effort,
+            'files': list(files or ()), 'model': task.model, 'origin': {'by': 'step', 'chain': chain_id},
+            'for': chain_id, 'frozen': {'reasoning_effort': task.reasoning_effort}},
+            live=self.runs.live_check, taking=list(taking or ()), on_id=mark)
+        return record['id']
+
+    def _investigation_carrier(self, chat_id, chain_id, record=None):
+        """Resume all for an investigation (5.10): a Task carries its run again (`record`), or carries a new run for
+        an investigation paused before investigations were runs. Returns the Task."""
+        return self._assistant_turn(chat_id, '', resume=True, chain_id=chain_id,
+                                    carrier=record['id'] if record else 'new')
+
+    def _investigation_task(self, chat_id, chain_id):
+        """The Task that carries a chain's investigation run, or None."""
         try:
-            self._launch(task)
-            return task
+            record = store.investigation_run(store.load_chat(self.root, chat_id), chain_id)
+        except (OSError, ValueError, store.NotFound):
+            return None
+        return self.runs.task_of(chat_id, record['id']) if record else None
+
+    def _memory(self, root, chat_id, project_snapshot, conversations=True, on_open=None, request=None):
+        """The notes this turn may read and write. Each change is shown in the conversation as it happens,
+        whatever becomes of the turn. With notes switched off (for everything or for this project) the turn reads
+        only the other projects' notebooks (memory.Memory applies the switches). `conversations`: with the earlier
+        conversations, read-only. `on_open(item)`: where the line saying what was read goes, instead of the end of
+        the transcript (a turn whose user message is saved only at its end)."""
+        project = (project_snapshot or {}).get('id')
+        if project is not None:
+            try:
+                projects.read_project(root, project)
+            except (FileNotFoundError, store.NotFound):
+                # A turn paused before its project was deleted: it resumes with the notebook it started with, and
+                # keeps no notes for a project that is gone (they were written into its folder, never listed again).
+                project = None
+
+        def changed(event):
+            self._announce(root, chat_id, event, project_snapshot)
+            self.bus.publish('chat_saved', chat=chat_id)
+            self.bus.publish('memory')
+        shown = set()
+
+        def opened(event):
+            # Once per project or conversation and turn: the reply reports what was read in the Assistant's words,
+            # and this line opens it as it was written.
+            talk, other = event.get('conversation'), event.get('project')
+            key = (talk or other)['id']
+            if key in shown:
+                return
+            shown.add(key)
+            item = {'role': 'notice', 'time': store._now(),
+                    **({'content': f'Read an earlier conversation: “{talk["title"]}”',
+                        'memory': {'action': 'read', 'scope': 'conversation', 'chat': talk['id'], 'kind': talk['kind']}} if talk else
+                       {'content': f'Read the notes of the project “{other["name"]}”',
+                        'memory': {'action': 'read', 'scope': 'project', 'name': memory.OWN['project'], 'project': other['id']}})}
+            if on_open is not None:
+                on_open(item)
+                return
+            store.append_items(root, chat_id, [item])
+            self.bus.publish('chat_saved', chat=chat_id)
+
+        def listing(project_id):
+            return store.earlier_conversations(root, self.base, project_id, chat_id)
+        return memory.Memory(self.base, root, project, chat_id=chat_id, on_change=changed, on_open=opened,
+                             instructions=personalization.load(self.base)['instructions'],
+                             notebook=(project_snapshot or {}).get('notes', '') if project is not None else '',
+                             others=lambda: [other for other in projects.list_projects(self.root)
+                                             if other['id'] != (project_snapshot or {}).get('id')],
+                             conversations=SimpleNamespace(listing=listing, text=lambda chat: store.conversation_text(root, chat))
+                             if conversations else None, request=request)
+
+    def propose_import(self, text, model=None):
+        """Notes proposed from another assistant's memory file (memory_review.propose), on the model chosen in the
+        interface at the default reasoning level. The user ticks what to keep; nothing is saved here."""
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('Paste the memory to import, or choose its file.')
+        task = Task('memory', None, 'Memory import', model=self.selected_model(model),
+                    reasoning_effort=self._reasoning_effort(None))
+        with self._lock:
+            if self._closing:
+                raise Busy('The interface is shutting down.')
+            self.inference.register(task.id)
+        try:
+            agent, _ = self._engine(task)
+            return memory_review.propose(agent, text)
         finally:
             with self._lock:
-                self.routing.pop(chat_id, None)
+                self.inference.unregister(task.id)
 
-    def _open_problem_card(self, suggestion, model=None):
-        """A Proof the user starts (Start on the card), never the Assistant, with its cost stated."""
-        level = suggestion['effort']
-        budget = effort.limits('prove', level, self.model_args(model))
-        cost = [f'{budget["rounds"]} rounds' if budget.get('rounds') else '',
-                f'{budget["tokens"]:,} output tokens' if budget.get('tokens') else '',
-                (f'about {budget["seconds"] / 3600:.0f} h' if budget['seconds'] >= 3600 else
-                 f'about {budget["seconds"] / 60:.0f} min') if budget.get('seconds') else '']
-        stamp = store._now()
-        return {'role': 'route', 'status': 'proposed', 'mode': 'prove', 'request': suggestion['request'],
-                'files': suggestion['files'], 'effort': level, 'time': stamp, 'status_time': stamp,
-                'reason': ('Not started: this is a famous open problem. A ' + level + '-effort Proof may use up to '
-                           + ', '.join(part for part in cost if part) + ' and is very unlikely to settle it.')}
+    def _notes_of(self, root, scope, project):
+        return memory.user_notes(self.base) if scope == 'user' else memory.project_notes(root, project)
 
-    def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock):
-        host = _ChatWorkerHost(self, task, root, chat_id, source_request)
+    def _announce(self, root, chat_id, event, project_snapshot, review=False):
+        """Save the line of a change of a note in its conversation. A change whose line cannot be saved (the
+        conversation deleted meanwhile, a full disk) is taken back: no note changes without the user being told."""
+        try:
+            store.append_items(root, chat_id, [self._memory_notice(event, project_snapshot, review)], touch=not review)
+        except Exception:
+            try:
+                memory.undo(self._notes_of(root, event['scope'], (project_snapshot or {}).get('id')), event['name'],
+                            event['revision'])
+            except (OSError, ValueError):
+                pass
+            raise
+
+    def _erase_kept(self, root, transcript, *, chat_id=None, before=None, followup=False):
+        """Erase the texts kept on disk for the Undo of a conversation's note changes (store.kept_memory_changes):
+        what a note said before the user had it removed or replaced. Done when the conversation goes on (`before`,
+        `followup`: only for the lines the user had before them when they wrote the new message) and when it is
+        deleted. `chat_id`: the conversation whose lines then stop offering the Undo. A text that could not be
+        erased keeps its line as it is: the next message, or the next start, tries again. Never raises: this runs
+        inside the admission of a message, which it must not undo."""
+        erased = []
+        for change in store.kept_memory_changes(transcript, before=before, followup=followup):
+            try:
+                memory.erase(self._notes_of(root, change['scope'], change.get('project')), change.get('name'),
+                             change.get('revision') or None)
+            except (OSError, ValueError):
+                continue
+            # Erased, or kept for a later change of the same note: either way this line's Undo is gone.
+            erased.append(store.memory_change_key(change))
+        if erased and chat_id is not None:
+            try:
+                store.mark_memory_expired(root, chat_id, erased)
+            except (OSError, ValueError, store.NotFound) as exc:
+                print(f'Memory: the lines of conversation {chat_id} could not be marked: {type(exc).__name__}: {exc}',
+                      file=sys.stderr, flush=True)
+
+    def start_memory(self):
+        """When the application starts or opens another folder: erase every text kept for an Undo (what the user
+        removed or replaced does not stay on disk from one session to the next), and bring back the reviews that
+        did not run (a failed one, or the application stopped first). In the background: it reads every
+        conversation of the folder."""
+        root = self.root
+
+        def work():
+            try:
+                erased = True
+                for folder in [memory.user_notes(self.base),
+                               *(memory.project_notes(root, project['id']) for project in projects.list_projects(root))]:
+                    try:
+                        memory.erase_kept(folder)
+                    except (OSError, ValueError) as exc:
+                        erased = False  # the lines keep their Undo, which still has its text
+                        print(f'Memory start-up: {folder} was not cleared: {type(exc).__name__}: {exc}',
+                              file=sys.stderr, flush=True)
+                waiting = store.pending_memory_reviews(root, expire=erased, transport=assistant_transport(self.args))
+                if not getattr(self.args, 'gui_memory_review', True):
+                    return
+                with self._lock:
+                    for chat in waiting:
+                        self._review_queue.setdefault((str(root), chat), None)
+                self._schedule_review()
+            except Exception as exc:
+                print(f'Memory start-up failed: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+        threading.Thread(target=work, daemon=True, name='mathagent-memory-start').start()
+
+    def _memory_notice(self, event, project_snapshot, review=False):
+        """The line a conversation shows for a change of a note (Memory on_change), with what Undo needs. The first
+        note ever saved carries the explanation of what the notes are, once. `review`: written by the review after the
+        turn (memory_review)."""
+        words = {'saved': 'Saved to memory', 'updated': 'Updated in memory', 'deleted': 'Removed from memory'}
+        first = event['action'] == 'saved' and memory.mark_explained(self.base)
+        return {'role': 'notice', 'content': f'{words[event["action"]]}' + (' after the reply' if review else '')
+                + f': {event["description"]}', 'time': store._now(),
+                'review_scope': store.review_scope(assistant_transport(self.args), (project_snapshot or {}).get('id')),
+                'memory': {'action': event['action'], 'scope': event['scope'], 'name': event['name'], 'first': first,
+                           'revision': event['revision'], **({'review': True} if review else {}),
+                           'project': (project_snapshot or {}).get('id') if event['scope'] == 'project' else None}}
+
+    def _assistant_limits(self, model, agent, *, investigate=False):
+        """The Assistant's configured limits and time allowance (no new caps): (configured, initial seconds,
+        adaptive limits, investigation seconds)."""
+        configured = {key: getattr(self.model_args(model), argument, None) for key, argument in (
+            ('max_tokens', 'assistant_tokens'), ('max_input_tokens', 'assistant_input_tokens'),
+            ('max_seconds', 'assistant_seconds'))}
+        adaptive_seconds = max(effort.level(mode, 'high', self.args)['minutes'] * 60 for mode in JOB_MODES) + 300
+        investigation_seconds = 6 * adaptive_seconds + 600
+        if investigate:
+            adaptive_seconds = investigation_seconds
+        initial_seconds = configured['max_seconds'] or (PROOF_CALL_SECONDS if is_ds4(agent) else 900)
+        adaptive = {'max_seconds': max(initial_seconds, adaptive_seconds)} if configured['max_seconds'] is None else {}
+        return configured, initial_seconds, adaptive, investigation_seconds
+
+    def _delegate_run(self, step, chat_id, parent, action, child, save, *, frozen):
+        """Start a step's delegated run (runs.start_delegated) and return at once (5.1): {'status': 'started', 'run'}.
+        The chain keeps the child's stub while the run is open; the run's end comes back as a work update (5.3). A
+        run that already ended returns its value (nothing runs twice)."""
+        explicit = child.get('start')
+        with parent._state_lock:
+            chain = _copy(parent.state)
+            child.setdefault('turn_id', chain.get('id'))
+            child.setdefault('batch_id', child['turn_id'])
+            call_id = child.get('call_id')
+            # A delegation in a step with due work of the same skill starts that planned record (3.5): nothing runs
+            # twice, and the record's card becomes the working card.
+            start = explicit or self._due_match(parent, action, child)
+        kind, value = self.runs.start_delegated(
+            step, chat_id, action, child, call_id, chain=chain,
+            frozen=lambda: {'parent': runs.frozen_parent(chain, child['id']), **frozen()},
+            work=lambda handle, record: self._run_delegated(handle, record), start=start)
+        if start:
+            with parent._state_lock:
+                parent.state['due'] = [e for e in parent.state.get('due') or [] if e.get('run') != start]
+        if kind == 'value':
+            return value
+        handle = value
+        with parent._state_lock:
+            kept = runs.stub(child)
+            child.clear()
+            child.update(kept, run=handle.run_id)
+            save()
+        return {'status': 'started', 'run': handle.run_id}
+
+    def _routing_work(self, chat):
+        """The conversation's work not ended, for the routing step (proof_routing.CURRENT_WORK): run id, skill, state
+        and request; an investigation's plan tasks belong to its run and are left out."""
+        found = []
+        for record in self._model_runs(chat).values():
+            if record.get('state') in runs.FINAL or (record.get('origin') or {}).get('by') == 'investigation':
+                continue
+            action = store.planned_action(record) if record.get('state') in runs.PLANNED else {}
+            found.append({'run': record.get('id'),
+                          'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
+                          'state': record.get('state'),
+                          'request': ((action or {}).get('request') or record.get('request') or '')[:300]})
+        return found or None
+
+    @staticmethod
+    def _due_match(parent, action, child):
+        """The first due entry of the step whose skill is the delegation's and that no child holds yet; it is marked
+        held by this child. Caller holds the parent's state lock."""
+        for entry in parent.state.get('due') or []:
+            if entry.get('skill') == (action or {}).get('mode') and entry.get('held') in (None, child.get('id')):
+                entry['held'] = child.get('id')
+                return entry.get('run')
+        return None
+
+    def _wake_inputs(self, chat, chain_id, state, event_ids):
+        """What a wake-up or resume step gives its chain (3.5): the other chains' words since it last looked, and
+        the ends of its runs among the events it takes, read from their records."""
+        foreign = store.image_history(chat, store.foreign_messages(chat, chain_id, state.get('seen_history')))
+        records = store.run_records(chat)
+        wanted = set(event_ids or ())
+        updates = []
+        for event in store.inbox(chat):
+            if event.get('id') not in wanted:
+                continue
+            if event.get('kind') == 'due':
+                due = self._due_update(records, event.get('run'))
+                if due is not None:
+                    updates.append(due)
+                continue
+            if event.get('kind') not in conversation.RUN_EVENTS:
+                continue
+            record = records.get(event.get('run')) or {}
+            origin = record.get('origin') or {}
+            updates.append({'kind': event['kind'], 'run': record.get('id'), 'child_id': origin.get('child'),
+                            'call': origin.get('call'), 'value': copy.deepcopy(record.get('value')),
+                            'checkpoint': copy.deepcopy(record.get('checkpoint')),
+                            'error': copy.deepcopy(record.get('error'))})
+        return {'foreign': foreign, 'updates': updates, 'seen_history': len(chat.get('history') or [])}
+
+    @staticmethod
+    def _starts_info(chat, rid):
+        """What the first step of a start message needs of the record it starts: {run, action, exact}, or None."""
+        record = store.run_records(chat).get(rid)
+        if not isinstance(record, dict) or record.get('state') not in runs.PLANNED:
+            return None
+        return {'run': rid, 'action': store.planned_action(record), 'exact': bool(record.get('exact'))}
+
+    @staticmethod
+    def _due_update(records, rid):
+        """The work update of a due record (3.2): its saved action and the outcomes of the runs it waited for."""
+        record = records.get(rid)
+        if not isinstance(record, dict) or record.get('state') != 'scheduled':
+            return None
+        waited = []
+        for other in record.get('after') or []:
+            before = records.get(other) or {}
+            result = before.get('result') if isinstance(before.get('result'), dict) else {}
+            error = before.get('error') if isinstance(before.get('error'), dict) else None
+            waited.append({'run': other, 'skill': before.get('skill'), 'state': before.get('state') or 'finished',
+                           'outcome': result.get('outcome') or result.get('status') or '',
+                           'answer_id': result.get('answer_id'), 'job_id': (before.get('job') or {}).get('id'),
+                           **({'error': {k: error.get(k) for k in ('code', 'message') if k in error}} if error else {})})
+        return {'kind': 'due', 'run': rid, 'action': store.planned_action(record), 'after': waited,
+                'exact': bool(record.get('exact'))}
+
+    def _work_status(self, chat, chain_id, *, woke, updates=()):
+        """The work status line of a step (3.5), from the records and chains read at its start; the running times
+        are read at each model call. Returns a function giving the text ('' when there is nothing to say)."""
+        records = self._model_runs(chat)
+        destination = assistant_transport(self.args)
+        chains = {state.get('id'): state for state in store.all_chains(chat)
+                  if state.get('transport', destination) == destination}
+        transcript = chat.get('transcript') or []
+        index = store.chain_user_index(chat, chain_id)
+        item = transcript[index] if index < len(transcript) else {}
+        later = any(other.get('role') == 'user' and not other.get('discarded') for other in transcript[index + 1:])
+        replies = [other.get('time') for other in transcript if other.get('role') == 'assistant' and not other.get('discarded')
+                   and not other.get('tool_calls') and (other.get('content') or '').strip()]
+        last_reply = replies[-1] if replies else None
+        reported = {update.get('run') for update in updates}
+
+        def clock(stamp):
+            try:
+                return datetime.fromisoformat(stamp).astimezone().strftime('%H:%M')
+            except (TypeError, ValueError):
+                return ''
+
+        def minutes(stamp):
+            try:
+                return max(0, int((datetime.now(timezone.utc) - datetime.fromisoformat(stamp)).total_seconds() // 60))
+            except (TypeError, ValueError):
+                return 0
+
+        def describe(record):
+            name = ('Investigation' if record.get('kind') == 'investigation'
+                    else store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'))
+            owner = record.get('for')
+            if record.get('kind') in ('card', 'page'):
+                whose = 'started from its card'
+            elif owner == chain_id:
+                whose = 'for this request'
+            else:
+                query = (chains.get(owner) or {}).get('query') or record.get('request') or ''
+                whose = f'for the request "{query[:160]}"'
+            target = record.get('target') or {}
+            what = record.get('state')
+            reason = record.get('reason')
+            if what == 'running':
+                where = f'running for {minutes(record.get("running_since") or record.get("started_at"))} min'
+            elif what == 'waiting' and reason == 'file':
+                where = f'waiting until {target.get("holder")} has finished writing {target.get("path")}'
+            elif what == 'waiting' and reason == 'slot':
+                where = 'waiting for a free task slot'
+            elif what == 'waiting':
+                where = 'waiting to start'
+            elif what == 'pausing':
+                where = 'pausing'
+            elif reason == 'user':
+                where = 'paused by the user'
+            elif reason == 'retryable_error':
+                where = 'paused after a provider error'
+            else:
+                where = 'paused'
+            return f'- {record.get("id")} {name}, {whose}, {where}.'
+
+        def name_of(record):
+            return store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work')
+
+        def scheduled(record):
+            # The Scheduled section (6.1 of the stage-3 specification): whose, and what it waits for.
+            owner = record.get('for')
+            if (record.get('origin') or {}).get('by') == 'button':
+                whose = 'started from a card'
+            elif owner == chain_id:
+                whose = 'for this request'
+            elif owner:
+                whose = f'for the request "{((chains.get(owner) or {}).get("query") or "")[:160]}"'
+            else:
+                whose = 'started from a card'
+            waited = [other for other in record.get('after') or []]
+
+            def named(other):
+                found = records.get(other) or {}
+                return f'{other} {name_of(found)} ({found.get("state") or "finished"})'
+            if record.get('reason') == 'due':
+                where = 'due now: start it with start_run'
+            elif record.get('reason') == 'predecessor_stopped':
+                stopped = [other for other in waited if (records.get(other) or {}).get('state') in ('stopped', 'cancelled')]
+                where = ('waiting for the user: ' + ', '.join(stopped or waited)
+                         + (', which it waited for, was stopped' if len(stopped or waited) == 1
+                            else ', which it waited for, were stopped'))
+            else:
+                where = 'after ' + ' and '.join(named(other) for other in waited) if waited else 'after the current work'
+            return f'- {record.get("id")} {name_of(record)}, {whose}, {where}.'
+
+        def proposal(record):
+            if record.get('offer') == 'open_problem':
+                return f'- {record.get("id")} {name_of(record)} of the open problem, offered under the reply at ' \
+                       f'{clock(record.get("created_at"))}.'
+            action = store.planned_action(record)
+            return (f'- {record.get("id")} {name_of(record)}, proposed at {clock(record.get("created_at"))}: '
+                    f'"{(action.get("request") or "")[:160]}".')
+
+        def text():
+            lines = []
+            if woke and item:
+                lines.append(f'You are replying about the request sent at {clock(item.get("time"))}: '
+                             f'"{(item.get("content") or "")[:300]}".'
+                             + (' Later messages in the conversation were answered separately.' if later else ''))
+            open_runs = [describe(r) for r in records.values()
+                         if r.get('state') not in runs.FINAL and r.get('state') not in runs.PLANNED]
+            if open_runs:
+                lines.append('Work not finished:')
+                lines.extend(open_runs)
+            # An investigation's plan tasks (5.4) belong to its run, listed above: not the Assistant's to start.
+            planned_later = [scheduled(r) for r in records.values() if r.get('state') == 'scheduled'
+                             and (r.get('origin') or {}).get('by') != 'investigation']
+            if planned_later:
+                lines.append('Scheduled (they start by themselves; cancel_run only when the user asks):')
+                lines.extend(planned_later)
+            proposals = [proposal(r) for r in records.values() if r.get('state') == 'proposed']
+            if proposals:
+                lines.append('Open proposals (the user starts them: a button, or start_run / schedule_run when the '
+                             'user asks):')
+                lines.extend(proposals)
+            for ident, state in chains.items():
+                if state.get('investigation') or store.investigation_run(chat, ident):
+                    continue  # an investigation is a run, listed under "Work not finished" (5.10)
+                if ident != chain_id and state.get('status') in ('interrupted', 'incomplete', 'running') \
+                        and store.chain_open(chat, state):
+                    lines.append(f'A request paused before its reply: "{(state.get("query") or "")[:300]}" '
+                                 '(it continues when the user presses Resume beside the message box).')
+            ended = [r for r in records.values() if r.get('state') in runs.FINAL and r.get('kind') == 'delegated'
+                     and r.get('started_at') and r.get('ended_at') and (last_reply is None or r['ended_at'] > last_reply)]
+            if ended:
+                lines.append("Ended since this conversation's previous reply: " + '; '.join(
+                    f'{r["id"]} {store.ROUTE_NAMES.get(r.get("skill"), r.get("skill") or "Work")} {r.get("state")}'
+                    + (' (reported above)' if r['id'] in reported else '') for r in ended) + '.')
+            if not lines:
+                return ''
+            return 'CONTROLLER WORK STATUS (from the controller, not from the user):\n' + '\n'.join(lines)
+        return text
+
+    def _run_delegated(self, handle, record):
+        """The worker of a step's delegated run, on its own thread: a RunContext as its parent (the chain frozen at
+        delegation), its own agent and pool, the handle as its carrier (4.2, 4.4, 4.10)."""
+        chat_id = handle.chat_id
+        frozen = record.get('frozen') or {}
+        view = frozen.get('parent') or {}
+        child = copy.deepcopy(record.get('checkpoint') or {})
+        if not child.get('action'):
+            raise ValueError('This run has no saved work to continue.')
+        refusal = self._endpoint_refusal(record, {} if 'transport' in frozen else store.load_chat(self.root, chat_id))
+        if refusal is not None:
+            # Before any model client exists: the run pauses by itself with the reason (Resume all checks first).
+            return {'status': 'failed', 'answer': '', 'warnings': [refusal['message']], 'error': refusal,
+                    'job_id': child.get('job_id')}
+        agent, _ = self._engine(handle, mode='explore', think=False, source_request=frozen.get('source_request') or '')
+        agent.personal_context = frozen.get('personal_context', '')
+        agent.notes_context = self._run_notes(chat_id, frozen, view, agent)
+        agent.scope_chat_id = chat_id
+        agent.index_view = view.get('index_view')
+        if agent.index_view and (view.get('project_snapshot') or agent.index_view.get('entries')
+                                 or agent.index_view.get('pages')):
+            agent.workspace.index = briefs.IndexReader(self.root, agent.index_view)
+        agent.workspace.pin_files([name for name in view.get('files') or [] if not images.is_image(name)],
+                                  selected_only=bool(frozen.get('selected_only')))
+        context = runs.RunContext(self, handle, record, child, agent)
+        configured, initial_seconds, adaptive, _ = self._assistant_limits(handle.model, agent)
+        budget = BudgetClient(agent.client, state=child.pop('budget', None),
+                              max_tokens=configured['max_tokens'], max_input_tokens=configured['max_input_tokens'],
+                              max_seconds=initial_seconds, adaptive_limits=adaptive, checkpoint=context.save,
+                              concurrency=frozen.get('concurrency') or 1)
+        context.budget = budget
+        agent.client = budget
+        if agent.workspace.literature is not None:
+            agent.workspace.literature.deadline = time.monotonic() + budget.remaining_seconds
+        host = _ChatWorkerHost(self, handle, self.root, chat_id, frozen.get('source_request') or '', run=handle)
         host.bind_child(child)
+        try:
+            return run_worker(host, context, budget, copy.deepcopy(child['action']), child, context.save)
+        finally:
+            context.save()
+            usage = budget.snapshot()
+            handle.usage = {'input_tokens': usage.get('input_tokens', 0), 'output_tokens': usage.get('measured_tokens', 0),
+                            'seconds': round(usage.get('seconds', 0), 1)}
+
+    def _endpoint_refusal(self, record, chat):
+        """Why a delegated run cannot be sent to the current model endpoint (an error for its record), or None. Its
+        destination is the one its chain was saved with (frozen at delegation; for a record saved before that, its
+        chain's), compared as a chain's resume compares it (check_assistant_transport). A record whose destination
+        is unknown is not refused."""
+        saved = (record.get('frozen') or {}).get('transport')
+        if saved is None and record.get('for'):
+            saved = (store.chain_state(chat, record.get('for')) or {}).get('transport')
+        if not isinstance(saved, dict) or saved == assistant_transport(self.args):
+            return None
+        return {'code': 'provider_changed', 'retryable': True,
+                'message': (f'Resume this job with its original --backend {saved.get("backend")}, --api-profile '
+                            f'{saved.get("api_profile")} and --host {saved.get("host")}: its saved work is not sent '
+                            'to another model endpoint. Resume tries again.')}
+
+    def _run_notes(self, chat_id, frozen, view, agent):
+        """The notes a run's worker receives when it starts or resumes: none when the user switched notes off since;
+        those frozen at its delegation, unless a note among them was forgotten or changed since (memory.Memory.stale);
+        then the notes as they are now. A record saved without the list of the notes it holds gets the notes as they
+        are now."""
+        notes = frozen.get('notes_context', '')
+        if not notes:
+            return ''
+        # Notes switched off since the delegation (for everything or for the chain's project, post_message's rule):
+        # the worker gets none.
+        # RunContext has no live Memory. Pass only the switch check to its worker, including on resume.
+        project = (view.get('project_snapshot') or {}).get('id')
+        agent.notes_gate = lambda: memory.switched_off(self.base, project)
+        if agent.notes_gate():
+            return ''
+        seen = frozen.get('notes_seen')
+        current = self._memory(self.root, chat_id, view.get('project_snapshot'), conversations=False)
+        if isinstance(seen, dict) and not current.stale(seen):
+            return notes
+        return current.context(memory.context_chars(agent.workspace.result_chars), worker=True)
+
+    def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock,
+                          run=None):
+        host = _ChatWorkerHost(self, task, root, chat_id, source_request, run=run)
+        host.bind_child(child)
+        # An investigation's worker starts after waiting for its slot: notes switched off meanwhile leave the copy it
+        # reads (parent.agent.notes_context), as they leave the investigation's own next call.
+        parent._notes_dropped()
         return run_worker(host, parent, budget, action, child, save)
 
     @staticmethod
-    def _handed_back(root, chat_id):
-        """Whether a write-up of this turn already stopped before writing for missing material."""
-        transcript = store.load_chat(root, chat_id)['transcript']
-        start = next((i for i in range(len(transcript) - 1, -1, -1) if transcript[i].get('role') == 'user'), len(transcript))
+    def _handed_back(root, chat_id, chain=None):
+        """Whether a write-up of this chain already stopped before writing for missing material. Items of other
+        chains written after this chain's request are skipped (untagged items belong to the only chain of their time)."""
+        chat = store.load_chat(root, chat_id)
+        transcript = chat['transcript']
+        start = store.chain_user_index(chat, chain)
         for item in transcript[start:]:
+            if item.get('chain') not in (None, chain):
+                continue
             if item.get('role') == 'route' and item.get('mode') == 'writeup' and item.get('job_id'):
                 try:
                     if store.research_state(root, item['job_id']).get('needs_input'):
@@ -2640,10 +4637,10 @@ class Hub:
         return False
 
     @staticmethod
-    def _previous_writeup(root, chat_id):
+    def _previous_writeup(root, chat_id, chain=None):
         chat = store.load_chat(root, chat_id)
         transcript = chat['transcript']
-        start = next((i for i in range(len(transcript) - 1, -1, -1) if transcript[i].get('role') == 'user'), 0)
+        start = store.chain_user_index(chat, chain) if transcript else 0
         try:
             return store.previous_writeup_for_compile(root, chat, before=start)
         except (ValueError, store.NotFound):
@@ -2693,71 +4690,77 @@ class Hub:
             raise ValueError('The request cannot be empty')
         files = self.check_files(list(files), model=model)
         root = self.root
-
-        def on_update(task):
-            fields = {'task': task.id}
-            if task.target and task.kind != 'chat':
-                fields.update(job_id=task.target, status='started')
-            elif task.kind == 'chat' and task.state in RUNNING + ('done',):
-                fields['status'] = 'started'
-            if task.state == 'queued':
-                fields['status'] = 'queued'
-            elif task.state == 'cancelled':
-                fields['status'] = 'cancelled'
-            elif task.state == 'paused':
-                fields['status'] = 'stopped'  # kept: a job resumes from its own page
-            elif task.state == 'error' and not task.target:
-                fields.update(status='failed', error=task.error)
-            if task.state == 'done' and mode in ('writeup', 'summarize', 'literature') and task.target:
-                try:
-                    fields['outputs'] = store.research_state(root, task.target).get('outputs') or {}
-                except (store.NotFound, OSError, ValueError):
-                    pass
-            store.update_item(root, chat_id, index, **fields)
-            self.bus.publish('chat_saved', chat=chat_id)
-
-        limits = dict(limits or {})
-        on_update._origin_chat = chat_id
         item = chat['transcript'][index]
         downloads = list(item.get('previous_downloads') or [])
         if item.get('mode') in ('writeup', 'summarize') and item.get('job_id') and item['job_id'] not in downloads:
             downloads.append(item['job_id'])
-        store.update_item(root, chat_id, index, mode=mode, request=request, files=files, status='starting', error=None,
-                          effort='high',
-                          previous_downloads=downloads, job_id=None, outputs=None, outcome='')
+        # One write: the run record (waiting for a slot) and its card, which names it from now on.
+        _, record = store.create_run(root, chat_id, {
+            'kind': 'card', 'skill': mode, 'request': request, 'effort': 'high', 'files': files, 'model': model,
+            'origin': {'by': 'button', 'card': True}, 'for': None, 'job': {'kind': runs.job_kind(mode), 'id': None}},
+            card=(index, dict(mode=mode, request=request, files=files, status='starting', error=None, effort='high',
+                              previous_downloads=downloads, job_id=None, outputs=None, outcome='')),
+            live=self.runs.live_check, on_id=lambda rid: self.runs.starting(chat_id, rid))
+        rid = record['id']
+        on_update = self.runs.card_update(chat_id, rid, mode, origin_chat=chat_id)
         try:
-            if mode == 'prove':
-                task = self.start_proof(request, source_files=files, queue=True, on_update=on_update, model=model,
-                                        **{k: v for k, v in limits.items()
-                                           if k in ('rounds', 'tokens', 'seconds', 'solve_tokens', 'verify_tokens')})
-            elif mode == 'literature' or mode in REVIEW_MODES:
-                task = self.start_research('literature' if mode == 'literature' else 'referee', request, source_files=files,
-                                           variant=REVIEW_MODES.get(mode), queue=True, on_update=on_update, model=model,
-                                           **{k: v for k, v in limits.items() if k in ('rounds', 'tokens', 'input_tokens', 'seconds', 'requests', 'chars')})
-            elif mode == 'check':
-                task = self.check(chat_id, request, files=files, effort='high',
-                                  queue=True, on_update=on_update, model=model)
-            elif mode in ('writeup', 'summarize'):
-                task = self.start_writeup(request, source_files=files,
-                                          reference_records=store.conversation_references(root, chat_id, before=index),
-                                          conversation=store.conversation_record(root, chat_id, before=index),
-                                          experiment_ids=store.conversation_experiments(root, chat_id, before=index),
-                                          variant='summary' if mode == 'summarize' else None, scoped=True, deliver='download',
-                                          queue=True, on_update=on_update, model=model,
-                                          **{k: v for k, v in limits.items() if k in ('tokens', 'input_tokens', 'seconds')})
-            else:
-                task = self.chat(chat_id, request, files=files, mode=mode, echo_user=False, on_update=on_update, model=model, queue=True)
+            task = self._start_card_job(chat_id, mode, request, files, dict(limits or {}), model, on_update, rid)
         except (Busy, ValueError, OSError, AgentError) as exc:
-            store.update_item(root, chat_id, index, status='failed', error=str(exc))
+            try:
+                store.apply_run(root, chat_id, rid, 'fail', live=self.runs.live_check, card={'status': 'failed', 'error': str(exc)},
+                                error={'code': 'start_refused', 'message': str(exc), 'retryable': False})
+            except runs.Refused:
+                pass
             self.bus.publish('chat_saved', chat=chat_id)
+            self._publish_runs(chat_id)
+            self.loop.poke(chat_id)  # a failed card can release a scheduled successor
             raise
+        finally:
+            self.runs.started(chat_id, rid)
+        self.bus.publish('chat_saved', chat=chat_id)
         return task
 
+    def _start_card_job(self, chat_id, mode, request, files, limits, model, on_update, run_id):
+        """Start the job of a card run (Start, or again from its request) with the call the mode needs."""
+        root = self.root
+        if mode == 'prove':
+            return self.start_proof(request, source_files=files, queue=True, on_update=on_update, model=model,
+                                    **{k: v for k, v in limits.items()
+                                       if k in ('rounds', 'tokens', 'seconds', 'solve_tokens', 'verify_tokens')})
+        if mode == 'literature' or mode in REVIEW_MODES:
+            return self.start_research('literature' if mode == 'literature' else 'referee', request, source_files=files,
+                                       variant=REVIEW_MODES.get(mode), queue=True, on_update=on_update, model=model,
+                                       **{k: v for k, v in limits.items() if k in ('rounds', 'tokens', 'input_tokens', 'seconds', 'requests', 'chars')})
+        if mode == 'check':
+            return self.check(chat_id, request, files=files, effort='high', queue=True, on_update=on_update, model=model)
+        if mode in ('writeup', 'summarize'):
+            chat = store.load_chat(root, chat_id)
+            before, _ = store._run_card(chat, run_id)
+            return self.start_writeup(request, source_files=files,
+                                      reference_records=store.conversation_references(root, chat, before=before),
+                                      conversation=store.conversation_record(root, chat, before=before),
+                                      experiment_ids=store.conversation_experiments(chat, before=before),
+                                      variant='summary' if mode == 'summarize' else None, scoped=True, deliver='download',
+                                      queue=True, on_update=on_update, model=model,
+                                      **{k: v for k, v in limits.items() if k in ('tokens', 'input_tokens', 'seconds')})
+        return self.chat(chat_id, request, files=files, mode=mode, echo_user=False, on_update=on_update, model=model, queue=True)
+
     def cancel_route(self, chat_id, index):
-        """Cancel what a card started: remove it from the queue, or pause it if it is running."""
+        """Cancel what a card started. A card with a run keeps Cancel only while its run waits for a slot: Pause all,
+        Resume all and Stop all control it otherwise. A card without a run
+        (saved by an earlier version): remove it from the queue, or pause it if it is running."""
         chat = store.load_chat(self.root, chat_id)
         if type(index) is not int or not 0 <= index < len(chat['transcript']) or chat['transcript'][index].get('role') != 'route':
             raise store.NotFound('Unknown suggestion')
+        rid = chat['transcript'][index].get('run')
+        if rid:
+            # A card with a run: the run's Cancel (waiting, proposed or scheduled), as the run route does. Started work
+            # keeps the stage-2 answer, which says where its controls are.
+            raw = store.run_records(chat).get(rid)
+            record = runs.effective(raw, store.BOOT, self.runs.live_check(chat, raw)) if raw else None
+            if record is not None and record.get('state') in ('running', 'pausing', 'paused'):
+                raise Busy('This job is controlled with Pause, Resume and Stop, beside the message box.')
+            return self.run_action(chat_id, rid, 'cancel', None)
         task_id = chat['transcript'][index].get('task')
         with self._lock:
             queued = any(t.id == task_id for t in self.queue)
@@ -2765,6 +4768,77 @@ class Hub:
         if not task_id or not (queued or running):
             raise ValueError('This job is no longer running or waiting')
         return self.cancel_queued(task_id) if queued else self.pause(task_id)
+
+    # -- which conversation owns a job, and starting an ended job again ----------------------------------------------
+
+    def job_run(self, kind, job_id, chat_hint=None, scan=False):
+        """(chat id, latest run record) of the conversation whose runs own a job, or None for a standalone job. First
+        match wins: the live run, the conversation the page names, the in-memory map, and (resume and delete only) a
+        scan of the chat files that name the job."""
+        candidates = []
+        owner = self.runs.job_owner(job_id)
+        if owner is not None:
+            candidates.append(owner[0])
+        if isinstance(chat_hint, str) and chat_hint:
+            candidates.append(chat_hint)
+        if job_id in self._job_chats:
+            candidates.append(self._job_chats[job_id])
+        for chat_id in dict.fromkeys(candidates):
+            found = self._latest_job_run(chat_id, job_id)
+            if found is not None:
+                return found
+        if scan:
+            chat_id = store.find_job_chat(self.root, job_id)
+            if chat_id is not None:
+                return self._latest_job_run(chat_id, job_id)
+        return None
+
+    def _latest_job_run(self, chat_id, job_id):
+        try:
+            chat = store.load_chat(self.root, chat_id)
+        except (ValueError, OSError, store.NotFound):
+            return None
+        found = [r for r in store.run_records(chat).values() if (r.get('job') or {}).get('id') == job_id]
+        if not found:
+            return None
+        record = max(found, key=lambda r: int(str(r.get('id', 'r0'))[1:] or 0))
+        self._job_chats[job_id] = chat_id
+        return chat_id, runs.effective(record, store.BOOT, self.runs.live_check(chat, record))
+
+    def job_can_continue(self, record):
+        """Whether the job of an ended run can go on: a proof stopped on its allowance or with work left, a research
+        job not finished (its runner says the rest when it resumes)."""
+        job = (record.get('job') or {}).get('id')
+        skill = record.get('skill')
+        if not job or record.get('state') not in runs.FINAL:
+            return False
+        try:
+            if skill == 'prove':
+                state = ProofStore.load(self.root, job).state
+                return state.get('version') == 2 and (state['status'] not in PROOF_TERMINAL or budget_stop(state))
+            if skill in runs.RESEARCH_MODES:
+                state = store.research_state(self.root, job)
+                return state.get('status') not in ('complete', 'reviewed')
+        except (ValueError, OSError, LedgerError, store.NotFound):
+            return False
+        return False
+
+    def _continue_job(self, chat_id, record, additions=None):
+        """A job page's Resume of a conversation job whose run has ended: a new page run for the same job, its card
+        repointed to it, resumed with the page's additions (one write for the record and the card)."""
+        _, page = store.create_run(self.root, chat_id, {
+            'kind': 'page', 'skill': record.get('skill'), 'request': record.get('request') or '',
+            'effort': record.get('effort'), 'files': list(record.get('files') or []), 'model': record.get('model'),
+            'origin': {'by': 'page', 'previous': record['id']}, 'for': record.get('for'),
+            'job': copy.deepcopy(record.get('job'))}, repoint=record['id'], live=self.runs.live_check,
+            on_id=lambda rid: self.runs.starting(chat_id, rid))
+        try:
+            task = self.runs.resume_card(chat_id, page, {k: v for k, v in (additions or {}).items() if v})
+        finally:
+            self.runs.started(chat_id, page['id'])
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+        return task
 
     def dismiss_route(self, chat_id, index):
         chat = store.load_chat(self.root, chat_id)

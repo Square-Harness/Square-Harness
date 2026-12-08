@@ -544,6 +544,273 @@ The source of truth for the machine-readable version is
   root using a private atomic write and revision check. The Assistant captures
   the preferences at turn admission and keeps that context on resume. The
   personalization event refreshes conversation math definitions in the GUI.
+- **Assistant memory.** `memory.py` holds the notes the Assistant keeps between
+  conversations and the tree it sees them in, `/memories`: `user/notes` and
+  `project/notes` (read and write), the user's two files `user/INSTRUCTIONS.md`
+  and `project/PROJECT.md` (read-only) and the user's other projects under
+  `projects/<name>/` (read-only). The model names a path; `Memory._resolve` maps
+  it to private storage and to nothing else: the notes about the user and the
+  instructions under the GUI root's `.mathagent/memory/user/`, a project's notes
+  under the workspace's `.mathagent/memory/projects/<id>/`, never in the project's
+  own folder, which a user may send to a co-author. Keep these properties. The
+  Assistant never writes the user's files; only the user moves a note into them
+  (`POST /api/memory/promote`). The list of notes is generated from the files and
+  never stored. A write keeps the previous version for one undo, and saves its
+  result in the pending call before returning, so a resumed turn does not write
+  twice. A note written after the turn read files or pages is marked `sources`.
+  Sizes derive from the model's result budget (`memory.context_chars`), never from
+  a model name. `memory.standing` builds the one message of standing context of
+  an Assistant turn (instructions, project notebook, list of notes);
+  `Hub._assistant_turn` freezes it in the checkpoint (`standing_context`,
+  `memory_tool`), and a checkpoint from before it resumes with its
+  `personal_context`. Workers, reviews, write-ups and the direct `Agent` still
+  receive `personal_context` and `project_context`. The direct `Agent` (the
+  `@explore` conversation, the terminal) has the tool read-only
+  (`Workspace.notes`), to read a notebook the request names. The list of notes
+  gives each note's text while it fits (`Memory.context`): a live run with
+  descriptions only ignored a saved convention, because the note was never
+  opened. When the notes do not all fit, every note keeps its line and the
+  shortest texts are given first, whatever their age: giving the most recent
+  first left a preference saved 300 notes ago as a bare line, and it was not
+  applied (0 of 3 live, 3 of 3 after, on a context of a million tokens). When
+  not even the lines fit (301 notes on 128k tokens list 47 lines), half of the
+  room goes to notes given whole, shortest first, and the rest to lines by
+  recency: lines first left no text at all there. No rule gives every note a
+  place in a block of fixed size (`memory.context_chars`, a sixteenth of the
+  context in characters): a long note, or one among hundreds of short ones, is
+  found by `search` only. A folder that reaches `MAX_NOTES` raises
+  `memory.Full`, final for the turn and that scope (`Memory._full`): told only
+  that the folder was full, the model deleted or rewrote other notes to make
+  room (3 of 5 live runs). A turn the controller routes straight to a worker never calls the
+  Assistant model, so it could not save a note (seen live with "from now on …"
+  beside a reference lookup). The routing decision therefore carries an optional
+  `remember` flag, asked for only when the Assistant has its notes
+  (`route_request(keeps_notes=True)`, `proof_routing.REMEMBER`). With the flag on
+  a route the controller starts itself (`web_lookup`, `suggested`, `workers`,
+  `prove`), `ModeOrchestrator._note_first` gives the Assistant one short call
+  before the work, with the memory tool only (`memory.NOTE_FIRST`); it runs once
+  per turn (`note_first` in the state), its words are not shown, and its failure
+  costs the note, never the turn. On a route the Assistant answers itself, the
+  flag adds `memory.NOTE_REMINDER` to its first call: a fact or decision stated in
+  passing was otherwise not saved. The flag never selects a route, and no code
+  reads the wording of the message. An investigation takes no note. The workers
+  whose answer is the reply (Explore, Explain, a whole review) receive the notes
+  as `notes_context` (`Memory.context(worker=True)`, heading `memory.WORKER`,
+  frozen in the checkpoint like `personal_context`): a saved convention was
+  ignored by a routed Explore. The writers, the reference check and Proof build
+  their own prompts and do not receive notes. When the Assistant reads another
+  project's notes, `Memory.on_open` adds a conversation line (`memory.action`
+  `read`) from which the interface shows that project's notes as written. A
+  worker's copy of the conversation leaves out the Assistant's exchanges about
+  its notes (`orchestrator._without_notes`), earlier turns included: a worker's
+  saved requests are plain text in a feedback bundle, where no redaction reaches
+  them (found by hand in a reference check's request). A user-written file read
+  with the same tool (another project's notebook) stays, for work delegated from
+  it. The
+  standing instructions are the file `user/INSTRUCTIONS.md`;
+  `personalization.json` keeps the macros and a copy of the text, from which an
+  older installation is migrated on first load. Feedback bundles
+  (`feedback._redact`) and shared pages (`chat_share`) leave out the notes, their
+  names, the standing context, the workers' `notes_context` and the memory tool's
+  results; feedback bundles also drop `personal_context`, `memory_tool` and `frozen` at any depth,
+  and run records never hold any context (shared pages never show raw `runs`): check both by hand
+  after changing what a transcript or a saved state holds. No unit test covers
+  the memory (decision of 2026-12-06); verify a change with a live run.
+  Each scope also has a read-only `conversations` folder: `user/conversations`
+  (the conversations held outside any project), `project/conversations` and
+  `projects/<name>/conversations`, never the conversation that asks. `memory.py`
+  does not read the chat store: the hub passes a provider
+  (`Memory(conversations=...)`, built in `Hub._memory`) whose `listing` is
+  `store.earlier_conversations` and whose `text` is `store.conversation_text`
+  (the user's and the Assistant's messages and one line per skill card; no
+  thinking, tool payload or notice; cached per saved version of the file). A file
+  is named by the start of the conversation's ID and resolved against the scope's
+  own listing, so a path cannot reach a conversation of another scope. `search`
+  returns the notes, paragraphs and messages that hold every word of the query,
+  case and accents apart, a few rows per conversation. The standing context lists
+  the most recent conversations of the turn's own scope (`memory.RECENT`); the
+  direct `Agent` path has none. A view of a conversation carries no `written_by`,
+  so `_without_notes` keeps it out of the workers' copies, counts as a source
+  read (`Orchestrator._read_sources`) and adds a conversation line
+  (`memory.action` `read` with `chat`) that opens it. The routing step is told
+  that only the Assistant reads earlier conversations
+  (`proof_routing.EARLIER`): a request that needs one and a skill is otherwise
+  sent to the skill, which cannot read it (paired routing calls on DS4: 80 of 80
+  direct with the text, 45 of 80 without; requests that refer to no other
+  conversation kept their routes). The Assistant then puts what it found into the
+  task it delegates; Write-Up refuses such a task, because its material is files
+  or the current conversation's record. The switches (`memory.load_settings`) are
+  applied by `Memory` itself, read again before each command (`Memory._refresh`),
+  so that every path obeys them, the terminal included. With notes off for
+  everything or for the turn's project, the turn keeps a `Memory` with no note
+  scope and no conversation (`writable` False): the read-only schema, no
+  `memory.POLICY`, no `remember` flag (`route_request(keeps_notes=False,
+  notebooks=True)`), and only the other projects' notebooks, which the user wrote
+  (main read them before the memory existed). A project switched off keeps its
+  notes and conversations from the others (`Memory._closed`). The terminal builds
+  `Memory(notes=False)`. A resumed turn whose notes were switched off meanwhile
+  gets a standing context and `notes_context` without them. `_without_notes`
+  decides on the call: a memory call whose result is not in the copy (a note
+  written in the same message as a delegation) is dropped. Memory results are
+  never archived for `read_conversation`, which refuses them: an archived copy
+  reached workers and feedback bundles under another tool's name. A deletion
+  leaves the revision `deleted:<hash of the removed version>`, so an Undo cannot
+  restore a version deleted later; Delete and Move on the Memory page send the
+  revision the editor loaded. The `.previous-<name>` copy is what an Undo
+  restores, and it is the removed text itself: it must not outlive the Undo it
+  serves. The Memory page erases at once (`remove(keep=False)` for Delete and Move;
+  `memory_save` erases the version an edit replaced, for which no Undo exists).
+  A change the Assistant or the review made keeps its copy until the user's next
+  message in that conversation (`Hub._erase_kept(before=...)` at admission, for
+  the changes `store.kept_memory_changes` says the user had before them: a line
+  the review added after the reply, and every line of the turn that just ended
+  when the message was queued during it (`followup`), last one message more),
+  until the conversation is deleted, or until the application starts or opens
+  another folder (`Hub.start_memory`, `memory.erase_kept`,
+  `store.pending_memory_reviews(expire=True)`); the conversation line then
+  carries `expired` and the interface offers no Undo. A line whose Undo fails
+  for any reason that cannot change (text erased, note changed again, project
+  deleted) is marked by `server.memory_undo`. This concerns the memory folders
+  only: a conversation keeps its messages, the lines with a note's description
+  and, in `assistant_state`, the turn's memory calls and its frozen
+  `standing_context`, until its next turn or its deletion; a turn paused before
+  a note was deleted resumes with the block it started with. An erased deletion leaves
+  the marker `memory.ERASED` under the same name, with the deletion's time, so
+  `memory.removed` still tells the review not to save it again.
+  `Hub.delete_project` removes the project's notes (`memory.discard`) and its
+  switch (`memory.forget_project`); a turn paused before and resumed after
+  keeps no project notes (`Hub._memory`). A read of `projects/<x>` in a turn
+  whose request (`Memory(request=...)`) does not contain that project's name or
+  path as written is refused with `memory.NOT_NAMED`, which states the two
+  cases and lets the model send that reading again, which opens the project for
+  the turn (kept by reading, `Memory._asked`: by project, a second reading in
+  the same message was served before the model saw the first refusal; neither
+  it nor `_full` survives a pause): a project the user describes
+  in other words is read on the second call, and "the project" said outside any
+  project is answered by a question. The wording alone, in `POLICY`, gave 3 of 8
+  right outside a project; the check gives 8 of 8, and 4 of 4 for a project named
+  loosely. It decides nothing from the words of the message beyond that exact
+  lookup: keep it so. A skill forced with its handle never calls the Assistant
+  model: `mode_calls` puts `Memory.named_notebooks(query)` in
+  `state['notebook_source']`, and `agent.py` gives it to the worker through
+  `prompts.with_notebook_evidence`. That lookup is exact and has no model
+  behind it: a project named with an everyday word receives its notebook
+  whenever the word appears. With notes off (`Memory.notes_off`), whenever the
+  switch came, `Orchestrator._notes_dropped` lists once the memory calls made
+  until then (`state['notes_hidden']`) and `_without_notes(only=...)` keeps
+  them from the model; later calls and their refusals stay in view, and the
+  turn goes on with the read-only tool and no policy. A worker asks the switch
+  again before each request (`agent.notes_gate`). Every Assistant call carries the policy text and the
+  tool description: keep both short (`tests/test_openrouter.py` fits the answer
+  ceiling into a 64k context, which the fixed prompt nearly fills).
+- **Memory review and import** (`gui/memory_review.py`). When the conversation loop
+  finds nothing to start (`Hub.loop_idle`), and when a card or other non-step task
+  ends (`Hub._advance`), `_schedule_review` runs: one review at a time (`Hub._review`,
+  queue `_review_queue`), only when no step is live or starting and no routing runs
+  (`_chat_busy`; runs and card carriers do not count: the review reads while work
+  goes on), started once `InferencePool.free()`. The conversation is picked and the
+  slot reserved under the hub lock; the claim reads the file outside it. `store.claim_memory_review`
+  gives the eligible transcript for the selected transport and project when it holds a user
+  message. Each scope in `memory_review.by_scope` starts at the pre-upgrade cursor.
+  Match each item to its chain, including via its run or archived turn, or its explicit review
+  scope. Skip unknown origins. Recheck the actual client before review. The initial cursor
+  is set at the first admitted message
+  (`append_items(review_from=True)`, so older conversations are reviewed only from
+  their next turn) and moved by `finish_memory_review`, which also accumulates the
+  review's usage (`usage_total` counts it). Admission of a message sets
+  `routing`, calls `_cancel_review` and compares transcripts without the lines of
+  note changes (`store.without_memory_lines`), which a review adds and an undo
+  marks with `touch=False` (the conversation does not move up the list). A user
+  message admitted while notes are off for its scope carries `notes_off: True`,
+  and `store._stretch` marks every item of its chain the same way (an item tagged
+  with a chain takes its chain's mark, wake-up replies included; a route card takes
+  its run's chain's; an untagged item, the message before it; a discarded message,
+  which started no turn, changes nothing):
+  `memory_review.material` leaves the whole turn out (the reply repeats what the
+  user said), also as "previous exchange", so switching notes on later never
+  exposes it (`reviewable(claim)` false moves the cursor without a call). A
+  stretch is not claimed while the inbox holds a startable event; a chain paused or
+  waiting does not hold it. With notes off now and messages of the stretch sent
+  while they were on, the cursor stays (`_review_notes` False): moving it lost what
+  they said. A notes folder found full stays full for the rest of
+  its chain (`state['memory_full']`, the full scopes), and `store.conversation_text`
+  gives one `[Work update rN, <skill>, <state>: <outcome>]` line per work update. Deleting or moving a
+  conversation, retiring a project and admission cancel its review;
+  `Hub.restart_review` (every Memory-page save, delete, move, undo and import,
+  and every change of the memory switches) cancels the running review and queues
+  its conversation again. The log line of a review lists the reason of each
+  refused write (`done['reasons']`). A follow-up that
+  `_advance` starts brings the review at its own end. The review
+  writes through `Memory(by='review')` built by `_review_notes` (no other projects,
+  no conversations; None when notes are off for it or the project is gone, which
+  moves the cursor without a call); each command runs under the hub lock after a
+  cancellation check, so nothing is written after a new message is admitted, and
+  its lines are published after the lock is released. `memory_review.review` sends
+  `memory.REVIEW` (built from `memory.SAVE_RULES`, the save rules `memory.POLICY`
+  composes, byte-identical) and `material` (the standing context a turn would get,
+  the lines saved in the stretch and not deleted after, what the user removed
+  (`memory_review.removed`: this conversation's undone lines, plus every note of
+  its scopes deleted since the stretch's first message, `memory.removed(folder,
+  since)`, read from the `.previous-*` copy a deletion keeps), the end of the
+  previous exchange, the stretch: all its texts share `result_budget(ctx)` by one
+  water filling (`_fair`), replies counted at most `NOTE_CHARS`). Tools: view,
+  create and str_replace, in `review_tool(claim['scopes'])`, which names only the
+  note folders the conversation has; every write carries `user_words` that `memory.grounded`
+  finds in a user message of the stretch as whole words, typographic quotes folded
+  (any occurrence: a quote that had to point to one place refused a preference
+  said twice); a write at a removed path
+  (`memory.canonical`) is refused unless its quote is in a message sent after the
+  removal, and that refusal gives no further round. Both checks are anchors: a
+  one-word quote passes, and the same sentence under another name is stopped
+  only by the model, which is told what was removed. A code check cannot judge
+  that the quote supports the note: it stops copied replies, not a model that
+  follows an injection.
+  The review goes on while a round brought a view or a refusal it can correct,
+  stops after a round of clean writes (one call in the usual case), refuses a
+  command it already sent (compared as parsed, with its path as the tree reads
+  it) and is bounded three ways: its output allowance, `(user messages + 1) ×
+  NOTE_CHARS`, doubled with reasoning and measured from the usage; its rounds,
+  `2 × (user messages + 1) + 1`, the same count (a round to read and one to
+  write for each expected note); and its time; `busy_patience(0)`. A fixed
+  count of three calls stopped a review that had to read two notes before
+  updating one; with no count, a scripted model that viewed something else
+  each round made 267 calls on its output allowance.
+  A call cut by its length or the allowance raises
+  `memory_review.Unfinished`. A cancellation keeps the cursor. A failure is
+  recorded by `store.fail_memory_review`: one that produced no output (none
+  reported and none streamed: `done['produced']`) and is an
+  `AgentError` or `OSError` (the provider never answered) costs nothing and is
+  tried again when another turn ends (`Hub._review_later`) or at start
+  (`store.pending_memory_reviews`); any other is counted, and
+  `store.REVIEW_ATTEMPTS` counted failures from the same cursor give up what the
+  last one read, with a log line (counted by the stretch's end, a conversation
+  that went on, or a note the failing review saved, reset the count every
+  time). A failure that never produces output (a key refused, a context too
+  small) is retried at each turn's end without limit: it costs no generation. Before, a failed review was simply lost until the conversation's next
+  message. An unreadable stretch (model withdrawn, conversation deleted) moves
+  the cursor, and what any review spent is added through
+  `finish_memory_review(end=None)`.
+  Reviews and imports publish no `task` events (`_engine` skips `update_wait` for
+  kind `memory`). `gui_memory_review=False` (the
+  scripted tests, the terminal investigation) turns reviews off. Notes record
+  their author (`memory.AUTHORS`, header `by`); a note the user wrote stays
+  `by: user` whoever edits it; `Memory(by='review')` refuses str_replace on a note
+  by the user or of unknown author. `memory.write` refuses a credential
+  (`feedback.secret_in`, which returns the kind and never the text: held keys, the
+  precise shapes `feedback._KEYS` and a password inside an address; the scanners
+  are linear in the text (measured to a megabyte on runs of `:`, `=`, `token_`
+  and `eyJ-`). A provider prefix makes a key when the body, taken whole, holds a
+  digit or both cases: lower-case names (`hf_hub_download_timeout`) pass. A `NAME=value` line is removed from reports but does
+  not refuse a note: it refused formulas and sentences). Undo from a
+  conversation line sends `chat`, and a deletion on the Memory page uses the note's
+  `chat`, to mark the lines `undone` (`store.mark_memory_undone`): the review's
+  "removed by the user" list. Import: `POST /api/memory/import/propose`
+  (`Hub.propose_import`: `feedback.scrub`, parts of `result_budget(ctx)`, one call
+  per part with the `propose_note` tool and `memory.IMPORT`, `source_words`
+  grounded in the part) and `/import/save` (`memory.import_notes`, `by: import`,
+  `sources`, the scope's room checked before the first write); both refuse while
+  notes are off for the target (`server._notes_on`). `POST /api/memory/export` is `memory.archive` (no `.previous-*`,
+  no lock files).
 - **File tools.** New GUI workspaces allow each group in `tools.READ_GROUPS`
   (TeX, PDF, Python, other text and code). The active folder's
   `.mathagent/gui-settings.json` governs implicit discovery and reading.
@@ -1062,7 +1329,10 @@ uploads while editing. The server releases abandoned uploads after 24 hours of
 inactivity or when it restarts. Publish exactly the submitted uploads
 at successful turn or queue admission, using the original destination and
 the usual collision-safe names. Forms and the workspace browser support
-immediate imports.
+immediate imports. In `Hub.post_message`, keep the upload and image transactions open through
+the write of both the message and its inbox event. Job start messages carry their working inputs
+in `files` and an empty `attached_files`. A public export skips synthetic starts and derives file
+macros only from explicit attachments, alongside the display defaults and user text.
 
 The composer sends its displayed `reasoning_effort` with each new hosted
 DeepSeek turn. Capture it at admission and pass it to the queued turn and its
@@ -1096,48 +1366,260 @@ see newly saved revisions; model answers do not update the notebook. Notebook
 changes never grant tool permissions. Keep managed project notebooks, including
 retired ones, out of workspace inventories, title extraction and generic file
 tools, including worker pins. Only the saved project assignment supplies standing
-instructions. A plain contents request displays a literal quotation directly.
-Keep the quotation in the visible transcript and a receipt in model history.
-For an interpretation, supply the explicitly selected notebook as a separate
-tool result, frozen for the turn and its workers. Later turns do not inherit
-the notebook as an attachment or as project preferences.
+instructions. Another project's notebook is read by the model with the `memory`
+tool (`/memories/projects/<name>/PROJECT.md`), on the Assistant and on the direct
+chat path alike; the standing context lists those paths by project name, because
+a live run without the list answered that no such notebook existed. No code
+decides from the wording of a request that it concerns a notebook: the lookup by
+regular expressions, its verbatim display and the simulated
+`inspect_project_notebook` call were removed on 2026-12-07 after a paired live
+comparison (they recognised one of five ways of asking). The routing step is
+told that only the Assistant reads notebooks, with the names of the other
+projects (`proof_routing.NOTEBOOKS`, sent with `keeps_notes`): without it, two
+of four runs sent "what does the Fourier series notebook say about its open
+question?" to a worker. The tool result of another project's notebook says whose
+conversations the text addresses (`written_by`) before the text: with "the
+user" alone, two answers of five followed its "answer in French". The tool result says
+that the text belongs to another project and sets no preference; `PROJECT_SCOPE`
+keeps the same rule in the system prompt. Later turns do not inherit the
+notebook as an attachment or as project preferences. A turn saved by an earlier
+version may carry `notebook_source` in its state: `with_notebook_evidence` and
+the worker contexts still read it on resume.
 
-Each GUI has ten task slots for running jobs and worker turns, and a shared
-pool of 200 model requests. These limits apply across profiles and to existing
-workspaces with saved concurrency preferences. An
-Assistant turn starts at once without a slot (`Hub._begin(light=True)`): its
-routing and direct answers only make model calls, which the inference pool
-bounds. Its first delegated worker calls `Hub._hold_slot`, which takes a free
-slot or joins the same FIFO queue as new jobs (a turn the user resumed goes
-ahead of new work, behind earlier resumed turns); the turn keeps the slot until it
-ends, and the wait is excluded from its time allowance (`BudgetClient.waiting`).
-Pause and queue cancellation withdraw a waiting request and pause the turn with
-its saved work; per-conversation refusal is unchanged. Queue entries carry
-`position` and `queued_at`, and each task summary says whether it holds a slot.
-`POST /api/chats/<id>/route` with `queue: true` on a busy conversation holds one
-follow-up per conversation (`Hub.followups`, summary `followup: true`, listed after
-the slot queue; the chat view's `queued_followup`). `Hub._advance` starts it when
-the conversation's last task ends by itself (done, error, or a pause the user did
-not request), through `_assistant_turn(task=...)` so the queued task keeps its ID.
-A turn the user paused keeps it waiting; `/api/queue/<task>/cancel` removes it.
+Each GUI has ten task slots for running jobs and runs, and a shared pool of 200 model requests. These
+limits apply across profiles and to existing workspaces with saved concurrency preferences. A step of an
+Assistant conversation (below) takes no slot: it only makes model calls, which the inference pool bounds. Each
+delegated run takes a slot of its own (`Hub._hold_run_slot`, the same FIFO queue as new jobs; a resumed run
+goes ahead of new work); the wait is not counted in its time. Queue entries carry `position` and
+`queued_at`, and each task summary says whether it holds a slot. `/api/queue/<task>/cancel` removes a slot
+request (card jobs, Explore turns). There are no follow-ups: `queue` on `POST /api/chats/<id>/route` is
+ignored.
 
-Stop ends an Assistant turn for good without touching any job's saved state.
-`POST /api/task/kill` (`Hub.kill`) cancels a running task exactly as a pause does
-and marks it (`killed` in its summary); when the turn has saved its checkpoint,
-`Hub._run` closes it with `Hub._close_turn`: the saved turn becomes `set_aside`
-(the status a new message gives a paused turn) with one notice, and an
-investigation closes through `stop_state` with its report, as **Stop and report**
-does. `POST /api/chats/<id>/assistant/stop` (`Hub.stop_assistant`) does the same
-to a turn that is already paused, and is refused with 409 while the conversation
-has running or queued work. A stopped turn counts as ended for the queued
-follow-up. The worker jobs keep their own paused state and resume from their
-pages. On a job that runs without a conversation, kill is only a pause: Stop is
-offered on Assistant turns alone, and a job's engine state has no "stopped by
-the user" status. The message box recalls sent messages with the arrow keys
+**Chains, steps and the inbox** (`gui/conversation.py`, stage 2 of the never-busy redesign). An Assistant
+conversation holds **chains**: one per message, from the message to its final reply. The chain id is the
+state id (`assistant_<hex>`), carried by the message's user item (`chain`) and by every transcript and history
+item the chain writes; `assistant_state` is the newest chain, `chains` the older open ones (`store.chain_state`,
+`open_chains`, `all_chains`). The chat file also holds an **inbox** of events: `message` (W1), `run_end` and
+`run_paused` (W7), `resume` (Resume all). `Hub.post_message` saves the message and its event in one write
+(W1) and pokes the `ConversationLoop`, which runs at most one **step** per conversation: `startable` takes the
+oldest event that can start (a run event of a held chain, or of a batch with runs still open, waits) and every
+startable event of that chain. A step is `first` (a message), `wake` (a run's end reached a waiting chain) or
+`resume` (a chain paused during a step). It is an ordinary `_assistant_turn` on the chain's state: its first
+checkpoint removes the events it took (W3); its end (`store.commit_step`, W5) appends its messages and items,
+saves the chain `waiting` while it has open runs and closes it otherwise. The step never waits for work:
+`delegate` (`parent.background_runs`) starts a run (`RunExecutor.start_delegated`) and returns at once. When the
+run ends, its end and its chain's `run_end` event are one write (W7, `store._wake_event`, only for runs with
+`origin.by == 'step'`); the wake-up step gets the result as a **work update** (an assistant `read_result` call
+and a `delegate` tool result tagged `work_update`), with the other chains' messages since it last looked
+(`foreign`) and the work status line. Pauses and stops by the user wake nothing; a provider pause writes
+`run_paused`. `Hub._start_step` decides first, wake or resume; the loop's lock is a leaf. `Hub.loop_idle` (the
+loop found nothing) schedules the memory review. The writes: W1 message and event; W3 events taken; W4 a
+step's checkpoint; W5 the step's end; W6 old chains settled; W7 a run's end and its event; W8 Stop all in one
+write. Restart: running chains read paused, nothing starts at boot, pending events wait for the next message
+or Resume all.
+
+**Investigations** are runs (`kind investigation`, `origin {by: step, chain}`): an `@investigate` message's
+Task becomes the run's carrier (`Hub._carry_investigation`) instead of a step, so the loop stays free. Its
+workers are records with `origin.by investigation` (no events; Resume all never resumes them alone). The
+terminal (`terminal_investigation.py`) waits on that carrier Task, pauses it on Ctrl-C and resumes it with
+Resume all (`/investigate-resume`); it reads the investigation's chain, not the newest one.
+
+**Planned runs** (stage 3 of the never-busy redesign: proposals and scheduled work). A record can exist before
+it starts: `proposed` (waits for the user's button or words) or `scheduled` (reason `after`: waits for the runs in
+its `after` list; `due`: may start; `predecessor_stopped`: one of them was stopped or cancelled, so it waits for the
+user). Planned records end as `cancelled` (reason `user`, `expired`, `skipped`) or become ordinary runs when they
+start (`start`, which keeps the id and the card). They carry `action` (mode, request, files, effort, …), `brief`,
+`exact` (start as saved without a model call), `offer` (`open_problem`), `for` and `origin` (`proposal`,
+`schedule`, `routing`, `offer`, `button`); every record has a `version`, bumped on each transition. Planned records
+refuse every carrier event. `runs.actions(record, records)` gives a card's buttons (proposed: `start`,
+`start_after`, `dismiss`; scheduled: `run_now`, `cancel`; a waiting run: `cancel`). `Hub.run_action(chat, run,
+action, version)` (`POST /api/chats/<id>/runs/<rid>`, under the control lock) refuses a stale version with 409, the
+conversation state and `run_states`. The writes: W9 `_settle_scheduled` (inside `_settle_chains`, so every write
+that settles chains first applies `due` to scheduled records whose predecessors all ended, finished or failed, and
+pushes a `due` event; `hold_after` when one was stopped or cancelled; a paused one keeps it waiting), W10
+`start_planned`, W11 a start message, W12 proposals at the step's commit (`commit_step(expire_before=)`), W13
+`run_change` (buttons and `cancel_run`/`schedule_run`), W14 `create_planned` (idempotent by the origin's
+call/task/child). A `due` event of an open chain wakes it as a **due step** (`state['due']`, a work update with the
+saved action and the outcomes of the runs it waited for): exact records start at once (`Orchestrator._start_due
+(exact_only=True)`), the model starts the others with `start_run` or a `delegate` that binds the record
+(`child['start']`, or `_due_match` by skill), and `_finish` starts any due run the step left unstarted. A `due`
+event with no open chain gets a **start message** (`Hub._start_due_messages`, one write with the event taken) that
+opens a chain for it; Start now does the same through `post_message(starts=rid)`. The Assistant has `propose_run`
+in every step and `schedule_run`, `cancel_run` in first steps; `start_run` for due runs, and in first steps for any
+planned record; these run after the batch's other calls. Open proposals expire only when a message's first step
+starts or schedules work (`state['expires_proposals']`), or on another proposal's Start now or Start after. The
+open-problem offer is a proposed record named by its reply item (`run`); routing's `accepts_offer` adds it to
+`state['due']`. Stop all stops scheduled records and leaves proposals; Pause all holds chains, so `due` events wait;
+Resume all is also enabled by a startable event older than this process. Routing's `later` tasks become scheduled
+records at once (`ModeOrchestrator._schedule_later`, `state['later_runs']`, origin `routing/task i`, after the
+routed runs). An investigation's plan is mirrored too (`store._mirror_plan`, in the write that saves its state): each
+pending task gets a scheduled record (origin `investigation`, `after` its tasks' records, no card, no buttons, never
+due), `delegate_blocking` starts it, a skipped task's record is `cancelled/skipped`, and the rest stop when the
+investigation ends. The work status lists **Scheduled** (not an investigation's tasks) and **Open proposals**. The page: status words
+from the run state, a Scheduled group in the lanes, and the chat list's `work` per Assistant row (no work strip
+above the box: the controls sit beside it, below).
+
+**Edges settled in stage 4.** A first step paused before its first checkpoint (Pause all in the first seconds of a
+reply: the chain has no state yet) keeps its message: `store.hold_message` marks the message's inbox events `held`
+and adds `Hub.PAUSE_NOTICE`, in one write; `conversation.can_start` skips held events; Resume all releases them
+(`apply_runs(release=True)`) and Stop all discards them (`discard`, the Stop notice); a shutdown leaves them unheld.
+A chain whose step raises `ProviderChanged` (a restart on another endpoint, images on a model without images) is
+held the same way, with one line giving the reason, and Resume all tries again; a saved chain is still never sent to
+another endpoint unasked. Routing gets the conversation's work not ended (`Hub._routing_work`: run, skill, state,
+request; `route_request(current_work=)`, `proof_routing.CURRENT_WORK`, policy 19): a request about that work
+(cancel, stop, pause or change it) answers `about_current_work`, and the decision becomes `direct` with no tasks,
+so the Assistant acts with its run tools. `stop_run` and `cancel_run` answer `stopping`/`stopped`/`cancelled` and
+name the scheduled runs that now wait for the user (`Hub._dependents`, `scheduled_after_it`); `pause_run` says they
+keep waiting. An investigation paused by a provider error records `task.pause_error`, so its run is
+`paused/retryable_error` (`runs._task_update`), with a notice; no step is woken (its chain has none). A card says
+`paused` while its run is paused (`store._paused_cards`, at every save), never `stopped`. Every chat step's end
+publishes a `runs` event (other pages' chat-list rows). `waiting_routed_tasks` leaves out later tasks that are
+scheduled runs. Crash and pause windows (STAGE3 10.2): a resumed step re-delegates a child still marked `start`
+without its `run` (the record is found by its child and resumed); a resumed routed step names the later records an
+earlier pass wrote (`_schedule_later(existing_only=True)`; resume steps get the `schedule_later` hook too); Resume
+all resumes the runs a paused chain already names, and leaves to its resume step only the delegations still pending.
+A talk design read in the background stays `fresh` when its work update arrives after a message of the user.
+
+**Edges settled after the review of the memory branch.** Forgotten notes: `memory.Memory.seen` holds the revision
+of every note whose line or text the tree put before a model (its context blocks, the tool's results and writes; a
+deletion leaves its `deleted:` revision), saved as `notes_seen` in the chain checkpoint and in a run's `frozen`. A
+resume or wake-up step calls `Memory.stale`: when a note it holds was deleted or changed since, the standing context
+and the workers' notes are built again from the notes as they are, and the chain's `dropped_notes` keeps the memory
+exchanges naming that note out of its later requests (`orchestrator._without_note_paths`); otherwise the context
+stays frozen for the chain. A run's worker gets its frozen notes unless `Hub._run_notes` finds one stale. A
+checkpoint saved without `notes_seen` is built again. Switched off: `Hub._run_notes` gives a run's worker no notes when
+Memory is off for everything or for the chain's project (post_message's rule), and `Hub._assistant_worker` calls
+`_notes_dropped` before an investigation's worker reads its parent's copy. Endpoints: a delegated run's `frozen`
+keeps its chain's `transport`; Resume all compares it with the current one (`Hub._endpoint_refusal`, as
+`check_assistant_transport` does; a record without it uses its chain's) and, on a mismatch, writes `hold_endpoint`
+instead of `resume`: the run stays `paused/retryable_error` with a `provider_changed` error its card shows, nothing
+is launched, and Resume all tries again. `Hub._run_delegated` checks the same before building its client. Paths:
+`Memory._names` takes `projects/<slug>` or `projects/<id>` only as a whole path component (`projects/core` is not in
+`projects/corelab/…`), for `named_notebooks` and the not-named check. Saves: a run checkpoint that cannot be written
+(`RunContext.save` → `RunContext.failed`) sets the handle's `save_error` and its cancel, so the worker's client refuses
+its next call; `RunExecutor._execute` then ends the run `pause_by_itself` with a `save_failed` error (its chain is
+woken with `run_paused`), and Resume all continues from the last saved checkpoint. A run already pausing or stopping
+keeps that end. Images: `post_message` snapshots every explicitly attached image when it accepts the message (an
+existing workspace image outside the hub lock, an upload inside its admission as before), into the item's
+`queued_images`, which the step's `_capture_images` uses; a missing image is refused at send.
+
+For a new Assistant step, use `store.chain_user_index` and `store.turn_material` for inherited sources
+and conversation history. The controller adds the request itself. Later messages already in the inbox
+and their tagged results must stay out of these inputs. Earlier replies and the current chain's worker
+results can arrive after the request and still belong in the material. Build write-up inputs from one
+such snapshot. Keep the original chat for saved indices, commits and wake-up events.
+
+A message event carries the normalized `assistant_transport` from submission until its first
+checkpoint. `Hub._destination_ready` holds a mismatched event before dispatch. Resume retries the
+check. A legacy event first records the displayed destination and waits for Resume. Keep pending
+text out of title requests and recall, including the default title preview. A review waits for held
+messages at its own destination. A blocked event stays excluded from other turns while Resume rechecks it.
+
+Scheduling pins the model and freezes the endpoint and reasoning level on the record. A due job
+can start after its original chain has closed. Its start message uses those settings, and
+`store.start_planned` checks them again before replacing the frozen state. A cancellation removes
+the matching due event and synthetic start in the transition write. A binding lost during dispatch
+ends with a refusal. Stop checks the expected version again under the storage lock. A decision
+that leaves no live step retries when the next eligible event changed. A card ending wakes the loop.
+
+Reserve a card start for its chain in the same write as its message. Keep the reservation out of
+other turns' run lists and history. Recheck the owner under the chat write lock, even for calls
+formed before the reservation. A worker checks cancellation when it acquires a record and passes
+the conversation control lock before launch. The Parallel work panel sends the displayed control
+version and addresses waiting runs by chat, run and version. Keep synthetic starts out of recall.
+
+The last checkpoint before a step is published records `pending_commit`. A failed publication
+holds only the owning chain. Resume retries the write with the saved answer or receipts, ahead
+of further events. Stop all clears this checkpoint and pending results, including the live chain's.
+Select the chain's own project snapshot on resume. Recheck named memory reads by stable project
+ID before sending them again. A project name can be reassigned.
+
+Shared snapshots link replies to public user-message positions (`reply_to`). A null position means
+a standalone reply. Older copies without pointers keep their saved order. Omit internal notices,
+discarded drafts and assistant tool requests from the public transcript. In the private transcript,
+`stream_task` lets a saved answer replace its live preview in the same render. Match the task ID
+because a single chain can produce multiple answers.
+
+A detached worker gets a switch callback without a writable memory tree. Keep the first revision
+seen for a note until the context is rebuilt, so an edit cannot make an older snapshot look current.
+
+Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
+(`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,
+`effective`, `summary`, `controls`, `derive_runs`) and the store's run writes (`store.create_run`,
+`apply_runs`, `apply_run`, `end_run`). A run is `delegated` (a worker a step started), `card` (a card's
+**Start**), `page` (a job page's Resume of a job whose run had ended) or `investigation`. Each delegated run has
+its own `RunContext` (budget pool, lock, agent; 4.10 of the stage-2 specification): its usage is written with
+its end. `transition` is the only code that changes a run's state:
+
+| # | From | Event | To | Actions |
+|---|---|---|---|---|
+| T1 | — | `create` | `waiting`, reason `slot` | `admit` |
+| T2 | `waiting` | `admit` | `running` | — |
+| T2b | `waiting`, `running` | `wait_file` | `waiting`, reason `file`, `target {path, holder}` | — |
+| T3 | `waiting` | `pause` | `paused`, reason `user` or `interrupted` | `withdraw` |
+| T4 | `running` | `pause` | `pausing`, same reason | `cancel` |
+| T5 | `running`, `pausing` | `stop` | `pausing`, `stop_requested`, reason `user` | `kill` |
+| T6 | `waiting`, `paused` | `stop` | `stopped`, reason `user` | `withdraw` |
+| T7 | `pausing` | `interrupted` | `paused` with the T4 reason, or `stopped` if `stop_requested` | — |
+| T8 | `running` | `interrupted` | `paused`, reason `interrupted` (`stopped` if `stop_requested`) | — |
+| T9 | `running`, `pausing` | `finish` | `finished`; `value`, `result` saved | — |
+| T10 | `waiting`, `running`, `pausing` | `fail` | `failed`, reason `error`, `error` set | — |
+| T11 | `running`, `pausing` | `pause_by_itself` | `paused`, reason `retryable_error`, `error` set | — |
+| T12 | `paused` | `resume` | `waiting`, reason `resume`; `error`, `value` cleared | `resume_carrier` |
+| T14 | `waiting`, `running`, `pausing` of another boot or with no live carrier | (read) | `paused`, reason `interrupted` (`stopped` if `stop_requested`) | — |
+| T15 | `waiting`, `running`, `pausing` | `orphaned` | as T14 | — |
+
+`wait_file` (4.7): a run that must write a file another open run of the conversation writes waits for it to
+end or pause, then is admitted again. Internal event: `reconcile` (closes a run the checkpoint recorded complete
+when its end was never saved). Reasons: `slot`, `resume`, `file` (waiting); `user`, `interrupted` (pausing,
+paused); `retryable_error` (paused); `user` (stopped); `error` (failed). `after_turn` and `set_aside` (and the
+old T13 `set_aside` event, the `defer` event and the follow-up queue) are gone; the two reasons are only read
+from records saved before. Every run write that changes a control bumps `state_version` and publishes a `runs`
+event with the page state (`Hub.conversation_state`: `step {live, status, chain, kind}`, `waiting_message`,
+`chains`, `inbox {pending, held}`, runs not ended with their effective states, `controls`, `version`,
+`busy_since`; `turn` stays for older pages). Conversations saved before runs read derived records
+(`runs.derive_runs`) until their first run write; a read never writes.
+
+`RunExecutor` (`Hub.runs`, its lock is a leaf: never take another lock under it) carries runs: a delegated run
+executes `run_worker` in its own thread (`square-run-<id>`) with its own cancel (`RunHandle`, which owns its
+model calls and approvals), and re-attaching to a run that already finished returns its saved `value` (no
+second execution). Investigations keep the blocking `delegate_blocking` for their workers. Card and page runs
+are carried by ordinary hub Tasks whose `on_update` (`card_update`) maps the Task's state to run events.
+`RunExecutor.live_check` tells the store which runs this process still carries (T14 reads the others as
+paused). A job has at most one live run (`job_owner`): `resume_proof` and `resume_research` refuse a job a
+conversation is running with the owner message, so a job never runs twice.
+
+`Hub.control(chat, action, version)` runs **Pause all**, **Resume all** and **Stop all** under the
+conversation's control lock (`Hub._control_lock`; `POST /api/chats/<id>/pause-all|resume-all|stop-all`, page
+state at `GET /api/chats/<id>/state`). A stale Stop all (`version` older than `state_version`) is refused with
+409 and the current state; a stale Pause all or Resume all acts if the current state still allows it; nothing
+to act on is 409 too. Pause all pauses every waiting or running run, holds every open chain (their run events
+wait) and pauses the live step. Resume all, in one write, resumes every paused run it may (not an
+investigation's workers), clears `held` and adds a `resume` event for each chain paused during a step; then the
+carriers start and the loop is poked. Stop all (W8) stops every run not ended and closes every chain paused
+during a step with the Stop notice in one write, and kills the live step; messages in the inbox stay.
+`POST /api/chats/<id>/step/stop` (`Hub.stop_step`; no button of the page calls it any more) kills the live step alone: a first step
+that started nothing closes its chain `stopped` with the Stop notice; a step whose chain has open runs or events
+drops its uncommitted messages and leaves the chain paused and held (Resume all continues it). The Assistant
+can do the same on the user's words: a `first` step gets `pause_run` and `stop_run` (`parent.run_controls` →
+`Hub.control_run`: one run, or `all` without touching the calling step; never with an `@skill`; the result is a
+short fact and a resumed step does not act twice). `POST /api/chats/<id>/assistant/resume` and
+`/assistant/stop` are aliases with an optional version. On the page (`ChatView.tsx`), an Assistant conversation's
+controls sit on the right of its message box, from `conversation_state.controls`: **Pause** (Pause all) while
+anything works (Pausing… while it pauses), otherwise **Resume** (Resume all), and **Stop** (Stop all) whenever
+`stop_all`; no label says "all", and Enter still sends while they show. The reply being written is told apart from
+the jobs by its own Task (`concurrency.assistantStep`: a `chat` Task of the conversation with no `run`); its live
+turn shows its thinking, times and tools whatever the jobs do (`LiveTurnView`'s `agentsWorking` is for a job that
+writes into the conversation, such as an investigation). A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
+hint; `Hub.job_run` finds the conversation): Pause and Stop there are the conversation's; Resume
+(`Hub.resume_job`) is Resume all, and continues an ended job that can go on as a new `page` run
+(`_continue_job`, the only place budget additions apply). A card with a run keeps **Cancel** only while its
+run waits (`cancel_route`). On a job that runs without a conversation, kill is only a pause: a job's engine
+state has no "stopped by the user" status. The message box recalls sent messages with the arrow keys
 (`frontend/src/recall.ts`): from the conversation's saved user messages, with
 the `@` skill of an explicit call put back in front, or from the tab's own
 memory in a new conversation; recall stores nothing in the browser. Esc in the
-box pauses the running turn (`ChatView` `boxKeys`). Unsent drafts are kept per
+box only closes a menu (`ChatView` `boxKeys`). Unsent drafts are kept per
 conversation in `sessionStorage` (`frontend/src/drafts.ts`: text only, this tab
 only, cleared on send, on deletion of the conversation and on sign-out or account
 change); do not move them to `localStorage` or to the server. While the tab is
@@ -1276,6 +1758,7 @@ documented together when releasing these features.
 | | `tools.py` | `Workspace`: `list_files`, `search_text`, `read_file`, `write_file` (approval), `run_python` (approval, unsandboxed), `check_reference` |
 | Assistant | `orchestrator.py` | Owns the conversation, delegates to `router.JOB_MODES`, persists each child before running it and its result before returning it |
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
+| | `memory.py` | The notes the Assistant keeps between conversations: the `/memories` tree, the `memory` tool, the standing context of a turn |
 | | `review_position.py` | The literature review started beside a review: its question, the own-preprint marks and the "Position in the literature" part of the reply |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
@@ -1414,8 +1897,9 @@ the native adapters. Each branch receives its own objective. Python Lab requires
 a run request in the current user message (see Security posture). Only tasks
 that can start now are in that batch. A task marked `after_results` by the
 router, and a write-up without files of its own beside other work, is saved in
-the decision's `later` list: the Assistant delegates it once the batch has
-returned, so its worker sees those results. A routed Explore task that asks for
+the decision's `later` list: it becomes a scheduled run after the batch's runs
+(`state['later_runs']`), started by the due step once they have returned, so its
+worker sees those results (chains saved before keep the delegate-on-wake path). A routed Explore task that asks for
 a LaTeX note or a write-up becomes a Write-up task.
 
 The shared routing instructions assign the construction of an argument for a
@@ -1472,9 +1956,10 @@ available to a turn. New GUI user messages record `attached_files` for the
 selection and `files` for source resolution. Preserve older records without
 guessing their origin. Combine explicitly named readable documents with selected
 attachments and resolve later document references against the conversation.
-For a project recall question without selected files, use the scoped index and
-notebook. An explicit file or a request to search the workspace keeps its usual
-scope. Independent workers receive their assigned sources.
+For a project recall question the model uses the scoped index and the notebook;
+the router's `chat_recap` decision narrows its tools, and no code recognises
+such a question from its wording. An explicit file or a request to search the
+workspace keeps its usual scope. Independent workers receive their assigned sources.
 When the user asks whether an earlier document is readable, record a real
 `read_file` result before making an access claim. A filename, or a child job
 that merely received the path, does not establish that any text was read.
@@ -1667,6 +2152,13 @@ saved when that child finishes. The tool results are appended in call order
 once the batch has returned, and a paused or interrupted batch reuses its
 finished children. In the hub, publish on the event bus after releasing
 `Hub._lock`: every other path takes the bus lock first.
+
+In the GUI the turn's `delegate` callback is `RunExecutor.delegate` (`gui/runs.py`): for each child it
+creates the run record (or re-attaches to the child's existing run on resume) and executes the worker in the
+run's own thread. The child stays the turn's checkpoint, as above; the record copies no context (no history,
+messages, brief, personal or standing context, notes or memory tool results). The run keeps the worker's
+returned `value` until the turn's checkpoint records the child complete, so a crash between the two never
+runs the worker again.
 
 Conversational Proof preparation uses the existing main-agent tool loop and
 native `delegate` transaction for both Qwen and DeepInfra. Explicit `@prove`
@@ -2340,13 +2832,17 @@ Keep the old call roles renderable for saved jobs.
   styles (state, `report.md`, artifacts); a write-up made in a conversation is
   deleted with it;
 - `checks/<id>/`: literature checks;
-- `chats/`: conversations and Assistant checkpoints;
+- `chats/`: conversations and Assistant checkpoints; an Assistant conversation also holds
+  its runs (`runs`, `run_seq`, `state_version`), and each route card of a run names it (`run`);
 - `experiments/`: sandbox runs (256 MB of native artifacts, oldest healthy directories rotated; complete newly returned numerical evidence persists in `index/experiments/`);
 - `literature/`: source cache.
 
+- `memory/projects/<id>/notes/`: the Assistant's notes for a project.
+
 The `--gui-root` folder's `.mathagent/` also holds `gui-token`, `gui-state.json`,
 `templates/`, `styles/` and `style-choice.json` (writing styles and which one
-write-ups use). All of it is private user data and is ignored by git.
+write-ups use), and `memory/` (the Assistant's notes about the user, the user's
+standing instructions `INSTRUCTIONS.md`, and `settings.json`). All of it is private user data and is ignored by git.
 
 ## Add a feature
 

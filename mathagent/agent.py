@@ -12,7 +12,7 @@ from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 
-from .prompts import SYSTEM, MODES, PROJECT_SCOPE, NOTEBOOK_DISPLAY_RECEIPT, with_notebook_evidence
+from .prompts import SYSTEM, MODES, PROJECT_SCOPE, with_notebook_evidence
 from .model_limits import DEFAULT_TEMPERATURE, input_limit, is_ds4
 
 
@@ -192,7 +192,8 @@ class Agent:
             instruction = getattr(self, 'instruction', None) or MODES[self.mode]
         system = {'role': 'system', 'content': SYSTEM + '\n' + PROJECT_SCOPE + ('\nMODE: ' + instruction if instruction else '')}
         context = [{'role': 'user', 'content': value} for value in
-                   (getattr(self, 'personal_context', ''), getattr(self, 'project_context', '')) if value]
+                   (getattr(self, 'personal_context', ''), getattr(self, 'project_context', ''),
+                    getattr(self, 'notes_context', '')) if value]
         return system, context, message
 
     def source_fits(self, query, *, tools, minimum=128, history=()):
@@ -244,14 +245,6 @@ class Agent:
         system, context, message = self._turn_messages(query, instruction)
         user_index = len(messages)
         messages.append(message)
-        if getattr(self, 'notebook_answer', None):
-            self.history = [*messages, {'role': 'assistant', 'content': NOTEBOOK_DISPLAY_RECEIPT}]
-            if on_first_response is not None:
-                on_first_response()
-            emit('start', '')
-            emit('text', self.notebook_answer)
-            emit('end', '')
-            return self.notebook_answer
         schemas = self.workspace.schemas()
         if tasks is not None:
             schemas = tasks.schemas(schemas)
@@ -289,6 +282,13 @@ class Agent:
                 if tools and tool_reasoning:
                     visible = [dict(item, thinking=tool_reasoning[i]) if i in tool_reasoning else item
                                for i, item in enumerate(visible)]
+                # `notebook_source`: the notebook of another project that the request of a skill names (a worker
+                # cannot read notebooks itself), given as a tool result after the request.
+                gate = getattr(self, 'notes_gate', None)
+                if gate is not None and getattr(self, 'notes_context', '') and gate():
+                    # The user switched notes off while this worker runs: its copy of them leaves its next request.
+                    context = [item for item in context if item['content'] != self.notes_context]
+                    self.notes_context = ''
                 payload['messages'] = [system, *context,
                                        *with_notebook_evidence(visible, getattr(self, 'notebook_source', ''), user_index)]
                 if repetition_retry:
