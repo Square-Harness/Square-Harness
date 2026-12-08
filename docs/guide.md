@@ -682,8 +682,8 @@ refused with a short message and the buttons redraw to the current state.
   a project's page does not show it.
 - **Send a message** with Enter (Shift+Enter starts a new line) or the Enter
   symbol at the end of the field, which turns to the ink when there is
-  something to send. Under the text box of a conversation with the Assistant
-  there are always three buttons, **Pause all**, **Resume all** and **Stop all**,
+  something to send. Above the text box of a conversation with the Assistant,
+  after the chips of its jobs, there are always three buttons, **Pause all**, **Resume all** and **Stop all**,
   which act on everything the conversation runs (the reply being written and
   every job it or its cards started); each is greyed out when it has nothing to
   act on. An
@@ -900,10 +900,20 @@ the same child job.
 Each skill the assistant delegates shows as a card in the conversation: its
 icon, its name, one status line with its state square and **Open in notebook**
 (and a write-up's document buttons). Cards have no buttons of their own while
-they work: **Pause all**, **Resume all** and **Stop all** under the text box control
-them. A card you started with **Start** keeps **Cancel** while it waits for a free
-slot. A job that must write a file another job of the conversation is writing
-waits for it, and its card says which job it waits for. **Open in notebook** opens the skill's own
+they work: **Pause all**, **Resume all** and **Stop all** above the text box control
+them. A job's card keeps **Cancel** while it waits for a free slot, whoever started
+it. A job that must write a file another job of the conversation is writing
+waits for it, and its card says which job it waits for. Work that has not started
+has a card too: a proposed job (the Assistant suggests it and waits for you) shows
+**Start now**, **Start after the current work** and **Dismiss**; a scheduled job
+(it starts by itself after other work) says what it waits for and shows **Run now**
+and **Cancel**. When a scheduled job starts, a line in the conversation says so.
+Above the text box, a work strip shows one chip per job that is running, waiting,
+paused or scheduled (click a chip to reach its card), then the three conversation
+controls. The Assistant's status says **Answering** only while it writes; otherwise
+it says what the jobs are doing ("Proof running", "2 jobs running", "Scheduled").
+A model step that answers an earlier message is labelled with that message.
+**Parallel work** also lists your other conversations that have work going on. **Open in notebook** opens the skill's own
 tab at once. Every skill's tab has the same layout. Its head is one line with
 the state square (while the skill works, the square fills, empties by half,
 fills again, empties, and turns a quarter before it starts over), the state in a short sentence and, on the right, the one
@@ -1068,6 +1078,23 @@ rate limit), the Assistant says so and **Resume all** continues it. You can ask
 the Assistant in words to pause or stop a job ("pause the proof", "stop
 everything"); it does so only when you ask.
 
+**Proposals and scheduled work.** The Assistant can propose a job instead of
+starting it: its card waits for you with **Start now**, **Start after the current
+work** (it then waits for the jobs running now) and **Dismiss**. A proposal lasts
+until you start other work, with a message that starts or schedules a job or with
+another proposal's button; a question does not end it. You can also ask for work
+to run later ("when the proof is done, write it up"): the Assistant schedules it
+after the job it needs, its card says so, and it starts by itself when that job
+has ended, then the Assistant reports it like any other job. **Run now** starts a
+scheduled job at once; **Cancel** drops it. If the job it waits for fails, it
+still starts, and the Assistant knows what failed. If that job is paused, it keeps
+waiting (**Resume all** continues both). If you stopped that job, it does not
+start by itself: its card says it is waiting for you, with **Run now** and
+**Cancel**. **Stop all** stops scheduled jobs too and leaves proposals open. When
+one message needs several jobs in order (a proof, then its write-up), the later
+ones appear at once as scheduled cards and start as their inputs are ready. You
+can ask the Assistant in words to start, schedule or cancel planned work.
+
 If you ask how to prove a specific proposition in your draft, the Assistant
 assigns the mathematical work to Proof. You can ask for an outline and say
 whether a related result would also help. If you ask to append the steps,
@@ -1149,12 +1176,12 @@ the message, its files or the conversation to say which) gets a question asking
 for the statement instead of a Proof job. When DS4 recognises a famous open
 problem (for example the Riemann hypothesis), it does not start Proof: the reply
 says what is known about the problem, and under it a button **Start the proof**
-lets you run it anyway. It starts Proof as if you had sent `@prove` with your
-request, its files and the effort chosen for it: an ordinary turn of the
+lets you run it anyway. The offer is a proposed Proof: the button starts it with
+your request, its files and the effort chosen for it, in an ordinary turn of the
 Assistant. You can also answer the reply in words ("yes, start it"): Proof then
 starts on the statement offered, with the same files and effort. A request to
 prove another famous open problem is offered in its turn. The offer lasts until
-you use it or send another message; a message you sent while the reply was
+you use it or start other work; a message you sent while the reply was
 being written does not accept it. Selecting **@prove** always starts Proof.
 
 Preparation is charged to the shared Assistant budget and uses the existing

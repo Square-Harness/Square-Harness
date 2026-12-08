@@ -1376,6 +1376,37 @@ workers are records with `origin.by investigation` (no events; Resume all never 
 terminal (`terminal_investigation.py`) waits on that carrier Task, pauses it on Ctrl-C and resumes it with
 Resume all (`/investigate-resume`); it reads the investigation's chain, not the newest one.
 
+**Planned runs** (stage 3 of the never-busy redesign: proposals and scheduled work). A record can exist before
+it starts: `proposed` (waits for the user's button or words) or `scheduled` (reason `after`: waits for the runs in
+its `after` list; `due`: may start; `predecessor_stopped`: one of them was stopped or cancelled, so it waits for the
+user). Planned records end as `cancelled` (reason `user`, `expired`, `skipped`) or become ordinary runs when they
+start (`start`, which keeps the id and the card). They carry `action` (mode, request, files, effort, …), `brief`,
+`exact` (start as saved without a model call), `offer` (`open_problem`), `for` and `origin` (`proposal`,
+`schedule`, `routing`, `offer`, `button`); every record has a `version`, bumped on each transition. Planned records
+refuse every carrier event. `runs.actions(record, records)` gives a card's buttons (proposed: `start`,
+`start_after`, `dismiss`; scheduled: `run_now`, `cancel`; a waiting run: `cancel`). `Hub.run_action(chat, run,
+action, version)` (`POST /api/chats/<id>/runs/<rid>`, under the control lock) refuses a stale version with 409, the
+conversation state and `run_states`. The writes: W9 `_settle_scheduled` (inside `_settle_chains`, so every write
+that settles chains first applies `due` to scheduled records whose predecessors all ended, finished or failed, and
+pushes a `due` event; `hold_after` when one was stopped or cancelled; a paused one keeps it waiting), W10
+`start_planned`, W11 a start message, W12 proposals at the step's commit (`commit_step(expire_before=)`), W13
+`run_change` (buttons and `cancel_run`/`schedule_run`), W14 `create_planned` (idempotent by the origin's
+call/task/child). A `due` event of an open chain wakes it as a **due step** (`state['due']`, a work update with the
+saved action and the outcomes of the runs it waited for): exact records start at once (`Orchestrator._start_due
+(exact_only=True)`), the model starts the others with `start_run` or a `delegate` that binds the record
+(`child['start']`, or `_due_match` by skill), and `_finish` starts any due run the step left unstarted. A `due`
+event with no open chain gets a **start message** (`Hub._start_due_messages`, one write with the event taken) that
+opens a chain for it; Start now does the same through `post_message(starts=rid)`. The Assistant has `propose_run`
+in every step and `schedule_run`, `cancel_run` in first steps; `start_run` for due runs, and in first steps for any
+planned record; these run after the batch's other calls. Open proposals expire only when a message's first step
+starts or schedules work (`state['expires_proposals']`), or on another proposal's Start now or Start after. The
+open-problem offer is a proposed record named by its reply item (`run`); routing's `accepts_offer` adds it to
+`state['due']`. Stop all stops scheduled records and leaves proposals; Pause all holds chains, so `due` events wait;
+Resume all is also enabled by a startable event older than this process. Routing's `later` tasks become scheduled
+records at once (`ModeOrchestrator._schedule_later`, `state['later_runs']`, origin `routing/task i`, after the
+routed runs). The work status lists **Scheduled** and **Open proposals**. The page: a work strip above the box,
+status words from the run state, a Scheduled group in the lanes, and the chat list's `work` per Assistant row.
+
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
 (`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,
 `effective`, `summary`, `controls`, `derive_runs`) and the store's run writes (`store.create_run`,
@@ -1724,8 +1755,9 @@ the native adapters. Each branch receives its own objective. Python Lab requires
 a run request in the current user message (see Security posture). Only tasks
 that can start now are in that batch. A task marked `after_results` by the
 router, and a write-up without files of its own beside other work, is saved in
-the decision's `later` list: the Assistant delegates it once the batch has
-returned, so its worker sees those results. A routed Explore task that asks for
+the decision's `later` list: it becomes a scheduled run after the batch's runs
+(`state['later_runs']`), started by the due step once they have returned, so its
+worker sees those results (chains saved before keep the delegate-on-wake path). A routed Explore task that asks for
 a LaTeX note or a write-up becomes a Write-up task.
 
 The shared routing instructions assign the construction of an argument for a

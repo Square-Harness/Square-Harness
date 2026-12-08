@@ -13,6 +13,17 @@
   message back to the box). **Pause all**, **Resume all** and **Stop all** still act on everything.
 - **Ask the Assistant to pause or stop work.** "Pause the proof" or "stop everything" pauses or stops the
   conversation's jobs; the Assistant does so only when you ask.
+- **Proposals and scheduled work.** The Assistant can propose a job instead of starting it: its card offers
+  **Start now**, **Start after the current work** and **Dismiss**, and a proposal lasts until you start other work.
+  Ask for work to run later ("when the proof is done, write it up") and it is scheduled: its card says what it waits
+  for, with **Run now** and **Cancel**, and it starts by itself when that work has ended (if you stopped that work,
+  it waits for you instead). When a message needs a proof and then its write-up, the write-up appears at once as a
+  scheduled card. A waiting job's card keeps **Cancel** whoever started it. Stop all stops scheduled work and leaves
+  proposals open.
+- **See what each conversation is doing.** A strip above the text box shows the jobs running, waiting, paused or
+  scheduled, beside the conversation controls. The Assistant's status says Answering only while it writes, and
+  otherwise what its jobs are doing, in the sidebar too; a reply to an earlier message is labelled with it; Parallel
+  work groups scheduled jobs and lists your other conversations with work going on.
 - **Two jobs on one file take turns.** A job that must write a file another job of the conversation is writing
   waits for it, and its card says which job it waits for. When the model provider pauses a job, the Assistant
   says so and Resume all continues it.
@@ -21,7 +32,7 @@
 - **Memory with background work.** The review after the reply now also runs while jobs work in the background,
   and a message sent with notes off keeps its later results out of memory too. Since every message counts, the
   Undo of a memory line can last only until the next message you send while work goes on.
-- **One set of controls per conversation.** Under the text box, **Pause all**, **Resume all** and **Stop all**
+- **One set of controls per conversation.** Above the text box, **Pause all**, **Resume all** and **Stop all**
   are always there and act on everything the conversation runs. On the page of a job a conversation started,
   Pause, Resume and Stop act on the whole conversation too, and a job can no longer run twice (once from its page
   and once from the conversation). After a restart, work that was running comes back paused; Resume all
@@ -31,7 +42,7 @@
   skill with `@` does not get that tool.
 - **The Proof of a famous open problem is offered under the reply.** When DS4 recognises one, the reply says what
   is known and a **Start the proof** button runs Proof anyway, with the request's files and effort; "yes, start
-  it" in the next message does the same, on the statement offered. The offer ends with your next message. Cards
+  it" in a later message does the same, on the statement offered. The offer lasts until you start other work. Cards
   added by earlier versions are offered the same way in the last turn. The card's cost line is gone.
 - Saving a LaTeX file again during compilation now saves the edits and queues the latest build.
   A PDF that changes while you confirm its replacement is kept.
