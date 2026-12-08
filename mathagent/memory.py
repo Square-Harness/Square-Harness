@@ -1030,12 +1030,15 @@ class Memory:
     @staticmethod
     def _names(request, slug, project):
         """Whether a request contains a project's full name (whatever the case and the accents, as whole words) or
-        its path in the tree. A lookup of the user's own project names, not a reading of what the request means."""
+        its path in the tree. A lookup of the user's own project names, not a reading of what the request means.
+        A path counts only as a whole component: `projects/core` is not in `projects/corelab/PROJECT.md`."""
         name = _plain(project['name'])
         if not name or not isinstance(request, str):
             return False
         whole = re.compile(('(?<!\\w)' if _edge(name[0]) else '') + re.escape(name) + ('(?!\\w)' if _edge(name[-1]) else ''))
-        return bool(whole.search(_plain(request)) or f'projects/{slug}' in request or f'projects/{project["id"]}' in request)
+        path = re.compile(r'(?<![\w-])projects/(?:' + '|'.join(re.escape(key) for key in (slug, project['id']) if key)
+                          + r')(?![\w-])')
+        return bool(whole.search(_plain(request)) or path.search(request))
 
     def _check_named(self, scope):
         """Refuse once, with NOT_NAMED, the reading of another project that the user's message does not name."""

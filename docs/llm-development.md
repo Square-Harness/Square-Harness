@@ -1444,7 +1444,9 @@ Memory is off for everything or for the chain's project (post_message's rule), a
 keeps its chain's `transport`; Resume all compares it with the current one (`Hub._endpoint_refusal`, as
 `check_assistant_transport` does; a record without it uses its chain's) and, on a mismatch, writes `hold_endpoint`
 instead of `resume`: the run stays `paused/retryable_error` with a `provider_changed` error its card shows, nothing
-is launched, and Resume all tries again. `Hub._run_delegated` checks the same before building its client.
+is launched, and Resume all tries again. `Hub._run_delegated` checks the same before building its client. Paths:
+`Memory._names` takes `projects/<slug>` or `projects/<id>` only as a whole path component (`projects/core` is not in
+`projects/corelab/…`), for `named_notebooks` and the not-named check.
 
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
 (`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,
