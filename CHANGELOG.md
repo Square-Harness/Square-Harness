@@ -52,7 +52,7 @@
   runs, the empty box says you can still chat with Square Harness. The notebook's Agents list counts scheduled work as scheduled (not
   finished), and Parallel work counts a job from the moment it starts and drops it when it ends: the tab's moving
   logo and the background stop once everything is paused. A write-up's **Yes, verify it** button now
-  comes under its result even when that result arrives after other messages (a scheduled write-up, for one).
+  comes under its result even when that result arrives after other messages (a scheduled write-up, for one). When the Assistant only starts a job, no empty Assistant mark is left under the job's card.
 - **One set of controls per conversation.** Beside the text box, **Pause** (or **Resume**) and **Stop** act on
   everything the conversation runs. On the page of a job a conversation started, Pause, Resume and Stop act on the
   whole conversation too, and a job can no longer run twice (once from its page and once from the conversation).

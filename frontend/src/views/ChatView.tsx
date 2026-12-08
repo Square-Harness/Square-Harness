@@ -1173,11 +1173,15 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
       const calls = item.tool_calls || []
       const results: TranscriptItem[] = []
       while (i + 1 < steps.length && steps[i + 1].item.role === 'tool' && results.length < calls.length) results.push(steps[++i].item)
+      // A step that only started work draws nothing (its card says it): no empty Assistant mark under the card.
+      const hidden = (call: NonNullable<TranscriptItem['tool_calls']>[number]) => groups.size > 0 && call.function?.name === 'delegate'
+      if (!item.thinking && !item.content && calls.length && calls.every(hidden)
+          && !(item.run && runStates?.[item.run]?.offer)) continue
       const final = !calls.length
       blocks.push(
         <div key={index} className="step">
           <Thinking text={item.thinking || ''} />
-          {calls.map((call, n) => groups.size > 0 && call.function?.name === 'delegate' ? null :
+          {calls.map((call, n) => hidden(call) ? null :
             QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{toolLine(call, results[n]?.content)}</p> : (
             <Collapse key={n} className="tool-step" summary={<span className="tool-line">{toolLine(call)}</span>}>
               <pre className="plain">{results[n]?.content ?? 'No result was recorded.'}</pre>
