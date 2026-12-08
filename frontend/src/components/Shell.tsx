@@ -4,7 +4,7 @@
 import { readAhead } from '../chatAhead'
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type Account, type ChatListItem, type TaskSummary, type TesterAllowance } from '../api'
-import { activeTasks, chatWork, concurrencyLimits } from '../concurrency'
+import { activeTasks, assistantStep, chatWork, concurrencyLimits } from '../concurrency'
 import { chatDeleteBlocked } from '../chatDeletion'
 import { ago, count, elapsed, findFolded, plural } from '../format'
 import { MODES } from '../modes'
@@ -286,9 +286,11 @@ export function rowState(chat: ChatListItem, app: AppState, now: number) {
 function assistantRowState(chat: ChatListItem, app: AppState, now: number, work: ReturnType<typeof chatWork>) {
   const state = app.conversationStates[chat.id]
   const since = (stamp?: string | null) => stamp ? ', ' + elapsed(now / 1000 - Date.parse(stamp) / 1000) : ''
-  const stepLive = state ? !!state.step?.live : work.active?.task.kind === 'chat'
+  // Without its page state, the reply's own Task says so (not a job's, whatever runs beside it).
+  const step = assistantStep(app.snapshot, chat.id)
+  const stepLive = state ? !!state.step?.live : !!step
   if (stepLive) return { variant: 'running' as const, text: 'Answering' + (state?.step?.started_at ? since(state.step.started_at)
-    : work.active?.task.started ? ', ' + elapsed(now / 1000 - work.active.task.started) : '') }
+    : step ? ', ' + elapsed(now / 1000 - step.task.started) : '') }
   const running = state ? state.runs.filter((run) => run.state === 'running' || run.state === 'pausing').map((run) => run.skill)
     : chat.work?.running || []
   if (running.length) return { variant: 'running' as const, text: (running.length > 1 ? `${running.length} jobs running`

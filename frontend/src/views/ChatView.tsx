@@ -3,7 +3,7 @@
 
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { api, ApiError, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
-import { assistantStep, capacityFull, chatWork, taskById } from '../concurrency'
+import { activeTasks, assistantStep, capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { ScrollThumb } from '../components/ScrollThumb'
@@ -51,6 +51,9 @@ import { RevisionActions } from '../components/Changes'
 import { AttachMenu } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
+/** A turn being written into the conversation (or just ended, until the saved transcript has it): the Task that
+ * writes it, whether it is the Assistant's own reply, when it started and whether it waits for the model's output. */
+type Streamed = { id: string; live: LiveTurn; own: boolean; started: number; waiting: boolean }
 
 /** Carry an unsent draft to the new conversation that replaces a deleted one, or a message that failed after its view
  * was left (with the error) to the next view of the same conversation or start page. */
@@ -148,19 +151,34 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const work = chatWork(app.snapshot, id)
   const task = work.active?.task
   const ours = !!task
+  // An Assistant conversation's own reply (its step), told apart from its jobs: whatever they do, the reply being
+  // written shows what it shows with no job (its moving logo, its thinking line and time, its thoughts and tools).
+  const own = mode === 'free' ? assistantStep(app.snapshot, id) : undefined
   // The background (Figures.tsx) works with this conversation when Thinking animations are on: as many as its agents
-  // at work, 1 for the assistant alone, nothing while the turn pauses or is paused.
-  const atWork = task && task.state !== 'pausing' ? Math.max(1, agentLanes.filter(activeAgent).length) : 0
-  const current = work.active?.live?.chat === id ? work.active.live : null
+  // at work, 1 for the assistant alone (its reply counts besides its jobs), nothing while the work pauses or is paused.
+  const agentsAtWork = agentLanes.filter(activeAgent).length
+  const atWork = mode === 'free' ? (own && own.task.state !== 'pausing' ? 1 : 0) + agentsAtWork || (task && task.state !== 'pausing' ? 1 : 0)
+    : task && task.state !== 'pausing' ? Math.max(1, agentsAtWork) : 0
+  // The turns written into this conversation now: an Explore turn; in an Assistant conversation its reply and any job
+  // that writes here (a Literature Check or Explore card, an investigation).
+  const streaming: Streamed[] = (mode === 'free' ? activeTasks(app.snapshot).filter((entry) => entry.live?.chat === id)
+    : work.active?.live?.chat === id ? [work.active] : [])
+    .map((entry) => ({ id: entry.task.id, live: entry.live!, own: !!own && entry.task.id === own.task.id, started: entry.task.started,
+      waiting: !!entry.task.waiting_model_calls }))
   // Keep a finished turn on screen until the saved transcript replaces it.
-  const [lingering, setLingering] = useState<LiveTurn | null>(null)
-  const previous = useRef<LiveTurn | null>(null)
+  const [lingering, setLingering] = useState<Streamed[]>([])
+  const previous = useRef<Streamed[]>([])
   useEffect(() => {
-    if (!current && previous.current) { setLingering(previous.current); setEnded((n) => n + 1) }
-    previous.current = current
-  }, [current])
-  useEffect(() => { setLingering(null) }, [data])
-  const live = current || lingering
+    const ended = previous.current.filter((turn) => !streaming.some((now) => now.id === turn.id))
+    previous.current = streaming
+    if (!ended.length) return
+    setLingering((kept) => [...kept.filter((turn) => !ended.some((gone) => gone.id === turn.id)), ...ended])
+    setEnded((n) => n + 1)
+  })
+  useEffect(() => { setLingering([]) }, [data])
+  // A turn that just ended stays above the ones still written; the reply comes after a job's.
+  const lives = [...lingering.filter((turn) => !streaming.some((now) => now.id === turn.id)).map((turn) => ({ ...turn, running: false })),
+    ...streaming.map((turn) => ({ ...turn, running: true }))].sort((a, b) => Number(a.own) - Number(b.own))
   const routing = work.routing
   const [kept] = useState(() => carriedDraft?.destination === id ? carriedDraft : null)
   useEffect(() => { if (kept === carriedDraft) carriedDraft = null }, [kept])
@@ -440,7 +458,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const conversation = id && mode === 'free' ? app.conversationStates[id] || (data?.id === id ? data.conversation_state : undefined) : undefined
 
   // Follow new output while the reader is at the bottom; never yank them back up.
-  const liveSize = live ? live.steps.reduce((n, step) => n + (step.type === 'call' ? step.text.length + step.thinking.length : 1), 0) : 0
+  const liveSize = lives.reduce((sum, { live }) => sum + live.steps.reduce((n, step) => n + (step.type === 'call' ? step.text.length + step.thinking.length : 1), 0), 0)
   useLayoutEffect(() => {
     const element = scroller.current
     if (element && pinned.current) element.scrollTop = element.scrollHeight
@@ -475,10 +493,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // What the conversation's controls can do now (its page state), and what is being paused or stopped: the reply
   // (its step's Task says whether it was stopped) and the runs.
   const controls = conversation?.controls
-  const stepTask = free ? assistantStep(app.snapshot, id)?.task : undefined
   const stepPausing = step?.status === 'pausing'
-  const pausingAll = stepPausing && !stepTask?.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && !run.stop_requested)
-  const stoppingAll = stepPausing && !!stepTask?.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && run.stop_requested)
+  const pausingAll = stepPausing && !own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && !run.stop_requested)
+  const stoppingAll = stepPausing && !!own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && run.stop_requested)
   const send = async (text?: string, button?: TurnButton) => {
     const model = app.selectedModel?.id
     let raw = text ?? draft
@@ -668,7 +685,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
-        {!start && (free ? <StatusPill {...assistantPill(conversation, routing ? task?.started ?? null : undefined, paused)} />
+        {!start && (free ? <StatusPill {...assistantPill(conversation, routing ? own?.task.started ?? null : undefined, paused)} />
           : <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours}
             queued={!!work.queued && !ours && !routing} />)}
         <span className="chat-titlebar-space" />
@@ -689,21 +706,24 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <div className={'sheet-inner chat-inner' + (from ? ' chat-inner-tail' : '')} ref={sheet}>
           {error && <ErrorNote>{error}</ErrorNote>}
           {!data && !error && !firstMessage && <Loading />}
-          {firstMessage && !transcript.some((item) => item.role === 'user') && !live?.user &&
+          {firstMessage && !transcript.some((item) => item.role === 'user') && !lives.some(({ live }) => live.user) &&
             <div className="turn"><UserMessage item={{ role: 'user', content: firstMessage, time: '' }} /></div>}
-          {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
+          {data && !transcript.length && !lives.length && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !sending ? (text, button) => send(text, button) : undefined}
             onOffer={free && !sending ? startOffer : undefined} />}
-          {routing && !live && (
+          {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
+          {routing && !lives.some((turn) => free ? turn.own : true) && (
             <div className="entry message message-model">
               <ModelMark thinking />
-              <ThinkingLine word="Reading your request" since={task?.started} />
+              <ThinkingLine word="Reading your request" since={free ? own?.task.started : task?.started} />
             </div>
           )}
-          {live && <LiveTurnView live={live} mode={mode} investigating={!!data?.investigation?.current} agentsWorking={agentLanes.some(activeAgent)} waitingForOutput={!!task?.waiting_model_calls}
-            running={current === live} started={task?.started} />}
+          {/* The Assistant's reply is never hidden by its jobs; a job writing here keeps its own rule (its thinking
+            shows only while no agent works). */}
+          {lives.map((turn) => <LiveTurnView key={turn.id} live={turn.live} mode={mode} investigating={!turn.own && !!data?.investigation?.current}
+            agentsWorking={!turn.own && agentLanes.some(activeAgent)} waitingForOutput={turn.waiting} running={turn.running} started={turn.started} />)}
           {free && data?.assistant_progress && !agentLanes.some(activeAgent) && <div className="entry">
             <span className="in-margin" />
             <WorkProgressNote progress={data.assistant_progress} status={data.assistant_status || ''} running={ours} />
@@ -782,7 +802,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>
         {start && chips}
         </div>
-        <ModelWaitNote taskId={task?.id} />
+        {/* The reply's wait for the model provider, while the Assistant writes; otherwise the conversation's work's. */}
+        <ModelWaitNote taskId={own?.task.id ?? task?.id} />
         {free && conversation?.waiting_message && <p className="queued-note" role="status">
           <Square variant="ready" size={12} /> Read as soon as the current reply ends.</p>}
         {!free && work.queued && <p className="queued-note" role="status">{work.queued.position && work.queued.position > 1 ? `Waiting for a free place: ${work.queued.position - 1} ahead of this one.` : 'Next to start, as soon as a place frees up.'} You can cancel it above.</p>}
@@ -1384,7 +1405,9 @@ export function ArtifactView({ artifact, purpose }: { artifact: Artifact; purpos
 }
 
 /** The turn being written. While the assistant itself thinks (before its answer starts, and between its steps), its
- * logo is alive and a line says so with the time since the turn began; skills at work keep their own square. */
+ * logo is alive and a line says so with the time since the turn began; skills at work keep their own square.
+ * `agentsWorking`: a turn that waits for agents (an investigation's) leaves its thinking to their cards meanwhile; the
+ * Assistant's own reply never waits for its jobs and gets false. */
 function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutput, running, started }: {
   live: LiveTurn; mode: ChatMode; investigating: boolean; agentsWorking: boolean; waitingForOutput: boolean; running: boolean; started?: number | null
 }) {
