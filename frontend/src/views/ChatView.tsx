@@ -1230,9 +1230,11 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
               <pre className="plain">{results[n]?.content ?? 'No result was recorded.'}</pre>
             </Collapse>
           ))}
-          {item.content && (item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
-            : final && mode === 'free' ? <div className="reply-quotable" data-reply={index}><Markdown className="answer" fromEnd>{item.content}</Markdown></div>
-            : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>)}
+          {item.content && (() => {
+            const body = item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
+              : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>
+            return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
+          })()}
           {index === officeIndex && officeCard}
           {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'
             && step.item.job_id && !step.item.chain).map(step => step.item.job_id!), ...(reviewOffers?.get(index) || [])])]
