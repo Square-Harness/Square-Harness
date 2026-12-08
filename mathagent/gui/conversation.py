@@ -4,7 +4,9 @@
 """The conversation loop: one Assistant step at a time per conversation, fed by the saved inbox.
 
 A message the user sends is saved at once with a ``message`` event (``Hub.post_message``); a run's end adds a
-``run_end`` or ``run_paused`` event in the write that ends it; Resume all adds ``resume`` events. When no step of the
+``run_end`` or ``run_paused`` event in the write that ends it; Resume all adds ``resume`` events; scheduled work whose
+predecessors have ended adds a ``due`` event (its chain, or None: then a start message opens a chain for it, stage 3,
+3.3). When no step of the
 conversation is live, the loop takes the oldest event that can start and starts one step of that event's chain
 with every startable event of the same chain (3.3 of the stage-2 specification). It is poked after each of those
 writes and after each step; it never starts at boot and has no timer.
@@ -15,7 +17,7 @@ import threading
 
 from . import runs as _runs, store
 
-STARTABLE = ('message', 'run_end', 'run_paused', 'resume')   # stage 3 adds 'due'
+STARTABLE = ('message', 'run_end', 'run_paused', 'resume', 'due')
 RUN_EVENTS = ('run_end', 'run_paused')
 # Chains whose rules need a whole batch of results at once wake once the batch has ended (3.8, Q2).
 # The required skills of Orchestrator._required_worker.
@@ -56,6 +58,8 @@ def startable(chat):
         return None
     records = store.run_records(chat)
 
+    held_any = any(state.get('held') for state in store.open_chains(chat))
+
     def can_start(event):
         if event.get('kind') not in STARTABLE:
             return False
@@ -63,6 +67,11 @@ def startable(chat):
             state = store.chain_state(chat, event.get('chain')) or {}
             if state.get('held') or _batch_open(chat, event, records):
                 return False
+        if event.get('kind') == 'due':
+            # Held like a run event while its chain is held (Pause all); one with no chain while any chain is held.
+            if event.get('chain') is None:
+                return not held_any
+            return not (store.chain_state(chat, event.get('chain')) or {}).get('held')
         return True
 
     first = next((event for event in events if can_start(event)), None)

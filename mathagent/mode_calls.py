@@ -704,10 +704,10 @@ class ModeOrchestrator(Orchestrator):
             {'id': self.state['id'] + '_proof_handoff', 'type': 'function',
              'function': {'name': 'delegate', 'arguments': action}}]}, ''
 
-    def _child(self, pending, args):
+    def _child(self, pending, args, fresh=False):
         target = (_recap_proof_target(self.state, args, self.required_mode or self.state.get('required_mode'))
                   if args['mode'] == 'prove' and not pending.get('child_id') else None)
-        child = super()._child(pending, args, shared_proof_objective=target)
+        child = super()._child(pending, args, shared_proof_objective=target, fresh=fresh)
         fan = self.state.get('review_fanout') or {}
         if pending['call']['id'] == fan.get('call') and not child.get('companion') and not pending.get('cached'):
             # The literature review beside a review answers the question written for it, not the request to review.
@@ -1026,6 +1026,19 @@ class ModeOrchestrator(Orchestrator):
             self.state['conversion_style_mode'] = getattr(self.agent, 'conversion_style_mode', None) or 'auto'
         if self.required_mode == 'referee' and getattr(self.agent, 'review_reference', None):
             self.state['review_reference'] = copy.deepcopy(self.agent.review_reference)
+        starts = getattr(self, 'starts', None)
+        if isinstance(starts, dict) and starts.get('run') and isinstance(starts.get('action'), dict):
+            # A start message (3.3 of the stage-3 specification): this step starts the planned record. An exact one
+            # starts as it was saved, without a model call and without preparation (Orchestrator.run); otherwise the
+            # skill's usual path runs (Proof preparation for the open-problem offer) and its delegation binds the record.
+            action = {**copy.deepcopy(starts['action']), 'reason': 'The user started this from its card.'}
+            self.state['due'] = [{'run': starts['run'], 'skill': action.get('mode'), 'action': action,
+                                  'exact': bool(starts.get('exact')), 'held': None}]
+            self.state['starts'] = starts['run']
+            if starts.get('exact'):
+                self.state.update(required_mode=self.required_mode or action.get('mode'),
+                                  required_effort=action.get('effort') or 'high')
+                return
         if self.required_mode is not None:
             notes = getattr(self.agent, 'memory', None)
             if notes is not None and not self.state.get('notebook_source'):

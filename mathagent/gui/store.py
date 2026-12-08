@@ -1572,13 +1572,37 @@ def record_discarded(root, chat_id, content, reason, *, files=(), attached_files
 
 @_locked_chat
 def append_items(root, chat_id, items, *, images=None, assistant_state=None, touch=True, review_from=False, expire=False,
-                 live=None, events=(), user_fields=None):
+                 live=None, events=(), user_fields=None, starts=None, take=()):
     """Append display items (Default mode messages and route cards); returns the first index. `review_from`: a
     conversation the memory review has never followed is followed from these items on (memory_review). `expire`: a
     new request the user typed, after which a Proof still offered (open_proof_offer) is offered no more.
     `events`: (kind, chain, fields) added to the inbox in the same write (W1). `user_fields`:
-    (chain id, fields) set on that chain's user item."""
+    (chain id, fields) set on that chain's user item. `starts`: (run id, chain id) of the planned record the user item
+    starts (a start message, W11): the record becomes due for that chain (a proposal is scheduled first, and the
+    other proposals expire), `take` events leave the inbox; raises runs.Refused when it is no longer planned."""
     chat = load_chat(root, chat_id)
+    if starts is not None:
+        rid, chain = starts
+        records = _ensure_runs(chat, live)
+        record = records.get(rid)
+        if record is None:
+            raise NotFound('Unknown run')
+        if record.get('state') not in runs.PLANNED:
+            raise runs.Refused('not_planned' if record.get('state') not in runs.FINAL else 'final')
+        proposed = record.get('state') == 'proposed'
+        if proposed:
+            _apply(chat, rid, 'schedule', {'after': []})
+        if chat['runs'][rid].get('reason') != 'due':
+            _apply(chat, rid, 'due', {})
+        chat['runs'][rid]['for'] = chain
+        take_events(chat, take)
+        chat['inbox'] = [e for e in inbox(chat) if not (e.get('kind') == 'due' and e.get('run') == rid)]
+        if proposed:
+            expire_proposals(chat, _now(), keep=(rid,))
+        _, card = _run_card(chat, rid)
+        if card is not None:
+            _update_card(card, {'status': 'scheduled'})
+        _bump(chat)
     if user_fields is not None:
         index = chain_user_index(chat, user_fields[0])
         if index < len(chat['transcript']) and chat['transcript'][index].get('chain') == user_fields[0]:

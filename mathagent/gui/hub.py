@@ -642,6 +642,8 @@ class Hub:
         self._controls = {}
         # Job id -> conversation, filled by every lookup of a job's run (job_run).
         self._job_chats = {}
+        # When this process started: an inbox event older than this waits for Resume all (nothing starts at boot).
+        self.started_at = time.time()
 
     def selected_model(self, model=None):
         """Resolve the model at admission. Only the OpenRouter profile offers a choice."""
@@ -1761,8 +1763,12 @@ class Hub:
         # A chain whose investigation run works is not paused, though its state says `running` (5.10).
         investigating = {r.get('for') for r in records if r.get('kind') == 'investigation' and r.get('state') in runs.ACTIVE}
         paused = any(c.get('status') in store.PAUSED and c.get('id') not in (live_chain, *investigating) for c in chains)
-        # Resume all has something to do for the chains: one paused during a step, or one held with events waiting.
-        resumable = paused or any(c.get('held') and c.get('id') in events for c in chains)
+        # Resume all has something to do for the chains: one paused during a step, or one held with events waiting;
+        # or, after a restart, an event this process has not delivered yet (nothing starts at boot, 3.8).
+        booted = datetime.fromtimestamp(self.started_at, timezone.utc).isoformat()
+        resumable = (paused or any(c.get('held') and c.get('id') in events for c in chains)
+                     or (not live and any(e.get('kind') in conversation.STARTABLE and str(e.get('time') or '') < booted
+                                          for e in store.inbox(chat))))
         status = saved.get('status')
         turn_status = ('pausing' if pausing else 'running' if live else 'paused' if paused
                        else status or 'none')
@@ -2797,9 +2803,12 @@ class Hub:
                                  button=button)['task']
 
     def post_message(self, chat_id, content, files=(), *, required_mode=None, required_effort=None,
-                     reasoning_effort=None, upload_ids=(), model=None, button=None):
+                     reasoning_effort=None, upload_ids=(), model=None, button=None, starts=None, taking=()):
         """Save a user message and its `message` event in one write (W1) and poke the loop (3.2). Returns
-        {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}."""
+        {'chain', 'task' (the Task of the step that will answer it), 'waiting_for_reply'}. `starts`: the planned run
+        this message starts (a start message, stage 3 3.3: a card's Start, or due work with no open chain); its item
+        is drawn as a short line and never read as the user's words (`notes_off`); `taking`: the inbox events the
+        same write removes (W11)."""
         chat = store.load_chat(self.root, chat_id)
         if chat['mode'] != 'free':
             raise ValueError('Only Assistant conversations orchestrate workers.')
@@ -2824,7 +2833,8 @@ class Hub:
             during_step = self.loop.step_task(chat_id) is not None
             project_snapshot = projects.snapshot(self.root, chat.get('project_id'))
             switches = memory.load_settings(self.base)
-            notes_off = not switches['enabled'] or (project_snapshot or {}).get('id') in switches['projects_off']
+            notes_off = (not switches['enabled'] or (project_snapshot or {}).get('id') in switches['projects_off']
+                         or starts is not None)
             chain_id = 'assistant_' + uuid.uuid4().hex
             item = {'role': 'user', 'content': content, 'chain': chain_id, 'model': model, 'files': accepted,
                     'attached_files': accepted, 'queued_images': frozen, 'during_step': during_step,
@@ -2832,6 +2842,7 @@ class Hub:
                     **({'required_mode': required_mode} if required_mode else {}),
                     **({'required_effort': required_effort} if required_effort else {}),
                     **({'button': button} if button else {}),
+                    **({'starts': starts} if starts else {}),
                     # the memory review never keeps anything from a message sent with notes off
                     **({'notes_off': True} if notes_off else {}),
                     'images': [], 'project_snapshot': project_snapshot, 'time': store._now()}
@@ -2842,7 +2853,8 @@ class Hub:
                 self._message_tasks[chain_id] = task
             try:
                 store.append_items(self.root, chat_id, [item], review_from=True, expire=True,
-                                   events=[('message', chain_id, {})])
+                                   events=[('message', chain_id, {})], live=self.runs.live_check,
+                                   starts=(starts, chain_id) if starts else None, take=taking)
             except BaseException:
                 with self._lock:
                     self._message_tasks.pop(chain_id, None)
@@ -2861,9 +2873,37 @@ class Hub:
         self.loop.poke(chat_id)
         return {'chain': chain_id, 'task': task, 'waiting_for_reply': during_step}
 
+    def _start_due_messages(self, chat_id, events):
+        """Due work with no open chain (Start after the current work, or a chain that closed): each gets a start
+        message that opens a chain for it, taking its `due` event in the same write (W11, 3.3 of the stage-3
+        specification). A record no longer scheduled loses its event; a busy message box leaves the event for the
+        loop's next poke."""
+        for event in events:
+            chat = store.load_chat(self.root, chat_id)
+            record = store.run_records(chat).get(event.get('run')) or {}
+            if record.get('state') != 'scheduled':
+                store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, take=[event['id']])
+                continue
+            action = store.planned_action(record)
+            try:
+                self.post_message(chat_id, action.get('request') or record.get('request') or 'Start the scheduled work.',
+                                  [f for f in action.get('files') or [] if isinstance(f, str)],
+                                  required_mode=record.get('skill'), required_effort=action.get('effort'),
+                                  model=record.get('model') or None, starts=record['id'], taking=[event['id']],
+                                  button='start_run')
+            except Busy:
+                return None
+            except (runs.Refused, ValueError, OSError, store.NotFound) as exc:
+                print(f'Conversation {chat_id}: scheduled {record.get("id")} not started: {exc}', file=sys.stderr, flush=True)
+                store.apply_runs(self.root, chat_id, [], live=self.runs.live_check, take=[event['id']])
+        return None
+
     def _start_step(self, chat_id, chain_id, events):
         """Start one step of a chain with the events it takes (called by the loop's decision thread): a first step
-        of a message, a resume step of a paused chain, or a wake-up (3.3, 3.4)."""
+        of a message, a resume step of a paused chain, or a wake-up (3.3, 3.4). Due work of no chain gets a start
+        message instead (`_start_due_messages`)."""
+        if chain_id is None:
+            return self._start_due_messages(chat_id, events)
         chat = store.load_chat(self.root, chat_id)
         state = store.chain_state(chat, chain_id)
         ids = [event['id'] for event in events]
@@ -2883,8 +2923,9 @@ class Hub:
                 return self._assistant_turn(
                     chat_id, item.get('content', ''), item.get('attached_files') or [],
                     required_mode=item.get('required_mode'), required_effort=item.get('required_effort'), task=task,
-                    queued_images=item.get('queued_images') or (), button=item.get('button'),
-                    chain_id=chain_id, events=ids, during_step=bool(item.get('during_step')))
+                    queued_images=item.get('queued_images') or (),
+                    button=None if item.get('starts') else item.get('button'),
+                    chain_id=chain_id, events=ids, during_step=bool(item.get('during_step')), starts=item.get('starts'))
             except (Busy, ValueError, OSError, AgentError, store.NotFound) as exc:
                 store.drop_message(self.root, chat_id, chain_id, ids, str(exc))
                 with self._lock:
@@ -3025,7 +3066,7 @@ class Hub:
 
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
                         reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, *,
-                        chain_id=None, events=(), during_step=False, wake=False, carrier=None):
+                        chain_id=None, events=(), during_step=False, wake=False, carrier=None, starts=None):
         """One step of a chain, started by the conversation loop (`chain_id`, the inbox `events` it takes): the first
         step of a saved message, a resume step of a paused chain (`resume`), or a wake-up of a waiting chain (`resume`
         and `wake`). `during_step`: the message was sent while another reply was being written.
@@ -3233,8 +3274,41 @@ class Hub:
             main.scope_chat_id = chat_id
             main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
 
-            def earlier_result(job_id, transcript=fresh['transcript']):
-                """What a worker of an earlier turn of this conversation saved (read_result), whatever its outcome."""
+            def earlier_result(job_id, transcript=fresh['transcript'], run=None):
+                """What a worker of an earlier turn of this conversation saved (read_result), whatever its outcome.
+                `run`: a run id (6.4 of the stage-3 specification): its record's job, or the answer its card names
+                (answer-mode jobs of other chains)."""
+                if run is not None:
+                    try:
+                        latest = store.load_chat(root, chat_id)
+                    except (OSError, ValueError, store.NotFound):
+                        return None
+                    record = store.run_records(latest).get(run)
+                    if not isinstance(record, dict):
+                        return None
+                    result = record.get('result') if isinstance(record.get('result'), dict) else {}
+                    _, card = store._run_card(latest, run)
+                    head = {'run': run, 'mode': record.get('skill'), 'state': record.get('state'),
+                            'status': result.get('status') or record.get('state'),
+                            **({'error': runs.summary(record)['error']} if record.get('error') else {})}
+                    if result.get('answer_id'):
+                        try:
+                            saved = store.saved_chat_answer(root, chat_id, result['answer_id'])
+                        except (OSError, ValueError, store.NotFound):
+                            saved = None
+                        if saved is not None:
+                            room = main.workspace.result_chars
+                            text = saved.get('answer') or ''
+                            return {**head, 'answer': text[:room],
+                                    **({'cut': ['answer'], 'note': 'The saved text is longer than one result.'}
+                                       if len(text) > room else {})}
+                    job = (record.get('job') or {}).get('id')
+                    if job:
+                        found = earlier_result(job, latest['transcript'])
+                        if found is not None:
+                            return {**head, **found}
+                    return {**head, 'outcome': result.get('outcome') or '',
+                            'note': 'No saved text for this run beyond its outcome.'}
                 item = next((entry for entry in transcript if entry.get('role') == 'route' and entry.get('job_id') == job_id), None)
                 if item is None:
                     return None
@@ -3416,6 +3490,9 @@ class Hub:
                                           local_markdown_conversion=local_conversion, button=button, **options)
             if not resume:
                 parent.chain_id = chain_id  # the state takes the id its user item already carries
+                if starts:
+                    # A start message (3.3): its first step starts the planned record (exact: as saved, no model call).
+                    parent.starts = self._starts_info(fresh, starts)
             if selected_mode != 'investigate':
                 parent.background_runs = True  # delegate returns at once (5.1)
                 if getattr(task, 'step_kind', None) == 'first':
@@ -3740,15 +3817,22 @@ class Hub:
         """Start a step's delegated run (runs.start_delegated) and return at once (5.1): {'status': 'started', 'run'}.
         The chain keeps the child's stub while the run is open; the run's end comes back as a work update (5.3). A
         run that already ended returns its value (nothing runs twice)."""
+        explicit = child.get('start')
         with parent._state_lock:
             chain = _copy(parent.state)
             child.setdefault('turn_id', chain.get('id'))
             child.setdefault('batch_id', child['turn_id'])
             call_id = child.get('call_id')
+            # A delegation in a step with due work of the same skill starts that planned record (3.5): nothing runs
+            # twice, and the record's card becomes the working card.
+            start = explicit or self._due_match(parent, action, child)
         kind, value = self.runs.start_delegated(
             step, chat_id, action, child, call_id, chain=chain,
             frozen=lambda: {'parent': runs.frozen_parent(chain, child['id']), **frozen()},
-            work=lambda handle, record: self._run_delegated(handle, record))
+            work=lambda handle, record: self._run_delegated(handle, record), start=start, explicit=bool(explicit))
+        if start:
+            with parent._state_lock:
+                parent.state['due'] = [e for e in parent.state.get('due') or [] if e.get('run') != start]
         if kind == 'value':
             return value
         handle = value
@@ -3759,6 +3843,16 @@ class Hub:
             save()
         return {'status': 'started', 'run': handle.run_id}
 
+    @staticmethod
+    def _due_match(parent, action, child):
+        """The first due entry of the step whose skill is the delegation's and that no child holds yet; it is marked
+        held by this child. Caller holds the parent's state lock."""
+        for entry in parent.state.get('due') or []:
+            if entry.get('skill') == (action or {}).get('mode') and entry.get('held') in (None, child.get('id')):
+                entry['held'] = child.get('id')
+                return entry.get('run')
+        return None
+
     def _wake_inputs(self, chat, chain_id, state, event_ids):
         """What a wake-up or resume step gives its chain (3.5): the other chains' words since it last looked, and
         the ends of its runs among the events it takes, read from their records."""
@@ -3767,7 +3861,14 @@ class Hub:
         wanted = set(event_ids or ())
         updates = []
         for event in store.inbox(chat):
-            if event.get('id') not in wanted or event.get('kind') not in conversation.RUN_EVENTS:
+            if event.get('id') not in wanted:
+                continue
+            if event.get('kind') == 'due':
+                due = self._due_update(records, event.get('run'))
+                if due is not None:
+                    updates.append(due)
+                continue
+            if event.get('kind') not in conversation.RUN_EVENTS:
                 continue
             record = records.get(event.get('run')) or {}
             origin = record.get('origin') or {}
@@ -3776,6 +3877,32 @@ class Hub:
                             'checkpoint': copy.deepcopy(record.get('checkpoint')),
                             'error': copy.deepcopy(record.get('error'))})
         return {'foreign': foreign, 'updates': updates, 'seen_history': len(chat.get('history') or [])}
+
+    @staticmethod
+    def _starts_info(chat, rid):
+        """What the first step of a start message needs of the record it starts: {run, action, exact}, or None."""
+        record = store.run_records(chat).get(rid)
+        if not isinstance(record, dict) or record.get('state') not in runs.PLANNED:
+            return None
+        return {'run': rid, 'action': store.planned_action(record), 'exact': bool(record.get('exact'))}
+
+    @staticmethod
+    def _due_update(records, rid):
+        """The work update of a due record (3.2): its saved action and the outcomes of the runs it waited for."""
+        record = records.get(rid)
+        if not isinstance(record, dict) or record.get('state') != 'scheduled':
+            return None
+        waited = []
+        for other in record.get('after') or []:
+            before = records.get(other) or {}
+            result = before.get('result') if isinstance(before.get('result'), dict) else {}
+            error = before.get('error') if isinstance(before.get('error'), dict) else None
+            waited.append({'run': other, 'skill': before.get('skill'), 'state': before.get('state') or 'finished',
+                           'outcome': result.get('outcome') or result.get('status') or '',
+                           'answer_id': result.get('answer_id'), 'job_id': (before.get('job') or {}).get('id'),
+                           **({'error': {k: error.get(k) for k in ('code', 'message') if k in error}} if error else {})})
+        return {'kind': 'due', 'run': rid, 'action': store.planned_action(record), 'after': waited,
+                'exact': bool(record.get('exact'))}
 
     def _work_status(self, chat, chain_id, *, woke, updates=()):
         """The work status line of a step (3.5), from the records and chains read at its start; the running times

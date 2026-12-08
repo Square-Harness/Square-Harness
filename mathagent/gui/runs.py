@@ -748,11 +748,15 @@ class RunExecutor:
             raise
         return self._wait(turn, handle)
 
-    def start_delegated(self, step, chat_id, action, child, call_id, *, chain, frozen, work):
+    def start_delegated(self, step, chat_id, action, child, call_id, *, chain, frozen, work, start=None,
+                        explicit=False):
         """Create (or find) the run of a step's child and start it in its own thread; never waits for it (4.3).
         Returns ('started', handle), or ('value', value) when the record already ended before the chain recorded
         it (its value, or the stopped value): nothing runs twice. ``chain``: the chain state (read under the
-        caller's state lock); ``frozen()``: the record's frozen block (4.2); ``work(handle, record)``: the worker body."""
+        caller's state lock); ``frozen()``: the record's frozen block (4.2); ``work(handle, record)``: the worker body.
+        ``start``: the id of a planned record this child starts (stage 3, 3.5): it becomes this child's run, with its
+        card (store.start_planned). When it can no longer start, an ``explicit`` start returns an invalid_action value;
+        an implicit binding creates a run as usual."""
         from . import store
         key = (chat_id, child['id'])
         with self._lock:
@@ -777,6 +781,7 @@ class RunExecutor:
             if record is None:
                 chain_id = chain.get('id')
                 checkpoint = copy.deepcopy(child)
+                checkpoint.pop('start', None)
                 if 'evidence_jobs' not in checkpoint and mode in ('explore', 'prove'):
                     # What the chain had obtained when it delegated: the results of its earlier batches.
                     checkpoint['evidence_jobs'] = [c['job_id'] for c in chain.get('children') or []
@@ -791,13 +796,37 @@ class RunExecutor:
                             reason=action.get('reason'), orchestrated=True, task=handle.id, time=stamp, chain=chain_id)
                 if talk_design(action):
                     card['talk_design'] = True
-                _, record = store.create_run(self.hub.root, chat_id, {
-                    'kind': 'delegated', 'skill': mode, 'request': action.get('request') or '',
-                    'effort': action.get('effort'), 'files': list(action.get('files') or []), 'model': step.model,
-                    'origin': {'by': 'step', 'chain': chain_id, 'child': child['id'], 'call': call_id},
-                    'for': chain_id, 'job': {'kind': job_kind(mode), 'id': child.get('job_id') or child.get('native_id')},
-                    'checkpoint': checkpoint, 'frozen': frozen()}, new_card=card, live=self.live_check,
-                    on_id=lambda rid: self._carry(handle, rid))
+                fields = {'model': step.model,
+                          'origin': {'by': 'step', 'chain': chain_id, 'child': child['id'], 'call': call_id},
+                          'for': chain_id, 'job': {'kind': job_kind(mode), 'id': child.get('job_id') or child.get('native_id')},
+                          'checkpoint': checkpoint, 'frozen': frozen()}
+                record = None
+                if start:
+                    planned = (store.load_chat(self.hub.root, chat_id).get('runs') or {}).get(start) or {}
+                    saved_request = (planned.get('action') or {}).get('request') or planned.get('request')
+                    if (action.get('request') or '') != (saved_request or ''):
+                        fields['brief'] = action.get('request') or ''
+                    try:
+                        _, record = store.start_planned(
+                            self.hub.root, chat_id, start, fields,
+                            {key: card[key] for key in ('status', 'child_id', 'turn_id', 'batch_id', 'started_at',
+                                                        'status_time', 'task', 'chain', 'request', 'files', 'effort')
+                             if key in card} | ({'talk_design': True} if card.get('talk_design') else {}),
+                            live=self.live_check, on_id=lambda rid: self._carry(handle, rid))
+                    except (Refused, store.NotFound) as exc:
+                        if explicit:
+                            self._forget(handle)
+                            state = (planned.get('state') or 'unknown')
+                            return 'value', {'status': 'invalid_action',
+                                             'error': f'Run {start} is no longer startable ({state}).',
+                                             'detail': str(exc)}
+                        record = None
+                if record is None:
+                    fields.pop('brief', None)
+                    _, record = store.create_run(self.hub.root, chat_id, {
+                        'kind': 'delegated', 'skill': mode, 'request': action.get('request') or '',
+                        'effort': action.get('effort'), 'files': list(action.get('files') or []), **fields},
+                        new_card=card, live=self.live_check, on_id=lambda rid: self._carry(handle, rid))
             else:
                 with self._lock:
                     expected = self._expected.pop((chat_id, record['id']), None)

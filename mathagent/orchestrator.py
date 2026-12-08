@@ -622,7 +622,12 @@ class WorkerInterrupted(AgentError):
 # Tools that read only the conversation and its saved records: a turn that used no other has read no source
 # (Orchestrator._read_sources, gui.memory_review).
 RECORD_TOOLS = frozenset({'memory', 'read_conversation', 'read_result', 'file_changes', 'list_index', 'read_index',
-                          'pause_run', 'stop_run'})
+                          'pause_run', 'stop_run', 'propose_run', 'start_run', 'schedule_run', 'cancel_run'})
+# The tools that act on planned runs (stage 3): run after the batch's other calls (Orchestrator._complete_pending).
+PLANNED_TOOLS = ('propose_run', 'start_run', 'schedule_run', 'cancel_run')
+DUE_NOTE = ('Scheduled work is due. Start it now with start_run, writing in request what it needs from these '
+            'results. It keeps its skill.')
+EXACT_NOTE = 'Started by the controller as it was scheduled.'
 
 
 class Orchestrator:
@@ -676,6 +681,10 @@ class Orchestrator:
                 ('status', 'answer', 'warnings', 'children', 'actions', 'main_calls')}
 
     def _finish(self, status, answer='', warning=''):
+        if status in ('complete', 'waiting') and self.state.get('due'):
+            # Due work the step did not start starts now with its saved request (3.4, decision 9): a reply without
+            # start_run, a final call without tools, a narrowed payload. Nothing is stopped or shortened.
+            self._start_due()
         self.state['status'], self.state['answer'] = status, answer
         if warning:
             self._warning(warning)
@@ -1005,8 +1014,9 @@ class Orchestrator:
     def _tools(self):
         tools = [_delegate_schema(getattr(self, 'background_runs', False)), schema('read_result',
             'Retrieve a previously delegated worker result without rerunning the worker. A job_id from an earlier turn '
-            'of this conversation returns what that job saved.',
-            {'job_id': {'type': 'string'}}, ['job_id']), schema('read_conversation',
+            'of this conversation returns what that job saved; job_id may also be a run id such as r5.',
+            {'job_id': {'type': 'string', 'description': 'A job_id or a run id such as r5.'}}, ['job_id']),
+            schema('read_conversation',
             'Read complete lines from an exact archived previous conversation message. Preserve hypotheses and verify source evidence before relying on it.',
             {'index': {'type': 'integer'}, 'start_line': {'type': 'integer'}, 'end_line': {'type': 'integer'}},
             ['index', 'start_line', 'end_line'])]
@@ -1022,6 +1032,8 @@ class Orchestrator:
                                 'asks for it.', run, ['run']))
             tools.append(schema('stop_run', 'Stop work of this conversation for good. Only when the user asks for it.',
                                 copy.deepcopy(run), ['run']))
+        for tool in self._planned_tools():
+            tools.append(tool)
         if self._slides_design() and self._slides_designed_now() is None and not self.state.get('required_mode'):
             tools[0]['function']['parameters']['properties']['talk'] = {
                 'type': 'string', 'enum': list(TALK_CHOICES), 'description':
@@ -1064,6 +1076,28 @@ class Orchestrator:
             office = getattr(self.agent, 'office', None)
             if office is not None:
                 tools.extend(office.schemas(self.state.get('unreadable_pdfs', ())))
+        return tools
+
+    def _startable_runs(self):
+        """The planned runs start_run may start in this step: the due ones; in a step that answers the user's
+        message, also every planned record (not an investigation's) the hub listed (6.2 of the stage-3 specification)."""
+        found = [e['run'] for e in self.state.get('due') or [] if e.get('run')]
+        if (getattr(self, 'run_tools', None) or {}).get('step_kind') == 'first':
+            found.extend(e['run'] for e in getattr(self, 'planned_runs', None) or []
+                         if e.get('run') and e.get('origin') != 'investigation')
+        return list(dict.fromkeys(found))
+
+    def _planned_tools(self):
+        """The run-state tools offered in this step (6.2); none with a skill the user selected."""
+        if self.state.get('required_mode') or not getattr(self, 'background_runs', False):
+            return []
+        tools = []
+        if self._startable_runs():
+            tools.append(schema('start_run', 'Start a proposed or scheduled run: when the user asks for it, or when '
+                                'scheduled work is due. It keeps its skill.', {
+                                    'run': {'type': 'string', 'description': 'Its id from the work status line, such as r7.'},
+                                    'request': {'type': 'string', 'description':
+                                                'The request for the worker; omit it to keep the saved one.'}}, ['run']))
         return tools
 
     def _workspace_excerpt(self, workspace, name, args):
@@ -1995,7 +2029,7 @@ class Orchestrator:
             return False
         return texcheck.is_beamer(head)
 
-    def _child(self, pending, args, *, shared_proof_objective=None):
+    def _child(self, pending, args, *, shared_proof_objective=None, fresh=False):
         child = next((item for item in self.state['children'] if item['id'] == pending['child_id']), None)
         files = self._worker_files(args)
         if child is not None:
@@ -2007,7 +2041,8 @@ class Orchestrator:
             files, left_out = self._readable_proof_files(files)
         source_key = self._source_key(files)
         request = ' '.join(args['request'].split()).casefold()
-        duplicate = next((item for item in self.state['children'] if item['status'] == 'complete'
+        # `fresh`: a planned record must start, never be answered by an earlier identical child (3.4).
+        duplicate = None if fresh else next((item for item in self.state['children'] if item['status'] == 'complete'
                           and not _needs_input(item.get('result'))  # a write-up waiting for material is asked again
                           and item['action']['mode'] == args['mode']
                           and (args['mode'] != 'check' or item['action']['files'] == files)
@@ -2226,6 +2261,22 @@ class Orchestrator:
                     pending['result'] = copy.deepcopy(result)
                     self._save()
                 return result
+            if name == 'start_run':
+                if (set(args) - {'request'} != {'run'} or not isinstance(args['run'], str)
+                        or not isinstance(args.get('request', ''), str)):
+                    raise ValueError('start_run requires the run id, and optionally the request')
+                if isinstance(pending.get('result'), dict):
+                    return copy.deepcopy(pending['result'])  # Resumed: never start twice.
+                rid = args['run'].strip()
+                if rid not in self._startable_runs() and not any(
+                        c.get('run') == rid or c.get('start') == rid for c in self.state['children']):
+                    raise ValueError(f'Run {rid} cannot be started in this step: it is unknown, already started or '
+                                     'ended, or not due.')
+                result = self._start_planned_child(rid, (args.get('request') or '').strip() or None, pending=pending)
+                with self._state_lock:
+                    pending['result'] = copy.deepcopy(result)
+                    self._save()
+                return result
             if name == 'read_guide':
                 if (set(args) - {'part'} != {'section'} or name not in {item['function']['name'] for item in self._tools()}):
                     raise ValueError('read_guide requires the section to read, and optionally its part')
@@ -2237,16 +2288,21 @@ class Orchestrator:
                 room = getattr(getattr(self.agent, 'workspace', None), 'result_chars', 6000)
                 return {'path': args['path'], 'changes': versions.changes(args['path'], room=room)}
             if name == 'read_result':
-                if set(args) != {'job_id'} or not isinstance(args['job_id'], str) or not args['job_id']:
-                    raise ValueError('read_result requires a nonempty job_id')
+                if (not args or set(args) - {'job_id', 'run'}
+                        or any(not isinstance(value, str) or not value for value in args.values())):
+                    raise ValueError('read_result requires a nonempty job_id, or a run id such as r5')
+                ident = args.get('run') or args['job_id']
+                run = ident if re.fullmatch(r'r\d+', ident) else None
                 child = next((item for item in self.state['children']
-                              if args['job_id'] in {item['id'], item['job_id']}), None)
+                              if ident in {item['id'], item['job_id']} or (run and item.get('run') == run)), None)
                 if child is None:
-                    # A worker of an earlier turn: what it saved stays readable, whatever its outcome.
+                    # A worker of an earlier turn (or a run of another chain): what it saved stays readable.
                     earlier = getattr(self.agent, 'earlier_result', None)
-                    saved = earlier(args['job_id']) if earlier is not None else None
+                    saved = None
+                    if earlier is not None:
+                        saved = earlier(ident, run=run) if run else earlier(ident)
                     if saved is None:
-                        raise ValueError('Unknown child job_id')
+                        raise ValueError('Unknown child job_id or run id')
                     return saved
                 return {'job_id': child['job_id'], 'child_id': child['id'], 'status': child['status'],
                         'result': copy.deepcopy(child['result'])}
@@ -2938,6 +2994,9 @@ class Orchestrator:
         {kind: run_end | run_paused, run, child_id, call, value, checkpoint, error} read from the run records."""
         for update in updates or ():
             rid = update.get('run')
+            if update.get('kind') == 'due':
+                self._record_due(update)
+                continue
             with self._state_lock:
                 child = next((c for c in self.state['children'] if c.get('id') == update.get('child_id')), None)
                 if child is None or not rid:
@@ -2980,6 +3039,124 @@ class Orchestrator:
                                 'function': {'name': 'delegate', 'arguments': copy.deepcopy(child.get('action') or {})}},
                        'status': 'complete', 'child_id': child['id'], 'batch_id': child.get('batch_id')}
             self._append_result(pending, receipt, extra={'work_update': rid, 'for_call': update.get('call')})
+
+    def _record_due(self, update):
+        """A scheduled run of this chain is due (3.2): a read_result call and its receipt (the saved request and the
+        outcomes of the runs it waited for), and an entry in ``state['due']`` that start_run, a binding delegation or
+        the controller's fallback starts. An exact record is started by the controller without a model call."""
+        rid = update.get('run')
+        action = update.get('action') if isinstance(update.get('action'), dict) else {}
+        if not rid or not action.get('mode'):
+            return
+        with self._state_lock:
+            if any(c.get('run') == rid for c in self.state['children']):
+                return  # already started by this chain (a resumed step)
+            seen = self.state.setdefault('updates_seen', {})
+            seen[rid] = number = seen.get(rid, 0) + 1
+            call_id = f'{rid}_due_{number}'
+            receipt = {'run': rid, 'status': 'due', 'skill': action.get('mode'), 'request': action.get('request') or '',
+                       'files': list(action.get('files') or []), 'effort': action.get('effort'),
+                       'waited_for': copy.deepcopy(update.get('after') or []),
+                       'note': EXACT_NOTE if update.get('exact') else DUE_NOTE}
+            self.state['messages'].append({'role': 'assistant', 'content': '', 'work_update': rid, 'tool_calls': [
+                {'id': call_id, 'type': 'function', 'function': {'name': 'read_result', 'arguments': {'run': rid}}}]})
+            message = {'role': 'tool', 'tool_name': 'read_result', 'tool_call_id': call_id, 'work_update': rid,
+                       'content': json.dumps(receipt, ensure_ascii=False)}
+            self.state['messages'].append(message)
+            due = self.state.setdefault('due', [])
+            if not any(entry.get('run') == rid for entry in due):
+                due.append({'run': rid, 'skill': action.get('mode'), 'action': copy.deepcopy(action),
+                            'exact': bool(update.get('exact')), 'held': None})
+            self._save()
+        self.emit('result', message['content'])
+
+    def _start_due(self, exact_only=False):
+        """Start the due entries of this step (all, or only the exact ones) with their saved action (3.4)."""
+        for entry in list(self.state.get('due') or []):
+            if exact_only and not entry.get('exact'):
+                continue
+            if entry.get('held'):
+                continue  # a delegation of this step holds it (its start is under way)
+            try:
+                self._start_planned_child(entry['run'])
+            except (ValueError, TypeError, OSError) as exc:
+                with self._state_lock:
+                    self.state['due'] = [e for e in self.state.get('due') or [] if e.get('run') != entry['run']]
+                    self._save()
+                self._warning(f'Scheduled work {entry["run"]} could not start: {exc}')
+
+    def _start_planned_child(self, rid, request=None, pending=None):
+        """Start a planned record as a child of this step (start_run, an exact start, the fallback): its saved action,
+        with ``request`` as its brief when given; never answered by a cached child, never validated again (its skill
+        was chosen when it was proposed or scheduled). Returns the tool result."""
+        entry = next((e for e in self.state.get('due') or [] if e.get('run') == rid), None)
+        if entry is None:
+            entry = next((e for e in getattr(self, 'planned_runs', None) or [] if e.get('run') == rid), None)
+        if entry is None:
+            raise ValueError(f'Run {rid} is not startable in this step.')
+        action = copy.deepcopy(entry.get('action') or {})
+        args = {**action, 'request': request or action.get('request') or ''}
+        args.setdefault('files', [])
+        args.setdefault('reason', 'Scheduled or proposed work, started.')
+
+        def drop():
+            self.state['due'] = [e for e in self.state.get('due') or [] if e.get('run') != rid]
+
+        with self._state_lock:
+            existing = next((c for c in self.state['children'] if c.get('run') == rid or c.get('start') == rid), None)
+            if existing is not None and existing.get('status') in ('running', 'complete', 'interrupted'):
+                drop()
+                self._save()
+                return {'run': rid, 'child_id': existing['id'], 'mode': existing['action']['mode'],
+                        'status': 'started', 'note': 'Already started.'}
+        call_id = ((pending or {}).get('call') or {}).get('id') or f'{rid}_start'
+        holder = pending if pending is not None else {
+            'child_id': existing['id'] if existing is not None else None,
+            'call': {'id': call_id, 'type': 'function', 'function': {'name': 'start_run', 'arguments': {'run': rid}}}}
+        try:
+            target = self._delegate_target(args)
+        except (ValueError, TypeError, OSError):
+            target = None
+        blocker = self._blocked(args.get('mode'), target)
+        if blocker:
+            drop()
+            return self._blocked_result(blocker)
+        child = self._child(holder, args, fresh=True)
+        with self._state_lock:
+            child['start'] = rid
+            child['status'] = 'running'
+            child.setdefault('call_id', call_id)
+            self._save()
+        try:
+            value = self.delegate(copy.deepcopy(child['action']), child, self._save)
+        except (ValueError, OSError) as exc:
+            if child.get('job_id'):
+                raise
+            with self._state_lock:
+                child['status'] = 'complete'
+                child['result'] = {'status': 'invalid_action', 'error': str(exc)}
+                drop()
+                self._save()
+            return copy.deepcopy(child['result'])
+        if isinstance(value, dict) and value.get('status') == 'started' and value.get('run'):
+            with self._state_lock:
+                child['status'] = 'running'
+                child['run'] = value['run']
+                child.pop('start', None)
+                self._started_runs += 1
+                drop()
+                self._save()
+            return {'run': value['run'], 'child_id': child['id'], 'mode': child['action']['mode'],
+                    'status': 'started', 'note': 'Started in the background. Its result arrives in a later message.'}
+        with self._state_lock:
+            child['status'] = 'complete'
+            child['result'] = copy.deepcopy(value) if isinstance(value, dict) else {'status': 'failed'}
+            child['job_id'] = (value or {}).get('job_id') or child.get('job_id') or child['id']
+            child.pop('start', None)
+            drop()
+            self._save()
+        return {'run': rid, 'child_id': child['id'], 'mode': child['action']['mode'],
+                'result': copy.deepcopy(child['result'])}
 
     def _keep_wake(self):
         """Save what the hub gives a wake-up or resume step (``wake_inputs``: foreign messages, work updates) in the
@@ -3037,7 +3214,8 @@ class Orchestrator:
             if handoff is not None:
                 return handoff
             self._take_wake()
-            if self._started_runs:
+            self._start_due(exact_only=True)  # exact records start as saved, without a model call (3.4)
+            if self._started_runs and not self.state.get('due'):
                 return self._finish('waiting')  # the step ends once its work is started (5.2)
             # Old reading loops could use every call without retrying their empty
             # final answer. Permit one saved final-only rescue, without resetting
@@ -3055,8 +3233,10 @@ class Orchestrator:
             # empty/continuation recovery may follow; bad peers remain bounded.
             while self._call_room() or final_rescue:
                 final_rescue = False
-                qualified = (self._qualified_reference_answer() or self._document_answer()
-                             or self._revision_answer() or self._single_worker_answer() or self._proof_answer())
+                # While work is due, a predecessor's result is not answered verbatim: the due work starts first (3.4).
+                qualified = None if self.state.get('due') else (
+                    self._qualified_reference_answer() or self._document_answer()
+                    or self._revision_answer() or self._single_worker_answer() or self._proof_answer())
                 if qualified is not None:
                     return qualified
                 tools = self._tools() if self._action_room() else []
@@ -3082,7 +3262,7 @@ class Orchestrator:
                 if assistant.get('tool_calls'):
                     self._prepare_calls(assistant)
                     self._complete_pending(allow_tools=tools_enabled)
-                    if self._started_runs:
+                    if self._started_runs and not self.state.get('due'):
                         return self._finish('waiting')
                     if not tools_enabled:
                         return self._finish('incomplete', assistant['content'],
