@@ -153,9 +153,8 @@ jobs:
           cargo build --locked -p sqh-sandbox
           scratch="$RUNNER_TEMP/probe"; mkdir -m 700 "$scratch"
           if ! target/debug/sqh-sandbox probe --scratch "$scratch" && [ "$RUNNER_OS" = macOS ]; then
-            # Which Seatbelt operations are missing (see the script).
-            target/debug/sqh-sandbox profile --scratch "$scratch"
-            sandbox/ci/seatbelt-bisect.sh target/debug/sqh-sandbox "$scratch" || true
+            # Which Seatbelt rule closes what the probe found open (see the script).
+            sandbox/ci/seatbelt-diagnose.sh target/debug/sqh-sandbox "$scratch" "$SQH_TEST_PYTHON" || true
           fi
           cargo test --locked -p sqh-sandbox -- --test-threads 2
 
