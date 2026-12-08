@@ -1799,14 +1799,18 @@ class Hub:
         investigations = {c['id'] for c in chains if c.get('investigation') or store.investigation_run(chat, c['id'])}
         unrun = [c for c in paused_chains & investigations if store.investigation_run(chat, c) is None]
         paused_chains -= investigations
+        # The runs a paused chain already names (its delegation returned before the pause): its resume step does not
+        # delegate them again, so they resume here like any other run.
+        named = {child.get('run') for c in chains if c['id'] in paused_chains for child in c.get('children') or []
+                 if child.get('run')}
         handles, changes = {}, []
         for rid, r in seen.items():
             if not runs.resumable_by_all(r):
                 continue
             if r.get('kind') == 'delegated':
-                if (r.get('for') in paused_chains | investigations
+                if ((r.get('for') in paused_chains and rid not in named) or r.get('for') in investigations
                         or (r.get('origin') or {}).get('by') != 'step'):
-                    continue  # its chain's resume step, or its investigation, re-attaches it
+                    continue  # its chain's resume step (a pending delegation), or its investigation, re-attaches it
                 handle = self.runs.prepare_resume(chat_id, r)
                 if handle is None:
                     continue
