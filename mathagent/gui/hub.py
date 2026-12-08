@@ -4366,11 +4366,17 @@ class Hub:
                             'seconds': round(usage.get('seconds', 0), 1)}
 
     def _run_notes(self, chat_id, frozen, view, agent):
-        """The notes a run's worker receives when it starts or resumes: those frozen at its delegation, unless a note
-        among them was forgotten or changed since (memory.Memory.stale); then the notes as they are now. A record
-        saved without the list of the notes it holds gets the notes as they are now."""
+        """The notes a run's worker receives when it starts or resumes: none when the user switched notes off since;
+        those frozen at its delegation, unless a note among them was forgotten or changed since (memory.Memory.stale);
+        then the notes as they are now. A record saved without the list of the notes it holds gets the notes as they
+        are now."""
         notes = frozen.get('notes_context', '')
         if not notes:
+            return ''
+        # Notes switched off since the delegation (for everything or for the chain's project, post_message's rule):
+        # the worker gets none.
+        switches = memory.load_settings(self.base)
+        if not switches['enabled'] or (view.get('project_snapshot') or {}).get('id') in switches['projects_off']:
             return ''
         seen = frozen.get('notes_seen')
         current = self._memory(self.root, chat_id, view.get('project_snapshot'), conversations=False)
@@ -4382,6 +4388,9 @@ class Hub:
                           run=None):
         host = _ChatWorkerHost(self, task, root, chat_id, source_request, run=run)
         host.bind_child(child)
+        # An investigation's worker starts after waiting for its slot: notes switched off meanwhile leave the copy it
+        # reads (parent.agent.notes_context), as they leave the investigation's own next call.
+        parent._notes_dropped()
         return run_worker(host, parent, budget, action, child, save)
 
     @staticmethod

@@ -1438,7 +1438,9 @@ resume or wake-up step calls `Memory.stale`: when a note it holds was deleted or
 and the workers' notes are built again from the notes as they are, and the chain's `dropped_notes` keeps the memory
 exchanges naming that note out of its later requests (`orchestrator._without_note_paths`); otherwise the context
 stays frozen for the chain. A run's worker gets its frozen notes unless `Hub._run_notes` finds one stale. A
-checkpoint saved without `notes_seen` is built again.
+checkpoint saved without `notes_seen` is built again. Switched off: `Hub._run_notes` gives a run's worker no notes when
+Memory is off for everything or for the chain's project (post_message's rule), and `Hub._assistant_worker` calls
+`_notes_dropped` before an investigation's worker reads its parent's copy.
 
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
 (`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,

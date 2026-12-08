@@ -300,7 +300,8 @@ a project switched off neither keeps nor receives notes, not even those about yo
 and the other projects see neither its notes nor its earlier conversations. Project
 notebooks stay readable when you name the project, notes on or off: they are text you
 wrote. A switch takes effect at once: a turn already running saves nothing more and
-loses the notes it was given, as does one resumed afterwards.
+loses the notes it was given, as does one resumed afterwards, and so does a job
+it started that has not finished.
 
 **Forgetting.** "Forget that I …" deletes the note, with a **Removed from memory**
 line. Its **Undo**, like the Undo of an update, needs the earlier text, which is kept

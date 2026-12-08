@@ -40,7 +40,7 @@
   and a message sent with notes off keeps its later results out of memory too. Since every message counts, the
   Undo of a memory line can last only until the next message you send while work goes on. A note you delete or
   edit while a reply or a job of another conversation waits is not sent again from what that work saved: it
-  continues with the notes as they are.
+  continues with the notes as they are. A job that was waiting or paused when you switched notes off gets none.
 - **One set of controls per conversation.** Above the text box, **Pause all**, **Resume all** and **Stop all**
   are always there and act on everything the conversation runs. On the page of a job a conversation started,
   Pause, Resume and Stop act on the whole conversation too, and a job can no longer run twice (once from its page
