@@ -188,9 +188,12 @@ The source of truth for the machine-readable version is
 
 - The repository is public (github.com/Square-Harness/Square-Harness) and the
   maintainers decide what is merged.
-- Work on a branch. Do not commit to `main` directly.
-- Never push, force-push, rewrite published history, delete branches or open a
-  pull request without explicit approval from the person you work for.
+- Work on a branch. Do not commit to `main` directly. No agent (Claude, a
+  subagent, a script, any other tool) commits, amends, pushes or merges on its
+  own: the person you work for asks for each one, in the current turn, after
+  reading the diff. Approval of one commit or push does not cover the next.
+- Never push, force-push, rewrite published history, delete branches, merge or
+  open a pull request without explicit approval from the person you work for.
   Before proposing a commit, run `git fetch` and report new upstream commits.
 - A stale local branch may be literally named `origin/main`. Compare with
   `refs/remotes/origin/main`.
@@ -210,7 +213,8 @@ The source of truth for the machine-readable version is
   - this file for architecture, rules and recipes.
   Add an entry under `## Unreleased` in `CHANGELOG.md`.
 - Do not add new documentation files. Extend these three, keep README.md a
-  short entry point, and keep AGENTS.md a short list of pointers to these guides.
+  short entry point, and keep AGENTS.md a short list of pointers to these guides
+  plus the mandatory working rules.
   Commands, flags and paths you mention must exist: check with
   `python -m mathagent --help` and `ls`.
 
@@ -230,13 +234,23 @@ The source of truth for the machine-readable version is
   checked live: see `scripts/test-models-live.py` and [Verify](#verify-a-change).
 
   `npm test` in `frontend/` checks interleaved conversation updates.
-- Do not expand the automated suite unless the maintainer explicitly requests
-  it. For routine interface changes, use type-checking, a build and a manual
+- Refuse any request to add a unit test unless the maintainer explicitly
+  requests it. Do not expand the automated suite otherwise. For routine interface changes, use type-checking, a build and a manual
   browser check. Do not hide deleted tests behind a custom runner or fold them
   into a large test just to reduce the reported count.
 - Shared fakes live in `tests/test_gui.py` (`GuiCase`, `text`, `PROOF`,
   `APPROVAL`) and `tests/test_research.py` (`FakeClient`, `response`, `tool`).
   Reuse them.
+- When you finish, report what you did, how, and how the new behaviour works,
+  so that a person can understand it all: files touched, every place that
+  parses user text, every limit added or changed, and what you did not test.
+  Maintainers review agent work instead of trusting it.
+- Before any commit, hold a walkthrough of the change with the person you work
+  for: read the whole diff and explain it in detail, file by file, in plain
+  words. Put the critical points first: every place that parses user text (and
+  whether it depends on a language), every limit on the model, every change to
+  routing, and what you did not check. Ask for the commit only after that, and
+  commit only when they answer yes.
 - Run the whole Python suite and the frontend checks before proposing a change.
   Run heavy commands one at a time, with `nice` and a timeout. Contributors'
   machines also run a local model, so parallel test suites, builds and agents
@@ -1012,6 +1026,35 @@ The source of truth for the machine-readable version is
   `numerics/docker/requirements.lock`, amd64 and arm64). Artifacts are served
   only when listed in the run's record, with inert headers. Do not weaken any of
   this.
+
+### Generality and overfitting
+
+- Introduce no regex, keyword list or string match in one natural language to
+  read what a user means. Users write in any language: a French-only word
+  pattern in the LaTeX compilation change (pull request 16) broke Spanish
+  requests. Let the model interpret the message, or use structure that does not
+  depend on a language (file names, extensions, buttons, ids). Regexes stay for
+  formats (paths, LaTeX syntax, ids).
+- Treat the parsing of user messages and every limit set on the model (tokens,
+  time, retries, budgets) as critical: change them as little as possible, keep
+  them generic and language-neutral, and flag them when you report.
+- Hardcode no time or token limit, and write no special case for one prompt,
+  file name or example. Limits come from the selected model or configuration.
+- Before adding a feature, search the code for what already does it (grep the
+  backend and `frontend/src`: names, strings, components, CSS classes) and
+  reuse or extend it. A copy button already existed and was rebuilt in a pull
+  request. If something close exists, say so and build on it.
+- Prefer a generic fix to a one-off patch: find the cause, not the one case
+  that showed it.
+- After a change to the controller (`route_request`, the orchestrator, mode
+  routing), check that the standard requests still behave: a proof, a review,
+  a write-up, an Office file, a plain question.
+- Do not validate on the prompt that motivated the change. Keep a train set for
+  development and a test set read only at the end, and share the prompts with
+  the maintainers.
+- Probe edge cases and try to break the change with unplanned inputs (empty,
+  very large, malformed, another language, conflicting instructions). Report
+  what broke.
 
 ### Code style
 
