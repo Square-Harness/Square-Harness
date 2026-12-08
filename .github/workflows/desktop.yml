@@ -10,15 +10,20 @@ on:
   push:
     branches:
       - main
-      # Temporary, for debugging the desktop app before it is merged; remove when merging.
+      # Temporary, for testing the desktop app before it is merged; remove when merging.
       - standalone-app-version
+      - desktop-linux
     paths:
       - 'desktop/**'
+      - 'mathagent/**'
+      - 'pyproject.toml'
       - 'mathagent/numerics/docker/requirements.lock'
       - '.github/workflows/desktop.yml'
   pull_request:
     paths:
       - 'desktop/**'
+      - 'mathagent/**'
+      - 'pyproject.toml'
       - 'mathagent/numerics/docker/requirements.lock'
       - '.github/workflows/desktop.yml'
   release:
@@ -83,6 +88,27 @@ jobs:
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: cargo xtask package ${{ matrix.target }}
+      - name: Run the launcher's tests
+        working-directory: desktop
+        run: cargo test --workspace --locked
+      - name: Self-test the installed package
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist="desktop/dist/${{ matrix.target }}"
+          if [ "${{ matrix.platform }}" = macos ]; then
+            mount="$RUNNER_TEMP/dmg"
+            hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dist"/*.dmg
+            app="$RUNNER_TEMP/Square Harness.app"
+            cp -R "$mount/Square Harness.app" "$app"
+            hdiutil detach "$mount"
+            codesign --verify --deep --strict "$app"
+            "$app/Contents/MacOS/square-harness-desktop" --self-test
+          else
+            root="$RUNNER_TEMP/deb"
+            dpkg-deb -x "$dist"/*.deb "$root"
+            "$root/usr/bin/square-harness-desktop" --self-test
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: Square-Harness-${{ matrix.label }}
