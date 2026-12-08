@@ -67,6 +67,8 @@
 - The Document worker's card says when it plans and when it writes the file, instead of showing the last file it
   looked at, and it no longer looks through the folder when the request gives it no file. The steps of a Revise
   worker are named (reading the file, changing it, checking it).
+- C++ files named `.cc`, `.cxx`, `.hh` or `.hxx` and FreeFEM files (`.edp`, `.idp`) can be uploaded, opened
+  in the viewer, and read, written and edited by the model, like the other code files. Nothing is compiled or run.
 
 ## 1.2.0 — 2026-12-08
 

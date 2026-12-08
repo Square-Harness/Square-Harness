@@ -757,7 +757,8 @@ refused with a short message and the buttons redraw to the current state.
   below `--gui-root` (by default only the workspace itself). Other open tabs
   follow the new workspace and say so. Drop files onto the
   window to add them to the folder (`.tex .sty .cls .bib .md .txt .log .pdf`, code
-  such as `.py .jl .rs .c .cpp .r .m .js .sh`, data in `.json .yaml .toml .csv`,
+  such as `.py .jl .rs .c .h .cpp .cc .cxx .hpp .hh .hxx .edp .idp .r .m .js .sh`,
+  data in `.json .yaml .toml .csv`,
   and `.png .jpg` figures for write-ups; up to 20 MB). An existing file is never
   replaced: the new one is renamed. Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files
@@ -936,8 +937,9 @@ refused with a short message and the buttons redraw to the current state.
   on a trusted network, or through an SSH tunnel or a VPN.
 
 In a new workspace the model may list, search and read TeX and BibTeX, PDF,
-Markdown and text, code (Python, Julia, Rust, C and C++, R, MATLAB, JavaScript,
-shell) and data files. Folders with saved file-type restrictions keep those
+Markdown and text, code (Python, Julia, Rust, C and C++, FreeFEM, R, MATLAB,
+JavaScript, shell) and data files. Code in other languages than Python is read,
+written and edited, never compiled or run. Folders with saved file-type restrictions keep those
 choices. In an older restricted folder the new code group requires explicit
 permission through `POST /api/settings`. Explicitly attached files stay
 available to their conversation and its fresh review. You can ask Document
