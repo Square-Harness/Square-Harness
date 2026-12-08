@@ -3239,7 +3239,11 @@ class Orchestrator:
 
         with self._state_lock:
             existing = next((c for c in self.state['children'] if c.get('run') == rid or c.get('start') == rid), None)
-            if existing is not None and existing.get('status') in ('running', 'complete', 'interrupted'):
+            # A child still marked `start` without its run was saved before its delegation returned (a pause or a
+            # crash after the record started, STAGE3 10.2): delegating it again re-attaches that record.
+            reattach = (existing is not None and existing.get('status') == 'running' and existing.get('start') == rid
+                        and not existing.get('run'))
+            if existing is not None and existing.get('status') in ('running', 'complete', 'interrupted') and not reattach:
                 drop()
                 self._save()
                 return {'run': rid, 'child_id': existing['id'], 'mode': existing['action']['mode'],
@@ -3252,7 +3256,7 @@ class Orchestrator:
             target = self._delegate_target(args)
         except (ValueError, TypeError, OSError):
             target = None
-        blocker = self._blocked(args.get('mode'), target)
+        blocker = None if reattach else self._blocked(args.get('mode'), target)
         if blocker:
             drop()
             return self._blocked_result(blocker)
