@@ -2442,9 +2442,14 @@ rendered Markdown and KaTeX, not numbered lines. `ChatView` wraps each final Ass
 reply of an Assistant conversation in `[data-reply=<transcript index>]` (`display:
 contents`); a selection with both ends in one of them shows the button once the pointer
 is released (or on `selectionchange` without a pointer down). `quotedText` widens the
-range to whole formulas and writes each one as its TeX (KaTeX's `annotation`). In the
-bubble, Enter calls `onQuote` (the passage and the comment join `quotes`, shown by
-`QuoteChips` in the message box) and Ctrl/⌘+Enter calls `onSend`, which is
+range to whole formulas and writes each one as its TeX (KaTeX's `annotation`). The
+bubble recalls the passage with `Excerpt`: the passage rendered as Markdown, as in the
+reply, and laid on one line by CSS (its blocks `display: inline`, a quad apart), never
+flattened as text and parsed again (a passage that began with a list item became one long
+list item). `Excerpt` sets `reply-quote-clipped`, which fades the line's end, only when
+the line is wider than the bubble. In the bubble, Enter calls `onQuote` (the passage and
+the comment join `quotes`, shown by `QuoteChips` in the message box) and Ctrl/⌘+Enter
+calls `onSend`, which is
 `send(text, undefined, quote)`: the typed words are the message, sent with that passage
 and with the box's quotes and attachments, and the box's text stays (`sent` is empty).
 With an empty box, `send` makes the last comment the message (taken off its passage).

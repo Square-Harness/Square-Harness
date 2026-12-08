@@ -5,7 +5,7 @@
 // quoted in the next message with an optional comment, or answered at once (mathagent/quotes.py). The browser's own
 // selection is used: a reply is rendered Markdown and formulas, not numbered lines.
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { ReplyQuote } from '../api'
 import { CloseIcon, CommentAddIcon, ReplyIcon } from './Icons'
@@ -53,8 +53,23 @@ export function quotedText(range: Range): string {
   return textOf(wholeFormulas(range).cloneContents()).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
-/** A passage on one line, for the bubble's reminder of it: displayed formulas inline, lines joined. */
-const oneLine = (text: string) => text.replace(/\$\$([\s\S]*?)\$\$/g, (_, tex: string) => '$' + tex.trim() + '$').replace(/\s*\n\s*/g, ' ')
+/** The bubble's reminder of the passage, on one line: drawn as the reply drew it, its lines side by side a quad apart
+ * (ReplyQuote.css). When it is longer than the bubble, its end fades out; all of it is in the hover title. */
+function Excerpt({ text }: { text: string }) {
+  const box = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const element = box.current
+    if (!element) return
+    let live = true
+    const measure = () => { if (live) element.classList.toggle('reply-quote-clipped', element.scrollWidth > element.clientWidth + 1) }
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(element)
+    document.fonts?.ready.then(measure)
+    return () => { live = false; observer?.disconnect() }
+  }, [text])
+  return <div ref={box} className="reply-quote-excerpt" title={text}><Markdown quiet>{text}</Markdown></div>
+}
 
 type Picked = { reply: number; text: string; range: Range }
 
@@ -172,7 +187,7 @@ export function ReplySelection({ root, enabled, sendable, onQuote, onSend }: {
   const sendKeys = MAC ? '⌘↵' : 'Ctrl+↵'
   return createPortal(open
     ? <div ref={bubble} className="reply-quote-bubble" role="dialog" aria-label="Reply to this passage" style={place} onKeyDown={keys}>
-      <div className="reply-quote-excerpt" title={passage.text}><Markdown quiet>{oneLine(passage.text)}</Markdown></div>
+      <Excerpt text={passage.text} />
       <div className="reply-quote-row">
         <textarea ref={field} className="reply-quote-field" rows={1} value={comment} placeholder="Reply to the Assistant"
           aria-label="Your comment or reply about this passage" onChange={(event) => setComment(event.target.value)} />

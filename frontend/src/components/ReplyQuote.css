@@ -13,12 +13,23 @@
 .reply-quote-button { display: inline-flex; align-items: center; gap: 6px; background: var(--sheet); box-shadow: 0 6px 18px rgb(0 0 0 / 0.16); }
 .reply-quote-button:hover { background: linear-gradient(var(--hover), var(--hover)), var(--sheet); }
 
-.reply-quote-bubble { position: fixed; z-index: 40; display: grid; gap: 6px; width: min(520px, calc(100vw - 16px));
-  padding: 10px 10px 8px 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--sheet);
-  color: var(--text); box-shadow: 0 10px 28px rgb(0 0 0 / 0.2); font-family: var(--font-ui); }
-/* The passage, on one line, beside a bar. */
-.reply-quote-excerpt { padding-left: 10px; border-left: 3px solid var(--line-strong); color: var(--text-2); font: var(--small); }
-.reply-quote-excerpt p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reply-quote-bubble { position: fixed; z-index: 40; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px;
+  width: min(520px, calc(100vw - 16px)); padding: 10px 10px 8px 14px; border: 1px solid var(--line); border-radius: var(--r-card);
+  background: var(--sheet); color: var(--text); box-shadow: 0 10px 28px rgb(0 0 0 / 0.2); font-family: var(--font-ui); }
+/* The passage, on one line beside a bar, drawn as the reply drew it: its blocks (paragraphs, list items, headings,
+   table cells, displayed formulas) side by side, a quad apart. What does not fit fades out at the right
+   (reply-quote-clipped, set by Excerpt when the line is longer than the bubble). */
+.reply-quote-excerpt { min-width: 0; overflow: hidden; white-space: nowrap; padding-left: 10px; border-left: 3px solid var(--line-strong);
+  color: var(--text-2); font: var(--small); }
+.reply-quote-excerpt.reply-quote-clipped { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 4em), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 4em), transparent); }
+.reply-quote-excerpt .prose { display: inline; font: inherit; color: inherit; }
+.reply-quote-excerpt .prose :is(div, p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6, table, thead, tbody, tr, th, td) {
+  display: inline; margin: 0; padding: 0; border: 0; background: none; font-size: inherit; line-height: inherit; white-space: inherit; }
+.reply-quote-excerpt .prose :is(div, p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6, table, tr, th, td, .katex-display)
+  + :is(div, p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6, table, tr, th, td, .katex-display) { margin-inline-start: 1em; }
+.reply-quote-excerpt .katex-display, .reply-quote-excerpt .katex-display > .katex, .reply-quote-excerpt .katex-display > .katex > .katex-html {
+  display: inline; margin: 0; padding: 0; }
 .reply-quote-row { display: flex; align-items: flex-end; gap: 4px; }
 .reply-quote-field { flex: 1; min-width: 0; min-height: 36px; max-height: 40vh; padding: 7px 0; border: 0; outline: 0; resize: none;
   background: transparent; color: var(--text); font: var(--ui); field-sizing: content; }
@@ -46,7 +57,7 @@
 .reply-quote-text { grid-column: 1; min-width: 0; color: var(--text-2); font: var(--small); overflow-wrap: anywhere; cursor: pointer;
   max-height: 5.5em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 4.3em, transparent 5.5em); }
 .reply-quote-text:hover, .reply-quote-text:focus-visible { max-height: none; mask-image: none; color: var(--text); }
-.reply-quote-text .prose, .reply-quote-text p, .reply-quote-excerpt .prose, .reply-quote-excerpt p { font: inherit; margin: 0; }
-.reply-quote-text .katex-display, .reply-quote-excerpt .katex-display { margin: 2px 0; }
+.reply-quote-text .prose, .reply-quote-text p { font: inherit; margin: 0; }
+.reply-quote-text .katex-display { margin: 2px 0; }
 .reply-quote-comment { grid-column: 1; font: var(--small); color: var(--text); }
 .reply-quote .chip-remove { grid-column: 2; grid-row: 1; }
