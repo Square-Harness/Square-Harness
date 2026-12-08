@@ -8,11 +8,14 @@
  * `<span class="tok-…">` with a fixed class name.
  */
 
-export type Language = 'latex' | 'paper' | 'bibtex' | 'python' | 'julia' | 'rust' | 'javascript' | 'c' | 'shell' | 'json' | 'toml' | 'yaml'
+export type Language =
+  'latex' | 'paper' | 'bibtex' | 'python' | 'julia' | 'rust' | 'javascript' | 'c' | 'cpp' | 'freefem' | 'shell' | 'json' | 'toml' | 'yaml'
 
+// A `.h` header may be C or C++; as in VS Code, it is coloured as C++, whose words include almost all of C's.
 const EXTENSIONS: Record<string, Language> = {
   tex: 'latex', sty: 'latex', cls: 'latex', ltx: 'latex', bib: 'bibtex', py: 'python', jl: 'julia', rs: 'rust',
-  js: 'javascript', mjs: 'javascript', ts: 'javascript', c: 'c', h: 'c', cpp: 'c', hpp: 'c', sh: 'shell',
+  js: 'javascript', mjs: 'javascript', ts: 'javascript', c: 'c', h: 'cpp', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp',
+  hh: 'cpp', hxx: 'cpp', edp: 'freefem', idp: 'freefem', sh: 'shell',
   json: 'json', toml: 'toml', ini: 'toml', cfg: 'toml', yaml: 'yaml', yml: 'yaml',
 }
 
@@ -31,7 +34,7 @@ export function languageOf(name: string): Language | null {
 // The names a Markdown code fence gives a language (```julia) besides its file extension (```jl).
 const FENCE_NAMES: Record<string, Language> = {
   python: 'python', python3: 'python', julia: 'julia', rust: 'rust', javascript: 'javascript', typescript: 'javascript',
-  'c++': 'c', bash: 'shell', zsh: 'shell', shell: 'shell', latex: 'latex', bibtex: 'bibtex',
+  'c++': 'cpp', freefem: 'freefem', 'freefem++': 'freefem', bash: 'shell', zsh: 'shell', shell: 'shell', latex: 'latex', bibtex: 'bibtex',
 }
 
 /** The language of a code fence's info string (```cpp), or null when the block is shown as plain text. */
@@ -85,7 +88,8 @@ function words(re: string, language: {
   return {
     re, render: (match, context, previous) => {
       const word = match[0]
-      const kind = previous && language.declares?.[previous] ? language.declares[previous]
+      // A keyword after a declaring word keeps its own colour (`enum class Color`, `func real f`).
+      const kind = previous && language.declares?.[previous] && !keyword.has(word) && !storage.has(word) ? language.declares[previous]
         : keyword.has(word) ? 'keyword' : storage.has(word) ? 'storage' : constant.has(word) ? 'constant'
         : type.has(word) ? 'type' : builtin.has(word) || next(context, language.call || CALL) ? 'function'
         : language.capitalTypes && /^[A-Z]\w*[a-z]/.test(word) ? 'type' : ''
@@ -274,19 +278,70 @@ const JAVASCRIPT: Spec = {
   ],
 }
 
+// -- C (C23) and C++ (C++26): keywords from cppreference.com/w/c/keyword and /w/cpp/keyword --------------------
+
+// Digits with C23 / C++14 separators (1'000'000): a quote only between two digits, so `'` after a number stays a quote.
+const DEC = String.raw`\d(?:'?\d)*`, HEX = String.raw`[\da-fA-F](?:'?[\da-fA-F])*`
+const C_NUMBER = String.raw`(?:\b0[xX]${HEX}(?:\.(?:${HEX})?)?(?:[pP][+-]?\d+)?|\b0[bB][01](?:'?[01])*`
+  + String.raw`|\b${DEC}(?:\.(?:${DEC})?)?(?:[eE][+-]?\d+)?|(?<![\w.])\.${DEC}(?:[eE][+-]?\d+)?)`
+  + String.raw`(?:[uUlLzZ]+|[fF](?:16|32|64|128)?|[bB][fF]16)?`
+const C_FAMILY: Rule[] = [
+  ...C_COMMENTS,
+  { re: LINE_START + String.raw`#[ \t]*[A-Za-z]+`, kind: 'keyword' },
+  { re: String.raw`(?<=#[ \t]*(?:include|embed)[ \t]*)<[^>\n]*>`, kind: 'string' },
+  { re: String.raw`(?:u8|[uUL])?(?:"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])+')`, kind: 'string' },
+  { re: String.raw`\[\[[^[\]\n]*\]\]`, kind: 'macro' },  // attributes: [[nodiscard]] (no `[` inside, so a stray `[[` costs one short look)
+  { re: C_NUMBER, kind: 'number' },
+]
+const C_TYPES = 'size_t ptrdiff_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t'
+
 const C: Spec = {
   rules: [
-    ...C_COMMENTS,
-    { re: LINE_START + String.raw`#[ \t]*[A-Za-z]+`, kind: 'keyword' },
-    { re: String.raw`(?<=#[ \t]*include[ \t]*)<[^>\n]*>`, kind: 'string' },
-    { re: String.raw`"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])+'`, kind: 'string' },
-    { re: NUMBER + '[uUlLfF]*', kind: 'number' },
+    ...C_FAMILY,
     words(String.raw`[A-Za-z_]\w*`, {
-      keyword: 'if else for while do switch case default break continue return goto sizeof try catch throw',
-      storage: 'int char float double void long short signed unsigned const static extern struct union enum typedef auto register volatile inline bool class namespace template typename public private protected virtual using new delete operator constexpr noexcept explicit friend mutable override final',
-      constant: 'true false NULL nullptr this',
-      type: 'size_t ptrdiff_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t',
-      declares: { struct: 'type', class: 'type', enum: 'type', union: 'type' }, capitalTypes: true,
+      keyword: 'if else for while do switch case default break continue return goto sizeof alignof _Alignof typeof typeof_unqual static_assert _Static_assert _Generic',
+      storage: 'int char float double void long short signed unsigned const static extern struct union enum typedef auto register volatile inline restrict bool constexpr thread_local alignas _Alignas _Atomic _BitInt _Bool _Complex _Decimal32 _Decimal64 _Decimal128 _Imaginary _Noreturn _Thread_local',
+      constant: 'true false nullptr NULL',
+      type: C_TYPES,
+      declares: { struct: 'type', enum: 'type', union: 'type' }, capitalTypes: true,
+    }),
+  ],
+}
+
+// `final` and `override` are identifiers with a special meaning; `import`, `module`, `pre` and `post` too, but they are
+// common variable names, so they stay plain. C's `_Bool`-style keywords are added for C headers (`.h`): such names are
+// reserved in C++ as well.
+const CPP: Spec = {
+  rules: [
+    { re: String.raw`(?:u8|[uUL])?R"(?<delimiter>[^()\\\s"]{0,16})\([\s\S]*?(?:\)\k<delimiter>"|$)`, kind: 'string' },  // R"x(…)x"
+    ...C_FAMILY,
+    words(String.raw`[A-Za-z_]\w*`, {
+      keyword: 'if else for while do switch case default break continue return goto try catch throw co_await co_return co_yield sizeof alignof typeid decltype static_assert contract_assert requires and and_eq bitand bitor compl not not_eq or or_eq xor xor_eq const_cast dynamic_cast reinterpret_cast static_cast',
+      storage: 'alignas asm auto bool char char8_t char16_t char32_t wchar_t class concept const consteval constexpr constinit double enum explicit export extern float friend inline int long mutable namespace new delete noexcept operator private protected public register short signed static struct template thread_local typedef typename union unsigned using virtual void volatile override final _Alignas _Alignof _Atomic _BitInt _Bool _Complex _Decimal32 _Decimal64 _Decimal128 _Generic _Imaginary _Noreturn _Static_assert _Thread_local',
+      constant: 'true false nullptr this NULL',
+      type: C_TYPES,
+      declares: { struct: 'type', class: 'type', enum: 'type', union: 'type', concept: 'type', namespace: 'type' }, capitalTypes: true,
+    }),
+  ],
+}
+
+// -- FreeFEM: reserved words from its lexer (FreeFem-sources src/lglib/lg.ypp, src/fflib/lex.cpp), types, global
+// variables, finite elements and functions from doc.freefem.org/references (types, global-variables, functions) --------
+
+const FREEFEM: Spec = {
+  rules: [
+    ...C_COMMENTS,  // a `macro` ends at the next `//`, which is a comment
+    { re: String.raw`"(?:\\[\s\S]|[^"\\\n])*"?`, kind: 'string' },
+    // Fortran exponents (1d-6) are read as e; a trailing i makes the number imaginary (2i).
+    { re: String.raw`(?:\b\d+(?:\.\d*)?|(?<![\w.])\.\d+)(?:[eEdD][+-]?\d+)?i?`, kind: 'number' },
+    // Its lexer keeps `_` out of names (u_h is u, the operator _, h).
+    words(String.raw`[A-Za-z][A-Za-z0-9]*`, {
+      keyword: 'if else for while break continue return try catch throw end include load IFMACRO ENDIFMACRO',
+      storage: 'int bool real complex string mesh mesh3 meshS meshL fespace func matrix varf problem solve macro NewMacro EndMacro border ofstream ifstream',
+      constant: 'true false pi x y z N P label region area volume hTriangle lenEdge nuTriangle nuEdge nTonEdge edgeOrientation BoundaryEdge InternalEdge verbosity version ARGV CG GMRES LU Cholesky Crout sparsesolver cin cout endl',
+      type: 'P0 P03d P1 P13d P1dc P1b P1b3d P1bl P1bl3d P2 P23d P2b P2b3d P2dc P2h P3 P3dc P4 P4dc P0Edge P1Edge P2Edge P3Edge P4Edge P5Edge P1nc P2pnc P2Morley HCT P2BR RT0 RT03d RT0Ortho RT1 RT1Ortho RT2 RT2Ortho BDM1 BDM1Ortho Edge03d Edge13d Edge23d FEQF FEQF1 FEQF2 FEQF5 FEQF7 FEQF9 FEQF13d FEQF23d FEQF53d',
+      builtin: 'int1d int2d int3d intalledges intallfaces on dx dy dz dxx dxy dxz dyx dyy dyz dzx dzy dzz buildmesh square cube adaptmesh movemesh trunc plot convect jump interpolate change savemesh readmesh readmesh3 splitmesh emptymesh checkmovemesh LinearCG LinearGMRES AffineCG AffineGMRES NLCG BFGS EigenValue',
+      declares: { macro: 'function', NewMacro: 'function', func: 'function', problem: 'function', solve: 'function', varf: 'function', border: 'function', fespace: 'type' },
     }),
   ],
 }
@@ -340,7 +395,7 @@ const YAML: Spec = {
 
 const SPECS: Record<Language, Spec> = {
   latex: LATEX, paper: PAPER, bibtex: BIBTEX, python: PYTHON, julia: JULIA, rust: RUST, javascript: JAVASCRIPT, c: C,
-  shell: SHELL, json: JSON_SPEC, toml: TOML, yaml: YAML,
+  cpp: CPP, freefem: FREEFEM, shell: SHELL, json: JSON_SPEC, toml: TOML, yaml: YAML,
 }
 
 /** The text as HTML, coloured for its language. */

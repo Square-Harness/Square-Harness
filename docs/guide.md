@@ -712,7 +712,7 @@ refused with a short message and the buttons redraw to the current state.
   blocks have their own **Copy**. Selecting typeset mathematics and copying it
   gives its LaTeX between `$` signs.
 - **Code blocks are coloured** as in the file viewer when the block names its
-  language (```` ```julia ````, ```` ```cpp ````, ```` ```rust ````, ```` ```python ````, or a file
+  language (```` ```julia ````, ```` ```cpp ````, ```` ```freefem ````, ```` ```rust ````, ```` ```python ````, or a file
   extension such as ```` ```jl ````). A block with no language, or one the viewer does
   not colour, stays plain.
 - **The text box always works** in a conversation with the Assistant: jobs run in
@@ -814,7 +814,7 @@ refused with a short message and the buttons redraw to the current state.
   The file viewer shows a PDF in the browser's PDF viewer, fitted to the
   viewer's width (the PDF of a LaTeX source: see below), Markdown rendered with its mathematics, an image as is, and
   other text files as text, coloured as in VS Code for TeX, BibTeX, Python,
-  Julia, Rust, JavaScript, C and C++, shell, JSON, TOML and YAML. Archives and
+  Julia, Rust, JavaScript, C, C++ (a `.h` header as C++), FreeFEM, shell, JSON, TOML and YAML. Archives and
   other files are marked as not supported. The viewer can open and save text
   files up to the 20 MiB per-file upload allowance. To edit Markdown or text, click in the text
   (on a Markdown page, click the rendered text or **Edit**), type, then **Save**

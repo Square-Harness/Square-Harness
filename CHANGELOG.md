@@ -78,6 +78,9 @@
   Word and Excel files are no longer greyed out in the file dialog.
 - Code blocks in the conversation are coloured as in the file viewer when they name their language
   (```` ```julia ````, ```` ```cpp ````, ```` ```py ````…).
+- The file viewer colours C++ apart from C (templates, raw strings `R"(…)"`, digit separators `1'000`, attributes
+  `[[nodiscard]]`) and colours FreeFEM files (`.edp`, `.idp`): keywords, types, finite elements, global variables,
+  macros, `2i` and `1d-6` numbers. A `.h` header is coloured as C++. Code blocks named ```` ```freefem ```` are coloured too.
 
 ## 1.2.0 — 2026-12-08
 
