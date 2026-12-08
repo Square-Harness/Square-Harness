@@ -528,8 +528,7 @@ turned off and nothing runs unconfined; everything else works.
 
 - On Linux the sandbox uses Landlock and seccomp, built into the kernel: Linux
   5.13 or later with Landlock enabled (Ubuntu 22.04 and later, Debian 12 and
-  later). Before Linux 6.12, a computation can still send signals to your other
-  programs (not to the app); the status says so.
+  later).
 - On a Mac it uses the system's sandbox (Seatbelt), as macOS apps do.
 - Unlike Docker, `multiprocessing` pools and shared memory are not available;
   use NumPy's vectorized code or several runs instead. Changing a file's mode,

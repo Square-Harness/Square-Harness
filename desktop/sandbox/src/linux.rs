@@ -17,7 +17,9 @@ use seccompiler::{
 };
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 const LATEST: ABI = ABI::V6;
@@ -557,12 +559,208 @@ fn confine(job: &Job, filters: &Filters, nproc: u64) -> Result<Confined, String>
     Ok(confined)
 }
 
+/// The Landlock ABI of the running kernel (0 without Landlock).
+fn landlock_abi() -> i32 {
+    // landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<u8>(),
+            0usize,
+            1u32,
+        )
+    };
+    abi.max(0) as i32
+}
+
+/// The signal system calls, answered by the helper when the kernel cannot scope signals
+/// (Landlock before ABI 6): allowed only towards processes of the job.
+const SIGNAL_CALLS: [i64; 5] = [
+    libc::SYS_kill,
+    libc::SYS_tkill,
+    libc::SYS_tgkill,
+    libc::SYS_rt_sigqueueinfo,
+    libc::SYS_rt_tgsigqueueinfo,
+];
+
+#[cfg(target_arch = "x86_64")]
+const AUDIT_ARCH: u32 = 0xc000_003e;
+#[cfg(target_arch = "aarch64")]
+const AUDIT_ARCH: u32 = 0xc000_00b7;
+
+/// A filter that hands the signal calls to the helper (SECCOMP_RET_USER_NOTIF).
+fn signal_program() -> Vec<libc::sock_filter> {
+    let op = |code: u16, jt: u8, jf: u8, k: u32| libc::sock_filter { code, jt, jf, k };
+    let n = SIGNAL_CALLS.len() as u8;
+    let mut program = vec![
+        op(0x20, 0, 0, 4),              // A = arch
+        op(0x15, 0, n + 1, AUDIT_ARCH), // another arch: allow (the other filters decide)
+        op(0x20, 0, 0, 0),              // A = system call number
+    ];
+    for (i, call) in SIGNAL_CALLS.iter().enumerate() {
+        program.push(op(0x15, n - i as u8, 0, *call as u32));
+    }
+    program.push(op(0x06, 0, 0, libc::SECCOMP_RET_ALLOW));
+    program.push(op(0x06, 0, 0, libc::SECCOMP_RET_USER_NOTIF));
+    program
+}
+
+/// In the confined child: install the signal filter and send its listener to the helper.
+fn hand_signals_to_helper(channel: RawFd) -> Result<(), String> {
+    let program = signal_program();
+    let fprog = libc::sock_fprog {
+        len: program.len() as u16,
+        filter: program.as_ptr() as *mut libc::sock_filter,
+    };
+    let listener = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
+            &fprog as *const libc::sock_fprog,
+        )
+    };
+    if listener < 0 {
+        return Err(format!(
+            "seccomp listener: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let listener = listener as RawFd;
+    unsafe {
+        let mut byte = [0u8; 1];
+        let mut iov = libc::iovec {
+            iov_base: byte.as_mut_ptr().cast(),
+            iov_len: 1,
+        };
+        let space = libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as usize;
+        let mut control = vec![0u8; space];
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &mut iov;
+        message.msg_iovlen = 1;
+        message.msg_control = control.as_mut_ptr().cast();
+        message.msg_controllen = space as _;
+        let header = libc::CMSG_FIRSTHDR(&message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
+        std::ptr::write_unaligned(libc::CMSG_DATA(header).cast::<RawFd>(), listener);
+        if libc::sendmsg(channel, &message, 0) != 1 {
+            return Err(format!(
+                "seccomp listener handoff: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        libc::close(listener);
+    }
+    Ok(())
+}
+
+/// In the helper: receive the listener the child sent (None when it failed before).
+fn receive_listener(channel: &UnixStream) -> Option<OwnedFd> {
+    let _ = channel.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+    unsafe {
+        let mut byte = [0u8; 1];
+        let mut iov = libc::iovec {
+            iov_base: byte.as_mut_ptr().cast(),
+            iov_len: 1,
+        };
+        let space = libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as usize;
+        let mut control = vec![0u8; space];
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &mut iov;
+        message.msg_iovlen = 1;
+        message.msg_control = control.as_mut_ptr().cast();
+        message.msg_controllen = space as _;
+        if libc::recvmsg(channel.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) != 1 {
+            return None;
+        }
+        let header = libc::CMSG_FIRSTHDR(&message);
+        if header.is_null()
+            || (*header).cmsg_level != libc::SOL_SOCKET
+            || (*header).cmsg_type != libc::SCM_RIGHTS
+        {
+            return None;
+        }
+        let fd = std::ptr::read_unaligned(libc::CMSG_DATA(header).cast::<RawFd>());
+        Some(OwnedFd::from_raw_fd(fd))
+    }
+}
+
+/// Whether `pid` (a process or a thread) belongs to the job: the helper's process group.
+fn in_job(pid: libc::pid_t, helper: libc::pid_t) -> bool {
+    if pid <= 0 || pid == helper {
+        return false;
+    }
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().nth(2).map(str::to_string))
+        })
+        .and_then(|group| group.parse::<libc::pid_t>().ok())
+        == Some(helper)
+}
+
+/// The helper's answer to every signal call of the job, until the job is gone.
+fn answer_signals(listener: OwnedFd, helper: libc::pid_t) {
+    loop {
+        let mut wait = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut wait, 1, -1) } < 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return;
+        }
+        if wait.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+            return;
+        }
+        let mut request: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::ioctl(
+                listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_RECV,
+                &mut request,
+            )
+        } != 0
+        {
+            continue; // Interrupted, or the caller died meanwhile.
+        }
+        // kill, tkill, tgkill and the rt_* calls all name the target first.
+        let target = request.data.args[0] as u32 as i32;
+        let allowed = in_job(target, helper);
+        let mut response = libc::seccomp_notif_resp {
+            id: request.id,
+            val: 0,
+            error: if allowed { 0 } else { -libc::EPERM },
+            flags: if allowed {
+                libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32
+            } else {
+                0
+            },
+        };
+        unsafe {
+            libc::ioctl(
+                listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_SEND,
+                &mut response,
+            )
+        };
+    }
+}
+
 /// Prepared in the helper before `fork`.
 pub struct Launch {
     job: Job,
     exec: Exec,
     filters: Filters,
     nproc: u64,
+    /// (child end, helper end) when the helper answers the job's signals.
+    signals: Option<(UnixStream, UnixStream)>,
 }
 
 impl Launch {
@@ -576,11 +774,32 @@ impl Launch {
             &job.environment(),
         );
         let nproc = user_tasks() + job.processes + 64;
+        let signals = if job.vet_signals || landlock_abi() < 6 {
+            Some(UnixStream::pair().unwrap_or_else(|e| unavailable(&format!("socketpair: {e}"))))
+        } else {
+            None
+        };
         Launch {
             job: job.clone(),
             exec,
             filters,
             nproc,
+            signals,
+        }
+    }
+
+    /// In the helper after `fork`: answer the job's signal calls from a thread.
+    pub fn after_fork(&mut self, helper: libc::pid_t) {
+        if let Some((child_end, helper_end)) = self.signals.take() {
+            drop(child_end);
+            match receive_listener(&helper_end) {
+                Some(listener) => {
+                    std::thread::spawn(move || answer_signals(listener, helper));
+                }
+                None => {
+                    // The child failed before it could hand over (it reports why and exits).
+                }
+            }
         }
     }
 
@@ -593,6 +812,11 @@ impl Launch {
         }
         if let Err(e) = confine(&self.job, &self.filters, self.nproc) {
             child_fail("confinement", e);
+        }
+        if let Some((child_end, _)) = &self.signals {
+            if let Err(e) = hand_signals_to_helper(child_end.as_raw_fd()) {
+                child_fail("signal check", e);
+            }
         }
         close_from(3);
         let error = self.exec.exec();
@@ -623,7 +847,14 @@ pub fn probe(job: &Job) -> serde_json::Value {
                 let mut value =
                     crate::probe_attempts(&fixture.outside, &fixture.inside, Some(parent));
                 value["landlock_abi"] = confined.abi.into();
-                value["signals_scoped"] = confined.signals_scoped.into();
+                // Before ABI 6 the helper answers each signal of a run (see answer_signals).
+                value["signals_scoped"] = true.into();
+                value["signals_by"] = if confined.signals_scoped {
+                    "landlock"
+                } else {
+                    "helper"
+                }
+                .into();
                 value["tcp_restricted"] = confined.tcp_restricted.into();
                 value
             }
@@ -653,7 +884,12 @@ pub fn probe(job: &Job) -> serde_json::Value {
     let mut extra = serde_json::json!({
         "kernel": fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim(),
     });
-    for key in ["landlock_abi", "signals_scoped", "tcp_restricted"] {
+    for key in [
+        "landlock_abi",
+        "signals_scoped",
+        "signals_by",
+        "tcp_restricted",
+    ] {
         if let Some(value) = attempts.as_object_mut().and_then(|o| o.remove(key)) {
             extra[key] = value;
         }

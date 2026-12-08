@@ -180,7 +180,7 @@ class LocalExecutor(SandboxExecutor):
                 'packages': packages, 'content': digest.hexdigest(), 'concurrency': self.concurrency,
                 'system': report.get('system'), 'architecture': report.get('architecture'),
                 'kernel': report.get('kernel') or report.get('macos'),
-                'landlock_abi': report.get('landlock_abi'), 'signals_scoped': report.get('signals_scoped'),
+                'landlock_abi': report.get('landlock_abi'), 'signals_scoped': report.get('signals_scoped'), 'signals_by': report.get('signals_by'),
                 'checks': report.get('checks')}
 
     def _prepare_template(self, helper):

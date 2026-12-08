@@ -1027,7 +1027,9 @@ The source of truth for the machine-readable version is
     setsid/setpgid, x32 calls; prlimit, priorities and scheduling of the caller
     only; no signal to the own group, the helper or its parent; chmod, chown,
     xattr and utime calls succeed without effect because Landlock does not check
-    them);
+    them); before ABI 6 (no signal scoping) the signal calls go to the helper
+    (seccomp user notification), which lets through only those aimed at the
+    job's process group (`--vet-signals` forces this, for tests);
   - macOS: a deny-default Seatbelt profile through `/usr/bin/sandbox-exec`
     (read and map: system runtime and `--read` paths; read/write: scratch; no
     network; signals and process info within the sandbox; a short list of
@@ -1044,8 +1046,7 @@ The source of truth for the machine-readable version is
   `python_lab` (`backend`, `state`, `reason`), and the launcher shows the same
   probe on its folder page and in **Workspace → Python Lab Status**. Known
   differences from Docker: no `/dev/shm` (no `multiprocessing` pools), disk use is
-  sampled every 0.2 s (one file is capped by RLIMIT_FSIZE), and before Landlock
-  ABI 6 a run can signal the user's other processes. Tests:
+  sampled every 0.2 s (one file is capped by RLIMIT_FSIZE). Tests:
   `SQH_REQUIRE_PYTHON=1 cargo test -p sqh-sandbox` from `desktop/` (one test per
   escape); CI runs them on both Macs and Ubuntu 22.04/24.04 with a plain Python.
 

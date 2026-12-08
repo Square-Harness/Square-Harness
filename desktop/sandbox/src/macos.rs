@@ -279,6 +279,9 @@ impl Launch {
         }
     }
 
+    /// Nothing to set up in the helper on macOS (signals stay within the sandbox).
+    pub fn after_fork(&mut self, _helper: libc::pid_t) {}
+
     pub fn start_in_child(&self, helper: libc::pid_t) -> ! {
         if unsafe { libc::getppid() } != helper {
             unsafe { libc::_exit(crate::UNAVAILABLE) };

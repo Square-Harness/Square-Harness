@@ -579,3 +579,55 @@ fn a_process_in_a_new_session_does_not_outlive_the_job() {
         "process {pid} outlived the job"
     );
 }
+
+/// As on kernels before Landlock ABI 6, where the helper answers every signal of the job.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_helper_lets_signals_reach_only_the_job() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new();
+    let mut other = Command::new("sleep").arg("60").spawn().unwrap();
+    let code = r#"
+import os, signal, sys, threading, time
+other = int(sys.argv[1])
+child = os.fork()
+if child == 0:
+    time.sleep(60); os._exit(0)
+os.kill(child, signal.SIGTERM)
+_, status = os.waitpid(child, 0)
+print('child', os.WTERMSIG(status) if os.WIFSIGNALED(status) else None)
+signal.signal(signal.SIGUSR1, lambda *a: print('own thread got it', flush=True))
+signal.pthread_kill(threading.main_thread().ident, signal.SIGUSR1)
+os.kill(os.getpid(), 0); print('self ok')
+for name, fn in [('other', lambda: os.kill(other, signal.SIGKILL)),
+                 ('other-probe', lambda: os.kill(other, 0)),
+                 ('init', lambda: os.kill(1, 0))]:
+    try:
+        fn(); print('ESCAPE', name)
+    except Exception as e:
+        print('refused', name, type(e).__name__)
+"#;
+    let output = run(
+        &python,
+        &scratch,
+        &["--vet-signals"],
+        code,
+        &[&other.id().to_string()],
+    );
+    let text = stdout(&output);
+    assert!(text.contains("child 15"), "{text}");
+    assert!(text.contains("own thread got it"), "{text}");
+    assert!(text.contains("self ok"), "{text}");
+    for check in ["other", "other-probe", "init"] {
+        assert!(
+            text.contains(&format!("refused {check} ")),
+            "{check} was not refused:\n{text}"
+        );
+    }
+    assert!(
+        other.try_wait().unwrap().is_none(),
+        "the other program died"
+    );
+    other.kill().unwrap();
+    let _ = other.wait();
+}

@@ -27,8 +27,8 @@ fn summary(report: &Value) -> String {
                 report["kernel"].as_str().unwrap_or("?"),
                 report["landlock_abi"]
             );
-            if report["signals_scoped"] != true {
-                text.push_str("; this kernel cannot keep it from signalling your other programs");
+            if report["signals_by"] == "helper" {
+                text.push_str("; signals checked by the app");
             }
             text
         }

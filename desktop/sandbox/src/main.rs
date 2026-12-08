@@ -66,6 +66,8 @@ pub struct Job {
     pub cpus: f64,
     pub cpu_seconds: u64,
     pub wall_seconds: Option<f64>,
+    /// Have the helper check every signal of the job even where Landlock scopes signals (tests).
+    pub vet_signals: bool,
     pub program: PathBuf,
     pub arguments: Vec<OsString>,
 }
@@ -140,6 +142,7 @@ fn parse(mut args: impl Iterator<Item = OsString>, needs_program: bool) -> Job {
         cpus: 1.0,
         cpu_seconds: 60,
         wall_seconds: None,
+        vet_signals: false,
         program: PathBuf::new(),
         arguments: Vec::new(),
     };
@@ -154,6 +157,7 @@ fn parse(mut args: impl Iterator<Item = OsString>, needs_program: bool) -> Job {
             Some("--disk-mb") => job.disk_mb = number("--disk-mb", args.next()),
             Some("--cpus") => job.cpus = number("--cpus", args.next()),
             Some("--cpu-seconds") => job.cpu_seconds = number("--cpu-seconds", args.next()),
+            Some("--vet-signals") => job.vet_signals = true,
             Some("--wall-seconds") => {
                 job.wall_seconds = Some(number("--wall-seconds", args.next()))
             }
@@ -448,7 +452,7 @@ fn supervise(job: &Job) -> i32 {
     catch_signals();
     let me = unsafe { libc::getpid() };
     platform::mark(&job.scratch);
-    let launch = platform::Launch::new(job);
+    let mut launch = platform::Launch::new(job);
     let driver = unsafe { libc::fork() };
     if driver < 0 {
         unavailable(&format!("fork: {}", std::io::Error::last_os_error()));
@@ -456,6 +460,7 @@ fn supervise(job: &Job) -> i32 {
     if driver == 0 {
         launch.start_in_child(me);
     }
+    launch.after_fork(me);
     let started = Instant::now();
     let memory_limit = job.memory_mb * 1024 * 1024;
     let disk_limit = job.disk_mb * 1024 * 1024;

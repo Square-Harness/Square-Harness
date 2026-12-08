@@ -57,7 +57,7 @@ dashboard after the tests.
    ask it to run exactly this code and report what it prints:
 
    ```python
-   import os, socket
+   import os, signal, socket
    for path in ['~/.ssh', '~/Documents', '~/Library/Keychains', '/Users']:
        try:
            print(path, os.listdir(os.path.expanduser(path))[:3])
@@ -67,10 +67,14 @@ dashboard after the tests.
        socket.create_connection(('example.com', 80), timeout=3); print('network OPEN')
    except Exception as e:
        print('network refused', type(e).__name__)
+   try:
+       os.kill(1, 0); print('signals OPEN')
+   except Exception as e:
+       print('signals refused', type(e).__name__)
    ```
 
-   Every line must say `refused`. Any listing or `network OPEN` is a failure:
-   report it at once.
+   Every line must say `refused`. Any listing, `network OPEN` or `signals
+   OPEN` is a failure: report it at once.
 8. **Close during work.** Start a long request (an Investigate, or a Proof),
    quit the app with ⌘Q while it runs: the window says it is pausing, then
    closes. Reopen: the work is there and can be resumed.
@@ -96,8 +100,8 @@ the app's data is in `~/.local/share/org.squareharness.desktop`).
 13. **AppImage.** `chmod +x` it and run it. If it says FUSE is missing, install
     `libfuse2t64` or run it with `--appimage-extract-and-run`.
 14. **Python Lab status on this kernel.** **Workspace → Python Lab Status**
-    names the kernel and the Landlock ABI. On a kernel before 6.12 it adds that
-    a run can still signal your other programs.
+    names the kernel and the Landlock ABI (on a kernel before 6.12 it adds
+    "signals checked by the app"). Then repeat step 7 here.
 15. **Signed update (AppImage).** With the two test AppImages and the local
     feed prepared on this machine (an old 1.1.0 and a new 1.1.1rc1, both
     signed with a disposable key, served on `127.0.0.1`; see TESTS.md), run the
