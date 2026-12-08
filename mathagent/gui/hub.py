@@ -1812,6 +1812,11 @@ class Hub:
                 if ((r.get('for') in paused_chains and rid not in named) or r.get('for') in investigations
                         or (r.get('origin') or {}).get('by') != 'step'):
                     continue  # its chain's resume step (a pending delegation), or its investigation, re-attaches it
+                refusal = self._endpoint_refusal(r, chat)
+                if refusal is not None:
+                    # Saved for another model endpoint: it stays paused with the reason, never sent here unasked.
+                    changes.append((rid, 'hold_endpoint', {'error': refusal}, None))
+                    continue
                 handle = self.runs.prepare_resume(chat_id, r)
                 if handle is None:
                     continue
@@ -3752,6 +3757,8 @@ class Hub:
                         'personal_context': personal_context,
                         'notes_context': '' if parent._notes_dropped() else main.notes_context,
                         **({'notes_seen': dict(main.memory.seen)} if main.memory is not None else {}),
+                        # Its destination, as the chain was saved with it: never resumed on another endpoint.
+                        'transport': copy.deepcopy(parent.state.get('transport')),
                         'selected_only': selected_only, 'source_request': source_request,
                         'reasoning_effort': task.reasoning_effort, 'concurrency': concurrency})
                 return self.runs.delegate_blocking(
@@ -4335,6 +4342,11 @@ class Hub:
         child = copy.deepcopy(record.get('checkpoint') or {})
         if not child.get('action'):
             raise ValueError('This run has no saved work to continue.')
+        refusal = self._endpoint_refusal(record, {} if 'transport' in frozen else store.load_chat(self.root, chat_id))
+        if refusal is not None:
+            # Before any model client exists: the run pauses by itself with the reason (Resume all checks first).
+            return {'status': 'failed', 'answer': '', 'warnings': [refusal['message']], 'error': refusal,
+                    'job_id': child.get('job_id')}
         agent, _ = self._engine(handle, mode='explore', think=False, source_request=frozen.get('source_request') or '')
         agent.personal_context = frozen.get('personal_context', '')
         agent.notes_context = self._run_notes(chat_id, frozen, view, agent)
@@ -4364,6 +4376,21 @@ class Hub:
             usage = budget.snapshot()
             handle.usage = {'input_tokens': usage.get('input_tokens', 0), 'output_tokens': usage.get('measured_tokens', 0),
                             'seconds': round(usage.get('seconds', 0), 1)}
+
+    def _endpoint_refusal(self, record, chat):
+        """Why a delegated run cannot be sent to the current model endpoint (an error for its record), or None. Its
+        destination is the one its chain was saved with (frozen at delegation; for a record saved before that, its
+        chain's), compared as a chain's resume compares it (check_assistant_transport). A record whose destination
+        is unknown is not refused."""
+        saved = (record.get('frozen') or {}).get('transport')
+        if saved is None and record.get('for'):
+            saved = (store.chain_state(chat, record.get('for')) or {}).get('transport')
+        if not isinstance(saved, dict) or saved == assistant_transport(self.args):
+            return None
+        return {'code': 'provider_changed', 'retryable': True,
+                'message': (f'Resume this job with its original --backend {saved.get("backend")}, --api-profile '
+                            f'{saved.get("api_profile")} and --host {saved.get("host")}: its saved work is not sent '
+                            'to another model endpoint. Resume all tries again.')}
 
     def _run_notes(self, chat_id, frozen, view, agent):
         """The notes a run's worker receives when it starts or resumes: none when the user switched notes off since;

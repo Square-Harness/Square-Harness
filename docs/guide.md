@@ -1085,7 +1085,8 @@ message that declines it ("do not run code", "by hand").
    pauses a job (busy, rate limit), a line or the Assistant says so, and
    **Resume all** continues it. After a restart, work that was running comes
    back paused and nothing starts until **Resume all**; work begun on another
-   model endpoint waits, with a line saying why, until you resume it there.
+   model endpoint waits, with a line (or, for a job, its card) saying why, until
+   you resume it there.
 4. **In words**, you can ask the Assistant to pause, stop, start, schedule or
    cancel a job ("pause the proof", "don't run the write-up"). It acts only when
    you ask, and says what now waits for you.

@@ -40,7 +40,8 @@ REASONS = ('slot', 'resume', 'user', 'interrupted', 'retryable_error', 'error', 
            'after', 'due', 'predecessor_stopped', 'expired', 'skipped')
 KINDS = ('delegated', 'card', 'page', 'investigation')
 EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', 'pause_by_itself', 'resume',
-          'orphaned', 'reconcile', 'wait_file', 'propose', 'schedule', 'due', 'hold_after', 'start', 'cancel')
+          'orphaned', 'reconcile', 'wait_file', 'propose', 'schedule', 'due', 'hold_after', 'start', 'cancel',
+          'hold_endpoint')
 # Fields a record may hold. A record never carries context, notes or tool results (see the module docstring).
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
@@ -241,6 +242,12 @@ def _transition(record, event, *, reason, error, value, result, target, after, n
             raise Refused('not_paused')
         new.update(state='waiting', reason='resume', error=None, value=None, boot=boot, stop_requested=False)
         actions = ('resume_carrier',)
+    elif event == 'hold_endpoint':
+        # Resume all of a paused delegated run saved for another model endpoint: it stays paused, its card says why
+        # (`error`), and nothing is sent; Resume all tries again (Hub._endpoint_refusal).
+        if state != 'paused':
+            raise Refused('not_paused')
+        new.update(reason='retryable_error', error=copy.deepcopy(error))
     elif event == 'orphaned':
         if state not in ACTIVE:
             raise Refused('impossible')

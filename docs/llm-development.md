@@ -1440,7 +1440,11 @@ exchanges naming that note out of its later requests (`orchestrator._without_not
 stays frozen for the chain. A run's worker gets its frozen notes unless `Hub._run_notes` finds one stale. A
 checkpoint saved without `notes_seen` is built again. Switched off: `Hub._run_notes` gives a run's worker no notes when
 Memory is off for everything or for the chain's project (post_message's rule), and `Hub._assistant_worker` calls
-`_notes_dropped` before an investigation's worker reads its parent's copy.
+`_notes_dropped` before an investigation's worker reads its parent's copy. Endpoints: a delegated run's `frozen`
+keeps its chain's `transport`; Resume all compares it with the current one (`Hub._endpoint_refusal`, as
+`check_assistant_transport` does; a record without it uses its chain's) and, on a mismatch, writes `hold_endpoint`
+instead of `resume`: the run stays `paused/retryable_error` with a `provider_changed` error its card shows, nothing
+is launched, and Resume all tries again. `Hub._run_delegated` checks the same before building its client.
 
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
 (`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,
