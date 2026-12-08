@@ -67,7 +67,33 @@ def instructions(fmt):
             'citation that they do not give; where the objective asks for one that is missing, write a short TODO '
             'note in its place. Your final answer is the complete content of the file and nothing else: no '
             'introduction, no closing remark, no code fence around it. Give the document a title in its own syntax '
-            '(a # heading, \\title, a comment line) when the format has one: the file is named after it.')
+            '(a # heading, \\title, a comment line) when the format has one: the file is named after it. '
+            'When you left such a TODO note, add after the file one last line that starts with MISSING: and lists '
+            'what is missing, separated by semicolons, each as its kind (proof, reference, value or other), a colon '
+            'and a few words; the harness removes that line and passes it on, so that the missing content can be '
+            'obtained. Leave the line out when nothing is missing.')
+
+
+_MISSING_LINE = re.compile(r'\n[ \t]*MISSING:[ \t]*(?P<items>[^\n]*)\s*\Z')
+NEED_KINDS = ('proof', 'reference', 'value', 'other')
+
+
+def take_needs(answer):
+    """The worker's answer without its closing MISSING line, and what that line lists: [{'kind', 'what'}] (the
+    content the objective asked for and no result gave, which the file marks with a TODO note)."""
+    text = answer.replace('\r\n', '\n').rstrip()
+    found = _MISSING_LINE.search(text)
+    if not found:
+        return answer, []
+    needs = []
+    for item in found.group('items').split(';'):
+        kind, _, what = item.partition(':')
+        if not what.strip():
+            kind, what = 'other', item
+        if what.strip():
+            kind = kind.strip().lower()
+            needs.append({'kind': kind if kind in NEED_KINDS else 'other', 'what': what.strip()})
+    return text[:found.start()], needs
 
 
 def take_document(answer, fmt):

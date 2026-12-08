@@ -48,10 +48,10 @@ from ..workers import REVIEW_MODES, run_worker
 from ..refcheck import CheckRunner, nested_checker, precise_reference_request
 from ..review import ReviewBase, runner_class as review_runner, runner_for_state, full_review_requested
 from ..style import StyleRunner, load_choice, style_path
-from ..source_tasks import excludes_external_sources, explore_sources, named_explore_sources, requests_workspace_search
+from ..source_tasks import RESTRICTIONS, restrict, excludes_external_sources, explore_sources, named_explore_sources, requests_workspace_search
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
-from ..router import JOB_MODES
+from ..router import JOB_MODES, reviewed_proof
 from ..orchestrator import (DEFAULT_ACTIONS, MAIN_PREDICT, TALK_DESIGN, WRITEUP_NEEDS, WorkerInterrupted, assistant_transport,
                             check_assistant_transport, talk_step)
 from ..numerics import PythonSandbox
@@ -80,9 +80,11 @@ VARIANT_LABELS = {'review': 'Review', 'journal': 'Review', 'typos': LABELS['typo
 class _ChatWorkerHost:
     """GUI effects used by the shared worker adapter."""
 
-    def __init__(self, hub, task, root, chat_id, request, run=None):
+    def __init__(self, hub, task, root, chat_id, request, run=None, restriction=None):
         self.hub, self.task, self.root, self.chat_id, self.request = hub, task, root, chat_id, request
-        self.online = not excludes_external_sources(request)
+        # `restriction`: what the routing step read in the request (source_tasks.RESTRICTIONS); None: read the wording.
+        self.restriction = restriction if restriction in RESTRICTIONS else None
+        self.online = self.restriction == 'none' if self.restriction else not excludes_external_sources(request)
         # With a run (runs.RunHandle) the worker stops on the run's own cancel; the turn stays its owner.
         self.run = run
         self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, (run.cancel if run else task.cancel)
@@ -94,7 +96,8 @@ class _ChatWorkerHost:
         return projects.context(snapshot)
 
     def engine(self, mode):
-        return self.hub._engine(self.run or self.task, mode=mode, source_request=self.request)[0]
+        return self.hub._engine(self.run or self.task, mode=mode, source_request=self.request,
+                                restriction=self.restriction)[0]
 
     def bind_sandbox(self, skill, *, routed):
         return self.hub.sandbox.bind(skill, self.root, explicit=not routed, routed=routed, cancel=self.cancel,
@@ -2413,7 +2416,7 @@ class Hub:
 
     # -- engine construction (mirrors the terminal interface) ----------
 
-    def _engine(self, task, *, mode='prove', think=None, ctx=None, source_request=''):
+    def _engine(self, task, *, mode='prove', think=None, ctx=None, source_request='', restriction=None):
         model = self.selected_model(task.model)
         args = self.model_args(model)
         context, predict = ctx or args.ctx, args.predict
@@ -2424,6 +2427,7 @@ class Hub:
         library = LiteratureTools(self.root, online=not excludes_external_sources(source_request),
                                   max_requests=args.research_requests if args.research_requests is not None else UNLIMITED_SOURCE,
                                   max_chars=args.research_chars)
+        restrict(library, restriction)  # stated by the routing step: it replaces the reading of the wording
         # Proof and Explore can use the configured automatic numerical sandbox.
         numerics = (self.sandbox.automatic_session(self.root, cancel=task.cancel, ctx=context)
                     if mode in ('explore', 'prove') else None)
@@ -3761,6 +3765,31 @@ class Hub:
                         **{name: text[:room] for name, text in saved.items()},
                         **({'cut': cut, 'note': 'The saved text is longer than one result.'} if cut else {})}
             main.earlier_result = earlier_result
+
+            def used_result(run):
+                """What a task planned on an earlier run of this conversation receives (routing's `uses`): its skill,
+                how it ended and its saved text; for a Proof, whether its review accepted it and what it ended with."""
+                try:
+                    record = self._model_runs(store.load_chat(root, chat_id)).get(run)
+                except (OSError, ValueError, store.NotFound):
+                    return None
+                if not isinstance(record, dict) or record.get('state') != 'finished':
+                    return None
+                saved = earlier_result(None, run=run) or {}
+                text = next((saved[key] for key in ('answer', 'report') if isinstance(saved.get(key), str)
+                             and saved[key].strip()), '')
+                found = {'run': run, 'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
+                         'mode': record.get('skill'), 'text': text,
+                         'outcome': (record.get('result') or {}).get('outcome') or 'finished'}
+                if record.get('skill') == 'prove':
+                    proof = self._saved_proof(record) or {}
+                    accepted = reviewed_proof(proof)
+                    found.update(accepted=bool(accepted), text=accepted or proof.get('answer') or text,
+                                 status=', '.join(f'{label} {proof[key]}' for key, label in (
+                                     ('status', 'status'), ('outcome', 'outcome'), ('review_status', 'review'))
+                                     if isinstance(proof.get(key), str) and proof[key]) or found['outcome'])
+                return found
+            main.used_result = used_result
             main.index_view = (previous.get('index_view') if previous is not None else
                                briefs.freeze_view(root, fresh, workspace=getattr(self.args, 'terminal_investigation', False)))
             if main.index_view and (project_snapshot or main.index_view.get('entries') or main.index_view.get('pages')):
@@ -3771,6 +3800,7 @@ class Hub:
             main.proof_offer_open = proof_offer_open
             # What routing must know to leave a message about that work to the Assistant (first steps only).
             main.current_work = None if resume else self._routing_work(fresh)
+            main.earlier_results = None if resume else self._routing_results(fresh)
             main.project_context = projects.context(project_snapshot)
             # The standing context: the user's instructions, the project notebook and the list of the
             # Assistant's notes, in one message frozen for the turn. A turn resumes with the message it started
@@ -3948,6 +3978,7 @@ class Hub:
                         # Its destination, as the chain was saved with it: never resumed on another endpoint.
                         'transport': copy.deepcopy(parent.state.get('transport')),
                         'selected_only': selected_only, 'source_request': source_request,
+                        'web_restriction': parent.web_restriction(),
                         'reasoning_effort': task.reasoning_effort, 'concurrency': concurrency})
                 return self.runs.delegate_blocking(
                     task, chat_id, action, child,
@@ -4347,6 +4378,20 @@ class Hub:
                           'request': ((action or {}).get('request') or record.get('request') or '')[:300]})
         return found or None
 
+    def _routing_results(self, chat):
+        """The conversation's finished work, for the routing step (proof_routing.EARLIER_RESULTS): run id, skill,
+        request and how it ended, oldest first; an investigation's plan tasks belong to its run and are left out."""
+        found = []
+        for record in self._model_runs(chat).values():
+            if record.get('state') != 'finished' or (record.get('origin') or {}).get('by') == 'investigation':
+                continue
+            result = record.get('result') if isinstance(record.get('result'), dict) else {}
+            found.append({'run': record.get('id'),
+                          'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
+                          'request': (record.get('request') or '')[:300],
+                          'outcome': result.get('outcome') or result.get('status') or 'finished'})
+        return found or None
+
     @staticmethod
     def _due_match(parent, action, child):
         """The first due entry of the step whose skill is the delegation's and that no child holds yet; it is marked
@@ -4564,7 +4609,8 @@ class Hub:
             # Before any model client exists: the run pauses by itself with the reason (Resume all checks first).
             return {'status': 'failed', 'answer': '', 'warnings': [refusal['message']], 'error': refusal,
                     'job_id': child.get('job_id')}
-        agent, _ = self._engine(handle, mode='explore', think=False, source_request=frozen.get('source_request') or '')
+        agent, _ = self._engine(handle, mode='explore', think=False, source_request=frozen.get('source_request') or '',
+                                restriction=frozen.get('web_restriction'))
         agent.personal_context = frozen.get('personal_context', '')
         agent.notes_context = self._run_notes(chat_id, frozen, view, agent)
         agent.scope_chat_id = chat_id
@@ -4584,7 +4630,8 @@ class Hub:
         agent.client = budget
         if agent.workspace.literature is not None:
             agent.workspace.literature.deadline = time.monotonic() + budget.remaining_seconds
-        host = _ChatWorkerHost(self, handle, self.root, chat_id, frozen.get('source_request') or '', run=handle)
+        host = _ChatWorkerHost(self, handle, self.root, chat_id, frozen.get('source_request') or '', run=handle,
+                               restriction=frozen.get('web_restriction'))
         host.bind_child(child)
         try:
             return run_worker(host, context, budget, copy.deepcopy(child['action']), child, context.save)
@@ -4632,7 +4679,9 @@ class Hub:
 
     def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock,
                           run=None):
-        host = _ChatWorkerHost(self, task, root, chat_id, source_request, run=run)
+        stated = getattr(parent, 'web_restriction', None)
+        host = _ChatWorkerHost(self, task, root, chat_id, source_request, run=run,
+                               restriction=stated() if callable(stated) else None)
         host.bind_child(child)
         # An investigation's worker starts after waiting for its slot: notes switched off meanwhile leave the copy it
         # reads (parent.agent.notes_context), as they leave the investigation's own next call.

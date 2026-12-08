@@ -3311,6 +3311,92 @@ Two guarantees stay in code, on data and never on wording:
   holds every task, `UndesignatedFile`), and the Assistant asks the user to
   confirm the file.
 
+The decision starts with its deliverables (`deliverables`: what the user will
+have, each a `reply`, a `new_file` or a `file_change` with its path). The code
+compares that list with the tasks (`proof_routing.undelivered`): a file to
+write or to change that no task produces is told to the routing step, which
+decides once more; the second decision is taken as it is, and what it still
+leaves out goes to the Assistant with the decision (`undelivered`,
+`mode_calls._handed_back`). The comparison reads the two lists of the decision
+and nothing of the user's wording. It judges nothing when the decision asks a
+question, when the Assistant plans the turn (route `other`, a message about
+current work), and under route `direct` except for a change to a file that
+Revise edits. It exists because a plan can be right in each task and still
+forget one: a check planned without the edit the user asked for, a Proof alone
+for "complete the proof in the file".
+
+The routing step is given the conversation's finished work
+(`earlier_results`, from `Hub._routing_results`: run id, skill, request,
+outcome), as it is given the unfinished work. A task may name the runs it works
+from (`uses`); `ModeOrchestrator._attach_used` then appends their saved text to
+the task's request when the decision is made (`Hub.used_result` reads it from
+the saved answer or the Proof job). The worker receives the whole text and
+chooses what its task needs: a writer decides which part of a proof belongs in
+the document (a Proof also says how it read the request), and may not change
+its mathematics or add its own (`REVIEWED_PROOF`, the one sentence for the
+three paths that hand a proof to a writer). A Proof result reaches a writer as a
+reviewed argument only when its review accepted it (`router.reviewed_proof`);
+otherwise the writer is told what it is and that the file must say so
+(`USED_UNREVIEWED`). Without the list, the routing step knew of earlier work
+only what the replies said: it planned again a proof that was already found,
+and ran a typo check again before applying two of its corrections.
+
+The restriction a user puts on outside sources is read by the routing step
+(`web_restriction`: `none`, `no_web`, `given_sources_only`), from the request
+and from what still stands of the conversation. `ModeOrchestrator` writes it on
+the turn's library (`source_tasks.restrict`: `library.restriction`, offline
+unless `none`), `Orchestrator.web_restriction` gives it to the Assistant's own
+tools, and each worker's host and engine receive it
+(`_ChatWorkerHost(restriction=...)`, `Hub._engine(restriction=...)`, the frozen
+settings of a scheduled run). Where a library carries a restriction, the
+phrase lists of `source_tasks` (`declines_lookup`,
+`excludes_external_sources`, `only_assigned_sources`) are not consulted
+(`web_research.allowed`, `scoped_literature`, `excludes_outside`). They remain
+for the turns the routing step does not plan: a skill the user selected, a
+profile without a routing step, the reference shortcut that runs before
+routing (`mode_calls.py`, the standing-refusal loop), and
+`investigation._requests_literature`. The settings switch stays a hard limit:
+`public_web.online_sources_allowed` tells the routing step what the settings
+allow, and a plan that searches under a restriction or with the web off is
+turned into route `other`. Measured before the change: the phrase lists were
+right on 6 of 14 test sentences (they missed a plain refusal in English and
+every French, German and Spanish one, and blocked two requests that asked for
+a lookup); the routing step is right on 102 of 102, with three conversation
+cases.
+
+A `prove` decision carries the statement as the routing step read it (one
+prove task; kept as `statement` in the saved decision). The Assistant's
+preparation still writes the Proof's brief. When it gives no task, the Proof
+starts on the user's request as before, and its solver note
+(`mode_calls._handoff_statement`) now holds that statement as a reading to
+check against the request. Measured: on one request the preparation gave no
+usable task in two runs of two, while the routing step had written a precise
+statement each time and the code discarded it.
+
+On the hosted profiles no worker is chosen beforehand from the wording of the
+request (`source_tasks.automatic_source_action`, the plain-review start), and
+no reading task is recognised from it and added to the plan
+(`requested_source_tasks`): the routing step plans those turns alone
+(`ModeOrchestrator._new_state`, `route_request`). Both remain for the profiles
+without a routing step. Measured on 23 requests, 6 runs each: the same worker
+on every request the wording was read rightly, and a wrong or extra worker on
+those it was read wrongly, with the suggestion (100 of 138 right) against
+without (125 of 138). The reference suggestion
+(`mode_calls.automatic_reference_action`) changed no decision and stays, with
+the lock on the reply of a lone reference check (`_reference_only_request`).
+The compile, package-removal and Markdown-conversion follow-ups
+(`format_request.py`) stay: they do something no worker does (rebuild a saved
+write-up, convert without a model), and the routing step alone sends "compile
+it" to the Assistant, which has no tool for it.
+
+A Document worker that left a TODO note where its objective asked for content
+no result gave ends its answer with a `MISSING:` line (`documents.take_needs`),
+and its result lists those needs. Once in a turn, the Assistant gets them with
+`DOCUMENT_HAND_BACK` and keeps its tools: it obtains a reference, a public fact
+or a value with a worker and has the file completed with a revise; for a proof
+it starts nothing and offers it, so that a proof enters a file only through
+the guarded path of a turn planned for it.
+
 In the decision, every flag comes before `reason`, in the schema, in the
 required fields and in the examples: the instructions end the decision at the
 reason, and a required flag listed after it made the model write blank lines

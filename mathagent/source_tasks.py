@@ -205,8 +205,44 @@ def excludes_external_sources(query):
         _instruction_text(query)))
 
 
+# The restriction on outside sources that a user states for a turn. The routing step reads it in the request (its
+# decision's `web_restriction`) and the controller writes it on the turn's library (`library.restriction`), which
+# every worker's library inherits. The wording detectors above then no longer apply: they remain for the turns the
+# routing step does not plan (a skill the user selected, a profile without a routing step), where the library's
+# `restriction` is None.
+RESTRICTIONS = ('none', 'no_web', 'given_sources_only')
+
+
+def restrict(library, restriction, sources=()):
+    """Write the stated restriction on a library: offline unless 'none'; with 'given_sources_only', the sources it
+    may read are those given (workspace paths)."""
+    if library is None or restriction not in RESTRICTIONS:
+        return library
+    library.restriction = restriction
+    library.online = restriction == 'none'
+    if restriction == 'given_sources_only':
+        allowed = {'workspace:' + path for path in sources}
+        inherited = getattr(library, 'assigned_sources', None)
+        library.assigned_sources = allowed if inherited is None else allowed & inherited
+    return library
+
+
+def excludes_outside(library, query):
+    """Whether outside sources are excluded for this turn: as stated on the library, else as the wording says."""
+    stated = getattr(library, 'restriction', None)
+    return stated != 'none' if stated in RESTRICTIONS else excludes_external_sources(query)
+
+
 def scoped_literature(library, *instructions, sources=()):
     """A source-limited task can share the caller's cache and accounting without changing the next task."""
+    stated = getattr(library, 'restriction', None)
+    if stated in RESTRICTIONS:
+        if stated == 'given_sources_only' and sources:
+            library = copy(library)
+            allowed = {value for item in sources for value in (item.get('document_id'), 'workspace:' + item['path'])
+                       if value}
+            library.assigned_sources = allowed  # this task's own given material
+        return library  # the turn's restriction is already on it
     text = [item for item in instructions if isinstance(item, str)]
     if library and any(excludes_external_sources(item) for item in text):
         library = copy(library)

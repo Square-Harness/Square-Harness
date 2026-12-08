@@ -1148,6 +1148,9 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         truncated = agent.last_stats.get('done_reason') == 'length'
         if agent.last_stop_reason and not truncated:
             raise ValueError(agent.last_stop_reason)
+        needs = []
+        if not figure:
+            answer, needs = documents.take_needs(answer)  # what the file marks as missing (documents.instructions)
         text, fmt = (tikz.take_figure(answer), 'tex') if figure else documents.take_document(answer, fmt)
         if not text.strip():
             raise ValueError('The worker returned no figure' if figure else 'The worker returned no document')
@@ -1200,6 +1203,8 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             child['creating_document'] = record['id']
             save()
         result = _publish_document(root, host, child, record, state_lock, save)
+    if needs and isinstance(result[0], dict):
+        result[0]['needs'] = needs  # the Assistant obtains what it can and has the file completed (DOCUMENT_HAND_BACK)
     if pdf is not None and result[0]['outputs'].get('pdf'):
         from .gui import texsync
         try:

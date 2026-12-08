@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlsplit
 from .assistant_budget import BudgetClient
 from .orchestrator import Orchestrator
 from .web import INPUT_KINDS
-from .source_tasks import declines_lookup, excludes_external_sources
+from .source_tasks import RESTRICTIONS, declines_lookup, excludes_external_sources
 
 # A lookup usually needs a search, a page and a passage. A briefing can follow several independent leads.
 LOOKUP_ACTIONS = 10
@@ -128,9 +128,11 @@ def turn_date():
 
 def allowed(workspace, query):
     library = getattr(workspace, 'literature', None)
-    return bool(getattr(workspace, 'web', None) and library and library.online
-                and getattr(library, 'assigned_sources', None) is None
-                and not declines_lookup(query) and not excludes_external_sources(query))
+    available = bool(getattr(workspace, 'web', None) and library and library.online
+                     and getattr(library, 'assigned_sources', None) is None)
+    if getattr(library, 'restriction', None) in RESTRICTIONS:
+        return available  # the routing step read the user's restriction, and the library carries it
+    return available and not declines_lookup(query) and not excludes_external_sources(query)
 
 
 def _plain_urls(text):

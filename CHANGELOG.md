@@ -12,6 +12,27 @@
   the proof was not validated, the edit waits for you: the Assistant says what the Proof found and that the file is
   unchanged, and you choose to leave it, to ask for the proof again, or to have what was found written in, marked
   as not reviewed. Before, the edit ran after any outcome of the Proof.
+- The routing step first lists what you will obtain (a reply, a new file, a change to a file), and the plan is
+  checked against that list: a file that no task writes or changes is asked for again before anything starts.
+  A check of a file planned without the correction you asked for, or a proof planned without its insertion into
+  the file, is caught there.
+- The routing step sees the finished work of the conversation and can build on it: "put that proof into the
+  file" writes the proof already found instead of proving it again, and "apply corrections 2 and 4" applies them
+  without a second check. The worker receives the saved text itself. A proof that its review did not accept is
+  passed on as such, and the file says so.
+- "Do not search online", "work only from the attached notes" and their equivalents are understood by the routing
+  step, in any language and across the conversation (a refusal stands until you lift it), instead of being
+  matched against a list of phrases. A request that mentions memory or the web without refusing a search is no
+  longer blocked. The setting that turns web search off is unchanged.
+- When the Assistant's preparation of a Proof gives no task, Proof no longer works from your words alone: it
+  also receives the statement as the routing step read it, to check against your request.
+- A request is no longer handed to a worker chosen from its first words before the routing step reads it.
+  "Review the literature on this paper's topic" starts a literature review, not a referee report; a question
+  about a document's spelling convention is answered, not turned into a typo check; "What is wrong with the
+  proof of Theorem 1 in this paper?" no longer gets a second, general reading task beside its check.
+- A document that could not include something you asked for (a proof, a reference, a value) says so: the
+  Assistant looks up what a worker can find and completes the file, and offers to have a missing proof proved
+  and added.
 - The Assistant's short preparation of a Proof task (the precise statement it hands to Proof) is no longer skipped
   in a folder with many files. Its input limit was a fixed 16,384 tokens whatever the model; it is now a quarter
   of the model's context, and never less than before.

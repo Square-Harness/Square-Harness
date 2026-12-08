@@ -12,14 +12,15 @@ from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
 from . import memory
-from .orchestrator import MAIN_PREDICT, TURN_BUTTONS, WORKER_SUCCESS, Orchestrator, UndesignatedFile
+from .orchestrator import (MAIN_PREDICT, REVIEWED_PROOF, TURN_BUTTONS, USED_RESULT, USED_UNREVIEWED, WORKER_SUCCESS, Orchestrator,
+                           UndesignatedFile)
 from .proof_routing import route_request, writer_needs_proof, writer_proof_objective
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
                               bounded_json, copied_phrases, literature_goal, manuscript_head, missing_position, own_marks,
                               position_prompt, render_position)
 from .router import JOB_MODES, EFFORTS, LEGACY_EFFORTS, call_handle, call_tokens, effort_for
-from .source_tasks import (access_check_source, automatic_source_action, declines_lookup, excludes_external_sources, _instruction_text,
+from .source_tasks import (restrict, access_check_source, automatic_source_action, declines_lookup, excludes_external_sources, _instruction_text,
                            requests_literature_position, simple_manuscript_review, _source_text)
 from .refcheck import standalone_reference_request
 from .writeup import ATTACHED_REQUEST, SUMMARY_REQUEST
@@ -173,9 +174,15 @@ def automatic_reference_action(query, files=(), history=()):
 def _handed_back(decision):
     """What the Assistant is told about planned workers that could not start: their task is now its own."""
     refused = decision.get('unrunnable')
+    missing = decision.get('undelivered')
+    left = ('' if not missing else
+            '\nThe routing step listed these deliverables of the request and planned no task for them, even when asked '
+            'again. They are part of what the user asked for: produce them yourself, with your own tools or by '
+            'delegating, once the results they need exist, and say so if one cannot be done.\n'
+            + json.dumps(missing, ensure_ascii=False))
     if not refused:
-        return ''
-    return ('\nThe routing step planned these workers, and they could not start for the reason given. Do that part of '
+        return left
+    return left + ('\nThe routing step planned these workers, and they could not start for the reason given. Do that part of '
             'the request yourself with your own tools, or delegate it in a way that can run; a nontrivial proof still '
             'goes to Proof. Do not mention this handover unless the part cannot be done.\n' + json.dumps(refused, ensure_ascii=False))
 
@@ -387,9 +394,15 @@ def _unrelated_proof_task(request, query):
     return len(asked) >= 2 and shared < 2 and 2 * shared < len(asked)
 
 
-def _handoff_statement(query):
-    """Retain the original goal when no prepared Proof statement is available."""
-    return PROOF_HANDOFF + '\n\nORIGINAL REQUEST:\n' + query
+def _handoff_statement(query, statement=None):
+    """Retain the original goal when no prepared Proof statement is available. `statement`: the statement as the
+    routing step read it in the request, the conversation and the files; it is given as a reading, never in place
+    of the request."""
+    read = ('' if not (isinstance(statement, str) and statement.strip()) else
+            '\n\nTHE STATEMENT AS THE ROUTING STEP READ IT (a reading of the request, not the request: check it against '
+            'the original request below; where it departs from it, say so and prove what the request asks):\n'
+            + statement.strip())
+    return PROOF_HANDOFF + read + '\n\nORIGINAL REQUEST:\n' + query
 
 
 def routed_python_task(state, args):
@@ -561,7 +574,8 @@ class ModeOrchestrator(Orchestrator):
         goal = None
         if not (library and library.online):
             reason = 'online search is off, so no literature review was started beside the report'
-        elif declines_lookup(state['query']) or excludes_external_sources(state['query']):
+        elif (self.web_restriction() != 'none' if self.web_restriction() is not None else
+              declines_lookup(state['query']) or excludes_external_sources(state['query'])):
             reason = 'the request excludes online search, so no literature review was started beside the report'
         else:
             goal, reason = self._literature_goal(pending['call']['function']['arguments'])
@@ -756,7 +770,8 @@ class ModeOrchestrator(Orchestrator):
             if (pending['call'].get('id') == self.state['id'] + '_proof_handoff' and not child.get('shared_proof_objective')
                     and child['action']['request'] == self.state['query']):
                 # Older handoffs carried the note in the request itself (and in their Proof's goal).
-                child.setdefault('proof_statement', _handoff_statement(self.state['query']))
+                child.setdefault('proof_statement', _handoff_statement(
+                    self.state['query'], (self.state.get('proof_routing') or {}).get('statement')))
         return child
 
     def _payload(self, tools):
@@ -1137,11 +1152,18 @@ class ModeOrchestrator(Orchestrator):
                     'function': {'name': 'read_file', 'arguments': {'path': source, 'start_line': 1, 'end_line': 40}}}]})
                 return
             office = getattr(self.agent, 'office', None)
-            source_action = None if office is not None and office.active else automatic_source_action(query, files)
+            # Where the routing step plans the turn (the hosted profiles), no worker is chosen beforehand from the
+            # leading words of the request, and a plain review request is routed like any other. Measured on
+            # 2026-12-08 (23 requests, 6 runs each, with the suggestion and without): the routing step alone chose
+            # the same worker on every request the wording was read rightly, and the suggestion misled it where
+            # the wording was read wrongly ("Review the literature on this paper's topic" got a referee, a question
+            # about a spelling convention a typo check). The reference suggestion stays: it changed no decision.
+            hosted = getattr(self.agent.client, 'profile', 'default') in HOSTED_DS4
+            source_action = (None if hosted or office is not None and office.active
+                             else automatic_source_action(query, files))
             action = source_action or automatic_reference_action(query, files, history)
-            if (action and getattr(self.agent.client, 'profile', 'default') in HOSTED_DS4
-                    and not (action['mode'] == 'referee' and len(files) <= 1 and simple_manuscript_review(query))):
-                # A source/reference match may describe only one clause. Ask the normal
+            if action and hosted:
+                # A reference match may describe only one clause. Ask the normal
                 # whole-turn router whether it covers every requested deliverable.
                 self.state['suggested_specialist'] = action
                 return
@@ -1200,6 +1222,31 @@ class ModeOrchestrator(Orchestrator):
         if handoff is None and allow_tools and not self.state['force_final'] and self._action_room():
             self._start_ready_calculation()
         return handoff
+
+    def _attach_used(self, decision):
+        """Give each planned task the earlier results it names (routing's `uses`), once, when the decision is made:
+        their saved text follows the task's request, with how each ended. A Proof result goes to a writer as a
+        reviewed argument only when its review accepted it; otherwise the writer is told what it is, so that the
+        file says so. A run that cannot be read is left out, and the task says nothing of it."""
+        read = getattr(self.agent, 'used_result', None)
+        if not callable(read):
+            return
+        for task in _routed_tasks(decision):
+            parts = []
+            for run in task.pop('uses', None) or []:
+                found = read(run)
+                if not found or not (found.get('text') or '').strip():
+                    continue
+                if found.get('mode') == 'prove' and found.get('accepted') and task['mode'] in ('revise', 'document', 'writeup'):
+                    parts.append(REVIEWED_PROOF + found['text'])
+                elif found.get('mode') == 'prove' and not found.get('accepted'):
+                    parts.append(USED_UNREVIEWED.format(run=run, status=found.get('status') or 'unknown') + found['text'])
+                else:
+                    parts.append(USED_RESULT.format(skill=found.get('skill'), run=run, outcome=found.get('outcome'))
+                                 + found['text'])
+                task.setdefault('used', []).append(run)
+            if parts:
+                task['request'] += ''.join(parts)
 
     def _schedule_later(self, decision, existing_only=False):
         """Routing's later tasks as scheduled runs (5.2 of the stage-3 specification): one write, a card each, after the
@@ -1383,10 +1430,15 @@ class ModeOrchestrator(Orchestrator):
                                              overview=state.get('workspace_overview', ''),
                                              notebook_inspection=bool(state.get('notebook_source')),
                                              known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
+                                             # What the settings allow; the restriction the user states for this
+                                             # turn is the routing step's to read (its web_restriction).
                                              web_context={'as_of_utc': state.get('as_of'),
-                                                          'online_sources_allowed': web_allowed(self.agent.workspace, state['query'])},
+                                                          'online_sources_allowed': bool(
+                                                              getattr(self.agent.workspace, 'web', None)
+                                                              and getattr(self.agent.workspace, 'literature', None))},
                                              proof_offer=(offer or {}).get('request'),
                                              current_work=getattr(self.agent, 'current_work', None),
+                                             earlier_results=getattr(self.agent, 'earlier_results', None),
                                              **({'office_context': True} if office is not None and office.offered else {}),
                                              **({'keeps_notes': self.agent.memory.writable, 'notebooks': True,
                                                  'other_projects': self.agent.memory.other_names(),
@@ -1416,8 +1468,12 @@ class ModeOrchestrator(Orchestrator):
                         'run': offer['run'], 'skill': 'prove', 'exact': False, 'held': None,
                         'action': {'mode': 'prove', 'request': offer.get('request') or '',
                                    'files': list(offer.get('files') or []), 'effort': decision['effort']}})
+            self._attach_used(decision)
             state['proof_routing'] = decision = {'status': 'complete', **decision}
             self._save()
+        # The restriction on outside sources that the decision states, on this turn's library: the Assistant's own
+        # tools and every worker it starts follow it (source_tasks.restrict). Written at each pass, for a resumed turn.
+        restrict(getattr(self.agent.workspace, 'literature', None), self.web_restriction(), state.get('files') or ())
         if decision.get('remember') and decision['route'] in ('web_lookup', 'suggested', 'workers', 'prove') and allow_tools:
             # On the other routes the Assistant's own first call has the memory tool (an investigation has
             # its own controller and takes no note).

@@ -408,6 +408,17 @@ WRITEUP_HAND_BACK = ('The write-up stopped before writing. Its planner listed po
                      'available material and marks remaining gaps. Report unresolved needs if further delegation '
                      'is unavailable.')
 WRITEUP_NEEDS = 'The write-up needs more material before it can be written.'
+# Text sent only to the model when a Document worker wrote its file with content marked as missing ("needs" of its
+# result). Once in a turn. A missing proof is never obtained and written here: it goes through Proof and the
+# guarded writers of a turn planned for it, on the user's word.
+DOCUMENT_HAND_BACK = ('The file was written, with a TODO note where the objective asked for content that no result '
+                      'gave; "needs" lists them. For a reference, a public fact or a value, obtain it if a worker '
+                      'can (check or web_research for a reference or a public fact, python_lab only for a '
+                      'computation the user asked to run) and then have the file completed with one revise that '
+                      'carries what was found. For a proof, start nothing: say in your reply that the file lacks '
+                      'it and offer to have it proved and added. Ask the user for what only they can decide or '
+                      'supply. Never write the missing content yourself. In your reply, say what is still '
+                      'missing in the file.')
 
 # The request of the reading that designs a talk (an Explore worker), started by the controller before the write-up of
 # slides about an attached document. The story is what makes a talk: the brief asks for it before anything else.
@@ -728,14 +739,26 @@ DUE_NOTE = ('Scheduled work is due. Start it now with start_run, writing in requ
             'results. It keeps its skill.')
 EXACT_NOTE = 'Started by the controller as it was scheduled.'
 # A scheduled document or revise that waits for a Proof is bound to it (gui/runs.bound_proof): the controller starts it
-# with that proof in its request, the Assistant never rewrites it. REVIEWED is the sentence of _validate_delegate.
-REVIEWED_PROOF = ('\n\nUse the following reviewed argument for the requested proof, preserving its statement, '
-                  'hypotheses and reasoning:\n\n')
+# with that proof in its request, the Assistant never rewrites it. The same sentence serves _validate_delegate. The
+# writer receives the whole text and chooses what enters the file (a Proof also says how it read the request, which
+# a paper rarely needs); what it may not do is change the mathematics or add its own.
+REVIEWED_PROOF = ('\n\nThe reviewed argument for the requested proof follows, as the Proof returned it. You decide '
+                  'which part of it belongs in the document and how it is laid out there; the mathematics you take '
+                  'from it keeps its statement, hypotheses and reasoning, and you add none of your own:\n\n')
 UNREVIEWED_PROOF = ('\n\nThe Proof this file was waiting for did not end with a reviewed proof of the requested '
                     'statement ({status}). The user was told and has asked to have what it found written anyway. '
                     'Write that, and say in the file, at that place, what it is: not a reviewed proof of the requested '
                     'statement, and what the Proof ended with. Add no mathematics of your own to it, and prove nothing '
                     'yourself:\n\n')
+# A task the routing step planned on an earlier result of the conversation (`uses`) receives that result's saved
+# text from the controller (ModeOrchestrator._attach_used), never a rewording of it.
+USED_RESULT = ('\n\nThis task works from an earlier result of this conversation ({skill}, {run}: {outcome}), given '
+               'below as its worker saved it. Work from it and do not redo that work; which part of it your task '
+               'needs is yours to decide:\n\n')
+USED_UNREVIEWED = ('\n\nThis task works from an earlier Proof of this conversation ({run}), given below, which did not '
+                   'end with a reviewed proof of its statement ({status}). Wherever you use it, say at that place what '
+                   'it is: not a reviewed proof, and what the Proof ended with. Add no mathematics of your own to it, '
+                   'and prove nothing yourself:\n\n')
 PROOF_HELD = ('{run} waits for the user: the proof it waited for was not validated by its review, and the file is '
               'unchanged. Tell the user what the Proof found and that they can leave the file as it is, ask for the '
               'proof again, or ask to have what was found written in, marked as not reviewed. Start it only when '
@@ -1196,7 +1219,9 @@ class Orchestrator:
             writable = ({'write_file'} if write_requested(self.state['query'])
                         and not composed_text_format(self.state['query']) and not self._writer_needs_proof() else set())
             reads = READ_ONLY_TOOLS
-            if declines_lookup(self.state['query']) or only_assigned_sources(self.state['query']):
+            stated = self.web_restriction()
+            if (stated != 'none' if stated is not None else
+                    declines_lookup(self.state['query']) or only_assigned_sources(self.state['query'])):
                 reads = reads - WEB_TOOLS
             tools.extend(copy.deepcopy(item) for item in workspace.schemas()
                          if item.get('function', {}).get('name') in reads | APPROVED_TOOLS | writable)
@@ -1922,6 +1947,14 @@ class Orchestrator:
         self.state['pending_calls'] = pending
         self._save()
 
+    def web_restriction(self):
+        """The restriction on outside sources the routing step read in the request ('none', 'no_web' or
+        'given_sources_only'), or None when it planned nothing for this turn: the wording detectors of source_tasks
+        then decide."""
+        from .source_tasks import RESTRICTIONS
+        stated = (self.state.get('proof_routing') or {}).get('web_restriction')
+        return stated if stated in RESTRICTIONS else None
+
     def _writer_needs_proof(self):
         """Whether a file this turn writes must contain a proof that nobody has given yet. A writer is then admitted
         only with the reviewed proof of a Proof job (_validate_delegate). It is the routing step's judgement
@@ -2063,8 +2096,7 @@ class Orchestrator:
                 if not proof:
                     raise ValueError('This document needs an original proof. Delegate to Proof first. Only its '
                                      'completed, positively reviewed proof of this request can be inserted.')
-                args['request'] = (objective + '\n\nUse the following reviewed argument for the requested '
-                                   'proof, preserving its statement, hypotheses and reasoning:\n\n' + proof)
+                args['request'] = objective + REVIEWED_PROOF + proof
 
     def _revision_target(self, args):
         """The file a revise delegation modifies: one existing text file of the folder (the user identifies it; the
@@ -2870,6 +2902,11 @@ class Orchestrator:
         handed_back = _needs_input(value) and self._hand_backs() < 2
         if handed_back:
             result = dict(result, next_step=WRITEUP_HAND_BACK)
+        if (result.get('mode') == 'document' and isinstance(value, dict) and value.get('document') and value.get('needs')
+                and not self.state.get('document_gaps') and not self.state.get('force_final')):
+            # A document written with content marked as missing goes back to the main agent, once in a turn.
+            self.state['document_gaps'] = {'needs': copy.deepcopy(value['needs']), 'open': True}
+            result = dict(result, next_step=DOCUMENT_HAND_BACK)
         message = {'role': 'tool', 'tool_name': pending['call']['function']['name'],
                    'tool_call_id': pending['call']['id'], **(extra or {}), 'content': json.dumps(result, ensure_ascii=False)}
         self.state['messages'].append(message)
@@ -2918,7 +2955,10 @@ class Orchestrator:
             self.state['force_final'] = True
             # An earlier hand-back's "needs more material" is no longer true once a document is written.
             self.state['warnings'] = [w for w in self.state['warnings'] if w != WRITEUP_NEEDS]
-        if (result.get('mode') in ('document', 'tikz') and isinstance(value, dict) and value.get('document')
+        gaps = self.state.get('document_gaps') or {}
+        if gaps.get('open') and result.get('mode') == 'document' and 'next_step' in result:
+            gaps['open'] = False  # this result opened the hand-back: the Assistant keeps its tools for it
+        elif (result.get('mode') in ('document', 'tikz') and isinstance(value, dict) and value.get('document')
                 and not (self.state.get('proof_routing') or {}).get('later')):
             # A saved document holds the detailed answer: the reply is a short recap of it, written now,
             # with no further work and no second version.

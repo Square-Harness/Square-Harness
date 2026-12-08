@@ -29,7 +29,7 @@ from .ledger import MAX_FILE_BYTES, _atomic_write, _directory, _read
 from .investigation_writing import ProgressiveAnswer, exact_review, writer_output_limit
 from .orchestrator import Orchestrator, WorkerInterrupted
 from .prompts import with_notebook_evidence
-from .source_tasks import _instruction_text, excludes_external_sources
+from .source_tasks import _instruction_text, excludes_external_sources, excludes_outside
 from .tools import schema
 
 VERSION = 1
@@ -610,7 +610,7 @@ class Investigation(Orchestrator):
         tasks = [{**task, 'effort': ('high' if self.inv['max_effort'] == 'high' or task['mode'] == 'literature'
                                      else task['effort'])} for task in plan['tasks']]
         query = self.state['query']
-        if (excludes_external_sources(query) and not re.search(r'\b(?:cached|cache|en cache)\b', query, re.I)
+        if (excludes_outside(self.agent.workspace.literature, query) and not re.search(r'\b(?:cached|cache|en cache)\b', query, re.I)
                 and any(t['mode'] in ('check', 'literature') for t in tasks)):
             raise ValueError('The user excluded external sources. Use Explore or Proof for mathematical checks and omit reference searches.')
         if (self.agent.workspace.literature.online and _requests_literature(query)
