@@ -2357,7 +2357,16 @@ on disk while it works.
 Select **View changes** beside the revision to compare the saved versions,
 including Markdown and plain text. The viewer shows deleted and added lines,
 highlights the changed words, and displays the line numbers before and after.
-Use the arrows beside "Change 2 of 7", or the strip beside the scroll bar, to
+When the viewer is wide enough (drag its edge to widen it),
+the two versions are shown side by side, as on GitHub: the file before on the
+left, the file after on the right, each removed line facing the line that
+replaced it. A narrower viewer shows them in one column. Text selected in the
+changes is copied from one version only: a selection started on an added or
+unchanged line copies the file after the changes, one started on a removed
+(red) line copies the file before, without line numbers or signs. The changes
+are read-only: to edit the file, select **View file**; typing in the changes
+offers to open the file at the line last clicked, and Cmd+click (Ctrl+click)
+on a line opens the file at that line. Use the arrows beside "Change 2 of 7", or the strip beside the scroll bar, to
 jump between changes in a long file. Long unchanged stretches are folded, and
 their buttons open up to 250 more lines at a time from either end. The reply
 in the conversation says what changed in words; the panel keeps that account

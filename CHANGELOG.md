@@ -67,6 +67,11 @@
 - The Document worker's card says when it plans and when it writes the file, instead of showing the last file it
   looked at, and it no longer looks through the folder when the request gives it no file. The steps of a Revise
   worker are named (reading the file, changing it, checking it).
+- View changes shows the file before and after side by side, as on GitHub, when the viewer is wide enough; a
+  narrower viewer keeps one column.
+- Text selected in View changes is copied from one version only (the file after the changes, or before when the
+  selection starts on a removed line), without line numbers or signs. Typing in the changes offers to open the
+  file at that line in the viewer, where it is edited; Cmd+click (Ctrl+click) on a line opens it there.
 - C++ files named `.cc`, `.cxx`, `.hh` or `.hxx` and FreeFEM files (`.edp`, `.idp`) can be uploaded, opened
   in the viewer, and read, written and edited by the model, like the other code files. Nothing is compiled or run.
 - Attach files offers every kind of file an upload accepts: Julia, Rust, C/C++, TOML, JSON, CSV,
