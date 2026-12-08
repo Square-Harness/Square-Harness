@@ -2354,8 +2354,8 @@ def _rid_number(rid):
 def _settle_scheduled(chat):
     """W9, in the caller's write: every scheduled record (not an investigation's) whose predecessors (`after`) have all
     ended becomes due, with a `due` event for its chain (None when it has no open chain: the start-message path); one
-    whose predecessor was stopped or cancelled waits for the user (`hold_after`). A paused predecessor keeps it
-    waiting. An id that names no record counts as finished. Repeated until nothing changes."""
+    whose predecessor was stopped or cancelled waits for the user (`hold_after`), and so does a writer whose Proof
+    ended without a proof its review accepted (runs.bound_proof). A paused predecessor keeps it waiting. An id that names no record counts as finished. Repeated until nothing changes."""
     records = chat.get('runs') if isinstance(chat.get('runs'), dict) else None
     if not records:
         return
@@ -2371,8 +2371,12 @@ def _settle_scheduled(chat):
             states = [(other or {}).get('state', 'finished') for other in before]
             if any(state not in runs.FINAL for state in states):
                 continue
+            bound = runs.bound_proof(record, records)
             if any(state in ('stopped', 'cancelled') for state in states):
                 _apply(chat, rid, 'hold_after', {})
+            elif bound is not None and not bound['accepted']:
+                # The proof guard for scheduled work: a writer starts by itself only on a proof its review accepted.
+                _apply(chat, rid, 'hold_after', {'reason': 'proof_not_accepted'})
             else:
                 _apply(chat, rid, 'due', {})
                 push_event(chat, 'due', _due_chain(chat, records[rid]), run=rid)

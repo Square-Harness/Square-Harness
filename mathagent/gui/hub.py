@@ -1600,16 +1600,33 @@ class Hub:
         return {rid: record for rid, record in store.run_records(chat).items()
                 if rid not in waiting and not self._endpoint_refusal(record, chat)}
 
+    def _saved_proof(self, record):
+        """A finished Proof's result as its job saved it (status, review, outcome, text), or None: what the proof guard
+        reads once the run record no longer holds the result (runs.bound_proof)."""
+        job = (record.get('job') or {}).get('id') if isinstance(record.get('job'), dict) else None
+        if not job:
+            return None
+        try:
+            detail = store.proof_detail(self.root, job)
+        except (OSError, ValueError, KeyError, TypeError, store.NotFound):
+            return None
+        return {'status': detail.get('status'), 'review_status': detail.get('selected_review_status'),
+                'outcome': detail.get('claim_outcome'), 'answer': detail.get('answer') or ''}
+
     def _planned_runs(self, chat):
         """The planned records a step that answers the user's message may start with start_run (6.2): every proposal
         and scheduled record not of an investigation, with its saved action."""
         found = []
-        for rid, record in self._model_runs(chat).items():
+        records = self._model_runs(chat)
+        for rid, record in records.items():
             origin = (record.get('origin') or {}).get('by')
             if record.get('state') in runs.PLANNED and origin != 'investigation':
+                bound = (runs.bound_proof(record, store.run_records(chat), self._saved_proof)
+                         if record.get('state') == 'scheduled' else None)
                 found.append({'run': rid, 'skill': record.get('skill'), 'action': store.planned_action(record),
                               'state': record.get('state'), 'reason': record.get('reason'), 'for': record.get('for'),
-                              'offer': record.get('offer'), 'exact': bool(record.get('exact')), 'origin': origin})
+                              'offer': record.get('offer'), 'exact': bool(record.get('exact')), 'origin': origin,
+                              **({'proof': bound} if bound is not None else {})})
         return found
 
     def _scheduled_settings(self, model, reasoning_effort):
@@ -4351,7 +4368,7 @@ class Hub:
             if event.get('id') not in wanted:
                 continue
             if event.get('kind') == 'due':
-                due = self._due_update(records, event.get('run'))
+                due = self._due_update(records, event.get('run'), self._saved_proof)
                 if due is not None:
                     updates.append(due)
                 continue
@@ -4374,7 +4391,7 @@ class Hub:
         return {'run': rid, 'action': store.planned_action(record), 'exact': bool(record.get('exact'))}
 
     @staticmethod
-    def _due_update(records, rid):
+    def _due_update(records, rid, saved=None):
         """The work update of a due record (3.2): its saved action and the outcomes of the runs it waited for."""
         record = records.get(rid)
         if not isinstance(record, dict) or record.get('state') != 'scheduled':
@@ -4388,8 +4405,9 @@ class Hub:
                            'outcome': result.get('outcome') or result.get('status') or '',
                            'answer_id': result.get('answer_id'), 'job_id': (before.get('job') or {}).get('id'),
                            **({'error': {k: error.get(k) for k in ('code', 'message') if k in error}} if error else {})})
+        bound = runs.bound_proof(record, records, saved)
         return {'kind': 'due', 'run': rid, 'action': store.planned_action(record), 'after': waited,
-                'exact': bool(record.get('exact'))}
+                'exact': bool(record.get('exact')), **({'proof': bound} if bound is not None else {})}
 
     def _work_status(self, chat, chain_id, *, woke, updates=()):
         """The work status line of a step (3.5), from the records and chains read at its start; the running times
@@ -4477,6 +4495,9 @@ class Hub:
                 where = ('waiting for the user: ' + ', '.join(stopped or waited)
                          + (', which it waited for, was stopped' if len(stopped or waited) == 1
                             else ', which it waited for, were stopped'))
+            elif record.get('reason') == 'proof_not_accepted':
+                where = ('waiting for the user: the proof it waited for (' + ', '.join(waited) + ') was not validated by '
+                         'its review, and the file is unchanged')
             else:
                 where = 'after ' + ' and '.join(named(other) for other in waited) if waited else 'after the current work'
             return f'- {record.get("id")} {name_of(record)}, {whose}, {where}.'

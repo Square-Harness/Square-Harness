@@ -12,7 +12,7 @@ from .call_policy import CallContextError
 from .backends import MeasuredStreamCancellation
 from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, rejected_before_inference
 from . import memory
-from .orchestrator import MAIN_PREDICT, TURN_BUTTONS, WORKER_SUCCESS, Orchestrator
+from .orchestrator import MAIN_PREDICT, TURN_BUTTONS, WORKER_SUCCESS, Orchestrator, UndesignatedFile
 from .proof_routing import route_request, writer_needs_proof, writer_proof_objective
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
@@ -57,8 +57,12 @@ RETIRED_CALLS = {'sanity_check': '@sanity_check is no longer a command: ask Expl
 PROOF_PREP_OUTPUT = 2048
 NOTE_FIRST_CALLS = 3  # a view, the write it prepares, a second note
 PROOF_PREP_CALLS = 2
-PROOF_PREP_INPUT = 16384
-PROOF_PREP_TOTAL_INPUT = 32768
+# The input one preparation call may carry (twice that over its calls): a quarter of the model's context, and never
+# less than the 16,384 tokens it was fixed at. That number was set for a context of about 50,000 tokens and had not
+# moved with a context twenty times larger; where the provider gives no tokenizer the input is counted in bytes, so
+# a folder listing of 6 kB was enough to skip the preparation, and Proof then received the raw request instead of
+# the prepared statement. The fixed number stays as the floor so that a small local context keeps what it had.
+PROOF_PREP_INPUT_SHARE, PROOF_PREP_INPUT_FLOOR = 0.25, 16384
 # A Proof started without a prepared task proves the user's request: the request is its visible task
 # (card, Proof page, findings) and this controller note goes to the solver alone (`proof_statement`).
 PROOF_HANDOFF = ('You are the Proof child. Prove the exact original user request in the reference context. '
@@ -529,7 +533,7 @@ class ModeOrchestrator(Orchestrator):
                      and isinstance(p['call']['function']['arguments'], dict)]
         writer = next((p for p in delegates if p['status'] == 'pending'
                        and p['call']['function']['arguments'].get('mode') in ('document', 'revise')), None)
-        if writer and writer_needs_proof(state['query']) and not self._writer_proof_child():
+        if writer and self._writer_needs_proof() and not self._writer_proof_child():
             # Ordinary delegation without a prior router plan (also older checkpoints). Run the prerequisite
             # instead of accepting a proof invented in a writing delegation. Other writers in a batch wait too.
             proposal = writer['call']['function']['arguments']
@@ -696,6 +700,11 @@ class ModeOrchestrator(Orchestrator):
                     'input_tokens': 0, 'status': 'preparing'}
             self.state['proof_preparation'] = prep
         return prep
+
+    def _prep_input(self):
+        """The input one Proof preparation call may carry: a share of the context of this agent's model, which leaves
+        the call room to write its brief whatever the model, and at least what it was before it followed the context."""
+        return max(PROOF_PREP_INPUT_FLOOR, int(self.agent.ctx * PROOF_PREP_INPUT_SHARE))
 
     def _handoff(self, reason):
         cancel = getattr(self.agent.client, 'cancel', None)
@@ -955,8 +964,9 @@ class ModeOrchestrator(Orchestrator):
         if exhausted:
             return {'tools': tools, '_proof_handoff': 'The preparation call allowance is exhausted.'}
         try:
+            limit = self._prep_input()
             payload = super()._payload(tools, instruction=PROOF_PREPARATION, output_cap=PROOF_PREP_OUTPUT,
-                                       lead_input_limit=min(PROOF_PREP_INPUT, PROOF_PREP_TOTAL_INPUT - prep['input_tokens']))
+                                       lead_input_limit=min(limit, 2 * limit - prep['input_tokens']))
         except CallContextError:
             return {'tools': tools, '_proof_handoff': 'The complete preparation input does not fit; hand it to Proof.'}
         if getattr(self.agent.client, 'backend', 'ollama') == 'openai':
@@ -966,8 +976,8 @@ class ModeOrchestrator(Orchestrator):
         allocation = self.state['next_allocation']
         if prep['calls'] >= PROOF_PREP_CALLS or prep['tokens'] >= PROOF_PREP_CALLS * PROOF_PREP_OUTPUT:
             payload['_proof_handoff'] = 'The preparation call allowance is exhausted.'
-        elif (allocation['input_tokens'] > PROOF_PREP_INPUT
-              or prep['input_tokens'] + allocation['input_tokens'] > PROOF_PREP_TOTAL_INPUT):
+        elif (allocation['input_tokens'] > limit
+              or prep['input_tokens'] + allocation['input_tokens'] > 2 * limit):
             payload['_proof_handoff'] = 'Preparation input is too large; the complete context belongs in Proof.'
         return payload
 
@@ -1170,7 +1180,13 @@ class ModeOrchestrator(Orchestrator):
                 reason = ('The reviewed argument refuted the statement.' if result.get('outcome') == 'refuted'
                           else 'Proof finished with status ' + str(result.get('status') or 'unavailable').replace('_', ' ') +
                           ' and did not return a proof accepted by its verifier.')
-                return self._worker_reply(proof, reason + ' The requested proof was not written. The files are unchanged.')
+                # In the interface the edit that waited for this proof is a scheduled run, now held for the user
+                # (gui/runs.bound_proof): the decision is theirs, and the reply says what they can decide.
+                held = (' The change that waited for it now waits for you: you can leave the file as it is, ask for '
+                        'the proof again, or ask to have what the Proof found written in, marked as not reviewed '
+                        '(Run now on its card).' if self.state.get('later_runs') else '')
+                return self._worker_reply(proof, reason + ' The requested proof was not written. The files are unchanged.'
+                                          + held)
         if mode in ('referee', 'detailed_review', 'typo_check'):
             child = next((c for c in reversed(self.state['children']) if c['action']['mode'] == mode), None)
             if child is not None and child['status'] == 'complete':
@@ -1433,6 +1449,35 @@ class ModeOrchestrator(Orchestrator):
                 state['force_final'] = True
                 self._save()
                 return
+            if decision['route'] == 'workers':
+                # A planned change to a file the user did not designate starts nothing, and neither does a proof of
+                # a statement taken from such a file: the work would be spent on a guess. The Assistant asks first.
+                held = []
+                for task in _routed_tasks(decision):
+                    files = list(task.get('files', []))
+                    reason = None
+                    if task['mode'] == 'revise':
+                        try:
+                            self._revision_target({'target': task.get('target'), 'files': list(files)})
+                        except UndesignatedFile as exc:
+                            reason = str(exc)
+                        except ValueError:
+                            pass  # another refusal: the admission of that task reports it
+                    elif task['mode'] == 'prove':
+                        guessed = [name for name in files if not self._designated(name)]
+                        if guessed:
+                            reason = (f'{", ".join(guessed)} is not a file the user named or attached, and this '
+                                      'conversation did not write it. Start no proof of a statement taken from it: '
+                                      'ask the user to confirm that it holds the statement they mean, naming the file '
+                                      'and the statement in the question.')
+                    if reason:
+                        held.append({'mode': task['mode'], 'request': task['request'], 'files': files, 'reason': reason})
+                if held:
+                    decision.update(unrunnable=held, tasks=[], route='other')
+                    decision.pop('later', None)
+                    state['proof_routing'] = decision
+                    self._save()
+                    return
             if decision['route'] == 'workers' and self._slides_documents():
                 # Slides about an attached document are not routed to a worker here: the controller starts their
                 # reading (_slides_steps), and a design that awaits the user's answer is carried out by the Assistant.

@@ -29,7 +29,7 @@ from .assistant_budget import AssistantBudget
 from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
 from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, fit_replay, prefer_different_upstream
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
-from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA,
+from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
                      effort_for, previous_web_context, previous_web_objective)
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
@@ -117,16 +117,10 @@ or after it. Delegate a document only when the user asks for a document or a fil
 "a report", "as a file", "save it"), or when the content is too long for a reply (pages of text, many
 separate points, a program of hundreds of lines, data). New text the user asks to save or create under a
 file name ("write a script that…; save it as stats.py") is always a document, however short.
-Choose between writeup and document by what the requested document is. writeup (and summarize)
-writes up existing mathematical material (this conversation's results, the user's notes, a draft, a
-file) as a mathematical text typeset in LaTeX in the user's style: an article, a note or write-up of
-results or proofs, lecture notes, an exercise sheet or an exam, slides or a Beamer talk; it needs that
-material, and any mathematical text the user asks for, whatever its form, is a writeup. document is
-for text files, LaTeX included. Use the Assistant Office tools for Word, Excel and PDF forms. A general text file can be a
-report or a list
-of remarks (for example on something they asked you to check), a table, a reference sheet, a plan, long
-code that would not read well in a reply, data, and any document whose content is composed now rather
-than written up from existing material (see above for when it is your reply instead). Delegate
+""" + WRITING_SCOPE + """
+summarize, like writeup, writes up the results of the conversation. Use the Assistant Office tools for Word,
+Excel and PDF forms. To ask the user, end the turn with the question and delegate nothing for that deliverable.
+Delegate
 a writeup only when the user asks for one; a question is answered in the conversation. A document worker writes the whole file
 and saves a new file. If the requested name is taken, the controller keeps the original and numbers the new file
 automatically. Delegate it without checking whether the name is free. Give it the full content (your findings
@@ -152,7 +146,8 @@ delegate first the worker you would use for it, even when the routing step chose
 missing proof, or how to prove a result that is not proved: the path, outline or tools of its proof)
 from prove, written in only if its review found no issue; a reference from check; earlier work from literature; a
 computation from the python_lab run the user asked for (else ask them to run one); the typos of a file from
-typo_check, of which revise applies only the confirmed corrections; where the error is in a proof to
+typo_check, unless an earlier result of this conversation already lists them, of which revise applies only the
+confirmed corrections the user keeps; where the error is in a proof to
 correct, when the user does not say, from quick_review. Then delegate the writing with that result in its
 request. They write alone only what you would answer directly, editorial changes (wording, structure,
 notation, formatting, a translation) and corrections the user states: never write mathematics of your
@@ -276,21 +271,62 @@ evade it. Use an available independent capability or explain the blocker.
 # Keys the conversation loop puts on messages (2.6, 3.5 of the stage-2 specification); never sent to a model.
 LOOP_KEYS = ('chain', 'foreign', 'work_update', 'for_call')
 
-# A step of the interface's conversation loop: delegated work runs in the background (stage 2).
-POLICY_BACKGROUND = """
-Delegated work runs in the background. `delegate` returns at once with a run id; the work's card is shown to the user.
-After starting work, end your reply without writing anything: the user sees the card. When a run ends, its result
-reaches you as a read_result call and a delegate result; then report it, or start the next work. Do not wait, poll or
-repeat a run that is still working; the work status line lists them. Pause or stop runs only when the user asks in
-words, with pause_run or stop_run.
+# A step of the interface's conversation loop: delegated work runs in the background (stage 2). The text is assembled
+# for each call from the tools offered in it (background_policy): a sentence about a tool is sent only with that tool,
+# so the instructions never tell the model to use a tool it does not have in this call.
+def background_policy(names):
+    """The rules of background work for a call that offers the tools `names`."""
+    parts = ['\nDelegated work runs in the background.']
+    if 'delegate' in names:
+        parts.append(" `delegate` returns at once with a run id; the work's card is shown to the user. After starting "
+                     'work, end your reply without writing anything: the user sees the card.')
+    parts.append(' When a run ends, its result reaches you as a read_result call'
+                 + (' and a delegate result; then report it, or start the next work' if 'delegate' in names
+                    else ' with its result; then report it')
+                 + '. Do not wait, poll or repeat a run that is still working; the work status line lists them.')
+    controls = [name for name in ('pause_run', 'stop_run') if name in names]
+    if controls:
+        parts.append(' Pause or stop runs only when the user asks in words, with ' + ' or '.join(controls) + '.')
+    planned = [name for name in ('start_run', 'schedule_run', 'cancel_run') if name in names]
+    if 'propose_run' in names or planned:
+        parts.append('\n\nWork can also be proposed or scheduled.'
+                     + (' Delegate what the user asks for.' if 'delegate' in names else ''))
+    if 'propose_run' in names:
+        parts.append(' Use propose_run for work you suggest yourself or that is costly; the user starts it with its '
+                     'button or in words.')
+    if 'schedule_run' in names:
+        parts.append(' When the user asks for work to follow other work ("then write it up"), '
+                     + ('delegate the first part and schedule the rest with schedule_run in the same reply.'
+                        if 'delegate' in names else 'schedule it with schedule_run.'))
+    if 'start_run' in names:
+        parts.append(' Scheduled work waits for the runs it names; when they have ended you get a read_result that '
+                     'says it is due, with their results: start it with start_run, writing in its request what it '
+                     'needs from them.')
+    if planned:
+        verbs = {'start_run': 'Start', 'schedule_run': 'schedule', 'cancel_run': 'cancel'}
+        words = [verbs[name] for name in planned]
+        words[0] = words[0].capitalize()
+        parts.append(' ' + (', '.join(words[:-1]) + ' or ' + words[-1] if len(words) > 1 else words[0])
+                     + ' work only when the user asks in words (' + ', '.join(planned) + ')'
+                     + ('; a proposal keeps its skill.' if 'start_run' in names else '.'))
+    # The proof guard for scheduled work (gui/runs.bound_proof): said whatever the tools, it is what the user sees.
+    parts.append('\n\nA scheduled document or revise that waits for a Proof is started by the controller, with that '
+                 'proof, when the review of the proof found no issue. When the proof was not validated, that work '
+                 'waits for the user and the work status line says so: tell the user what the Proof found, that the '
+                 'file is unchanged, and that they can leave it as it is, ask for the proof again, or ask to have what '
+                 'was found written in, marked as not reviewed.'
+                 + (' Start it with start_run only when they ask for that.' if 'start_run' in names else '') + '\n')
+    return ''.join(parts)
 
-Work can also be proposed or scheduled. Delegate what the user asks for. Use propose_run for work you suggest
-yourself or that is costly; the user starts it with its button or in words. When the user asks for work to follow
-other work ("then write it up"), delegate the first part and schedule the rest with schedule_run in the same reply.
-Scheduled work waits for the runs it names; when they have ended you get a read_result that says it is due, with
-their results: start it with start_run, writing in its request what it needs from them. Start, schedule or cancel
-work only when the user asks in words (start_run, schedule_run, cancel_run); a proposal keeps its skill.
-"""
+
+def offered_tools_line(names):
+    """The last line of the Assistant's instructions: the tools of this call, from the list that is sent."""
+    if not names:
+        return ('\nNo tool is offered in this call: answer from what you have. A rule above about a tool does not '
+                'apply in this call.\n')
+    return ('\nTools offered in this call: ' + ', '.join(sorted(names)) + '. A rule above about a tool that is not in '
+            'this list does not apply in this call.\n')
+
 
 # The Assistant's controls on the user's words (7.3 of the stage-2 specification): offered only in a step that answers
 # a message of the user, never with an @skill; the interface acts (run_controls) and the result is a short fact.
@@ -416,6 +452,10 @@ SLIDES_ACCEPTED = '\n\nThe user was shown the design of the talk and accepted it
 # `answer`, which is the turn's own final text in its state).
 WRITE_SLIDES = 'write_slides'
 TURN_BUTTONS = (WRITE_SLIDES,)
+
+
+class UndesignatedFile(ValueError):
+    """A change planned for a file that the user neither named nor attached and that the conversation did not write."""
 # The steps of a talk in the making. The controller marks the delegate calls of a talk with the argument `talk`:
 # {'step': TALK_DESIGN, 'request': the user's words so far, 'files': the other files of their request} on the reading
 # that designs it, {'step': TALK_WRITE} on the write-up of its slides. A talk is recognised by that mark (talk_step),
@@ -687,6 +727,19 @@ PLANNED_TOOLS = ('propose_run', 'start_run', 'schedule_run', 'cancel_run')
 DUE_NOTE = ('Scheduled work is due. Start it now with start_run, writing in request what it needs from these '
             'results. It keeps its skill.')
 EXACT_NOTE = 'Started by the controller as it was scheduled.'
+# A scheduled document or revise that waits for a Proof is bound to it (gui/runs.bound_proof): the controller starts it
+# with that proof in its request, the Assistant never rewrites it. REVIEWED is the sentence of _validate_delegate.
+REVIEWED_PROOF = ('\n\nUse the following reviewed argument for the requested proof, preserving its statement, '
+                  'hypotheses and reasoning:\n\n')
+UNREVIEWED_PROOF = ('\n\nThe Proof this file was waiting for did not end with a reviewed proof of the requested '
+                    'statement ({status}). The user was told and has asked to have what it found written anyway. '
+                    'Write that, and say in the file, at that place, what it is: not a reviewed proof of the requested '
+                    'statement, and what the Proof ended with. Add no mathematics of your own to it, and prove nothing '
+                    'yourself:\n\n')
+PROOF_HELD = ('{run} waits for the user: the proof it waited for was not validated by its review, and the file is '
+              'unchanged. Tell the user what the Proof found and that they can leave the file as it is, ask for the '
+              'proof again, or ask to have what was found written in, marked as not reviewed. Start it only when '
+              'they ask for that.')
 
 
 class Orchestrator:
@@ -996,6 +1049,22 @@ class Orchestrator:
         return any(message.get('role') == 'tool' and message.get('tool_name') in ('read_file', 'search_text')
                    and filename in (message.get('content') or '') for message in self.state['messages'])
 
+    def _designated(self, filename):
+        """A file the user pointed to or was shown: attached or named in their own messages, written by this
+        conversation, or named in the Assistant's last reply (the question "is it X?" that this message answers).
+        A file the planners found on their own is not designated: no file is changed, and no proof is started on
+        a statement taken from a file, because a model picked that file."""
+        if self._from_user(filename):
+            return True
+        versions = getattr(self.agent, 'file_versions', None)
+        if versions is not None and any(record['path'] == filename for record in versions.latest()):
+            return True  # written or revised by this conversation
+        from .source_tasks import named_attachments
+        last = next((m['content'] for m in reversed(self.state['history']) if m.get('role') == 'assistant'
+                     and isinstance(m.get('content'), str) and m['content'].strip()), '')
+        known = [*self.state.get('workspace_paths', ()), *self.state['files'], filename]
+        return filename in named_attachments(last, known)
+
     def _from_user(self, filename):
         """A file the user attached to this turn or named in their own messages."""
         if filename in self.state['files'] or filename in (self._slides_design() or {}).get('files', ()):
@@ -1124,9 +1193,8 @@ class Orchestrator:
                                     lookup, ['request']))
             # write_file only when the user's own message asks to save a file; each write still needs approval.
             from .documents import composed_text_format
-            from .proof_routing import writer_needs_proof
             writable = ({'write_file'} if write_requested(self.state['query'])
-                        and not composed_text_format(self.state['query']) and not writer_needs_proof(self.state['query']) else set())
+                        and not composed_text_format(self.state['query']) and not self._writer_needs_proof() else set())
             reads = READ_ONLY_TOOLS
             if declines_lookup(self.state['query']) or only_assigned_sources(self.state['query']):
                 reads = reads - WEB_TOOLS
@@ -1664,7 +1732,7 @@ class Orchestrator:
                          'For a follow-up continuing the previous public subject, set continues_web_topic=true '
                          'so the scoped reader receives the previous public objective. Leave it false for a new topic.')
         if getattr(self, 'background_runs', False):
-            parts.append(POLICY_BACKGROUND)
+            parts.append(background_policy(names))
         if 'write_file' in names:
             parts.append(POLICY_WRITE)
         if 'read_guide' in names:
@@ -1679,6 +1747,7 @@ class Orchestrator:
         if getattr(self.agent, 'draws_charts', False):
             parts.append(charts.PRESENTATION)
             parts.append(POLICY_EMAIL)
+        parts.append(offered_tools_line(names))
         return ''.join(parts)
 
     def _numerics_policy(self, tools):
@@ -1853,20 +1922,30 @@ class Orchestrator:
         self.state['pending_calls'] = pending
         self._save()
 
+    def _writer_needs_proof(self):
+        """Whether a file this turn writes must contain a proof that nobody has given yet. A writer is then admitted
+        only with the reviewed proof of a Proof job (_validate_delegate). It is the routing step's judgement
+        (file_needs_proof) on the turns it planned. A turn it did not plan (a skill the user selected, a profile
+        without a routing step, a decision saved before the field existed) keeps the wording heuristic."""
+        decision = self.state.get('proof_routing') or {}
+        if isinstance(decision.get('file_needs_proof'), bool):
+            return decision['file_needs_proof']
+        from .proof_routing import writer_needs_proof
+        return writer_needs_proof(self.state['query'])
+
     def _writer_proof_child(self):
         from .proof_routing import writer_proof_objective
-        objective = writer_proof_objective(self.state['query'])
+        # The Proof planned for the writer, by its exact objective: the one the routing step's decision kept
+        # (writer_proof: its own statement, then the request), or the request alone when no proof was planned.
+        objectives = {writer_proof_objective(self.state['query']),
+                      (self.state.get('proof_routing') or {}).get('writer_proof')}
         return next((child for child in reversed(self.state['children']) if child['action']['mode'] == 'prove'
-                     and child['action']['request'] == objective), None)
+                     and child['action']['request'] in objectives), None)
 
     @staticmethod
     def _writer_proof_text(child):
-        result = (child or {}).get('result') or {}
-        if (child and child.get('status') == 'complete' and not result.get('error') and result.get('status') == 'candidate_complete'
-                and result.get('review_status') == 'no_issue_found' and result.get('outcome') == 'proved'
-                and isinstance(result.get('answer'), str)):
-            return result['answer'].strip()
-        return ''
+        from .router import reviewed_proof
+        return reviewed_proof(child.get('result')) if child and child.get('status') == 'complete' else ''
 
     def _validate_delegate(self, args):
         keys = set(args) - {'format', 'target'}
@@ -1966,7 +2045,7 @@ class Orchestrator:
             args['files'] = list(dict.fromkeys([target, *args['files']]))  # the worker reads the file it changes
         if args['mode'] in ('document', 'revise'):
             from .proof_routing import writer_needs_proof
-            if writer_needs_proof(self.state['query']):
+            if self._writer_needs_proof():
                 objective = self.state['query']
                 route = self.state.get('proof_routing') or {}
                 planned = [t for t in [*route.get('tasks', []), *route.get('later', [])]
@@ -2024,8 +2103,13 @@ class Orchestrator:
             if relative not in attached:
                 versions = getattr(self.agent, 'file_versions', None)
                 earlier = versions is not None and any(r['path'] == relative for r in versions.latest())
-                if (attached and not binding) or not (earlier or self._identified(relative)):
+                if attached and not binding:
                     raise ValueError('Identify the file the user asked to change, or ask which file they mean.')
+                if not (earlier or self._designated(relative)):
+                    raise UndesignatedFile(
+                        f'{relative} is not a file the user named or attached, and this conversation did not write '
+                        f'it. Change nothing and start no work that would be written into it: ask the user to '
+                        f'confirm that {relative} is the file they mean, naming it in the question.')
         args['target'] = relative
         return relative
 
@@ -3282,8 +3366,11 @@ class Orchestrator:
             self.state['messages'].append(message)
             due = self.state.setdefault('due', [])
             if not any(entry.get('run') == rid for entry in due):
+                # A writer bound to a Proof is started by the controller, with that proof (_start_planned_child).
+                bound = update.get('proof') if isinstance(update.get('proof'), dict) else None
                 due.append({'run': rid, 'skill': action.get('mode'), 'action': copy.deepcopy(action),
-                            'exact': bool(update.get('exact')), 'held': None})
+                            'exact': bool(update.get('exact')) or bound is not None, 'held': None,
+                            **({'proof': copy.deepcopy(bound), 'reason': 'due'} if bound is not None else {})})
             self._save()
         self.emit('result', message['content'])
 
@@ -3315,6 +3402,25 @@ class Orchestrator:
         args = {**action, 'request': request or action.get('request') or ''}
         args.setdefault('files', [])
         args.setdefault('reason', 'Scheduled or proposed work, started.')
+        bound = entry.get('proof') if isinstance(entry.get('proof'), dict) else None
+        if bound is not None:
+            # The proof guard for planned work. The writer gets the proof from the controller, word for word, and
+            # only a proof its review accepted. Otherwise it starts on the user's decision alone: Run now on its
+            # card (the record is then due), or a start_run in a step that answers a message the user sent after
+            # the run was held (its record was already held when this step began).
+            saved = action.get('request') or ''
+            if not bound.get('ended', True):
+                raise ValueError(f'{rid} writes the proof of ' + ', '.join(bound.get('runs') or []) + ', which has not '
+                                 'ended: it starts when that proof is there.')
+            if bound.get('accepted'):
+                args['request'] = saved + REVIEWED_PROOF + (bound.get('text') or '')
+            else:
+                first = (getattr(self, 'run_tools', None) or {}).get('step_kind') == 'first'
+                released = entry.get('reason') == 'due' or (first and entry.get('reason') == 'proof_not_accepted')
+                if not released:
+                    raise ValueError(PROOF_HELD.format(run=rid))
+                args['request'] = (saved + UNREVIEWED_PROOF.format(status=bound.get('status') or 'unknown')
+                                   + (bound.get('text') or '(the Proof returned no text)'))
 
         def drop():
             self.state['due'] = [e for e in self.state.get('due') or [] if e.get('run') != rid]

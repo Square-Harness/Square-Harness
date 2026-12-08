@@ -12,19 +12,20 @@ import copy
 import hashlib
 import json
 import math
+import posixpath
 import re
 
 from .agent import AgentError
 from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
-from .documents import composed_text_format, valid_format
-from .router import DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, previous_web_objective
+from .documents import valid_format
+from .router import DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
 from .refcheck import standalone_reference_request, precise_reference_request
-from .source_tasks import _TYPOS, _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
+from .source_tasks import _fold, _instruction_text, instruction_prose, named_attachments, requested_source_tasks
 
 
-POLICY_VERSION = 19
+POLICY_VERSION = 20
 OUTPUT_TOKENS = MODEL_OUTPUT_TOKENS
 SCHEMA = {
     'type': 'object',
@@ -44,13 +45,17 @@ SCHEMA = {
                 'whole_request': {'type': 'boolean'},
                 'after_results': {'type': 'boolean'}},
             'required': ['mode', 'request'], 'additionalProperties': False}},
-        'reason': {'type': 'string', 'minLength': 1},
+        # The flags come before the reason, which ends the decision ("Give a concise reason, at the very end. Stop
+        # there."): with a required flag listed after it, the model wrote the reason and then blank lines until the
+        # repetition guard stopped the call (8 of 20 calls on two computation requests, 2026-12-08).
+        'file_needs_proof': {'type': 'boolean'},
         'open_problem': {'type': 'boolean'},
         'remember': {'type': 'boolean'},
         # Given only when the material holds open_proof_offer (route_request's ``proof_offer``).
         'accepts_offer': {'type': 'boolean'},
         # Given only when the material holds current_work (route_request's ``current_work``).
         'about_current_work': {'type': 'boolean'},
+        'reason': {'type': 'string', 'minLength': 1},
         'inspect': {'type': 'array', 'items': {
             'type': 'object', 'properties': {
                 'tool': {'type': 'string', 'enum': ['search_text', 'read_file']},
@@ -61,8 +66,9 @@ SCHEMA = {
             'required': ['tool'], 'additionalProperties': False}},
     },
     # open_problem is always stated, true or false: left optional, the model sometimes named the open problem in its
-    # reason and omitted the flag, and a long Proof then started unasked.
-    'required': ['route', 'effort', 'tasks', 'reason', 'open_problem'],
+    # reason and omitted the flag, and a long Proof then started unasked. file_needs_proof is always stated too: the
+    # controller admits a writer of the turn on it.
+    'required': ['route', 'effort', 'tasks', 'file_needs_proof', 'open_problem', 'reason'],
     'additionalProperties': False,
 }
 
@@ -156,42 +162,17 @@ task for a mathematical review even when the user mentions typos. Use typo_check
 alone or a separately requested list of typos. Use quick_review to check one specified proof.
 If the user asks to compare the reviewed paper with the literature, include that request in the referee
 task. The controller arranges the comparison. A separate survey on another topic is its own task.
-Use writeup when the user asks for a mathematical write-up: a LaTeX note, a write-up, a .tex
-or PDF file of results. It writes the file from the results of the conversation,
-so it waits (after_results) for the tasks whose results it states or cites. Any mathematical
-text, whatever its form (an article, lecture notes, an exercise sheet, slides or a Beamer talk),
-is a writeup, never a document. A writeup needs its material: when neither the conversation nor
-the files give it, plan the task that produces it first ("write lecture notes on the explicit Euler
-method" is an explore task now and a writeup with after_results).
-Use route=direct for a requested Word document, Excel workbook, or fillable PDF so the Assistant can use its Office tools.
-Use document for another new text file the user asks for that is not a mathematical text (a report or
-a list of remarks, a table, a plan, long code, data), with its extension in "format" (md, py, csv, tex...). A short text to copy and
-use elsewhere is route=direct, even when the user says "write": an email, a message, a short letter or
-paragraph, a command, a function or a script of a few dozen lines ("write a Python script that plots
-data.csv"). The Assistant gives it in its reply, ready to copy. document is for a file the user asks
-for ("as a file", "save it", "a .py file I can import") or for content too long for a reply. A request
-to save or create the new text under a file name is always a document, however short the content:
-"write a Python script that plots data.csv; save it as plot.py" and "a CSV file primes.csv with the
-first ten primes" are document tasks, with the format of that name. Use tikz when the user asks for a
-figure to be drawn (a diagram, a geometric picture, a commutative diagram, the graph of a function as a
-paper would show it, a picture or sketch to redraw): it writes one standalone TikZ file and compiles it. A
-drawing is a tikz task, never a document. A plot of data or of a simulation that the user wants computed and
-run (in Python, numerically) is python_lab, not tikz. Use revise when the user
-asks to change an existing file of the folder (add to, complete, fix, edit, reorganise or translate
-it or a part of it): "target" is that file, by its path in the folder. A change to a file is never
-route=direct. Like writeup, document and revise only write: they never produce the mathematics
-they write. Route that content as you would if the user asked for it in the conversation: content
-you would give a worker is that worker's task, and the writing task waits for it (after_results)
-and writes its result. A proof is prove: a missing proof, and how to prove a result that is not
-proved (the path, outline or tools of its proof); so are a verified reference (check), a survey
-(literature), a requested computation (python_lab) and the check of a proof (quick_review).
-"Complete the missing proof of Lemma 2 in notes.tex" and "add at the end of notes.tex the path to
-prove Proposition 2" are route=workers with a prove task now and a revise with after_results. A writing task alone is
-for what you would answer directly, for editorial changes (wording, structure, notation, format,
-translation) and for corrections the user states. To correct the typos of a file, typo_check
-finds them and the revise (after_results) applies only the corrections it confirmed. "Check the
-proof and fix it if needed" is the check now and a revise with after_results that changes the
-file only where the check found a problem.
+""" + WRITING_SCOPE + """
+In this decision: to ask the user, use a clarify task and start nothing else for that deliverable. A task that
+waits for the result of another has "after_results": true. Put a document's format in "format" and the file a
+revise changes in "target", by its path in the folder. A change to a file is never route=direct. A short text to
+copy and use elsewhere (a message, a paragraph, a few dozen lines of code) is route=direct unless the user asks
+for it as a file. A Word document, an Excel workbook or a fillable PDF is route=direct: the Assistant has Office
+tools for them. Set "file_needs_proof" to true when a file the user asks for, new or changed, must contain a
+proof that neither the conversation, an earlier result nor a designated file gives, and to false otherwise.
+A prove task states its statement in its request. When the statement of a requested proof cannot be identified
+with certainty from the message, the conversation or a designated file, ask for it: use route=workers with one
+clarify task instead of route=prove. Never start a proof without its statement.
 Use summarize only when the user wants a separate summary document. A request to recap findings, including
 what is already known in the current conversation or project, asks for a chat reply. Use direct for the
 recap alone. With other independent work, let the parent recap the saved findings alongside those results.
@@ -248,14 +229,16 @@ Use route=workers only when at least one proposed task can start now.
 Use this exact JSON shape and field order, with no other text:
 {"route":"workers","effort":"high","tasks":[{"mode":"explore","request":"Explain the requested construction."},
 {"mode":"python_lab","request":"Run the requested simulation.","authorization":"run a numerical simulation"}],
-"reason":"Two independent requests."}
+"file_needs_proof":false,"open_problem":false,"reason":"Two independent requests."}
 or, when one task needs another:
 {"route":"workers","effort":"high","tasks":[{"mode":"check","request":"Find a reference for the stated theorem."},
 {"mode":"writeup","request":"Write a short LaTeX note stating the theorem and citing that reference.","after_results":true}],
-"reason":"The note cites the reference found first."}
+"file_needs_proof":false,"open_problem":false,"reason":"The note cites the reference found first."}
 or, to look at the files before deciding:
-{"route":"inspect","effort":"high","tasks":[],"reason":"Find the paper the user means.",
+{"route":"inspect","effort":"high","tasks":[],"file_needs_proof":false,"open_problem":false,"reason":"Find the paper the user means.",
 "inspect":[{"tool":"search_text","pattern":"blow-up"}]}
+Every flag of the decision (file_needs_proof, open_problem, and remember, accepts_offer or about_current_work when
+the material asks for them) comes before the reason.
 Copy authorization from the actual message. Always include tasks. For route=web_lookup it contains
 exactly one web_research task with the public request, empty files and whole_request=true.
 For route=workers list all assignments. On all other routes use an empty array.
@@ -513,8 +496,16 @@ def writer_needs_proof(query):
     return False
 
 
-def writer_proof_objective(query):
-    """The source-bound objective shared by the planned Proof and the writer's admission check."""
+def writer_proof_objective(query, statement=None):
+    """The objective of the Proof whose result a writer may put into a file, shared by the planned Proof and the
+    writer's admission check. `statement`: what the routing step planned to prove, written after it read the
+    conversation and the files. It is kept, and the user's own words follow it: the statement says precisely what
+    the message leaves open, and the message stays the authority on what was asked. Without it (no proof was
+    planned), the objective is the request itself."""
+    if isinstance(statement, str) and statement.strip():
+        return (statement.strip() + '\n\nReturn the proof for the editor, who will make the file changes. The user '
+                'asked for it in these words; where the statement above departs from them, say so and prove what '
+                'they ask:\n\n' + query)
     return ('Establish the missing mathematical argument requested below, with the exact hypotheses in the '
             'request and its sources. Return the proof for the editor. The editor will make the file changes.\n\n'
             + query)
@@ -555,6 +546,15 @@ def _web_scope(task, query):
     return {'web_answer': True} if whole is True else {}
 
 
+def _as_listed(value, allowed):
+    """A file name the decision gives (or a list of them), as the folder lists it when it names a listed file."""
+    if isinstance(value, list):
+        return [_as_listed(item, allowed) for item in value]
+    if isinstance(value, str) and value not in allowed and posixpath.normpath(value) in allowed:
+        return posixpath.normpath(value)
+    return value
+
+
 def _validated_tasks(decision, query, files=(), reading=(), known=()):
     """`known`: the workspace paths the routing step was shown; a task may name them like attachments."""
     tasks = decision.get('tasks') or []
@@ -590,6 +590,9 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
                 or type(task.get('after_results', False)) is not bool):
             incomplete = True
             continue
+        # A file of the folder written another way ("./notes.tex") is that file: read the name as a path before
+        # judging it, so that a sound decision is not discarded for its spelling of a path.
+        task = {**task, **{key: _as_listed(task[key], allowed) for key in ('files', 'target') if key in task}}
         refs = task.get('files', [])
         if not isinstance(refs, list) or any(not isinstance(f, str) or f not in allowed for f in refs):
             incomplete = True
@@ -641,6 +644,10 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
             target = task.get('target') if task.get('target') in allowed else refs[0] if len(refs) == 1 else (
                 files[0] if len(files) == 1 else None)
             if target is None:
+                # A plan can leave the path out and name the file in the task's words: one file named there is it.
+                named = named_attachments(task['request'], sorted(allowed))
+                target = named[0] if len(named) == 1 else None
+            if target is None:
                 incomplete = True
                 continue
             assignment['target'] = target
@@ -658,23 +665,25 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
             assignment['mode'] = 'explore'
         if assignment['mode'] == 'explore' and refs and _names_part(assignment['request']):
             assignment['mode'] = 'explain'  # a named page, section or appendix: an explanation of the text itself
-        if assignment['mode'] == 'explore' and _DOCUMENT_REQUEST.search(_instruction_text(assignment['request'])):
-            assignment['mode'] = 'writeup'  # Explore returns an analysis; only Write-up makes a file.
         assignment['files'] = refs
+        if any(assignment == planned for planned, _ in validated):
+            continue  # the same task listed twice is one task
         validated.append((assignment, task.get('after_results', False)))
     for source in reading:
         if not any(a['mode'] == source['mode'] and set(source['files']) <= set(a['files']) for a, _ in validated):
             validated.append((source, False))
     writers = [a for a, _ in validated if a['mode'] in ('revise', 'document')]
-    if writers and writer_needs_proof(query):
-        # A writer cannot supply an unwritten argument. Bind the prerequisite to the user's original objective.
+    writer_proof = None
+    if writers and decision.get('file_needs_proof') is True:
+        # A writer cannot supply an unwritten argument: the routing step said the file needs a proof nobody has
+        # given (file_needs_proof). Bind the prerequisite to the user's original objective.
         proof_files = list(dict.fromkeys(f for a in writers for f in a['files']))
         proof = {'mode': 'prove', 'files': proof_files or list(files), 'request': writer_proof_objective(query)}
         # Preserve separately requested Proof objectives. Only coalesce a simple proof+writer pair whose
         # proof addresses the same file and has no competing statement or independent proof directive.
         proofs = [i for i, (a, _) in enumerate(validated) if a['mode'] == 'prove']
         previous = None
-        if len(validated) == 2 and len(proofs) == len(writers) == 1:
+        if len(proofs) == len(writers) == 1:  # whatever else the plan holds (a check of the proof, a search)
             candidate = validated[proofs[0]][0]
             numbered = r'\b(?:lemma|theorem|proposition|lemme|theoreme)\s+\d+(?:\.\d+)*'
             named = set(re.findall(numbered, _fold(query)))
@@ -685,18 +694,13 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
         if previous is None:
             validated.append((proof, False))
         else:
+            # The proof the routing step planned is the writer's proof: its statement is kept, never replaced by
+            # the bare request (the plan would be lost, and the request alone is often less precise).
             proof['files'] = list(dict.fromkeys([*proof['files'], *validated[previous][0]['files']]))
+            proof['request'] = writer_proof_objective(query, validated[previous][0]['request'])
             validated[previous] = (proof, False)
+        writer_proof = proof['request']
         validated = [(a, waits or a['mode'] in ('revise', 'document')) for a, waits in validated]
-    for index, (assignment, waits) in enumerate(list(validated)):
-        # Typos to correct in a file are found by the typo check, which finds and verifies them far better than
-        # the revising model reading alone: the revision waits for it and applies what it confirmed.
-        if (assignment['mode'] == 'revise' and _TYPOS.search(_instruction_text(assignment['request']))
-                and not any(a['mode'] == 'typo_check' and assignment['target'] in a['files'] for a, _ in validated)):
-            validated.append(({'mode': 'typo_check', 'files': [assignment['target']],
-                               'request': f"List the typos of {assignment['target']}, each correction checked."}, False))
-            validated[index] = ({**assignment, 'request': assignment['request'].rstrip() + ' Apply the corrections '
-                                 'that the typo check of this file confirmed, and nothing else.'}, True)
     other_work = any(not waits and a['mode'] not in ('writeup', 'summarize', 'document', 'revise') for a, waits in validated)
     assignments, later = [], []
     for assignment, waits in validated:
@@ -722,6 +726,9 @@ def _validated_tasks(decision, query, files=(), reading=(), known=()):
             and not (later or questions or incomplete or chat_recap)):
         assignments[0]['request'] = query
     outcome = {'tasks': assignments, 'question': ' '.join(questions)}
+    if writer_proof is not None:
+        # The exact objective of the writer's Proof: the controller admits the writer on that Proof's result.
+        outcome['writer_proof'] = writer_proof
     if (len(tasks) == len(assignments) == 1 and assignments[0]['mode'] == 'web_research'
             and not (later or questions or incomplete or chat_recap)):
         outcome.update(_web_scope(tasks[0], query))
@@ -852,7 +859,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
     messages.append({'role': 'user', 'content': json.dumps(material, ensure_ascii=False),
                      **({'images': copy.deepcopy(current_images)} if current_images is not None else {})})
     def decide(messages):
-        payload = {'model': model, 'stream': True, 'think': False, 'format': SCHEMA,
+        payload = {'model': model, 'stream': True, 'think': True, 'format': SCHEMA,
                    '_sh_bounded_routing': True,
                    'messages': messages,
                    'options': {'num_ctx': ctx, 'num_predict': OUTPUT_TOKENS, 'temperature': temperature}}
@@ -946,17 +953,18 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                     'reason': 'Public web retrieval is unavailable under the source settings for this request.'}
     if decision['route'] == 'suggested' and suggested_mode not in JOB_MODES:
         raise AgentError('The router selected an unavailable suggested specialist')
-    if decision['route'] == 'direct' and not reading and not files:
-        fmt = composed_text_format(query)
-        if fmt:
-            decision = {**decision, 'route': 'workers', 'reason': 'The user requested a new text file.',
-                        'tasks': [{'mode': 'document', 'format': fmt, 'request': query, 'files': []}]}
     if 'current_work' in material and decision.get('about_current_work') is True:
         # The message is about work already started or planned: no task is started for it; the Assistant's own call
-        # (with cancel_run, stop_run, pause_run and delegate) handles the whole message.
+        # (with cancel_run, stop_run, pause_run and delegate) handles the whole message. What the routing step said
+        # of a proof the file needs stays with the decision: the Assistant may start a writer in that call.
         decision = {'route': 'direct', 'effort': decision['effort'], 'tasks': [], 'about_current_work': True,
-                    'reason': decision['reason']}
+                    'reason': decision['reason'],
+                    **({'file_needs_proof': decision['file_needs_proof']}
+                       if isinstance(decision.get('file_needs_proof'), bool) else {})}
     flags = {'open_problem': True} if decision['route'] == 'prove' and decision.get('open_problem') is True else {}
+    if isinstance(decision.get('file_needs_proof'), bool):
+        # Kept with the decision: the controller admits a writer of this turn on it (Orchestrator._writer_needs_proof).
+        flags['file_needs_proof'] = decision['file_needs_proof']
     if decision.get('about_current_work') is True:
         flags['about_current_work'] = True
     if keeps_notes and decision.get('remember') is True:

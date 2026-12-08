@@ -1324,6 +1324,10 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
     if (run.reason === 'predecessor_stopped') {
       status = `Waiting for you: ${stopped.join(' and ') || 'the work it waited for'}, which it waited for, was stopped.`
       variant = 'paused'
+    } else if (run.reason === 'proof_not_accepted') {
+      // The proof guard: the edit waits for the user's decision, and Run now writes what was found, marked as such.
+      status = 'Waiting for you: the proof it waited for was not validated by its review. The file is unchanged.'
+      variant = 'paused'
     } else if (run.reason === 'due') status = (run.actions || []).includes('run_now') ? 'Due; not started' : 'Starting…'
     else status = names.length ? `Starts after ${names.join(' and ')}` : 'Starts after the current work'
   }

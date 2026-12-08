@@ -1164,7 +1164,8 @@ The source of truth for the machine-readable version is
     `documents.requested_name` and `proof_routing.writer_needs_proof` are
     wording heuristics: check a change to them against requests that name a
     file as an input or a model, and against a proof the message supplies or
-    points to.
+    points to. On a turn the routing step planned, its `file_needs_proof`
+    replaces `writer_needs_proof` (see the routing section).
   - For an explicit request to supply a missing proof, the writer's admission
     checks the Proof job bound to the user's original objective. It receives
     the saved argument only on a completed, positively reviewed proof. A
@@ -2181,9 +2182,12 @@ ceiling of 2,048 generated tokens per call and two calls total, rather than
 the ordinary main-agent allowance. The first call may use a read-only context
 tool; the second must delegate to Proof. Enforce that handoff in the controller
 as well as the advertised tool choice, including for backends that do not
-support a forced tool choice. Preparation input is capped at 16,384 tokens per
-call and 32,768 cumulatively, using the backend's counter or a labelled
-estimate. If the full request exceeds that allowance, hand it to Proof; do not
+support a forced tool choice. Preparation input is capped per call at a quarter
+of the model's context (`PROOF_PREP_INPUT_SHARE`), never less than 16,384 tokens
+(`PROOF_PREP_INPUT_FLOOR`), and at twice that cumulatively, using the backend's
+counter or a labelled estimate. The cap follows the context because a fixed one
+is reached by the fixed part of the call alone once folders grow: with a byte
+estimate, a listing of 87 files skipped every preparation. If the full request exceeds that allowance, hand it to Proof; do not
 trim user hypotheses or exact context to fit the preparation call. A handoff
 (`ModeOrchestrator._handoff`) delegates the user's request itself, which is the
 task the card, the Proof page and the index show; the controller note
@@ -2683,8 +2687,12 @@ from a conversation; the body alone is exported too, as `-body.tex` and
 `document-body.tex` in the ZIP).
 `@writeup` and the `summarize` worker mode (a bare `@writeup`, or the Assistant's own delegation) reach it through the Assistant's worker adapter
 with the conversation as material (`store.conversation_record`). With no other
-material, notes pasted under the request are pinned as `request-notes.md`
-(`state['inline_material']`) and printed once in the writing call.
+material, the request itself is pinned as `request-notes.md`
+(`state['inline_material']`) and printed once in the writing call, whatever its
+length: pasted notes, or a subject to write on. There is no length test: a
+400-character threshold made the same request pass or fail with the wording of
+the routing step. What the request does not give is the outline's `needs`
+(`needs_input`), never invented.
 
 Slides (the outline's kind `slides`) are a write-up with a talk design before
 it and their own verification after it. Whether a message asks for slides
@@ -3239,8 +3247,87 @@ limit. A continuing rejection checkpoints the job for Resume. Initial connection
 the request timeout.
 
 DS4 unassigned Assistant turns use `proof_routing.route_request` before free
-generation. The bounded, nonthinking structured decision selects a direct answer,
-Proof, an investigation or ordinary specialist routing. Existing explicit mode
+generation. The structured decision selects a direct answer, Proof, an
+investigation or ordinary specialist routing. The call reasons at the
+conversation's reasoning level (`think: True`): with reasoning off, the same
+request gave up to five different plans in six runs.
+
+The rules for the workers that write files (writeup, document, tikz, revise) are
+one text, `router.WRITING_SCOPE`, read by the routing step and by the Assistant
+(`orchestrator.POLICY`). It states principles (which worker by what the user
+wants to obtain, what runs first by where the content comes from, what a
+designated file is, the language of a request) and holds no example request
+and no wording to look for. Change it there, never in one of the two prompts,
+and never add code that rewrites a decision from the words of a request: such
+rewrites overruled correct plans (a typo check added before "apply corrections
+2 and 4", an Explore task turned into a Write-up with no material because its
+request said "LaTeX document"). Three were removed with this text: the typo
+check injected before a revise, Explore turned into Write-up, and `direct`
+turned into a Document.
+
+Two guarantees stay in code, on data and never on wording:
+- A proof that nobody has given is written into a file only from a Proof job
+  whose review found no issue (`Orchestrator._validate_delegate`). Whether the
+  file needs such a proof is the routing step's own judgement, the field
+  `file_needs_proof` of its decision (`Orchestrator._writer_needs_proof`). The
+  wording heuristic `proof_routing.writer_needs_proof` remains only for the
+  turns the routing step does not plan: a skill the user selected, a profile
+  without a routing step, a decision saved before the field existed.
+- The same holds for scheduled work. A document or revise that waits for a
+  Proof run is bound to it, which is read from the run records
+  (`gui/runs.bound_proof`: a writer whose `after` holds a prove run). When the
+  Proof ends, `store._settle_scheduled` makes the writer due only on an accepted
+  proof (`router.reviewed_proof`, the one test both paths share); otherwise it
+  holds it with the reason `proof_not_accepted` and the user decides. A bound
+  writer is started by the controller (`Orchestrator._start_planned_child`),
+  which writes its request: the saved objective and the reviewed text, never the
+  Assistant's rewording. A held one starts only on the user's decision (Run now
+  on its card, or a start in a step that answers a message sent after the hold),
+  and its request then says that the argument was not validated, so that the
+  file says so. Before this, the writer started after any Proof outcome with a
+  request the Assistant wrote, and a file was changed from a Proof that had
+  ended uncertain. A run record keeps a Proof's full result only until the
+  conversation has read it (`store` clears `value` once the child is complete),
+  so the hub gives `bound_proof` a reader of the saved Proof job
+  (`Hub._saved_proof`, from `store.proof_detail`): a writer started in a later
+  message gets the same verdict and the same text as one started at once.
+  Without that reader a consumed Proof counts as not accepted, and the writer
+  waits.
+- The Proof task of a file keeps what the routing step wrote. When the plan
+  holds a prove task and a writer, the prove task's request is the routing
+  step's statement, then one sentence saying that the editor makes the file
+  changes and that the user's words decide where the statement departs from
+  them, then the user's message (`proof_routing.writer_proof_objective`). The
+  resulting text is saved in the decision (`writer_proof`) so that the
+  Assistant's admission of the writer recognises that Proof
+  (`Orchestrator._writer_proof_child`). When the routing step planned a writer
+  that needs a proof and no prove task, the request is the general sentence
+  and the user's message, as before.
+- No file is changed, and no Proof is started on a statement taken from a
+  file, because a model picked that file. `Orchestrator._designated` accepts a
+  file the user attached or named in their own messages, one this conversation
+  wrote, or one named in the Assistant's last reply (its question "is it X?").
+  A plan that fails this starts nothing (`ModeOrchestrator._complete_routing`
+  holds every task, `UndesignatedFile`), and the Assistant asks the user to
+  confirm the file.
+
+In the decision, every flag comes before `reason`, in the schema, in the
+required fields and in the examples: the instructions end the decision at the
+reason, and a required flag listed after it made the model write blank lines
+until the repetition guard stopped the call.
+
+The rules of background work in the Assistant's instructions are assembled for
+each call from the tools offered in it (`orchestrator.background_policy`): a
+sentence about pause_run, stop_run, propose_run, start_run, schedule_run or
+cancel_run is sent only with that tool, and the instructions end with the list
+of the tools of the call (`offered_tools_line`). When you add a tool that is
+not offered in every call, key its sentences the same way.
+
+Check a change to routing in three steps. Call the routing step alone several
+times per request and compare before and after, on a generic set (one clear
+request per core function: it must not move), on requests kept apart from
+tuning, and on the requests that motivated the change. Probe what a removed
+rule was written for. Then run whole turns with their workers. Existing explicit mode
 and automatic source/reference selections take precedence. `ModeOrchestrator`
 saves the decision and usage, then runs the short preparation and durable Proof
 handoff when required. A proof request with no statement anywhere

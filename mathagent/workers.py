@@ -1117,7 +1117,22 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
-    answer = agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True, replay_private=True)
+    stage = ['']
+
+    def steps(kind, value):
+        # The card shows the latest step, and the file is the model's answer, not a tool call: say when it thinks
+        # the file out and when it writes it, so that the last file read is not shown for the whole writing.
+        if kind in ('tool', 'result'):
+            stage[0] = ''
+        elif kind == 'thinking' and not stage[0]:
+            stage[0] = 'planning'
+            emit('notice', 'Planning the figure' if figure else 'Planning the document')
+        elif kind == 'text' and stage[0] != 'writing':
+            stage[0] = 'writing'
+            emit('notice', 'Drawing the figure' if figure else 'Writing the document')
+        emit(kind, value)
+
+    answer = agent.run(goal, steps, fresh=True, recover_empty_tool_answer=True, replay_private=True)
     schemas = agent.workspace.schemas
     agent.workspace.schemas = lambda: []  # continuations and repairs only write
     compiled = None

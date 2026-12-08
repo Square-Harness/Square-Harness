@@ -34,10 +34,11 @@ ACTIVE = ('waiting', 'running', 'pausing')          # what a process carries
 PLANNED = ('proposed', 'scheduled')                 # not started (stage 3): a proposal, or work scheduled after runs
 # `after_turn` and `set_aside` are only read (records saved before stage 2): nothing writes them any more.
 # Planned records: `after` (waits for the runs in `after`), `due` (they have ended, or Run now: a step must start it),
-# `predecessor_stopped` (one of them was stopped or cancelled by itself: it waits for the user); cancelled ones:
+# `predecessor_stopped` (one of them was stopped or cancelled by itself: it waits for the user), `proof_not_accepted`
+# (a writer whose Proof ended without a proof its review accepted: it waits for the user's decision); cancelled ones:
 # `expired` (a proposal the user moved past), `skipped` (an investigation task its plan skipped), `user`.
 REASONS = ('slot', 'resume', 'user', 'interrupted', 'retryable_error', 'error', 'file', 'after_turn', 'set_aside',
-           'after', 'due', 'predecessor_stopped', 'expired', 'skipped')
+           'after', 'due', 'predecessor_stopped', 'proof_not_accepted', 'expired', 'skipped')
 KINDS = ('delegated', 'card', 'page', 'investigation')
 EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', 'pause_by_itself', 'resume',
           'orphaned', 'reconcile', 'wait_file', 'propose', 'schedule', 'due', 'hold_after', 'start', 'cancel',
@@ -118,6 +119,41 @@ def _stopped_or(record, state, reason, now, error=None):
         _end(record, state, reason, now, error)
 
 
+WRITERS = ('document', 'revise')  # the skills that write into the user's files
+
+
+def bound_proof(record, records, saved=None):
+    """The Proof a planned writer is bound to: a document or revise that waits for Proof runs (`after`) writes what
+    they establish. Returns None when the record is not such a writer, else
+    {'runs': their ids, 'ended': they have all ended, 'accepted': every one of them gave a proof its review accepted,
+    'text': those proofs (or, when not accepted, what the Proofs returned), 'status': the status of the first one not
+    accepted}. A record keeps a Proof's full result only until the conversation has read it; `saved(record)` gives it
+    from then on, as the Proof job saved it (without it, such a Proof counts as not accepted: the writer waits)."""
+    from ..router import reviewed_proof
+    if not isinstance(record, dict) or record.get('skill') not in WRITERS:
+        return None
+    proofs = [(rid, records.get(rid) or {}) for rid in record.get('after') or []]
+    proofs = [(rid, other) for rid, other in proofs if other.get('skill') == 'prove']
+    if not proofs:
+        return None
+    texts, status = [], None
+    for rid, other in proofs:
+        value = other.get('value')
+        if not isinstance(value, dict) and saved is not None and other.get('state') == 'finished':
+            value = saved(other)
+        value = value if isinstance(value, dict) else {}
+        text = reviewed_proof(value) if other.get('state') == 'finished' else ''
+        if not text and status is None:
+            # What the Proof ended with, as its result says it: the writer and the user are told this, not a guess.
+            status = ', '.join(f'{label} {value[key]}' for key, label in (('status', 'status'), ('outcome', 'outcome'),
+                                                                         ('review_status', 'review'))
+                               if isinstance(value.get(key), str) and value[key]) or str(other.get('state') or 'unknown')
+        texts.append(text or (value.get('answer') if isinstance(value.get('answer'), str) else '').strip())
+    return {'runs': [rid for rid, _ in proofs], 'ended': all(other.get('state') in FINAL for _, other in proofs),
+            'accepted': status is None,
+            'text': '\n\n'.join(text for text in texts if text), 'status': status}
+
+
 def _initial(new, now):
     new.update(error=None, stop_requested=False, created_at=now, started_at=None, running_since=None, ended_at=None,
                seconds=0, value=None, result=None, target=None)
@@ -167,7 +203,7 @@ def _transition(record, event, *, reason, error, value, result, target, after, n
         elif event == 'hold_after':
             if state != 'scheduled' or new.get('reason') != 'after':
                 raise Refused('impossible')
-            new.update(reason='predecessor_stopped')
+            new.update(reason='proof_not_accepted' if reason == 'proof_not_accepted' else 'predecessor_stopped')
         elif event == 'start':
             new.update(state='waiting', reason='slot', boot=boot, stop_requested=False, error=None)
             actions = ('admit',)

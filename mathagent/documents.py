@@ -59,7 +59,9 @@ def instructions(fmt):
             + chosen + latex +
             'It is the detailed version of the answer: give everything the objective asks for, in full (every point, '
             'every remark, the whole code), never "etc." or a reference to the conversation for the details. Read the '
-            'files you need first. You only write: you cannot search, prove or compute. The results the document '
+            'files that the objective or the conversation gives you before you write; when they give none, write from '
+            'the objective without looking through the folder. You only write: you cannot search, prove or compute. '
+            'The results the document '
             'states come from the objective (it carries the results of the workers that ran before you), the '
             'conversation and the files: never add a proof (beyond an elementary step), a computed value or a '
             'citation that they do not give; where the objective asks for one that is missing, write a short TODO '

@@ -3413,17 +3413,17 @@ class WriteupRunner(ResearchRunner):
             if path.suffix.lower() != '.tex':
                 raise ValueError('The output must be a workspace-relative .tex file')
         found = re.findall(r'(?<![\w/])[\w./-]+\.(?:tex|md|txt|pdf)\b', goal)
-        # Notes pasted under the request (a second paragraph, or a long message) are the material themselves,
-        # unless the request names a file that is pinned instead (a name inside the notes need not exist).
+        # With no file, notes or conversation, the request is what there is to work from, whatever its length: notes
+        # pasted under it, or the subject and the content the user asks for. The outline then lists what the document
+        # needs and the request does not give (a proof, a reference), and the write-up asks for it (needs_input)
+        # instead of making it up. A request that names a file pinned instead is not its own material.
         self._inline_material = ''
         if (not source_files and not notes.strip() and not conversation.strip() and not previous_markdown
                 and not getattr(self.agent, 'image_refs', None) and not (self._append_requested and template_files)):
-            pasted = re.search(r'\n[ \t]*\n', goal.strip()) or len(goal.strip()) > 400
-            if pasted and not (found and self._inferred_sources(goal)):
+            if variant == 'summary':
+                raise ValueError('Nothing to summarize yet: the conversation has no results.')
+            if not (found and self._inferred_sources(goal)):
                 self._inline_material = goal.strip()
-            elif not found:
-                raise ValueError('Nothing to summarize yet: the conversation has no results.' if variant == 'summary' else
-                                 'Give the write-up something to work from: pin notes, a draft or a PDF, or paste rough notes')
         self._templates, self._template_texts = list(template_files), texts
         self._notes, self._output, self._conversation = notes, output, conversation
         self._variant, self._scoped, self._deliver = variant, bool(scoped or variant), deliver

@@ -88,7 +88,65 @@ A suggested specialist is a possible owner, never an additional objective. Befor
 tasks whose work is already assigned to another. Preserve the user's terminology in the assignment,
 including abbreviations."""
 
-PUBLIC_WEB_SCOPE = """Choose the workflow from the information needed to answer. Finding a known
+def reviewed_proof(result):
+    """The text of a Proof result that a writing worker may be given, or '': the Proof completed without error, its
+    review found no issue, and what it established is the claim (not its refutation). Anything else (an uncertain
+    review, issues found, attempts exhausted, a counterexample) is not a proof to write into a file."""
+    if (isinstance(result, dict) and not result.get('error') and result.get('status') == 'candidate_complete'
+            and result.get('review_status') == 'no_issue_found' and result.get('outcome') == 'proved'
+            and isinstance(result.get('answer'), str)):
+        return result['answer'].strip()
+    return ''
+
+
+# The workers that write files: which one, and where what it writes comes from. One text for the routing step and
+# the Assistant, so that the two never disagree. It states principles: no wording to look for, no example request.
+WRITING_SCOPE = """Four workers write files, and they only write: none of them proves, searches, computes or checks.
+- writeup writes a mathematical document under the conventions of mathematical writing, in LaTeX with its PDF: a
+  note or a paper with statements and proofs, lecture notes, an exercise sheet, a talk, a poster.
+- document writes any other new file: a general text or report, a table, data, a plan, long code. Its format is
+  the one the user states, otherwise the one the content calls for, otherwise md. A subject stated broadly is
+  still a subject: the writer chooses how to cover it.
+- tikz draws one figure (a diagram, a geometric picture, a commutative diagram, the graph of a function as a
+  paper would show it, a picture or sketch to redraw) as a standalone TikZ file. A plot of data or of a
+  simulation to compute and run is a python_lab run, never a tikz.
+- revise changes one existing file (add to it, complete, correct, reorganise or translate it or a part of it).
+Choose among them from what the user wants to obtain, never from the wording of the request: a text in LaTeX
+that is not mathematics is a document, and so is a mathematical text the user wants in a format other than LaTeX.
+
+Where the content of the file comes from decides what runs:
+- It is in the conversation, in an earlier result of this conversation, or in a file the user designated: the
+  writing worker alone. The results of earlier turns (a proof, a review, a list of corrections, a search) are
+  available to the workers: a request to apply, use or write them does not run that work again. When the user
+  selects some of them, the request to the worker says which. Before running something that finds, checks or
+  proves, look at the conversation: when an earlier result already gives it, the writing worker uses that result.
+- It is general knowledge outside mathematics that a careful writer has, with nothing to establish or to look up:
+  a document alone.
+- It has to be produced (mathematical content, even standard: an explanation, a proof; a verified reference, a
+  survey, a computation or a plot, public facts, the errors of a file that no earlier result lists): the worker
+  that produces it runs first, as it would if the user asked for that alone, and the writing worker waits for
+  its result. A check (typo_check, quick_review, referee) only reports and changes no file, and a revise finds
+  no errors by itself: when the user wants the errors of a file corrected and no earlier result lists them, the
+  check runs first and a revise then applies what it confirmed. Both run, neither replaces the other.
+- The user presents it as existing or as their own (their proof, their statement, their result, their draft) and
+  neither the conversation nor a designated file contains it: it is missing input. Ask the user for it. Never
+  have a worker make up what the user presents as theirs.
+
+A proof that neither the conversation, an earlier result nor a designated file gives is produced by prove, never
+by a writing worker, and it is written into a file only once its review found no issue.
+
+A file is designated by the user, never by you: they attach it, name it or describe it so that exactly one file
+of the folder fits, or this conversation wrote it. A file that you found by reading the listing or by looking
+inside is not designated by that, and a reference that several files could satisfy designates none of them.
+Confirm that what the user refers to (a numbered statement, a proof, a section) is in that file before relying
+on it. When several files fit, or none contains what the request refers to, ask the user which file they mean.
+Never change a file the user did not designate, and never start a proof or a writing worker on a statement
+picked from a file the user did not designate.
+
+Write each request to a worker in the language of the user's message, keeping their own terms. A written file
+is in that language unless the user asks for another: say the language in the request."""
+
+PUBLIC_WEB_SCOPE ="""Choose the workflow from the information needed to answer. Finding a known
 person's homepage, a specific recording, a named event's programme or date, or a solution to one
 identified public diagnostic is a focused public lookup even when its subject is mathematics.
 Discovering an unknown set of suitable events, resources or recommendations, comparing options,

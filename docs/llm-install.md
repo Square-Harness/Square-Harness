@@ -529,8 +529,10 @@ existing automatic source/reference routes bypass this extra decision.
 After Proof has been selected, Qwen and DS4 prepare a short delegation through
 the existing Assistant tool loop. This stage has its own hard limit: at most
 two calls of 2,048 generated tokens each, including any generated reasoning
-and tool arguments. Preparation also allows at most 16,384 input tokens per
-call and 32,768 in total, from the backend's count or a labelled estimate.
+and tool arguments. Preparation also allows input up to a quarter of the
+model's context per call and twice that in total (16,384 and 32,768 tokens at
+least, which is what a context of `--ctx 40960` gets), from the backend's
+count or a labelled estimate.
 Larger requests hand off to Proof without truncating the original material.
 The first call may read context; the next must delegate to Proof. The
 model-written brief is at most 4,000 characters and collects definitions,

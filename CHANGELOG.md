@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- The choice between a write-up, a document, a figure and a change to a file follows one set of principles, read by
+  the routing step and the Assistant, and the routing step now reasons before it decides. A document with no stated
+  format is written in Markdown. Corrections you pick from an earlier typo check or review are applied without
+  running that check again. A file is asked for in LaTeX or as ".tex" with the same result.
+- A write-up asked for with nothing but its subject ("a LaTeX document on Fourier series") is written instead of
+  failing for lack of material; what it would need and you did not give (a proof, a reference) is asked for.
+- A scheduled edit that waits for a proof gets that proof only when its review found no issue, word for word. When
+  the proof was not validated, the edit waits for you: the Assistant says what the Proof found and that the file is
+  unchanged, and you choose to leave it, to ask for the proof again, or to have what was found written in, marked
+  as not reviewed. Before, the edit ran after any outcome of the Proof.
+- The Assistant's short preparation of a Proof task (the precise statement it hands to Proof) is no longer skipped
+  in a folder with many files. Its input limit was a fixed 16,384 tokens whatever the model; it is now a quarter
+  of the model's context, and never less than before.
+- A proof asked for a file is given to Proof as the statement the routing step read from the file, followed by
+  your own words, which decide when the two differ. Before, Proof received only a general sentence and your words.
+- A file name the routing step writes as a path ("./notes.tex") is read as the file it names; its plan was
+  discarded before.
+- A routing step that ended in blank lines and failed (seen on requests for a computation) no longer does.
+- A file you did not name, attach or get from this conversation is never changed on a guess, and no proof is started
+  on a statement taken from such a file: the Assistant first asks you to confirm the file, by its name.
+- The Document worker's card says when it plans and when it writes the file, instead of showing the last file it
+  looked at, and it no longer looks through the folder when the request gives it no file. The steps of a Revise
+  worker are named (reading the file, changing it, checking it).
+
 ## 1.2.0 — 2026-12-08
 
 **Memory** lets the Assistant carry preferences and project decisions from

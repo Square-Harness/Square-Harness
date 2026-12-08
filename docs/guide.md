@@ -1145,7 +1145,13 @@ message that declines it ("do not run code", "by hand").
    order gets the later ones as scheduled cards at once. A scheduled job starts
    by itself when the job it waits for ends, even if that job failed (the
    Assistant knows what failed); it keeps waiting while that job is paused; if
-   you stopped that job, it waits for you. **Stop** stops scheduled jobs too
+   you stopped that job, it waits for you. One exception: a change to a file
+   (or a new document) that waits for a proof gets that proof only when its
+   review found no issue, word for word. When the proof was not validated, the
+   card says so and waits for you: the file is unchanged, the Assistant tells
+   you what the Proof found, and you can leave the file as it is, ask for the
+   proof again, or have what was found written in, marked as not reviewed
+   (**Run now**, or say so). **Stop** stops scheduled jobs too
    and leaves proposals open. **Run now** keeps the model and reasoning level
    chosen when you scheduled the job. Cancelling a queued start leaves your
    other questions in the queue. A job you start stays on its card. The
@@ -1190,8 +1196,8 @@ Before starting a Proof worker, the Assistant briefly prepares the task, with
 either Qwen or DS4. Preparation allows at most two model calls, each capped at
 2,048 generated tokens: 4,096 tokens in total. The first call may read relevant
 context; the next must hand the task to Proof. Preparation input is limited to
-16,384 tokens per call and 32,768 in total, using the backend's count or its
-labelled estimate. Larger material goes to Proof without trimming the original
+a quarter of the model's context per call and twice that in total (16,384 and
+32,768 tokens at least), using the backend's count or its labelled estimate. Larger material goes to Proof without trimming the original
 request or hypotheses. These limits apply to preparation, not Proof's context.
 The model-written brief gives the precise
 objective, definitions, conventions and any unresolved ambiguity. It may add
@@ -1811,10 +1817,12 @@ What it uses:
 
 - **Material**: the conversation so far (messages, answers and the full results
   of finished jobs, including those of the current turn) and the files you
-  attach. With nothing else to work from, notes pasted in the message under the
-  request (after a blank line, or a message longer than 400 characters) are the
-  material: `@writeup a short note from these notes:`, a blank line, then the
-  notes. A complete `.tex` file (with `\begin{document}`) is used as a
+  attach. With nothing else to work from, the message itself is the material:
+  notes pasted under the request (`@writeup a short note from these notes:`,
+  then the notes), or simply the subject and the content you ask for ("lecture
+  notes on Fourier series"). The write-up then lists what such a document needs
+  and your message does not give (a proof, a reference) and asks for it instead
+  of making it up. A complete `.tex` file (with `\begin{document}`) is used as a
   **template**: its preamble and layout, not its text, and the reply says so. To
   write from a draft, attach it without `\begin{document}`, or as `.md` or `.pdf`.
   `.sty`, `.cls` and `.bib` files are templates too.
@@ -2207,8 +2215,9 @@ with spaces. A request that names the file to save ("write a script that
 plots data.csv; save it as plot.py", "a CSV file primes.csv with…") produces
 that file however short it is. A file you name as an input or as a model
 ("reads data.csv", "the same options as solver.py") is not taken for the
-output name. Otherwise the worker derives the name from the title and chooses
-a format appropriate to the content, such as Markdown, Python, CSV or JSON.
+output name. Otherwise the worker derives the name from the title, and the
+format is the one the content calls for (Python for code, CSV or JSON for data)
+or else Markdown.
 A LaTeX document is compiled with up to three repair attempts. A successful
 build saves the source and PDF with the same stem. If compilation fails, the
 source is available with a warning. A Python or JSON draft that fails its
@@ -2247,8 +2256,12 @@ its arrow”); Revise then edits the file in place and compiles it again.
 
 Changes a file of your folder when you ask for a change to it: fix a bug,
 rename a variable, complete or shorten a section, make a proof more detailed,
-reorganise notes, translate a passage. Attach the file, name it, or describe it
-clearly enough that only one file fits ("the notes you wrote on stability").
+reorganise notes, translate a passage. Attach the file or name it. A file
+this conversation wrote can also be described ("the notes you wrote on
+stability"). For any other file that you only describe, the Assistant first
+asks you to confirm it by its name, and changes nothing until you answer: no
+file of your folder is changed on a guess. The same holds before a proof is
+started on a statement taken from a file you did not name.
 When several files are versions of one document (`notes.md` and
 `notes-old.md`, `report.tex` and `report-2.tex`), "my notes" means the newest
 version, unless you ask about the earlier state (undo a change, go back to the
