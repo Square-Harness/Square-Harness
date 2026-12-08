@@ -228,7 +228,9 @@ Each conversation or job accepts up to eight images, 8 MiB each and 24 MiB
 combined, with at most 8,192 pixels per side and 32 megapixels per image.
 The model receives the actual images. Their immutable private copies
 are kept with the workspace: saved chats, follow-up questions and paused jobs
-retain the original bytes even if the uploaded file changes or is deleted.
+retain the original bytes even if the uploaded file changes or is deleted. An
+image from the folder is copied when you send the message, so a message waiting
+for the reply in progress gets the image as it was then.
 Images stay with the message where you attached them. Sending a text-only
 follow-up does not attach them again; the model can still refer to them in the
 earlier conversation context. Attach an image again only when you want it on a

@@ -3065,6 +3065,10 @@ class Hub:
                     accepted = list(accepted)
                     image_paths = [name for name in accepted if images.is_image(name)]
                     frozen = images.snapshot(self.root, image_paths) if upload_ids and image_paths else []
+            if image_paths and not upload_ids:
+                # An image already in the folder is frozen when the message is accepted too (outside the hub lock):
+                # a message answered after the reply in progress reads these bytes, whatever becomes of the file.
+                frozen = images.snapshot(self.root, image_paths)
             if upload_ids:
                 self.bus.publish('files')
             during_step = self.loop.step_task(chat_id) is not None

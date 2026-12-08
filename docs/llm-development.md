@@ -1450,7 +1450,9 @@ is launched, and Resume all tries again. `Hub._run_delegated` checks the same be
 (`RunContext.save` → `RunContext.failed`) sets the handle's `save_error` and its cancel, so the worker's client refuses
 its next call; `RunExecutor._execute` then ends the run `pause_by_itself` with a `save_failed` error (its chain is
 woken with `run_paused`), and Resume all continues from the last saved checkpoint. A run already pausing or stopping
-keeps that end.
+keeps that end. Images: `post_message` snapshots every explicitly attached image when it accepts the message (an
+existing workspace image outside the hub lock, an upload inside its admission as before), into the item's
+`queued_images`, which the step's `_capture_images` uses; a missing image is refused at send.
 
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
 (`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,
