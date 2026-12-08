@@ -879,7 +879,7 @@ class Hub:
                 # Every tab learns that the reply ended (the sidebar row of a conversation that is not open, too).
                 self._publish_runs(task.target)
 
-    PAUSE_NOTICE = 'Assistant paused. Its reply continues with Resume all.'
+    PAUSE_NOTICE = 'Assistant paused. Its reply continues with Resume.'
 
     def _step_finished(self, task):
         """A step ended: the events it took but no checkpoint removed leave the inbox now, so that the loop never
@@ -2773,7 +2773,7 @@ class Hub:
         chat_id, record = found
         if record.get('state') not in runs.FINAL:
             self._job_owner_refusal(job_id, None, 'job')
-            raise Busy('This job belongs to a conversation where it is paused: use Resume all there, or on this page.')
+            raise Busy('This job belongs to a conversation where it is paused: use Resume there, or Resume all on this page.')
         return self._continue_job(chat_id, record, {'seconds': additional_seconds, 'tokens': additional_tokens})
 
     # -- conversational modes -----------------------------------------
@@ -3207,7 +3207,7 @@ class Hub:
                 # A saved chain is not sent to another endpoint (or an image to a model without images) unasked: its
                 # events are held with a line that says why, and Resume all tries again (after a change back).
                 store.hold_message(self.root, chat_id, chain_id, [e for e in ids if e not in resumes],
-                                   notice=f'The work of an earlier message is waiting: {exc} Resume all tries again.',
+                                   notice=f'The work of an earlier message is waiting: {exc} Resume tries again.',
                                    taking=resumes)
             else:
                 store.save_assistant(self.root, chat_id, state, taking=resumes)
@@ -3864,7 +3864,7 @@ class Hub:
                     task.pause_error = str(exc)
                     store.append_items(root, chat_id, [{'role': 'notice', 'time': store._now(), 'chain': chain_id,
                                                         'content': 'The investigation paused after a provider error: '
-                                                                   + str(exc) + ' Resume all continues it.'}])
+                                                                   + str(exc) + ' Resume continues it.'}])
                 elif not isinstance(exc, WorkerInterrupted):
                     # A delegated worker already displays its cause on its saved card.
                     store.append_items(root, chat_id, [{'role': 'notice', 'content': str(exc), 'time': store._now()}])
@@ -4325,7 +4325,7 @@ class Hub:
                 if ident != chain_id and state.get('status') in ('interrupted', 'incomplete', 'running') \
                         and store.chain_open(chat, state):
                     lines.append(f'A request paused before its reply: "{(state.get("query") or "")[:300]}" '
-                                 '(it continues with Resume all).')
+                                 '(it continues when the user presses Resume beside the message box).')
             ended = [r for r in records.values() if r.get('state') in runs.FINAL and r.get('kind') == 'delegated'
                      and r.get('started_at') and r.get('ended_at') and (last_reply is None or r['ended_at'] > last_reply)]
             if ended:
@@ -4394,7 +4394,7 @@ class Hub:
         return {'code': 'provider_changed', 'retryable': True,
                 'message': (f'Resume this job with its original --backend {saved.get("backend")}, --api-profile '
                             f'{saved.get("api_profile")} and --host {saved.get("host")}: its saved work is not sent '
-                            'to another model endpoint. Resume all tries again.')}
+                            'to another model endpoint. Resume tries again.')}
 
     def _run_notes(self, chat_id, frozen, view, agent):
         """The notes a run's worker receives when it starts or resumes: none when the user switched notes off since;
@@ -4564,7 +4564,7 @@ class Hub:
             raw = store.run_records(chat).get(rid)
             record = runs.effective(raw, store.BOOT, self.runs.live_check(chat, raw)) if raw else None
             if record is not None and record.get('state') in ('running', 'pausing', 'paused'):
-                raise Busy('This job is controlled with Pause all, Resume all and Stop all, above the text box.')
+                raise Busy('This job is controlled with Pause, Resume and Stop, beside the message box.')
             return self.run_action(chat_id, rid, 'cancel', None)
         task_id = chat['transcript'][index].get('task')
         with self._lock:

@@ -1407,8 +1407,9 @@ records at once (`ModeOrchestrator._schedule_later`, `state['later_runs']`, orig
 routed runs). An investigation's plan is mirrored too (`store._mirror_plan`, in the write that saves its state): each
 pending task gets a scheduled record (origin `investigation`, `after` its tasks' records, no card, no buttons, never
 due), `delegate_blocking` starts it, a skipped task's record is `cancelled/skipped`, and the rest stop when the
-investigation ends. The work status lists **Scheduled** (not an investigation's tasks) and **Open proposals**. The page: a work strip above the box,
-status words from the run state, a Scheduled group in the lanes, and the chat list's `work` per Assistant row.
+investigation ends. The work status lists **Scheduled** (not an investigation's tasks) and **Open proposals**. The page: status words
+from the run state, a Scheduled group in the lanes, and the chat list's `work` per Assistant row (no work strip
+above the box: the controls sit beside it, below).
 
 **Edges settled in stage 4.** A first step paused before its first checkpoint (Pause all in the first seconds of a
 reply: the chain has no state yet) keeps its message: `store.hold_message` marks the message's inbox events `held`
@@ -1509,13 +1510,19 @@ wait) and pauses the live step. Resume all, in one write, resumes every paused r
 investigation's workers), clears `held` and adds a `resume` event for each chain paused during a step; then the
 carriers start and the loop is poked. Stop all (W8) stops every run not ended and closes every chain paused
 during a step with the Stop notice in one write, and kills the live step; messages in the inbox stay.
-`POST /api/chats/<id>/step/stop` (`Hub.stop_step`, the composer's Stop) kills the live step alone: a first step
+`POST /api/chats/<id>/step/stop` (`Hub.stop_step`; no button of the page calls it any more) kills the live step alone: a first step
 that started nothing closes its chain `stopped` with the Stop notice; a step whose chain has open runs or events
 drops its uncommitted messages and leaves the chain paused and held (Resume all continues it). The Assistant
 can do the same on the user's words: a `first` step gets `pause_run` and `stop_run` (`parent.run_controls` →
 `Hub.control_run`: one run, or `all` without touching the calling step; never with an `@skill`; the result is a
 short fact and a resumed step does not act twice). `POST /api/chats/<id>/assistant/resume` and
-`/assistant/stop` are aliases with an optional version. A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
+`/assistant/stop` are aliases with an optional version. On the page (`ChatView.tsx`), an Assistant conversation's
+controls sit on the right of its message box, from `conversation_state.controls`: **Pause** (Pause all) while
+anything works (Pausing… while it pauses), otherwise **Resume** (Resume all), and **Stop** (Stop all) whenever
+`stop_all`; no label says "all", and Enter still sends while they show. The reply being written is told apart from
+the jobs by its own Task (`concurrency.assistantStep`: a `chat` Task of the conversation with no `run`); its live
+turn shows its thinking, times and tools whatever the jobs do (`LiveTurnView`'s `agentsWorking` is for a job that
+writes into the conversation, such as an investigation). A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
 hint; `Hub.job_run` finds the conversation): Pause and Stop there are the conversation's; Resume
 (`Hub.resume_job`) is Resume all, and continues an ended job that can go on as a new `page` run
 (`_continue_job`, the only place budget additions apply). A card with a run keeps **Cancel** only while its

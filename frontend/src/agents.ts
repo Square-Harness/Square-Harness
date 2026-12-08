@@ -19,7 +19,7 @@ export const agentSquares: Record<AgentStatus, Variant> = {
 }
 export const skillName = researchModeName
 
-/** What an open run of an Assistant conversation is doing, in a few words (its work strip chip, Parallel work):
+/** What an open run of an Assistant conversation is doing, in a few words (in Parallel work):
  * "running 3 min", "waiting for a slot", "waits for r4 (writing paper.tex)", "paused", "scheduled after r5", "due".
  * `now`: seconds, for a running time. */
 export function runWords(run: RunSummary, now?: number) {
@@ -95,9 +95,9 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     // A Proof that asked for a reference check: the card names the skill at work, then what it is doing.
     const nested = status === 'running' && agent.using ? 'Using ' + skillName(agent.using.mode) : ''
     const pausedStep = !run ? 'Paused with the Assistant; Resume continues it'
-      : run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume all continues it'
+      : run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume continues it'
       : run.reason === 'retryable_error' ? 'Paused: ' + (run.error?.message || 'the model stopped answering')
-      : 'Paused with the conversation; Resume all continues it'
+      : 'Paused with the conversation; Resume continues it'
     if (status === 'scheduled') look = { label: run?.reason === 'due' ? 'Due' : run?.reason === 'predecessor_stopped'
       ? 'Waiting for you' : run?.after?.length ? 'Scheduled after ' + run.after.join(', ') : 'Scheduled', variant: 'ready' }
     const step = run?.state === 'pausing' ? 'Pausing…'

@@ -735,7 +735,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
                 {/* One line: when it paused (the notice in the transcript is not repeated above) and what can be done. */}
                 <p className="notice">{pausedAt ? `Paused at ${pausedAt}. ` : ''}{pausedInvestigation
                   ? (pausedAt ? 'Resume the plan or finish with a report on the evidence collected so far.' : 'The investigation is paused. Resume the plan or finish with a report on the evidence collected so far.')
-                  : (pausedAt ? 'Resume all continues its saved work and Stop all ends it. A new message is answered meanwhile.' : 'The assistant is paused. Resume all continues its saved work and Stop all ends it. A new message is answered meanwhile.')}</p>
+                  : (pausedAt ? 'Resume continues its saved work and Stop ends it. A new message is answered meanwhile.' : 'The assistant is paused. Resume continues its saved work and Stop ends it. A new message is answered meanwhile.')}</p>
                 {pausedInvestigation && <button type="button" className="btn btn-quiet btn-small" disabled={resuming || work.blocked}
                   onClick={stopInvestigation}>Stop and report</button>}
               </div>
@@ -1269,7 +1269,7 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
       : 'Starts when a chat slot opens'
   }
   else if (run?.state === 'pausing') { headline = `Pausing ${info.noun}`; status = 'At the next checkpoint'; variant = 'running' }
-  else if (run?.state === 'paused') { headline = `${info.label} paused`; status = run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume all continues it' : 'Resume all continues it'; variant = 'paused' }
+  else if (run?.state === 'paused') { headline = `${info.label} paused`; status = run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume continues it' : 'Resume continues it'; variant = 'paused' }
   else if (running && task?.state === 'pausing') { headline = `Stopping ${info.noun}`; status = 'At the next checkpoint'; variant = 'running' }
   else if (running) { headline = kind === 'answer' && !item.orchestrated ? 'Answering here' : kind === 'check' && !item.orchestrated ? 'Checking references' : `${item.job_id || item.orchestrated ? 'Running' : 'Starting'} ${info.noun}`; status = ''; variant = 'running' }
   else if (item.status === 'stopped' || item.status === 'paused') { headline = kind === 'answer' && !item.orchestrated ? 'The answer was stopped' : `${info.label} stopped`; status = status || 'Paused'; variant = 'paused' }

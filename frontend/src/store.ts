@@ -147,7 +147,8 @@ export async function conversationState(chat: string): Promise<ConversationState
   return state.conversationStates[chat] || value
 }
 
-/** Pause all, Resume all or Stop all of a conversation, with the version this tab shows. */
+/** Pause all, Resume all or Stop all of a conversation (Pause, Resume and Stop beside its message box), with the
+ * version this tab shows. */
 export async function conversationAction(chat: string, action: 'pause' | 'resume' | 'stop') {
   const version = (await conversationState(chat).catch(() => null))?.version
   try {

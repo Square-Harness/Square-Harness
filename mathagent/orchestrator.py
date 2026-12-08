@@ -3212,7 +3212,7 @@ class Orchestrator:
                     receipt = {'job_id': child.get('job_id'), 'child_id': child['id'], 'mode': mode, 'run': rid,
                                'status': 'paused', 'error': {'code': error.get('code'), 'message': error.get('message'),
                                                              'retryable': True},
-                               'note': 'The run paused after a provider error. Resume all continues it.'}
+                               'note': 'The run paused after a provider error. Resume, beside the message box, continues it.'}
                 self.state['messages'].append({'role': 'assistant', 'content': '', 'work_update': rid, 'tool_calls': [
                     {'id': call_id, 'type': 'function',
                      'function': {'name': 'read_result', 'arguments': {'job_id': child['id']}}}]})

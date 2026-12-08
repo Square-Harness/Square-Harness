@@ -8,9 +8,11 @@
   once, and each result goes back to the message it answers. A message sent while a reply is being written is
   saved at once and read as soon as that reply ends. The follow-up queue, its **Cancel queued turn** and setting a
   paused turn aside are gone: a paused conversation simply answers your new message.
-- **Stop cancels the reply being written.** While the Assistant writes, the button at the end of the field is
-  **Stop**: that reply is cancelled and jobs already started go on (a reply that had started nothing gives your
-  message back to the box). **Pause all**, **Resume all** and **Stop all** still act on everything.
+- **Pause, Resume and Stop beside the box.** On the right of an Assistant conversation's text box, **Pause**
+  pauses the reply being written and every job (it turns into **Resume** when only paused work is left) and **Stop**
+  ends them all for good (a reply that had started nothing gives your message back to the box). Enter still sends
+  while they show. While jobs work, the Assistant's reply still shows its moving logo, its thinking line with its
+  time, its thoughts and its steps.
 - **Ask the Assistant to pause or stop work.** "Pause the proof" or "stop everything" pauses or stops the
   conversation's jobs; the Assistant does so only when you ask.
 - **Proposals and scheduled work.** The Assistant can propose a job instead of starting it: its card offers
@@ -18,25 +20,24 @@
   Ask for work to run later ("when the proof is done, write it up") and it is scheduled: its card says what it waits
   for, with **Run now** and **Cancel**, and it starts by itself when that work has ended (if you stopped that work,
   it waits for you instead). When a message needs a proof and then its write-up, the write-up appears at once as a
-  scheduled card. A waiting job's card keeps **Cancel** whoever started it. Stop all stops scheduled work and leaves
+  scheduled card. A waiting job's card keeps **Cancel** whoever started it. Stop stops scheduled work and leaves
   proposals open.
-- **See what each conversation is doing.** A strip above the text box shows the jobs running, waiting, paused or
-  scheduled, beside the conversation controls. The Assistant's status says Answering only while it writes, and
+- **See what each conversation is doing.** The Assistant's status says Answering only while it writes, and
   otherwise what its jobs are doing, in the sidebar too; a reply to an earlier message is labelled with it; Parallel
   work groups scheduled jobs and lists your other conversations with work going on.
 - **Two jobs on one file take turns.** A job that must write a file another job of the conversation is writing
   waits for it, and its card says which job it waits for. When the model provider pauses a job, the Assistant
-  says so and Resume all continues it.
-- **Work during work, edge cases.** A message caught by Pause all in the first seconds of its reply is kept and
-  answered by Resume all (Stop all drops it). "Don't run the write-up" or "stop the proof" is left to the Assistant
+  says so and Resume continues it.
+- **Work during work, edge cases.** A message caught by Pause in the first seconds of its reply is kept and
+  answered by Resume (Stop drops it). "Don't run the write-up" or "stop the proof" is left to the Assistant
   instead of being routed as new work; after a stop or a cancel it says which scheduled jobs now wait for you. A
-  paused job's card says paused, after a restart too. An investigation paused by the provider says so and Resume all
+  paused job's card says paused, after a restart too. An investigation paused by the provider says so and Resume
   continues it. Work begun on another model endpoint waits after a restart, with a line saying why, until it is
-  resumed there; a job it started waits too, its card saying why, and Resume all never sends it elsewhere. A job
+  resumed there; a job it started waits too, its card saying why, and Resume never sends it elsewhere. A job
   whose progress cannot be saved pauses before its next model call, saying why. An image from the folder attached
   to a message sent while a reply is being written is copied at once: editing or deleting the file before the
-  message is answered changes nothing. A pause or a crash in the instant a job starts no longer leaves it unstarted after Resume all, and
-  one Resume all resumes everything. The reply's steps name the run tools in short words.
+  message is answered changes nothing. A pause or a crash in the instant a job starts no longer leaves it unstarted
+  after Resume, and one Resume resumes everything. The reply's steps name the run tools in short words.
 - **Investigations run in the background.** An `@investigate` question no longer occupies the conversation: other
   messages are answered meanwhile and the Plan tab follows it.
 - **Memory with background work.** The review after the reply now also runs while jobs work in the background,
@@ -46,11 +47,11 @@
   continues with the notes as they are. A job that was waiting or paused when you switched notes off gets none.
   A project's path in a request (`projects/corelab/PROJECT.md`) no longer also selects a project whose name starts
   the same way (Core).
-- **One set of controls per conversation.** Above the text box, **Pause all**, **Resume all** and **Stop all**
-  are always there and act on everything the conversation runs. On the page of a job a conversation started,
-  Pause, Resume and Stop act on the whole conversation too, and a job can no longer run twice (once from its page
-  and once from the conversation). After a restart, work that was running comes back paused; Resume all
-  continues it. A button pressed on an outdated page is refused and the buttons redraw.
+- **One set of controls per conversation.** Beside the text box, **Pause** (or **Resume**) and **Stop** act on
+  everything the conversation runs. On the page of a job a conversation started, Pause, Resume and Stop act on the
+  whole conversation too, and a job can no longer run twice (once from its page and once from the conversation).
+  After a restart, work that was running comes back paused; Resume continues it. A button pressed on an outdated
+  page is refused and the buttons redraw.
 - **Ask about Square Harness.** A question about the product ("what can you do?", "how does the review work?") is
   answered from the matching section of the guide, which the Assistant reads with a new tool. A turn that calls a
   skill with `@` does not get that tool.

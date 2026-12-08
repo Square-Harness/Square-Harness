@@ -637,7 +637,7 @@ one on the same folder refuses to start, and a busy port moves to the next free
 one with a message.
 
 After a restart, work that was running in a conversation comes back paused (a card
-says "Paused when the interface stopped"); **Resume all** continues it. If another
+says "Paused when the interface stopped"); **Resume**, beside the message box, continues it. If another
 tab changed the conversation meanwhile, a button pressed on the outdated page is
 refused with a short message and the buttons redraw to the current state.
 
@@ -650,7 +650,8 @@ refused with a short message and the buttons redraw to the current state.
   focused jobs (a proof, a literature check, a review, …), reads their results
   and continues. Its messages carry the Square Harness logo; while it thinks,
   before its answer and between its steps, the logo's small square walks round
-  its corners beside the time since the turn began. Each job has a card in the
+  its corners beside the time since the turn began, also while its jobs work.
+  Each job has a card in the
   conversation and a page of its own showing everything it did.
 - **Search** sits above the conversation list (Ctrl+K, or ⌘K on a Mac). It
   finds conversations whose title or messages contain your words, ignoring case
@@ -661,9 +662,7 @@ refused with a short message and the buttons redraw to the current state.
 - **The text box always works** in a conversation with the Assistant: jobs run in
   the background and never block it. A message sent while the Assistant is writing
   a reply is saved at once, and the line under the box says it will be read as soon
-  as that reply ends. While a reply is being written, the button at the end of the
-  field is **Stop**: it cancels that reply only (jobs already started go on; a
-  reply that had started nothing gives your message back to the empty box).
+  as that reply ends.
 - **Ask the Assistant about Square Harness** ("what can you do?", "how does the
   review work?", "what happens to my files?"): it reads the matching section of
   this guide and answers from it. A message that calls a skill with `@` is not
@@ -687,11 +686,15 @@ refused with a short message and the buttons redraw to the current state.
   a project's page does not show it.
 - **Send a message** with Enter (Shift+Enter starts a new line) or the Enter
   symbol at the end of the field, which turns to the ink when there is
-  something to send. Above the text box of a conversation with the Assistant,
-  after the chips of its jobs, there are always three buttons, **Pause all**, **Resume all** and **Stop all**,
-  which act on everything the conversation runs (the reply being written and
-  every job it or its cards started); each is greyed out when it has nothing to
-  act on. An
+  something to send. On the right of the text box of a conversation with the
+  Assistant, two buttons act on everything the conversation runs (the reply being
+  written and every job it or its cards started): **Pause** while anything works,
+  which turns into **Resume** when nothing works and something is paused, and
+  under it **Stop**, which ends that work for good (scheduled jobs included;
+  proposals stay; a reply that had started nothing gives your message back to the
+  empty box). Enter still sends a message while they show; when nothing works, a
+  message you type puts the Enter symbol in their place. With nothing to pause,
+  resume or stop, only the Enter symbol is there. An
   Explore conversation keeps its own **Stop**. The start page and a project's page
   keep a **Send** button beside the chips.
 - **Your workspace** is shown above the text box: the agent has access to the
@@ -814,19 +817,20 @@ refused with a short message and the buttons redraw to the current state.
   conversation belongs to it: **Pause all** and **Stop all** on its page pause or
   stop the whole conversation, and **Resume all** resumes the whole conversation
   (the button says **Resume** when only this job can go on: it had ended while its
-  work could continue, for example after Stop all or on its allowance, and it
+  work could continue, for example after a stop or on its allowance, and it
   continues in its conversation). **Resume with more budget…** is offered for such
   a job once it has ended. A job never runs twice at once (from its page and from
   its conversation). Jobs started from the New forms keep their own controls. A
   paused conversation still answers a new message; the paused work waits for
-  **Resume all**. **Stop all** ends the conversation's work for good: paused or
+  **Resume** beside its message box (**Resume all** on a job's page). **Stop**
+  beside the box (**Stop all** on a job's page) ends the conversation's work for good: paused or
   running work cannot be resumed, and the jobs keep their saved work on their own
   pages. Stopping an investigation finishes it with a report on the evidence
   collected so far. In an empty text box, the up arrow brings back
   the last message you sent, as in a terminal; the up and down arrows then walk
   through the earlier messages of the conversation (in a new conversation, those
-  sent from this browser tab). Pause the conversation's work with **Pause all**;
-  **Esc** only closes a menu or a panel. A
+  sent from this browser tab). Pause the conversation's work with **Pause** beside
+  the box; **Esc** only closes a menu or a panel. A
   message you have not sent yet is kept with its conversation while the browser tab
   stays open, so it is still there after a reload or a visit to another
   conversation (attachments are not kept). When work ends while you are looking at
@@ -905,17 +909,15 @@ the same child job.
 Each skill the assistant delegates shows as a card in the conversation: its
 icon, its name, one status line with its state square and **Open in notebook**
 (and a write-up's document buttons). Cards have no buttons of their own while
-they work: **Pause all**, **Resume all** and **Stop all** above the text box control
-them. A job's card keeps **Cancel** while it waits for a free slot, whoever started
+they work: **Pause** (or **Resume**) and **Stop**, on the right of the text box,
+control them with the rest of the conversation's work. A job's card keeps **Cancel** while it waits for a free slot, whoever started
 it. A job that must write a file another job of the conversation is writing
 waits for it, and its card says which job it waits for. Work that has not started
 has a card too: a proposed job (the Assistant suggests it and waits for you) shows
 **Start now**, **Start after the current work** and **Dismiss**; a scheduled job
 (it starts by itself after other work) says what it waits for and shows **Run now**
 and **Cancel**. When a scheduled job starts, a line in the conversation says so.
-Above the text box, a work strip shows one chip per job that is running, waiting,
-paused or scheduled (click a chip to reach its card), then the three conversation
-controls. The Assistant's status says **Answering** only while it writes; otherwise
+The Assistant's status says **Answering** only while it writes; otherwise
 it says what the jobs are doing ("Proof running", "2 jobs running", "Scheduled").
 A model step that answers an earlier message is labelled with that message.
 **Parallel work** also lists your other conversations that have work going on. **Open in notebook** opens the skill's own
@@ -1081,13 +1083,14 @@ message that declines it ("do not run code", "by hand").
 2. **Results come back by themselves.** When a job ends, the Assistant reads its
    result and reports it in a new message, or starts the next piece of work.
    Each result goes back to the message it answers.
-3. **Pause all, Resume all and Stop all** act on everything in the conversation,
-   the reply being written included. A reply paused before it wrote anything
-   keeps your message, and **Resume all** answers it. When the model provider
+3. **Pause, Resume and Stop**, on the right of the text box, act on everything
+   in the conversation, the reply being written included; Pause turns into
+   Resume when only paused work is left. A reply paused before it wrote anything
+   keeps your message, and **Resume** answers it. When the model provider
    pauses a job (busy, rate limit), a line or the Assistant says so, and
-   **Resume all** continues it. A job whose progress cannot be saved (a full
+   **Resume** continues it. A job whose progress cannot be saved (a full
    disk) pauses the same way before its next model call. After a restart, work that was running comes
-   back paused and nothing starts until **Resume all**; work begun on another
+   back paused and nothing starts until **Resume**; work begun on another
    model endpoint waits, with a line (or, for a job, its card) saying why, until
    you resume it there.
 4. **In words**, you can ask the Assistant to pause, stop, start, schedule or
@@ -1102,7 +1105,7 @@ message that declines it ("do not run code", "by hand").
    order gets the later ones as scheduled cards at once. A scheduled job starts
    by itself when the job it waits for ends, even if that job failed (the
    Assistant knows what failed); it keeps waiting while that job is paused; if
-   you stopped that job, it waits for you. **Stop all** stops scheduled jobs too
+   you stopped that job, it waits for you. **Stop** stops scheduled jobs too
    and leaves proposals open.
 7. **Files.** Two jobs that write the same file take turns.
 
@@ -1609,7 +1612,7 @@ first refusal and then at most every 45 seconds. A few short side calls (a conve
 the position of a result in the literature) wait the same way without a notice.
 The other calls of the server wait out that pause too, and that wait counts in the five
 minutes. Only if the model is still busy after five minutes does the turn or job pause;
-**Resume all** (or **Resume** on the page of a job started on its own) then goes on with the
+**Resume** (beside the conversation's message box, or on the page of a job started on its own) then goes on with the
 saved work and the remaining budget. An HTTP 500 may come
 from the request itself, so it is retried only four times, as before. Choosing a workflow
 for a message waits at most about 20 seconds: if DeepInfra is still busy, the message is

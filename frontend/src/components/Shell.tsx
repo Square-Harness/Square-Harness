@@ -729,7 +729,7 @@ function ParallelWork({ onClose }: { onClose: () => void }) {
   const conversations = active.filter(({ task }) => task.kind === 'chat').map(({ task }) => task.target)
   const skills = conversations.reduce((sum, chat) => sum + runningSkills(app, chat).length, 0)
     + active.filter(({ task }) => task.kind !== 'chat' && !conversations.includes(task.origin_chat ?? null)).length
-  // Every Assistant conversation with open runs, with its runs as its work strip names them (7.7).
+  // Every Assistant conversation with open runs, with its runs in a few words (7.7).
   const openWork = (app.chats || []).filter((chat) => chat.kind === 'free').map((chat) => {
     const state = app.conversationStates[chat.id]
     const runs = state ? state.runs.filter((run) => run.state !== 'proposed').map((run) => `${skillName(run.skill)} ${runWords(run)}`)

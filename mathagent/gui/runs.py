@@ -1105,7 +1105,7 @@ class RunExecutor:
                     self._end(chat_id, run_id, 'pause_by_itself', card=dict(handle.final_card) or None, error={
                         'code': 'save_failed', 'retryable': True,
                         'message': f'Its progress could not be saved ({handle.save_error}), so it paused before its '
-                                   'next model call. Resume all continues it from its last saved step.'})
+                                   'next model call. Resume continues it from its last saved step.'})
                 else:
                     self._end(chat_id, run_id, 'interrupted', card=dict(handle.final_card) or None,
                               reason=handle.reason if handle.cancel.is_set() else 'interrupted')
@@ -1239,7 +1239,7 @@ class RunExecutor:
             if task.result_status == 'paused':
                 card['status'] = 'stopped'
                 event, kwargs = 'pause_by_itself', {'error': {
-                    'code': 'job_paused', 'message': 'The job paused by itself; Resume all continues it.', 'retryable': True}}
+                    'code': 'job_paused', 'message': 'The job paused by itself; Resume continues it.', 'retryable': True}}
             else:
                 card['status'] = 'done'
                 event = 'finish'
