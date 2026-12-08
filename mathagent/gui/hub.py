@@ -4388,7 +4388,12 @@ class Hub:
             raise store.NotFound('Unknown suggestion')
         rid = chat['transcript'][index].get('run')
         if rid:
-            # A card with a run: the run's Cancel (waiting, proposed or scheduled), as the run route does.
+            # A card with a run: the run's Cancel (waiting, proposed or scheduled), as the run route does. Started work
+            # keeps the stage-2 answer, which says where its controls are.
+            raw = store.run_records(chat).get(rid)
+            record = runs.effective(raw, store.BOOT, self.runs.live_check(chat, raw)) if raw else None
+            if record is not None and record.get('state') in ('running', 'pausing', 'paused'):
+                raise Busy('This job is controlled with Pause all, Resume all and Stop all, above the text box.')
             return self.run_action(chat_id, rid, 'cancel', None)
         task_id = chat['transcript'][index].get('task')
         with self._lock:
