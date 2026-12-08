@@ -1200,7 +1200,11 @@ class RunExecutor:
             card = {key: value for key, value in card.items() if key != 'task'}
         elif ts == 'paused':
             card['status'] = 'stopped'
-            if rs in ('running', 'pausing'):
+            if rs == 'running' and getattr(task, 'pause_error', None) and not task.cancel.is_set():
+                # It paused by itself after a provider error (an investigation's carrier, Hub._assistant_turn).
+                event, kwargs = 'pause_by_itself', {'error': {'code': 'provider_error', 'message': task.pause_error,
+                                                              'retryable': True}}
+            elif rs in ('running', 'pausing'):
                 event, kwargs = 'interrupted', {'reason': 'interrupted' if self.hub._closing else 'user'}
             elif rs == 'waiting':
                 event, kwargs = 'pause', {'reason': 'interrupted'}

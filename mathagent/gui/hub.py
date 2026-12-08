@@ -3806,6 +3806,12 @@ class Hub:
                 if exhausted or permanent:
                     store.append_items(root, chat_id, [{'role': 'notice', 'content': 'Not added to the conversation: ' + str(exc),
                                                         'discarded': True, 'time': store._now()}])
+                elif parent.state.get('investigation'):
+                    # The investigation run pauses by itself, reason retryable_error (runs._task_update reads it).
+                    task.pause_error = str(exc)
+                    store.append_items(root, chat_id, [{'role': 'notice', 'time': store._now(), 'chain': chain_id,
+                                                        'content': 'The investigation paused after a provider error: '
+                                                                   + str(exc) + ' Resume all continues it.'}])
                 elif not isinstance(exc, WorkerInterrupted):
                     # A delegated worker already displays its cause on its saved card.
                     store.append_items(root, chat_id, [{'role': 'notice', 'content': str(exc), 'time': store._now()}])
