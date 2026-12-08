@@ -314,7 +314,7 @@ fn prepare(inputs: &Inputs, progress: &Progress) -> Result<(), String> {
     let live_bin = live.join("bin").join(pin.platform);
     if let Err(reason) = probe(&live_bin, &path_env, cancel) {
         // Undo: keep the new tree aside for the log, put the last working one back.
-        let _ = fs::rename(&live, &staged.join("failed"));
+        let _ = fs::rename(&live, staged.join("failed"));
         if had_live {
             let _ = fs::rename(&previous, &live);
         }

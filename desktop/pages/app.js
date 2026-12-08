@@ -92,6 +92,28 @@ function renderTex(state) {
   }
 }
 
+function describeLab(lab) {
+  switch (lab?.state) {
+    case 'checking': return 'Checking that this computer can confine Python experiments…';
+    case 'ready': return `Python Lab is ready: experiments run in the app's sandbox, with no network and no access to your other files${lab.detail ? ` (${lab.detail})` : ''}.`;
+    case 'unavailable': return `Python Lab is turned off on this computer: ${lab.reason}. Everything else works.`;
+    default: return '';
+  }
+}
+
+let labTimer = null;
+function renderLab(state) {
+  for (const line of document.querySelectorAll('.lab-line')) {
+    line.textContent = describeLab(state.lab);
+    line.hidden = !line.textContent;
+    line.classList.toggle('warning', state.lab?.state === 'unavailable');
+  }
+  clearTimeout(labTimer);
+  if (state.lab?.state === 'checking') {
+    labTimer = setTimeout(async () => renderLab(await invoke('launcher_state')), 1000);
+  }
+}
+
 async function render() {
   const state = await invoke('launcher_state');
   showView(view);
@@ -100,6 +122,7 @@ async function render() {
     $('log-tail').textContent = (state.log_tail || []).join('\n') || '(no output)';
   }
   renderTex(state);
+  renderLab(state);
   if (view === 'setup') {
     $('workspace').textContent = state.workspace;
     setWarning(state.folder_warning);
