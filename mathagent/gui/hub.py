@@ -1600,6 +1600,17 @@ class Hub:
         return {'run': record['id'], 'status': 'scheduled', 'after': list(record.get('after') or after),
                 'note': 'Its card says it is scheduled. It starts by itself once these runs have ended.'}
 
+    def schedule_later(self, chat_id, chain_id, specs):
+        """Routing's later tasks as scheduled records of this chain, with their cards, in one write (W14, 5.2 of the
+        stage-3 specification). Each spec: {action, after, task, exact}. Returns their run ids, in order."""
+        _, made = store.create_planned(self.root, chat_id, [{
+            'event': 'schedule', 'action': spec['action'], 'after': list(spec.get('after') or []), 'for': chain_id,
+            'exact': bool(spec.get('exact')), 'origin': {'by': 'routing', 'chain': chain_id, 'task': spec.get('task')},
+            'card': {'chain': chain_id}} for spec in specs], live=self.runs.live_check)
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+        return [record['id'] for record in made]
+
     def cancel_planned(self, chat_id, rid):
         """The Assistant's cancel_run: a proposed or scheduled record is cancelled (W13, no version). Started work is
         stopped with stop_run. Raises ValueError (a tool error) on a refusal."""
@@ -3684,6 +3695,7 @@ class Hub:
                 # that answers the user's message; start_run may then start any planned record listed here.
                 parent.run_tools = {'step_kind': step_kind, **({
                     'schedule': lambda spec: self.schedule_runs(chat_id, chain_id, spec),
+                    'schedule_later': lambda specs: self.schedule_later(chat_id, chain_id, specs),
                     'cancel': lambda run: self.cancel_planned(chat_id, run)} if step_kind == 'first' else {})}
                 parent.planned_runs = self._planned_runs(fresh) if step_kind == 'first' else []
             parent.seen_history = len(fresh.get('history') or [])

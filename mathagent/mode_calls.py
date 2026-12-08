@@ -210,8 +210,10 @@ def routed_attempts(state):
     messages = state.get('messages', [])[state.get('history_prefix_count', 0):]
     routed = state['id'] + '_routed_'
     children = {p['call']['id']: p['child_id'] for p in state.get('pending_calls', []) if p.get('child_id')}
+    # Stage 3 (5.2): the later tasks are scheduled runs; a start_run of later_runs[i] takes task i.
+    later_runs = [rid for rid in state.get('later_runs') or []]
     for message in messages:
-        if message.get('role') == 'tool' and message.get('tool_name') == 'delegate':
+        if message.get('role') == 'tool' and message.get('tool_name') in ('delegate', 'start_run'):
             receipt = _receipt(message)
             if receipt.get('child_id'):
                 children[message.get('tool_call_id')] = receipt['child_id']
@@ -230,6 +232,14 @@ def routed_attempts(state):
             if not child or not isinstance(args, dict) or child in known:
                 continue
             known.add(child)
+            if call['function'].get('name') == 'start_run':
+                rid = args.get('run')
+                index = tasks + later_runs.index(rid) if rid in later_runs else None
+                if index is not None and index in waiting:
+                    waiting.remove(index)
+                    unsure.discard(index)
+                    attempts[index].append(child)
+                continue
             if call['id'].startswith(routed):
                 index = next((i for i in range(tasks) if not attempts[i] and key(planned[i]) == key(args)), None)
                 if index is not None:
@@ -817,7 +827,34 @@ class ModeOrchestrator(Orchestrator):
                 can_start = bool(tools) and not self.state.get('force_final')
                 # Work of this request still running in the background: what needs its result starts after it (5.5).
                 running = any(c.get('status') == 'running' for c in self.state['children'])
-                startable = waiting if can_start and not running else []
+                later_runs = self.state.get('later_runs') or []
+                due_runs = []
+                if later_runs:
+                    # Stage 3 (5.2): the later tasks are scheduled runs. Those still planned wait for their runs or
+                    # are due now (start_run); the controller starts them, never a new delegate.
+                    later = decision.get('later') or []
+                    started = {c.get('run') for c in self.state['children']} | {c.get('start') for c in self.state['children']}
+                    planned = {later_runs[i]: task for i, task in enumerate(later) if i < len(later_runs)
+                               and later_runs[i] not in started}
+                    waiting = [task for task in waiting if task in planned.values()]
+                    unsure = [task for task in unsure if task in planned.values()]
+                    due = {e.get('run') for e in self.state.get('due') or []}
+                    due_runs = [rid for rid in planned if rid in due] if can_start else []
+                    later_wait = [rid for rid in planned if rid not in due]
+                    startable = []
+                    if due_runs:
+                        instruction += (
+                            '\nThese objectives were scheduled as ' + ', '.join(due_runs) + ' and are due now. Start '
+                            'each with start_run and its run id, writing in request what it needs from the results above. '
+                            'If a result it needs failed, say so in its request.\n'
+                            + json.dumps([{'run': rid, **planned[rid]} for rid in due_runs], ensure_ascii=False))
+                    if later_wait:
+                        instruction += ('\nThese objectives wait for work still running; they start by themselves after '
+                                        'it, as ' + ', '.join(later_wait) + '.\n'
+                                        + json.dumps([planned[rid] for rid in later_wait], ensure_ascii=False))
+                    waiting = []
+                else:
+                    startable = waiting if can_start and not running else []
                 if waiting and running:
                     instruction += ('\nThese objectives wait for work still running; they start after it.\n'
                                     + json.dumps(waiting, ensure_ascii=False))
@@ -859,6 +896,8 @@ class ModeOrchestrator(Orchestrator):
                     # synthesis and can start a deferred objective or retry a write-up that asked for material.
                     # file_changes: what the user changed in a file this conversation wrote, for the reply.
                     allowed = {'read_result', 'read_experiment', 'file_changes', 'memory'} | ({'delegate'} if modes_to_start else set())
+                    if due_runs:
+                        allowed.add('start_run')
                     # While it still has waiting tasks to delegate, it may find the files they need (FILE_LOOKUPS
                     # calls a turn). It never gets them to wait for running workers or to write the answer: a live
                     # test showed it then redoes the worker's reading (110 reads beside a quick review).
@@ -1142,9 +1181,38 @@ class ModeOrchestrator(Orchestrator):
             self._start_ready_calculation()
         return handoff
 
+    def _schedule_later(self, decision):
+        """Routing's later tasks as scheduled runs (5.2 of the stage-3 specification): one write, a card each, after the
+        runs of the routed children, for this chain; `exact` for the single preauthorized calculation. Their run ids
+        are kept in `state['later_runs']`, aligned with `decision['later']`. Nothing without the interface's hook (the
+        terminal keeps the stage-2 path)."""
+        state = self.state
+        later = decision.get('later') or []
+        hook = (getattr(self, 'run_tools', None) or {}).get('schedule_later')
+        if not later or state.get('later_runs') or not callable(hook) or not getattr(self, 'background_runs', False):
+            return
+        if any(decision.get(k) for k in ('unrunnable', 'question', 'assignment_recovery')):
+            return
+        routed = state['id'] + '_routed_'
+        after = [c['run'] for c in state['children'] if c.get('run') and str(c.get('call_id') or '').startswith(routed)]
+        exact = (len(later) == 1 and bool(later[0].get('authorization')) and routed_python_task(state, later[0]))
+        specs = []
+        for index, task in enumerate(later):
+            action = {'mode': task['mode'], 'request': task['request'], 'files': list(task.get('files') or []),
+                      'effort': 'high' if task['mode'] == 'literature' else decision.get('effort') or 'high',
+                      'reason': 'Planned with the request; it needs the results it waits for.',
+                      **{key: task[key] for key in ('target', 'format') if task.get(key)}}
+            specs.append({'action': action, 'after': after, 'task': index, 'exact': exact})
+        runs = hook(specs)
+        with self._state_lock:
+            state['later_runs'] = list(runs)
+            self._save()
+
     def _start_ready_calculation(self):
         """Dispatch a single preauthorized calculation unchanged, with its inputs in the worker context."""
         state = self.state
+        if state.get('later_runs'):
+            return  # stage 3: the later task is a scheduled run, started exactly when due (5.2)
         decision = state.get('proof_routing') or {}
         later = decision.get('later') or []
         if len(later) != 1 or not later[0].get('authorization') or not routed_python_task(state, later[0]):
@@ -1386,6 +1454,7 @@ class ModeOrchestrator(Orchestrator):
                 {'id': f"{state['id']}_routed_{i}", 'type': 'function',
                  'function': {'name': 'delegate', 'arguments': action}} for i, action in enumerate(actions)]})
             super()._complete_pending(allow_tools=allow_tools)
+            self._schedule_later(decision)
             return
         if decision['route'] == 'investigate':
             if not allow_tools:
