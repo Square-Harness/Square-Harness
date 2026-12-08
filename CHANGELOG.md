@@ -49,7 +49,8 @@
   the same way (Core).
 - **A message sent while the Assistant writes a reply** appears once that reply ends, after it, with its own answer
   below; no line under the box any more. The notebook's Agents list counts scheduled work as scheduled (not
-  finished), and Parallel work counts a job from the moment it starts. A write-up's **Yes, verify it** button now
+  finished), and Parallel work counts a job from the moment it starts and drops it when it ends: the tab's moving
+  logo and the background stop once everything is paused. A write-up's **Yes, verify it** button now
   comes under its result even when that result arrives after other messages (a scheduled write-up, for one).
 - **One set of controls per conversation.** Beside the text box, **Pause** (or **Resume**) and **Stop** act on
   everything the conversation runs. On the page of a job a conversation started, Pause, Resume and Stop act on the

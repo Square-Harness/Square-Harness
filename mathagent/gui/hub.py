@@ -944,6 +944,9 @@ class Hub:
         for task in launch:
             self._launch(task)
         if finished is not None and finished.kind == 'run':
+            # Its end reaches the page: until then the page counts the run as working (the tab's logo walks,
+            # Parallel work counts it) after it paused, stopped or finished.
+            self._publish_task(finished)
             return
         if finished is not None and finished.origin_chat and finished.state == 'done':
             self._schedule_title(self.root, finished.origin_chat)
