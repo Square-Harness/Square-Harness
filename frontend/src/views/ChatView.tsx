@@ -935,6 +935,23 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
   liveChain?: string | null
 }) {
   const turns = group(displayOrder(items, liveChain))
+  // A write-up's verification offer goes under the last reply of the chain that started it: its result comes back in
+  // a later step (a wake-up), often after other messages, so not in the turn of its route item. Route items saved
+  // without a chain (before chains) keep the offer under their own turn's reply (ModelSteps).
+  const reviewOffers = new Map<number, string[]>()
+  {
+    const writeups = new Map<string, string[]>()
+    const lastReply = new Map<string, number>()
+    items.forEach((item, index) => {
+      if (!item.chain) return
+      if (item.role === 'route' && item.mode === 'writeup' && item.job_id) writeups.set(item.chain, [...(writeups.get(item.chain) || []), item.job_id])
+      if (item.role === 'assistant' && !item.tool_calls?.length && item.content && !item.discarded) lastReply.set(item.chain, index)
+    })
+    for (const [chain, jobs] of writeups) {
+      const at = lastReply.get(chain)
+      if (at !== undefined) reviewOffers.set(at, [...(reviewOffers.get(at) || []), ...jobs])
+    }
+  }
   // Which message a card or reply answers (7.6 of the stage-3 specification): its chain's user item.
   const users = new Map<string, TranscriptItem>()
   for (const item of items) if (item.role === 'user' && item.chain) users.set(item.chain, item)
@@ -992,7 +1009,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
             : <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />)}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
-            turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined}
+            turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
             onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
@@ -1079,11 +1096,13 @@ function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
   </div>
 }
 
-function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, turnChain, forMessage }: {
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, turnChain, forMessage, reviewOffers }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
   turnChain?: string; forMessage?: (chain: string) => string
+  /** The write-up jobs whose verification offer goes under the reply at a transcript index (see Transcript). */
+  reviewOffers?: Map<number, string[]>
 }) {
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
@@ -1151,8 +1170,9 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
           {item.content && (item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
             : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>)}
           {index === officeIndex && officeCard}
-          {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
-            .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
+          {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'
+            && step.item.job_id && !step.item.chain).map(step => step.item.job_id!), ...(reviewOffers?.get(index) || [])])]
+            .map(job => <ReviewOffer key={job} job={job} />)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
           {item.run && runStates?.[item.run]?.offer && runStates[item.run].actions?.includes('start') && onOffer &&
             <ProofOffer onStart={() => onOffer(item.run!)} />}
