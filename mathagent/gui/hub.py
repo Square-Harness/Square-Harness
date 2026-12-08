@@ -1678,7 +1678,8 @@ class Hub:
             note = ('These scheduled runs keep waiting: they start only after it is resumed and has ended.')
         else:
             note = ('These scheduled runs will not start by themselves: they now wait for the user, who can start them '
-                    'with Run now or cancel them on their cards (or ask you: start_run, cancel_run).')
+                    'with Run now or cancel them on their cards (or ask you: start_run, cancel_run). Leave them as they '
+                    'are unless the user asked about them too: say in your reply that they wait.')
         return {'scheduled_after_it': named, 'note': note}
 
     def _run_view(self, chat_id):
