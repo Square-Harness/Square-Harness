@@ -13,18 +13,18 @@ try() {
   echo "== $1: ${PIPESTATUS[0]}"
 }
 try "allow-default" '(version 1)(allow default)'
-try "broad" '(version 1)(deny default)(allow process*)(allow file-read*)(allow file-map-executable)(allow sysctl-read)(allow mach-lookup)(allow file-read-metadata)(allow ipc-posix-shm-read*)(allow system-info)'
-try "broad-no-mach" '(version 1)(deny default)(allow process*)(allow file-read*)(allow file-map-executable)(allow sysctl-read)(allow file-read-metadata)'
-try "broad-no-sysctl" '(version 1)(deny default)(allow process*)(allow file-read*)(allow file-map-executable)(allow file-read-metadata)'
-try "broad-no-map" '(version 1)(deny default)(allow process*)(allow file-read*)(allow sysctl-read)(allow file-read-metadata)'
 try "helper" "$base"
-try "helper+all-sysctl" "$base(allow sysctl-read)"
 try "helper+all-read" "$base(allow file-read*)(allow file-map-executable)"
-try "helper+mach" "$base(allow mach-lookup)"
-try "helper+process" "$base(allow process*)"
-try "helper+shm" "$base(allow ipc-posix-shm-read*)(allow system-info)"
+for extra in '(literal "/")' '(subpath "/usr/bin") (subpath "/bin")' '(subpath "/usr")' \
+             '(subpath "/private/preboot")' '(subpath "/usr/libexec")' '(subpath "/private/var/db")' \
+             '(subpath "/Library")' '(subpath "/private")' '(subpath "/dev")' '(subpath "/System/Volumes")' \
+             '(subpath "/private/var/folders")' '(subpath "/Users/runner")'; do
+  try "helper+read $extra" "$base(allow file-read* file-map-executable $extra)"
+done
+try "helper+metadata-only-root" "$base(allow file-read-metadata (literal \"/\"))"
 sleep 2
-log show --last 3m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS[c] "deny("' 2>/dev/null | grep -i "deny" | sed 's/.*deny/deny/' | sort | uniq -c | sort -rn | head -40
+log show --last 3m --style compact --predicate 'eventMessage CONTAINS[c] "deny("' 2>/dev/null \
+  | grep -E "true\(|sqh-sandbox\(|python3?[.0-9]*\(|sandbox-exec\(" | sed -E 's/.*(\(.*\) deny)/\1/' | sort | uniq -c | sort -rn | head -40
 latest="$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1)"
 if [ -n "$latest" ]; then
   echo "== crash report $latest"

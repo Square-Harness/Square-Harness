@@ -66,7 +66,10 @@ const PROC_PPID_ONLY: u32 = 6;
 const SYSTEM_READ: &[&str] = &[
     "/System",
     "/usr/lib",
+    "/usr/libexec",
     "/usr/share",
+    "/usr/bin",
+    "/bin",
     "/Library/Apple",
     "/Library/Fonts",
     "/private/var/db/timezone",
@@ -204,10 +207,11 @@ fn filters(paths: &[PathBuf]) -> String {
     paths
         .iter()
         .map(|p| {
-            if p.is_dir() {
-                format!(" (subpath {})", quoted(p))
-            } else {
+            // A folder, or a path that cannot be checked from here: everything beneath it.
+            if p.is_file() {
                 format!(" (literal {})", quoted(p))
+            } else {
+                format!(" (subpath {})", quoted(p))
             }
         })
         .collect()
@@ -215,11 +219,8 @@ fn filters(paths: &[PathBuf]) -> String {
 
 /// The Seatbelt profile of a run. Everything not allowed here is refused.
 pub fn profile(scratch: &Path, read: &[PathBuf]) -> String {
-    let mut readable: Vec<PathBuf> = SYSTEM_READ
-        .iter()
-        .map(PathBuf::from)
-        .filter(|p| p.exists())
-        .collect();
+    // Not filtered by existence: some system paths cannot be checked from here (the cryptex).
+    let mut readable: Vec<PathBuf> = SYSTEM_READ.iter().map(PathBuf::from).collect();
     readable.extend(read.iter().cloned());
     let mut executable: Vec<PathBuf> = SYSTEM_EXEC.iter().map(PathBuf::from).collect();
     executable.extend(read.iter().cloned());
