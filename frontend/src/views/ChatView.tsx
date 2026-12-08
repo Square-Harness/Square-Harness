@@ -176,9 +176,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setEnded((n) => n + 1)
   })
   useEffect(() => { setLingering([]) }, [data])
+  // A save can arrive before the task ends or before the effect above clears its last frame. Hand off in this
+  // render, by task: a later step of the same chain, or another worker, can still be writing.
+  const savedStreams = useMemo(() => new Set(data?.transcript.map((item) => item.stream_task)), [data?.transcript])
   // A turn that just ended stays above the ones still written; the reply comes after a job's.
   const lives = [...lingering.filter((turn) => !streaming.some((now) => now.id === turn.id)).map((turn) => ({ ...turn, running: false })),
-    ...streaming.map((turn) => ({ ...turn, running: true }))].sort((a, b) => Number(a.own) - Number(b.own))
+    ...streaming.map((turn) => ({ ...turn, running: true }))]
+    .filter((turn) => !savedStreams.has(turn.id)).sort((a, b) => Number(a.own) - Number(b.own))
   const routing = work.routing
   const [kept] = useState(() => carriedDraft?.destination === id ? carriedDraft : null)
   useEffect(() => { if (kept === carriedDraft) carriedDraft = null }, [kept])
@@ -601,9 +605,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSendError('')
     const stopped = action === 'stop' && step?.live ? step : undefined
     try {
-      const result = await conversationAction(id, action)
+      const result = await conversationAction(id, action, conversation?.version)
       if (stopped?.kind === 'first' && stopped.chain && !result.state.chains?.some((chain) => chain.id === stopped.chain && chain.runs.length)) {
-        const message = transcript.find((item) => item.role === 'user' && item.chain === stopped.chain)
+        const message = transcript.find((item) => item.role === 'user' && !item.starts && item.chain === stopped.chain)
         if (message?.content) setDraft((now) => now.trim() ? now : message.content)
       }
     } catch (reason) { setSendError((reason as Error).message) } finally { setActing(null) }
@@ -893,6 +897,8 @@ function displayOrder(items: TranscriptItem[], liveChain?: string | null): Step[
   const last: Step[] = []
   const pending = new Map<string, Step>()
   items.forEach((item, index) => {
+    // The card shows the cancellation. A discarded start never launched a worker.
+    if (item.role === 'user' && item.starts && item.discarded) return
     const chain = item.chain
     if (item.role === 'user' && item.during_step && chain) {
       if (items.some((other, at) => at > index && other.chain === chain)) pending.set(chain, { item, index })
@@ -911,7 +917,8 @@ function displayOrder(items: TranscriptItem[], liveChain?: string | null): Step[
 
 /** The messages sent while the Assistant was busy whose own reply has not started (displayOrder leaves them out). */
 function queuedMessages(items: TranscriptItem[], liveChain?: string | null): TranscriptItem[] {
-  return items.filter((item, index) => item.role === 'user' && item.during_step && !!item.chain && !item.discarded
+  // Generated starts already show their status and Cancel on the job card.
+  return items.filter((item, index) => item.role === 'user' && !item.starts && item.during_step && !!item.chain && !item.discarded
     && item.chain !== liveChain && !items.some((other, at) => at > index && other.chain === item.chain))
 }
 
@@ -1044,7 +1051,7 @@ const EXPLICIT_CALL = 'User explicitly selected @'
 function sentMessages(transcript: TranscriptItem[]) {
   const sent: string[] = []
   transcript.forEach((item, index) => {
-    if (item.role !== 'user' || !item.content.trim()) return
+    if (item.role !== 'user' || item.starts || !item.content.trim()) return
     let call: TranscriptItem | undefined
     for (let next = index + 1; next < transcript.length && transcript[next].role !== 'user' && !call; next++) {
       if (transcript[next].role === 'route' && transcript[next].reason?.startsWith(EXPLICIT_CALL)) call = transcript[next]
@@ -1285,7 +1292,8 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
   })
 
   const runButton = (action: RunAction) => act(() => runAction(chatId, item.run!, action, run?.version ?? 0,
-    action === 'start' || action === 'start_after' || action === 'run_now' ? { model: app.selectedModel?.id } : {}))
+    action === 'start' || action === 'start_after' || action === 'run_now'
+      ? { model: app.selectedModel?.id, reasoning_effort: currentThinking(app) ?? undefined } : {}))
 
   const task = taskById(app.snapshot, item.task)?.task
   // A card with a run takes its state from the run: it waits (for a slot, or for a file another run writes), works, pauses.

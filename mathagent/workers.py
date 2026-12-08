@@ -518,9 +518,11 @@ def run_worker(host, parent, budget, action, child, save):
         # Notes switched off leave a worker as well: one started in the round of the switch (the Assistant drops its
         # own copy only at its next request), and one already running, which asks again before each request (agent.py).
         notes = getattr(parent.agent, 'memory', None)
+        gate = getattr(parent.agent, 'notes_gate', None)
         if notes is not None and notes.notes:
-            agent.notes_gate = lambda base=notes.base, project=notes.project_id: memory.switched_off(base, project)
-        agent.notes_context = '' if notes is not None and notes.notes_off() else getattr(parent.agent, 'notes_context', '')
+            gate = lambda base=notes.base, project=notes.project_id: memory.switched_off(base, project)
+        agent.notes_gate = gate
+        agent.notes_context = '' if gate is not None and gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
     local_files = [f for f in files if f not in docs]
     selected_only = (parent.agent.workspace.selected_files_only or

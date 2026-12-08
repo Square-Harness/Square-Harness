@@ -123,7 +123,7 @@ def _changes(items, *, undone):
     or undone, without those deleted after."""
     lines = {}
     for item in items:
-        change = item.get('memory') if item.get('role') == 'notice' else None
+        change = item.get('memory') if item.get('role') == 'notice' and not item.get('notes_off') else None
         if not isinstance(change, dict) or change.get('scope') not in ('user', 'project'):
             continue
         if change.get('action') == 'deleted':
@@ -143,6 +143,16 @@ def removed(claim):
         lines.setdefault(path, (f'- {path} — deleted' + (f': {note["description"]}' if note.get('description') else ''),
                                 note.get('at')))
     return lines
+
+
+def restrict_sources(claim, available):
+    """An answer or card can quote a project read earlier in its chain. Keep the user's
+    messages, but leave generated context out of the review if a source is now unavailable."""
+    blocked = {key for key, sources in claim['sources'].items() if not available.issuperset(sources)}
+    for group in ('items', 'earlier', 'removed'):
+        for item in claim[group]:
+            if item.get('role') != 'user' and (item.get('chain') or item.get('run')) in blocked:
+                item['notes_off'] = True
 
 
 def material(claim, standing, chars):

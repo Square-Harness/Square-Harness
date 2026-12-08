@@ -156,6 +156,12 @@ class ConversationLoop:
             return
         chain, events = found
         hub._start_step(chat_id, chain, events)
+        if self.step_task(chat_id) is None:
+            # A drop, hold or investigation handoff leaves the conversation free immediately.
+            # Continue only when the head changed: a busy or unavailable request must not spin.
+            ready = startable(store.load_chat(hub.root, chat_id))
+            if ready and ready[1][0]['id'] != events[0]['id']:
+                self.poke(chat_id)
 
     def wait_closed(self, chat_id, chain_id, timeout=None):
         """Wait until a chain has closed and no step of the conversation is live (the terminal, 5.11). Returns the

@@ -138,19 +138,21 @@ export function applyRefusal(reason: unknown): never {
   throw reason
 }
 
-/** The page state of a conversation, fetched when this tab has none yet. */
-export async function conversationState(chat: string): Promise<ConversationState> {
-  const known = state.conversationStates[chat]
-  if (known) return known
-  const value = await api.conversationState(chat)
-  applyConversationState(value)
-  return state.conversationStates[chat] || value
+/** Several rows of Parallel work can belong to one chat. Fetch its controls once before enabling them. */
+const loadingControls = new Map<string, Promise<void>>()
+export function refreshConversationState(chat: string) {
+  const pending = loadingControls.get(chat)
+  if (pending) return pending
+  const request = api.conversationState(chat).then(applyConversationState).finally(() => loadingControls.delete(chat))
+  loadingControls.set(chat, request)
+  return request
 }
 
 /** Pause all, Resume all or Stop all of a conversation (Pause, Resume and Stop beside its message box), with the
  * version this tab shows. */
-export async function conversationAction(chat: string, action: 'pause' | 'resume' | 'stop') {
-  const version = (await conversationState(chat).catch(() => null))?.version
+export async function conversationAction(chat: string, action: 'pause' | 'resume' | 'stop', version: number | undefined) {
+  // A read after a click may already describe the next reply. Never upgrade or omit the displayed version.
+  if (version === undefined) throw new Error('The conversation controls are still loading.')
   try {
     const result = await (action === 'pause' ? api.pauseAll(chat, version) : action === 'resume' ? api.resumeAll(chat, version)
       : api.stopAll(chat, version))

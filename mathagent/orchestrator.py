@@ -796,7 +796,7 @@ class Orchestrator:
             'empty_final_retried': False,
             'continuation_final_retried': False, 'continuation_recovery_pending': False, 'tool_call_retried': False,
             'tool_call_recovery_pending': False, 'rejected_tool_calls': [],
-            'tool_cache': {}, 'observed_actions': [], 'stagnant_rounds': 0,
+            'tool_cache': {}, 'observed_actions': [], 'stagnant_rounds': 0, 'memory_projects': {},
             'limits': {'actions': self.max_actions, 'children': self.max_children,
                        'concurrency': self.concurrency},
         }
@@ -907,6 +907,7 @@ class Orchestrator:
             state['workspace_overview'] = '\n'.join(
                 row for row in state.get('workspace_overview', '').splitlines()
                 if not is_project_notebook(row.partition(' · ')[0]))
+        state['memory_projects'] = memory.read_projects(state)
         self.state = state
         if not wake:  # a wake-up continues a waiting chain: it is not a resume
             self.state['resumed_checkpoint'] = True
@@ -1384,8 +1385,12 @@ class Orchestrator:
             # Notes forgotten or changed while this chain waited (the hub's resume step): what it read or wrote of
             # them is not sent again.
             messages = _without_note_paths(messages, self.state['dropped_notes'])
-        hidden = self._notes_dropped()
-        return messages if hidden is None else _without_notes(messages, only=hidden)
+        hidden = self._notes_dropped() or set()
+        sources = self.state.get('memory_projects')
+        if sources:
+            notes = getattr(self.agent, 'memory', None)
+            hidden.update(notes.hidden_reads(sources) if notes is not None else sources)
+        return _without_notes(messages, only=hidden) if hidden else messages
 
     def _notes_dropped(self):
         """With notes switched off, the memory calls the model no longer sees (None while notes are on). Memory
@@ -2410,7 +2415,11 @@ class Orchestrator:
                 if notes is None:
                     raise ValueError('Memory is switched off')
                 if args.get('command') not in memory.WRITES:
-                    return notes.execute(args, budget=getattr(self.agent.workspace, 'result_chars', 6000))
+                    budget = getattr(self.agent.workspace, 'result_chars', 6000)
+                    result, project = notes.read_with_source(args, budget=budget)
+                    if project:
+                        self.state.setdefault('memory_projects', {})[pending['call']['id']] = project
+                    return result
                 if isinstance(pending.get('result'), dict):
                     return copy.deepcopy(pending['result'])  # Resumed: never write the same note twice.
                 # A folder found full stays full for the whole chain (its wake-ups and resume steps build a new tool).

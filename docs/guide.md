@@ -69,9 +69,13 @@ speakers **User** and **Square Harness**. In **Notebook**, select a result to re
 it, or open a numerical experiment to see its figures, output and Python code.
 Open **Files** to preview text and TeX, view figures, open a PDF or download
 a copy. Files include explicit attachments and saved outputs such as reports
-and write-ups. Ordinary attachments reflect their contents when the owner
+and write-ups. Starting a suggested or scheduled job leaves its workspace inputs
+private unless you also attached them. Check the visible messages and results
+for quotations from those files before sharing. Ordinary attachments reflect their contents when the owner
 creates or updates the link. The file list identifies unavailable attachments.
-Other conversations and project-wide findings stay private.
+Other conversations and project-wide findings stay private. New copies group
+answers with the questions they belong to, even when several questions arrived
+before the first answer. Server notices stay out of the copy.
 
 **Update shared copy** replaces the published snapshot at the same link.
 Until then, readers see the messages and files from the last publication.
@@ -306,7 +310,9 @@ and the other projects see neither its notes nor its earlier conversations. Proj
 notebooks stay readable when you name the project, notes on or off: they are text you
 wrote. A switch takes effect at once: a turn already running saves nothing more and
 loses the notes it was given at its next request to the model, as does one resumed
-afterwards, and so does a job it started that has not finished.
+afterwards, and so does a job it started that has not finished. A request already sent to
+the provider cannot be recalled. If you correct a saved preference while
+the Assistant is working, a new worker checks for the updated note.
 
 **Forgetting.** "Forget that I …" deletes the note, with a **Removed from memory**
 line. Its **Undo**, like the Undo of an update, needs the earlier text, which is kept
@@ -353,6 +359,13 @@ it had to read, and says so in the server log. Messages sent while notes were on
 not yet read when you switch them off wait, and are read once notes are back on. Its cost is
 counted in the conversation's usage. It reads Assistant conversations only, not
 Explore or direct chats, and it does nothing while notes are off for the conversation.
+
+Automatic reviews keep separate progress for each server and project. Changing
+servers or moving the chat leaves the old backlog for its original server and
+project. The reviewer skips older material whose origin it cannot verify.
+A paused reply keeps its original project notebook. If you turn off another
+project's notes after the Assistant read them, its next request omits that
+saved tool result. This cannot recall information a model has already received.
 
 **Bring notes from another assistant, or take yours away.** **Import…** on the Memory
 page takes what another assistant keeps about you: a `CLAUDE.md` or `AGENTS.md`, Claude
@@ -672,8 +685,9 @@ refused with a short message and the buttons redraw to the current state.
   the background and never block it. A message sent while the Assistant is writing
   a reply is saved at once: it waits at the bottom of the conversation, marked
   **Queued**, and is read as soon as that reply ends; it then takes its place after
-  that reply, with its own answer below it. While work runs, the empty box says you
-  can still chat.
+  that reply, with its own answer below it. If you ask about a paper and then queue
+  a different paper, the earlier question still refers to the first paper. While
+  work runs, the empty box says you can still chat.
 - **Ask the Assistant about Square Harness** ("what can you do?", "how does the
   review work?", "what happens to my files?"): it reads the matching section of
   this guide and answers from it. A message that calls a skill with `@` is not
@@ -1079,8 +1093,8 @@ literature review, a manuscript review, an explanation or a write-up. It then re
 its status and what remains open, and decides what to do next. Independent
 workers can run at the same time on an OpenAI-compatible server
 (`--assistant-concurrency`: 1–4 for the original profiles, 1–5 for DS4). All
-workers share the conversation's budget, and a worker cannot start
-other workers. Python Lab starts when you select **@python_lab**, or, with DS4,
+background workers have their own run budgets. The conversation reports their
+combined usage. A worker cannot start other workers. Python Lab starts when you select **@python_lab**, or, with DS4,
 when your message itself asks for a computation, a simulation or a plot to be
 run ("simulate…", "plot…", "compute… numerically"). A suggestion in a document,
 in an earlier turn or from the model never starts it, and neither does a
@@ -1103,7 +1117,15 @@ message that declines it ("do not run code", "by hand").
    disk) pauses the same way before its next model call. After a restart, work that was running comes
    back paused and nothing starts until **Resume**; work begun on another
    model endpoint waits, with a line (or, for a job, its card) saying why, until
-   you resume it there.
+   you resume it there. This includes a message still waiting for its first reply.
+   If an older queued message has no recorded endpoint, check the server named
+   in the notice before choosing **Resume**. **Stop** discards that held message.
+   If another tab has started new work, a stale **Stop** refreshes the controls
+   so you can check what would stop.
+   In **Parallel work**, you can cancel a job still waiting for a slot.
+   **Stop all** also drops replies waiting on completed jobs. If the Assistant
+   says it could not save a finished reply, **Resume** retries that save
+   without asking the model for another answer.
 4. **In words**, you can ask the Assistant to pause, stop, start, schedule or
    cancel a job ("pause the proof", "don't run the write-up"). It acts only when
    you ask, and says what now waits for you.
@@ -1117,7 +1139,10 @@ message that declines it ("do not run code", "by hand").
    by itself when the job it waits for ends, even if that job failed (the
    Assistant knows what failed); it keeps waiting while that job is paused; if
    you stopped that job, it waits for you. **Stop** stops scheduled jobs too
-   and leaves proposals open.
+   and leaves proposals open. **Run now** keeps the model and reasoning level
+   chosen when you scheduled the job. Cancelling a queued start leaves your
+   other questions in the queue. A job you start stays on its card. The
+   queue and Up-arrow history show only your messages.
 7. **Files.** Two jobs that write the same file take turns.
 
 If you ask how to prove a specific proposition in your draft, the Assistant

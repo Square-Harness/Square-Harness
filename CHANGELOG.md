@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Automatic memory reviews stay with the original server and project. A resumed reply uses
+  its own notebook. Turning off another project's notes hides its earlier memory results.
+- Starting a suggested job reserves it for that request. Its instructions stay out of unrelated
+  requests while it waits. Only messages you typed appear in the queue and Up-arrow history.
+- Stop and Pause cover workers being created. Stop all also clears pending replies. Parallel work
+  checks the displayed version on Stop and can cancel a worker waiting for a slot.
+- If saving one completed reply fails, other questions can finish. Resume retries the save.
+  New shared copies group replies with their questions and omit private server diagnostics.
+
+- Cancelling a job while its start is queued removes that start. A stale Stop from another tab
+  leaves newer work alone. A failed message or a finished card lets the next eligible job proceed.
+- Queued messages keep their model endpoint across restarts. Scheduled work keeps its model and
+  reasoning level when started later. An older request without a recorded endpoint waits for confirmation.
+- A rejected message leaves its uploads available for retry. Starting a job no longer adds its
+  workspace inputs to shared copies as user attachments.
+- Workers check the memory switch before their next request. An edit during a turn invalidates
+  the earlier note text for the next worker.
+
+- A queued question keeps the paper it referred to when sent. Later messages and their attachments
+  no longer enter an earlier question's initial history or its delegated write-up.
+
 - **The Assistant's text box is never blocked by work.** Jobs the Assistant starts run in the background with
   their cards; it ends its reply and you can keep writing. When a job ends, the Assistant reports its result in a
   new message (or starts the next piece of work) without being asked; several messages can have work going on at

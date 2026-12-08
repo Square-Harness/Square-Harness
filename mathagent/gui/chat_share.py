@@ -139,7 +139,9 @@ class _Snapshot:
 
     def attachments(self, item):
         files = []
-        refs = item.get('images') or []
+        paths = item.get('attached_files')
+        refs = [ref for ref in item.get('images') or item.get('queued_images') or []
+                if paths is None or ref['name'] in paths]
         snapped = {ref['name'] for ref in refs}
         for ref in refs:
             name = ref['name']
@@ -149,7 +151,6 @@ class _Snapshot:
             except _UNAVAILABLE:
                 self.warn(f'The saved image “{_name(name)}” is unavailable.')
         # Project files may be added automatically to "files". Only explicit attachments are public.
-        paths = item.get('attached_files')
         if paths is None:
             paths = [] if self.chat.get('project_id') or item.get('project_snapshot') else item.get('files', [])
             if not paths and item.get('files'):
@@ -177,11 +178,15 @@ class _Snapshot:
 
     def transcript(self, view):
         calls = []
+        # Link answers to public message positions. Internal chat, chain and run IDs stay private.
+        questions = {}
         for item in view['transcript']:
             role = item.get('role')
             text = item.get('content') or ''
             files = []
             if role == 'user':
+                if item.get('starts'):
+                    continue  # The job card already represents this action. Its request and inputs are not the author's.
                 files = self.attachments(item)
                 self.macros.update(macro_definitions(text))
                 title = 'Chat author'
@@ -189,12 +194,14 @@ class _Snapshot:
                 title = 'Square Harness'
                 calls = [call.get('function') or {} for call in item.get('tool_calls') or []]
                 self.readings(item.get('readings'))
+                if calls or item.get('discarded'):
+                    continue  # Tool requests and discarded drafts are not replies.
             elif role == 'review':
                 title = 'Fresh-context review'
             elif role == 'notice':
-                if item.get('memory'):
-                    continue  # A saved note describes the author beyond this conversation.
-                title = 'Notice'
+                # The public reader never displays controller diagnostics. Older notices can contain
+                # private server addresses without any marker identifying them as endpoint errors.
+                continue
             elif role == 'route':
                 title = _label(item.get('mode'))
                 text = _paragraphs(item.get('question') or item.get('request') or text, item.get('status'), item.get('outcome'))
@@ -229,7 +236,13 @@ class _Snapshot:
             else:
                 continue
             if text or files or role in ('experiment', 'tool'):
-                self.entry(self.messages, title, text, role=role, time=item.get('time'), files=files)
+                entry = self.entry(self.messages, title, text, role=role, time=item.get('time'), files=files)
+                chain = item.get('chain')
+                if chain and role == 'user':
+                    questions[chain] = len(self.messages) - 1
+                elif role in ('assistant', 'route'):
+                    # Null means a standalone reply. Older snapshots omit the field entirely.
+                    entry['reply_to'] = questions.get(chain)
 
     def readings(self, record):
         for row in (record or {}).get('readings', []):
@@ -408,7 +421,9 @@ class _Snapshot:
         for entry in self.messages + self.notebook:
             entry['text'] = _MARKDOWN_URL.sub(public_link, entry['text'])
             used.update(_TEX_COMMAND.findall(entry['text']))
-        definitions = store.chat_macros(self.root, self.chat, base) if used else {}
+        # Use the display defaults plus the explicit attachments and user text collected above.
+        # The private chat renderer also reads source files selected by jobs, including unshared ones.
+        definitions = store.chat_macros(self.root, {'transcript': []}, base) if used else {}
         definitions.update(self.macros)
         macros = {}
         while used:

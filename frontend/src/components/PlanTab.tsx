@@ -34,7 +34,7 @@ const planStates: Record<string, string> = {
 
 export function PlanTab({ chat }: { chat: Chat }) {
   const investigation = chat.investigation
-  const { snapshot } = useApp()
+  const { snapshot, conversationStates } = useApp()
   const work = chatWork(snapshot, chat.id)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -49,7 +49,7 @@ export function PlanTab({ chat }: { chat: Chat }) {
     try {
       if (work.active && activeRun) {
         const taskId = work.active.task.id
-        await conversationAction(chat.id, 'pause')
+        await conversationAction(chat.id, 'pause', conversationStates[chat.id]?.version ?? chat.conversation_state?.version)
         const deadline = Date.now() + 90_000
         while (taskById(await api.task(), taskId)) {
           if (Date.now() >= deadline) throw new Error('The workers are still pausing. Try again when their checkpoints are saved.')

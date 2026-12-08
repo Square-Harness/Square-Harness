@@ -779,15 +779,13 @@ class RunExecutor:
             raise
         return self._wait(turn, handle)
 
-    def start_delegated(self, step, chat_id, action, child, call_id, *, chain, frozen, work, start=None,
-                        explicit=False):
+    def start_delegated(self, step, chat_id, action, child, call_id, *, chain, frozen, work, start=None):
         """Create (or find) the run of a step's child and start it in its own thread; never waits for it (4.3).
         Returns ('started', handle), or ('value', value) when the record already ended before the chain recorded
         it (its value, or the stopped value): nothing runs twice. ``chain``: the chain state (read under the
         caller's state lock); ``frozen()``: the record's frozen block (4.2); ``work(handle, record)``: the worker body.
         ``start``: the id of a planned record this child starts (stage 3, 3.5): it becomes this child's run, with its
-        card (store.start_planned). When it can no longer start, an ``explicit`` start returns an invalid_action value;
-        an implicit binding creates a run as usual."""
+        card (store.start_planned). A binding that loses a race to cancellation must never create a new run."""
         from . import store
         key = (chat_id, child['id'])
         with self._lock:
@@ -831,6 +829,13 @@ class RunExecutor:
                           'origin': {'by': 'step', 'chain': chain_id, 'child': child['id'], 'call': call_id},
                           'for': chain_id, 'job': {'kind': job_kind(mode), 'id': child.get('job_id') or child.get('native_id')},
                           'checkpoint': checkpoint, 'frozen': frozen()}
+                def carry(rid):
+                    # Under the chat write lock. A control that already cancelled this step
+                    # must not leave a new record or consume a planned one.
+                    if step.cancel.is_set():
+                        raise KeyboardInterrupt
+                    self._carry(handle, rid)
+
                 record = None
                 if start:
                     planned = (store.load_chat(self.hub.root, chat_id).get('runs') or {}).get(start) or {}
@@ -843,21 +848,18 @@ class RunExecutor:
                             {key: card[key] for key in ('status', 'child_id', 'turn_id', 'batch_id', 'started_at',
                                                         'status_time', 'task', 'chain', 'request', 'files', 'effort')
                              if key in card} | ({'talk_design': True} if card.get('talk_design') else {}),
-                            live=self.live_check, on_id=lambda rid: self._carry(handle, rid))
+                            live=self.live_check, on_id=carry)
                     except (Refused, store.NotFound) as exc:
-                        if explicit:
-                            self._forget(handle)
-                            state = (planned.get('state') or 'unknown')
-                            return 'value', {'status': 'invalid_action',
-                                             'error': f'Run {start} is no longer startable ({state}).',
-                                             'detail': str(exc)}
-                        record = None
+                        self._forget(handle)
+                        return 'value', {'status': 'invalid_action',
+                                         'error': f'Run {start} is no longer startable.',
+                                         'detail': str(exc)}
                 if record is None:
                     fields.pop('brief', None)
                     _, record = store.create_run(self.hub.root, chat_id, {
                         'kind': 'delegated', 'skill': mode, 'request': action.get('request') or '',
                         'effort': action.get('effort'), 'files': list(action.get('files') or []), **fields},
-                        new_card=card, live=self.live_check, on_id=lambda rid: self._carry(handle, rid))
+                        new_card=card, live=self.live_check, on_id=carry)
             else:
                 with self._lock:
                     expected = self._expected.pop((chat_id, record['id']), None)
@@ -872,6 +874,13 @@ class RunExecutor:
                     record = self._apply(chat_id, record['id'], 'resume', live=self._live_except(record['id'])) or record
                 handle.resumed = True
             handle.name(record['id'])
+            # A control may have read its run list before this record became visible.
+            # Let it finish signalling the step before admitting any worker. Subsequent
+            # controls see the record and can signal its handle directly.
+            with self.hub._control_lock(chat_id):
+                if step.cancel.is_set():
+                    self._stopped_before_start(step, handle)
+                    raise KeyboardInterrupt
             self.hub._publish_runs(chat_id)
             handle.thread = threading.Thread(target=self._run_thread, args=(handle, work),
                                              name='square-run-' + record['id'], daemon=True)
@@ -1289,6 +1298,8 @@ class RunExecutor:
             return
         self.hub.bus.publish('chat_saved', chat=chat_id)
         self.hub._publish_runs(chat_id, saved)
+        if final:
+            self.hub.loop.poke(chat_id)  # the card's end can make a scheduled successor due
 
     def resume_card(self, chat_id, record, additions=None):
         """The runtime side of resuming a card or page run (Resume all, or a job page's Resume): resume its job, or
@@ -1319,6 +1330,7 @@ class RunExecutor:
                                               error={'code': 'resume_refused', 'message': message, 'retryable': False})
                 self.hub._publish_runs(chat_id, saved)
                 self.hub.bus.publish('chat_saved', chat=chat_id)
+                self.hub.loop.poke(chat_id)
             except (Refused, OSError, ValueError, store.NotFound):
                 pass
             return None

@@ -237,6 +237,8 @@ export type StyleProfile = {
 export type TaskState = 'queued' | 'starting' | 'running' | 'pausing' | 'paused' | 'done' | 'error' | 'cancelled'
 
 export type TaskSummary = {
+  /** A reply controlled by its Assistant conversation, even before the chat list loads. */
+  assistant_step?: boolean
   /** A message queued to run after its conversation's current turn. */
   followup?: boolean
   /** The user stopped this task for good: it pauses, then its Assistant turn is closed instead of awaiting Resume. */
@@ -294,7 +296,7 @@ export type RunSummary = {
 export type ConversationState = {
   chat: string
   version: number
-  step?: { live: boolean; status: string | null; chain: string | null; kind: 'first' | 'wake' | 'resume' | null; started_at?: string | null }
+  step?: { live: boolean; task?: string | null; status: string | null; chain: string | null; kind: 'first' | 'wake' | 'resume' | null; started_at?: string | null }
   /** A message waits while a reply is being written: it is read as soon as that reply ends. */
   waiting_message?: boolean
   chains?: { id: string; status: string; held: boolean; runs: string[] }[]
@@ -712,6 +714,8 @@ export type TranscriptItem = AgentOrigin & {
   role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment'
   /** In an Assistant conversation: the chain (the message at work) this item belongs to. */
   chain?: string
+  /** The live task this saved Assistant step replaces. A chain can contain several steps. */
+  stream_task?: string
   /** A message sent while another reply of the conversation was being written. */
   during_step?: boolean
   /** A tool item that brought a run's end to its chain (a work update): the run's id. */
@@ -1190,7 +1194,7 @@ export const api = {
   pauseAll: (id: string, version?: number) => post<{ state: ConversationState }>(`/api/chats/${id}/pause-all`, version === undefined ? {} : { version }),
   resumeAll: (id: string, version?: number) =>
     post<{ state: ConversationState; task: TaskSummary | null }>(`/api/chats/${id}/resume-all`, version === undefined ? {} : { version }),
-  stopAll: (id: string, version?: number) => post<{ state: ConversationState }>(`/api/chats/${id}/stop-all`, version === undefined ? {} : { version }),
+  stopAll: (id: string, version: number) => post<{ state: ConversationState }>(`/api/chats/${id}/stop-all`, { version }),
   /** Stop the reply being written (the live step); 409 with the current state when none is. */
   stopStep: (id: string) => post<{ state: ConversationState }>(`/api/chats/${id}/step/stop`),
   stopAssistant: (id: string) => post<{ status: string; state: ConversationState }>(`/api/chats/${id}/assistant/stop`),

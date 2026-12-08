@@ -46,7 +46,7 @@ from ..tools import FALLBACK, OFFICE_SUFFIXES, READ_GROUPS, SKIP, TEXT, Workspac
 from ..style import (delete_profile, edit_profile, list_profiles, load_choice, macro_definitions, public_profile, read_template,
                      rename_profile, save_choice, scan, set_template)
 from ..writeup import SOURCE_BUNDLE_BYTES, TEMPLATE_SUFFIXES, download_name, entry_identifiers
-from .. import images
+from .. import images, memory
 from .source_lines import PaperSourceLines
 from . import agent_views, personalization, projects, runs
 
@@ -1063,20 +1063,32 @@ def save_chat_images(root, chat_id, refs):
     _save_chat(root, chat)
 
 
+def _delivered(chat):
+    """Model-facing text for titles and conversation recall. A queue entry can be waiting for another server."""
+    pending = {e['chain'] for e in inbox(chat) if e.get('kind') == 'message'}
+    items = [i for i in chat['transcript'] if not i.get('discarded') and i.get('chain') not in pending
+             and not (i.get('role') == 'route' and i.get('status') == 'scheduled')]
+    title = chat['title']
+    if not chat.get('title_source') and len(items) != len(chat['transcript']):
+        # The default title is a preview of the first message, which might still be waiting.
+        title = next((one_line(i['content'], 80) for i in items if i.get('role') == 'user'), '')
+    return {**chat, 'title': title, 'transcript': items}
+
+
 @_locked_chat
 def claim_auto_title(root, chat_id):
     """Reserve one optional title request without racing transcript writers."""
     chat = load_chat(root, chat_id)
     if chat.get('auto_title_attempted') or chat.get('title_source') == 'manual':
         return None
-    first = next((item for item in chat['transcript']
-                  if item.get('role') == 'user' and not item.get('discarded')
-                  and len(item.get('content', '').strip()) >= 12), None)
+    delivered = _delivered(chat)['transcript']
+    first = next((item for item in delivered
+                  if item.get('role') == 'user' and len(item.get('content', '').strip()) >= 12), None)
     if first is None:
         return None
     chat['auto_title_attempted'] = True
     _save_chat(root, chat)
-    latest = next((item for item in reversed(chat['transcript']) if item.get('role') == 'user'), {})
+    latest = next((item for item in reversed(delivered) if item.get('role') == 'user'), {})
     saved = chat.get('assistant_state') or {}
     if latest.get('compile_job') or latest.get('local_conversion') or ((saved.get('previous_markdown') or saved.get('conversion_style_mode'))
                                          and saved.get('query') == latest.get('content')):
@@ -1150,6 +1162,9 @@ def load_chat(root, chat_id):
     for item in chat['transcript']:
         if isinstance(item, dict) and item.get('role') == 'route' and item.get('effort') == 'brezis':
             item['effort'] = 'poincare'
+        # Older start messages mislabeled the job's input files as explicit user selections.
+        if isinstance(item, dict) and item.get('role') == 'user' and item.get('starts'):
+            item['attached_files'] = []
     return chat
 
 
@@ -1308,7 +1323,7 @@ def chat_work(chat, live=None):
     return work if work['running'] or any(work[key] for key in ('waiting', 'paused', 'scheduled')) else None
 
 
-def list_chats(root, templates_root=None, *, query=None, search=None, live=None):
+def list_chats(root, templates_root=None, *, query=None, search=None, live=None, for_memory=False):
     """Saved conversations, newest first. With a query, only those whose title or messages
     contain it (case- and accent-insensitive), each with `match`, an excerpt ('' for the title). An Assistant
     conversation's row has `work` (chat_work; `live(chat, record)`: whether this process carries a record)."""
@@ -1338,6 +1353,8 @@ def list_chats(root, templates_root=None, *, query=None, search=None, live=None)
             chat = view.read(lambda: load(path))
         except (OSError, ValueError, NotFound):
             continue
+        if for_memory:
+            chat = _delivered(chat)
         match = _chat_match(path, chat, view.file_version, folded_query, search) if folded_query else None
         if folded_query and match is None:
             continue
@@ -1363,7 +1380,7 @@ def earlier_conversations(root, templates_root, project_id, exclude=None):
     """The saved conversations of one project (None: those without a project), newest first, for the Assistant's
     memory tool: `exclude` is the conversation that asks, and one with no message yet holds nothing to read."""
     return [{key: row[key] for key in ('id', 'kind', 'title', 'updated_at', 'messages')}
-            for row in list_chats(root, templates_root)
+            for row in list_chats(root, templates_root, for_memory=True)
             if row.get('project_id') == project_id and row['id'] != exclude and row['messages']]
 
 
@@ -1383,7 +1400,7 @@ def conversation_text(root, chat_id):
         raise NotFound('Unknown chat')
 
     def render():
-        chat = load_chat(root, chat_id)
+        chat = _delivered(load_chat(root, chat_id))
         records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
         lines, blocks = [], []
 
@@ -1529,7 +1546,7 @@ def _turn_items(messages, calls, stamp, *, echo_user=True, mode=None, files=(), 
 
 @_locked_chat
 def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), taking=(), expire_before=None,
-                live=None):
+                live=None, stream_task=None):
     """The end of a step of a chain, in one write (W5): its new messages (``messages[committed:]`` without the
     foreign ones) appended to the history with ``chain`` and shown as transcript items (``commit``; a step that did
     not finish adds only ``items``, its discarded reply and notice), its notices, the chain's state with ``committed``
@@ -1561,6 +1578,9 @@ def commit_step(root, chat_id, state, calls, notices, *, commit=True, items=(), 
     for item in new_items:
         if item.get('role') != 'user':
             item.setdefault('chain', chain)
+        # Only the transcript needs to identify the stream this saved step replaces. One chain can wake repeatedly.
+        if stream_task and item.get('role') == 'assistant':
+            item['stream_task'] = stream_task
     chat['transcript'].extend(new_items)
     if commit:
         _commit_proposals(chat, state, expire_before, live)
@@ -1666,23 +1686,27 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
     conversation the memory review has never followed is followed from these items on (memory_review). `expire`:
     kept for callers; a Proof offered under a reply no longer expires at the next message (stage 3, 4.4).
     `events`: (kind, chain, fields) added to the inbox in the same write (W1). `user_fields`:
-    (chain id, fields) set on that chain's user item. `starts`: (run id, chain id) of the planned record the user item
+    (chain id, fields) set on that chain's user item. `starts`: (run id, chain id, settings) of the record the user item
     starts (a start message, W11): the record becomes due for that chain (a proposal is scheduled first, and the
     other proposals expire), `take` events leave the inbox; raises runs.Refused when it is no longer planned."""
     chat = load_chat(root, chat_id)
     if starts is not None:
-        rid, chain = starts
+        rid, chain, settings = starts
         records = _ensure_runs(chat, live)
         record = records.get(rid)
         if record is None:
             raise NotFound('Unknown run')
         if record.get('state') not in runs.PLANNED:
             raise runs.Refused('not_planned' if record.get('state') not in runs.FINAL else 'final')
+        if rid in reserved_starts(chat):
+            raise runs.Refused('stale')
+        _check_start_settings(record, settings)
         proposed = record.get('state') == 'proposed'
         if proposed:
             _apply(chat, rid, 'schedule', {'after': []})
         if chat['runs'][rid].get('reason') != 'due':
             _apply(chat, rid, 'due', {})
+        chat['runs'][rid].update(copy.deepcopy(settings))
         chat['runs'][rid]['for'] = chain
         take_events(chat, take)
         chat['inbox'] = [e for e in inbox(chat) if not (e.get('kind') == 'due' and e.get('run') == rid)]
@@ -1742,18 +1766,55 @@ REVIEW_ATTEMPTS = 2  # reviews of one same stretch that failed after spending ou
 PAUSED = ('interrupted', 'running', 'incomplete')  # a turn that has not ended: it resumes or is set aside
 
 
-def _stretch(chat):
+def review_scope(transport, project_id):
+    """The destination and notebook a turn belongs to, retained even after its checkpoint is archived."""
+    if not isinstance(transport, dict):
+        return None
+    return hashlib.sha256(json.dumps([transport, project_id], sort_keys=True).encode()).hexdigest()
+
+
+def _chain_review_scope(state):
+    return review_scope(state.get('transport'), (state.get('project_snapshot') or {}).get('id'))
+
+
+def _review_progress(review, scope):
+    """Independent cursors let a new server review its own turns without consuming the old server's backlog.
+    The original cursor is the lower bound for all destinations when upgrading an existing conversation."""
+    if scope is None:
+        return review
+    start = review.setdefault('start', review['cursor'])
+    return review.setdefault('by_scope', {}).setdefault(scope, {'cursor': start})
+
+
+def _stretch(chat, transport=None):
     """What the memory review of a conversation has not read yet (claim_memory_review), or None."""
     review = chat.get('memory_review')
     if chat.get('mode') != 'free' or not isinstance(review, dict) or type(review.get('cursor')) is not int:
         return None
     from .conversation import startable
-    if startable(chat) is not None:
+    if startable(chat) is not None or any(
+            e.get('kind') in ('message', 'due') and (transport is None or e.get('transport', transport) == transport)
+            for e in held_messages(chat)):
+        # Delay this destination's cursor until its held requests have been delivered or discarded.
         # A step is about to start (a message, a run's end, Resume all): the loop's next idle moment brings the review
         # back. Runs that work and chains that wait or are paused do not hold it (decision 21, Q7); a live step is
         # the hub's check (Hub._chat_busy).
         return None
-    cursor, end = review['cursor'], len(chat['transcript'])
+    scope = review_scope(transport, chat.get('project_id'))
+    cursor, end = _review_progress(review, scope)['cursor'], len(chat['transcript'])
+    # An automatic review has no user present to confirm a new destination. Never infer one from a
+    # neighbouring message: results of several chains can be interleaved. Unknown old turns stay local.
+    origins, sources = {}, {}
+    for record in chat.get('turn_records') or ():
+        if record.get('turn_id'):
+            origins[record['turn_id']] = record.get('review_scope')
+            if record.get('review_projects'):
+                sources[record['turn_id']] = record['review_projects']
+    for state in all_chains(chat):
+        origins[state['id']] = _chain_review_scope(state)
+        projects_read = memory.read_projects(state)
+        if projects_read:
+            sources[state['id']] = list(dict.fromkeys(projects_read.values()))
     # A message sent while notes were switched off takes its whole chain with it: its replies (wake-ups included,
     # whenever they come), its cards and its tool results repeat what it said, and the review reads none of them, in
     # the stretch or before it. An item tagged with a chain takes the mark of that chain's message; a card of a run
@@ -1762,38 +1823,45 @@ def _stretch(chat):
     for item in chat['transcript'][:end]:
         if item.get('role') == 'user' and item.get('chain'):
             chain_off[item['chain']] = bool(item.get('notes_off'))
-    marked, off = [], False
+    marked, visible, off = [], [], False
     for item in chat['transcript'][:end]:
+        chain = item.get('chain') or (records.get(item.get('run')) or {}).get('for')
+        origin = origins.get(chain) if chain else item.get('review_scope')
+        visible.append(scope is None or origin == scope)
+        if chain in sources and item.get('run') and not item.get('chain'):
+            sources[item['run']] = sources[chain]
         if item.get('role') == 'user' and not item.get('discarded'):
             # A message that started no turn (discarded) leaves the turn around it as it is.
             off = bool(item.get('notes_off'))
             marked.append(off)
             continue
-        chain = item.get('chain') or (records.get(item.get('run')) or {}).get('for')
-        marked.append(chain_off[chain] if chain in chain_off else off)
+        marked.append(True if item.get('role') == 'route' and item.get('status') == 'scheduled'
+                      else chain_off.get(chain, off))
     items = [{**copy.deepcopy(item), **({'notes_off': True} if marked[cursor + index] else {})}
-             for index, item in enumerate(chat['transcript'][cursor:end])]
+             for index, item in enumerate(chat['transcript'][cursor:end]) if visible[cursor + index]]
     users = [item for item in items if item.get('role') == 'user' and not item.get('discarded')]
     if not users:
         return None
-    return {'cursor': cursor, 'end': end, 'items': items, 'project_id': chat.get('project_id'),
+    return {'cursor': cursor, 'end': end, 'scope': scope, 'items': items, 'project_id': chat.get('project_id'),
+            'sources': sources,
             'model': users[-1].get('model'), 'reasoning_effort': users[-1].get('reasoning_effort'),
             'earlier': [copy.deepcopy(item) for index, item in enumerate(chat['transcript'][:cursor])
-                        if index >= cursor - 2 and not marked[index]],
-            'removed': [copy.deepcopy(item) for item in chat['transcript'] if item.get('role') == 'notice'
+                        if index >= cursor - 2 and visible[index] and not marked[index]],
+            'removed': [copy.deepcopy(item) for index, item in enumerate(chat['transcript'])
+                        if visible[index] and not marked[index] and item.get('role') == 'notice'
                         and isinstance(item.get('memory'), dict) and item['memory'].get('undone')]}
 
 
 @_locked_chat
-def claim_memory_review(root, chat_id):
+def claim_memory_review(root, chat_id, *, transport=None):
     """What the memory review of an Assistant conversation has not read yet, or None: the transcript items from
     its cursor on, when a message of the user is among them and its turn has ended. Every item of a turn whose
     message was sent with notes off carries `notes_off`. Nothing is written: the hub runs one review per
     conversation at a time, and finish_memory_review moves the cursor."""
-    return _stretch(load_chat(root, chat_id))
+    return _stretch(load_chat(root, chat_id), transport)
 
 
-def pending_memory_reviews(root, *, expire=False):
+def pending_memory_reviews(root, *, expire=False, transport=None):
     """The conversations that hold a stretch no review has read (a review that failed, or the application stopped
     before it ran), oldest change first: the hub reads them when it starts. `expire`: in the same pass, mark the
     lines whose kept text the start erased (memory.erase_kept), so that they no longer offer an Undo."""
@@ -1806,7 +1874,7 @@ def pending_memory_reviews(root, *, expire=False):
             continue
         try:
             chat = load_chat(root, path.name[:-5])
-            if _stretch(chat) is not None:
+            if _stretch(chat, transport) is not None:
                 found.append((path.lstat().st_mtime_ns, path.name[:-5]))
             kept = kept_memory_changes(chat['transcript']) if expire else ()
             if kept:
@@ -1817,21 +1885,23 @@ def pending_memory_reviews(root, *, expire=False):
 
 
 @_locked_chat
-def finish_memory_review(root, chat_id, end, usage=None):
+def finish_memory_review(root, chat_id, end, usage=None, *, scope=None):
     """Move the review's cursor past what it read (`end`; None: a review stopped on the way, which keeps it), and add
     what it cost, without moving the conversation."""
     chat = load_chat(root, chat_id)
     review = chat.setdefault('memory_review', {'cursor': end if end is not None else len(chat['transcript'])})
     if end is not None:
-        review['cursor'] = max(review.get('cursor', 0), end)
-        review.pop('failed', None)
+        progress = _review_progress(review, scope)
+        progress['cursor'] = max(progress['cursor'], end)
+        progress.pop('failed', None)
+        review['cursor'] = max(review['cursor'], end)
     for key, value in (usage or {}).items():
         review.setdefault('usage', {})[key] = review.get('usage', {}).get(key, 0) + value
     _save_chat(root, chat, touch=False)
 
 
 @_locked_chat
-def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True):
+def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True, scope=None):
     """Record a review that failed on the stretch [cursor, end), with what it cost, and return whether the stretch is
     given up: REVIEW_ATTEMPTS counted failures from the same cursor move it past what the last one read, so that a
     stretch no review can read is not paid for without end. The count belongs to the cursor, not to the stretch's
@@ -1840,16 +1910,20 @@ def fail_memory_review(root, chat_id, cursor, end, usage=None, *, counted=True):
     `counted`: False for a failure that says nothing about the stretch (the provider did not answer)."""
     chat = load_chat(root, chat_id)
     review = chat.get('memory_review')
-    if not isinstance(review, dict) or review.get('cursor') != cursor:
+    if not isinstance(review, dict) or 'cursor' not in review:
         return False
-    failed = review.get('failed') if isinstance(review.get('failed'), dict) else {}
+    progress = _review_progress(review, scope)
+    if progress['cursor'] != cursor:
+        return False
+    failed = progress.get('failed') if isinstance(progress.get('failed'), dict) else {}
     count = failed.get('count', 0) + (1 if counted else 0)
     given_up = count >= REVIEW_ATTEMPTS
     if given_up:
-        review['cursor'] = max(cursor, end)
-        review.pop('failed', None)
+        progress['cursor'] = max(cursor, end)
+        progress.pop('failed', None)
+        review['cursor'] = max(review['cursor'], end)
     elif count:
-        review['failed'] = {'count': count}
+        progress['failed'] = {'count': count}
     for key, value in (usage or {}).items():
         review.setdefault('usage', {})[key] = review.get('usage', {}).get(key, 0) + value
     _save_chat(root, chat, touch=False)
@@ -2044,6 +2118,19 @@ def _apply(chat, run_id, event, kwargs, expect=None):
         print(f'Run {run_id}: refused {event} from {record.get("state")}', file=sys.stderr, flush=True)
         return record, ()
     chat['runs'][run_id] = new
+    if record.get('state') == 'scheduled' and new.get('state') in runs.FINAL:
+        # A button or due event may already have queued a synthetic start. Retire only that
+        # run's work in this write. A real user message can share the scheduled run's chain.
+        chain = record.get('for')
+        pending = inbox(chat)
+        if chain and any(e.get('kind') == 'message' and e.get('chain') == chain for e in pending):
+            index = chain_user_index(chat, chain)
+            item = chat['transcript'][index] if index < len(chat['transcript']) else {}
+            if item.get('chain') == chain and item.get('starts') == run_id:
+                item['discarded'] = True
+                pending = [e for e in pending if not (e.get('kind') == 'message' and e.get('chain') == chain)]
+                actions = (*actions, 'withdraw_start')
+        chat['inbox'] = [e for e in pending if not (e.get('kind') == 'due' and e.get('run') == run_id)]
     return new, actions
 
 
@@ -2094,7 +2181,7 @@ def create_run(root, chat_id, fields, *, card=None, repoint=None, live=None, on_
 
 @_locked_chat
 def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, events=(), take=(), items=(),
-               release=False, discard=()):
+               release=False, discard=(), expected_version=None):
     """Several transitions in one write. `changes`: (run id, event, keyword arguments, card fields or None); a run
     may appear more than once (applied in order). Refused changes are skipped. In the same write (Pause all, Resume
     all, Stop all: 7.1): `chains` {chain id: {key: value, or None to remove it}}, `events` (kind, chain, fields) added
@@ -2102,6 +2189,9 @@ def apply_runs(root, chat_id, changes, *, live=None, touch=False, chains=None, e
     (Resume all), `discard`: chains whose user item is marked not added (Stop all on a held message). Returns (chat,
     applied, refused): applied (run id, record, actions), refused (run id, Refused)."""
     chat = load_chat(root, chat_id)
+    # Writers such as worker completion do not take the hub's control lock.
+    if expected_version is not None and (chat.get('state_version') or 0) != expected_version:
+        raise runs.Refused('stale')
     _ensure_runs(chat, live)
     applied, refused = [], []
     for run_id, event, kwargs, card in changes:
@@ -2347,6 +2437,8 @@ def _make_planned(chat, records, specs):
                 'effort': action.get('effort'), 'files': list(action.get('files') or []), 'model': None,
                 'origin': origin, 'for': spec.get('for'), 'action': action, 'exact': bool(spec.get('exact')),
                 'offer': spec.get('offer'), 'job': {'kind': runs.job_kind(mode), 'id': None}}
+        if spec.get('settings'):
+            base.update(model=spec['settings']['model'], frozen=copy.deepcopy(spec['settings']['frozen']))
         record, _ = runs.transition(base, spec.get('event') or 'propose', after=spec.get('after'), now=stamp, boot=BOOT)
         records[rid] = record
         chat['run_seq'] = sequence
@@ -2358,6 +2450,22 @@ def _make_planned(chat, records, specs):
                                        'time': stamp, **card, 'run': rid})
         made.append(record)
     return made
+
+
+def reserved_starts(chat):
+    """Starts already assigned to a message, from admission through the first checkpoint until dispatch."""
+    records = run_records(chat)
+    return {i['starts']: i['chain'] for i in chat['transcript']
+            if i.get('role') == 'user' and i.get('starts') and i.get('chain') and not i.get('discarded')
+            and (records.get(i['starts']) or {}).get('state') == 'scheduled'}
+
+
+def _check_start_settings(record, fields):
+    pinned = record.get('frozen') or {}
+    offered = fields.get('frozen') or {}
+    if (any(key in pinned and pinned[key] != offered.get(key) for key in ('transport', 'reasoning_effort'))
+            or (record.get('model') and record['model'] != fields.get('model'))):
+        raise runs.Refused('settings', 'This job has different saved model settings. Use Run now on its card.')
 
 
 @_locked_chat
@@ -2373,6 +2481,11 @@ def start_planned(root, chat_id, run_id, fields, card_fields, *, version=None, l
         raise NotFound('Unknown run')
     if record.get('state') not in runs.PLANNED:
         raise runs.Refused('not_planned' if record.get('state') not in runs.FINAL else 'final')
+    # A tool may have seen the proposal before the user clicked Start. Check again in the dispatch write.
+    _check_start_settings(record, fields)
+    owner = reserved_starts(chat).get(run_id)
+    if owner and owner != fields.get('for'):
+        raise runs.Refused('stale')
     if on_id is not None:
         on_id(run_id)
     before = record.get('origin')
@@ -2573,8 +2686,11 @@ def _turn_usage(budget):
 def _archive_turn_record(chat, previous):
     """Keep each closed chain's routing decision and usage when its checkpoint leaves the conversation."""
     routing = previous.get('proof_routing') or {}
-    record = {'turn_id': previous['id'], 'status': previous.get('status'),
+    record = {'turn_id': previous['id'], 'status': previous.get('status'), 'review_scope': _chain_review_scope(previous),
               'usage': _turn_usage(assistant_accounting(None, previous, chat.get('transcript', ())))}
+    projects_read = memory.read_projects(previous)
+    if projects_read:
+        record['review_projects'] = list(dict.fromkeys(projects_read.values()))
     if routing.get('status') == 'complete':
         record['routing'] = {key: copy.deepcopy(routing[key]) for key in
                              ('route', 'effort', 'reason', 'question', 'stats', 'policy_version') if key in routing}
@@ -2650,7 +2766,7 @@ def hold_events(root, chat_id, chain_id, drop_ids, keep_ids):
 
 
 @_locked_chat
-def hold_message(root, chat_id, chain_id, event_ids, notice=None, *, taking=()):
+def hold_message(root, chat_id, chain_id, event_ids, notice=None, *, taking=(), destination=None):
     """A message whose first step was paused before it saved anything (Pause all in the first seconds of its reply),
     or a chain whose step cannot run on the current model endpoint: its events stay in the inbox, marked `held`, so
     that the loop does not start them again by itself; Resume all releases them (as a reply paused later continues).
@@ -2661,11 +2777,16 @@ def hold_message(root, chat_id, chain_id, event_ids, notice=None, *, taking=()):
     for event in inbox(chat):
         if event.get('id') in ids:
             event['held'] = True
+            if destination is not None:
+                # Resume releases the event before the loop rechecks its endpoint. Keep it out of other
+                # requests throughout that window, until the first checkpoint consumes the event.
+                event.update(transport=destination, awaiting_endpoint=True)
     if taking:
         take_events(chat, taking)
     last = next((item for item in reversed(chat['transcript']) if item.get('chain') == chain_id), None)
     if notice and not (last and last.get('role') == 'notice' and last.get('content') == notice):
-        chat['transcript'].append({'role': 'notice', 'content': notice, 'time': _now(), 'chain': chain_id})
+        chat['transcript'].append({'role': 'notice', 'content': notice, 'time': _now(), 'chain': chain_id,
+                                   **({'endpoint_notice': True} if destination is not None else {})})
     _bump(chat)
     _save_chat(root, chat)
     return chat
@@ -2784,6 +2905,34 @@ def chain_user_index(chat, chain_id, hint=None):
             if items[index].get('role') == 'user' and items[index].get('chain') == chain_id:
                 return index
     return next((i for i in range(len(items) - 1, -1, -1) if items[i].get('role') == 'user'), len(items))
+
+
+def turn_material(chat, user_at):
+    """Read-only sources for the request at user_at, which the caller supplies separately.
+
+    Later requests are already saved. Their replies may even have finished if this request
+    was held. Keep results from earlier work and this chain, even if they arrived after
+    the request. Use the original chat for writes and transcript indices.
+    """
+    items = chat['transcript']
+    held = {e['chain'] for e in inbox(chat) if e.get('kind') == 'message'
+            and (e.get('held') or e.get('awaiting_endpoint'))}
+    pending = [item for index, item in enumerate(items) if item.get('role') == 'user'
+               and (index > user_at or item.get('chain') in held or item.get('discarded'))]
+    excluded = {item['chain'] for item in pending if item.get('chain')}
+    hidden_starts = {item['starts'] for item in pending if item.get('starts')}
+    # A proposal can precede this question but be started in place by a later message.
+    transcript = [item for index, item in enumerate(items)
+                  if (item.get('role') != 'user' or (index < user_at and not item.get('discarded')))
+                  and item.get('chain') not in excluded and item.get('turn_id') not in excluded
+                  and item.get('run') not in hidden_starts]
+    view = {**chat, 'transcript': transcript}
+    if excluded:
+        view['history'] = [m for m in chat.get('history', []) if m.get('chain') not in excluded]
+        # chat_images also includes every visible user item's own references, including reused images.
+        hidden = {ref['sha256'] for item in pending for ref in item.get('images', [])}
+        view['images'] = [ref for ref in chat.get('images', []) if ref['sha256'] not in hidden]
+    return view
 
 
 def foreign_messages(chat, chain_id, seen):
@@ -3786,9 +3935,9 @@ def previous_writeup_for_compile(root, chat, *, before=None):
     return None
 
 
-def previous_writeup_source(root, chat, *, before=None):
+def previous_writeup_source(root, chat, *, before=None, transcript=None):
     """Identify the previous turn's single deliverable, including any displayed experiment files."""
-    transcript = chat['transcript'][:before]
+    transcript = (chat['transcript'] if transcript is None else transcript)[:before]
     start = next((i for i in range(len(transcript) - 1, -1, -1) if transcript[i].get('role') == 'user'), -1)
     turn = list(enumerate(transcript[start + 1:], start + 1))
     if start < 0 or any(item.get('discarded') for _, item in turn):
@@ -3851,7 +4000,9 @@ def previous_writeup_source(root, chat, *, before=None):
     if len(content.encode()) + len(bibliography.encode()) > PINNED_SOURCE_BYTES:
         raise WorkerInputError('The selected answer and bibliography exceed the pinned-source storage allowance. '
                                'Split the Markdown into smaller files to convert it.', code='writeup_source_too_large')
-    origin['transcript_index'] = answers[0][0] if answers else index
+    # A filtered turn can omit intervening messages. Pin the exact item in the saved transcript.
+    selected = transcript[answers[0][0] if answers else index]
+    origin['transcript_index'] = next(i for i, item in enumerate(chat['transcript']) if item is selected)
     source = {'id': 'M1', 'path': name, 'content': content, 'sha256': hashlib.sha256(content.encode()).hexdigest(),
               'origin': origin}
     return {'source': source, 'bibliography': bibliography}
@@ -3895,9 +4046,9 @@ def previous_markdown_for_job(root, state):
     return resolved
 
 
-def conversation_experiments(root, chat_id, before=None):
+def conversation_experiments(chat, before=None):
     """Only the sandbox runs shown in this conversation, in transcript order."""
-    return _shown_experiments(load_chat(root, chat_id)['transcript'][:before])
+    return _shown_experiments(chat['transcript'][:before])
 
 
 def _shown_experiments(items):
@@ -3906,13 +4057,12 @@ def _shown_experiments(items):
                               and _EXPERIMENT.fullmatch(item['experiment'])))
 
 
-def conversation_references(root, chat_id, before=None, skip=None):
+def conversation_references(root, chat, before=None):
     """Metadata for selected works actually identified in this conversation's material."""
-    chat = load_chat(root, chat_id)
-    mentioned = entry_identifiers(conversation_record(root, chat_id, before=before, skip=skip))
+    mentioned = entry_identifiers(conversation_record(root, chat, before=before))
     references, seen = [], set()
-    for index, item in enumerate(chat['transcript'][:before]):
-        if index == skip or item.get('role') != 'route' or item.get('status') != 'done':
+    for item in chat['transcript'][:before]:
+        if item.get('role') != 'route' or item.get('status') != 'done':
             continue
         mode, job_id = item.get('mode'), item.get('job_id')
         if mode not in ('literature', 'check') or not isinstance(job_id, str):
@@ -4068,17 +4218,15 @@ def saved_chat_answer(root, chat_id, answer_id):
     return _card_answer(root, chat, card)
 
 
-def conversation_record(root, chat_id, before=None, skip=None):
+def conversation_record(root, chat, before=None):
     """An Assistant conversation as one text source for a write-up or a summary.
 
     In the order the user saw it: their messages, the answers, and the full final
     text of each finished job, and sandbox code, output and figure names.
     Reading and web tools are left out: their output is source material, not a result.
     An answer that repeats a job's result verbatim (a literature review) appears once, as that result.
-    `before` stops at that transcript index; `skip` leaves out one item (the current request, so that
-    results finished earlier in the same turn still count).
+    `before` stops at the card's transcript index when starting a job from a card.
     """
-    chat = load_chat(root, chat_id)
     delegated, calls = {}, {}
     for message in chat.get('history') or []:
         for call in message.get('tool_calls') or []:
@@ -4098,8 +4246,8 @@ def conversation_record(root, chat_id, before=None, skip=None):
         if isinstance(value, dict) and isinstance(value.get('result'), dict):
             delegated.setdefault(value.get('mode') or arguments.get('mode'), []).append(value)
     parts, results = [], set()
-    for index, item in enumerate(chat['transcript'][:before]):
-        if index == skip or item.get('notebook_display'):
+    for item in chat['transcript'][:before]:
+        if item.get('notebook_display'):
             continue
         role, content = item.get('role'), (item.get('content') or '').strip()
         if role == 'user' and content:

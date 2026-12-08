@@ -710,8 +710,11 @@ The source of truth for the machine-readable version is
   (`_chat_busy`; runs and card carriers do not count: the review reads while work
   goes on), started once `InferencePool.free()`. The conversation is picked and the
   slot reserved under the hub lock; the claim reads the file outside it. `store.claim_memory_review`
-  gives the transcript from `chat['memory_review']['cursor']` when it holds a user
-  message; the cursor is set at the first admitted message
+  gives the eligible transcript for the selected transport and project when it holds a user
+  message. Each scope in `memory_review.by_scope` starts at the pre-upgrade cursor.
+  Match each item to its chain, including via its run or archived turn, or its explicit review
+  scope. Skip unknown origins. Recheck the actual client before review. The initial cursor
+  is set at the first admitted message
   (`append_items(review_from=True)`, so older conversations are reviewed only from
   their next turn) and moved by `finish_memory_review`, which also accumulates the
   review's usage (`usage_total` counts it). Admission of a message sets
@@ -1326,7 +1329,10 @@ uploads while editing. The server releases abandoned uploads after 24 hours of
 inactivity or when it restarts. Publish exactly the submitted uploads
 at successful turn or queue admission, using the original destination and
 the usual collision-safe names. Forms and the workspace browser support
-immediate imports.
+immediate imports. In `Hub.post_message`, keep the upload and image transactions open through
+the write of both the message and its inbox event. Job start messages carry their working inputs
+in `files` and an empty `attached_files`. A public export skips synthetic starts and derives file
+macros only from explicit attachments, alongside the display defaults and user text.
 
 The composer sends its displayed `reasoning_effort` with each new hosted
 DeepSeek turn. Capture it at admission and pass it to the queued turn and its
@@ -1496,6 +1502,46 @@ woken with `run_paused`), and Resume all continues from the last saved checkpoin
 keeps that end. Images: `post_message` snapshots every explicitly attached image when it accepts the message (an
 existing workspace image outside the hub lock, an upload inside its admission as before), into the item's
 `queued_images`, which the step's `_capture_images` uses; a missing image is refused at send.
+
+For a new Assistant step, use `store.chain_user_index` and `store.turn_material` for inherited sources
+and conversation history. The controller adds the request itself. Later messages already in the inbox
+and their tagged results must stay out of these inputs. Earlier replies and the current chain's worker
+results can arrive after the request and still belong in the material. Build write-up inputs from one
+such snapshot. Keep the original chat for saved indices, commits and wake-up events.
+
+A message event carries the normalized `assistant_transport` from submission until its first
+checkpoint. `Hub._destination_ready` holds a mismatched event before dispatch. Resume retries the
+check. A legacy event first records the displayed destination and waits for Resume. Keep pending
+text out of title requests and recall, including the default title preview. A review waits for held
+messages at its own destination. A blocked event stays excluded from other turns while Resume rechecks it.
+
+Scheduling pins the model and freezes the endpoint and reasoning level on the record. A due job
+can start after its original chain has closed. Its start message uses those settings, and
+`store.start_planned` checks them again before replacing the frozen state. A cancellation removes
+the matching due event and synthetic start in the transition write. A binding lost during dispatch
+ends with a refusal. Stop checks the expected version again under the storage lock. A decision
+that leaves no live step retries when the next eligible event changed. A card ending wakes the loop.
+
+Reserve a card start for its chain in the same write as its message. Keep the reservation out of
+other turns' run lists and history. Recheck the owner under the chat write lock, even for calls
+formed before the reservation. A worker checks cancellation when it acquires a record and passes
+the conversation control lock before launch. The Parallel work panel sends the displayed control
+version and addresses waiting runs by chat, run and version. Keep synthetic starts out of recall.
+
+The last checkpoint before a step is published records `pending_commit`. A failed publication
+holds only the owning chain. Resume retries the write with the saved answer or receipts, ahead
+of further events. Stop all clears this checkpoint and pending results, including the live chain's.
+Select the chain's own project snapshot on resume. Recheck named memory reads by stable project
+ID before sending them again. A project name can be reassigned.
+
+Shared snapshots link replies to public user-message positions (`reply_to`). A null position means
+a standalone reply. Older copies without pointers keep their saved order. Omit internal notices,
+discarded drafts and assistant tool requests from the public transcript. In the private transcript,
+`stream_task` lets a saved answer replace its live preview in the same render. Match the task ID
+because a single chain can produce multiple answers.
+
+A detached worker gets a switch callback without a writable memory tree. Keep the first revision
+seen for a note until the context is rebuilt, so an edit cannot make an older snapshot look current.
 
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
 (`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,

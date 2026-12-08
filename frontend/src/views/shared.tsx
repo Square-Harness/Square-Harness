@@ -94,8 +94,8 @@ export function useJobControl(kind: 'proof' | 'research', id: string, data: JobD
       /** A conversation job: Resume when Resume all would resume it or when the ended job can continue. */
       resumable: (_standalone: boolean) => run.actions.resume || run.actions.continue,
       resumeLabel: run.actions.resume ? 'Resume all' : 'Resume',
-      pause: () => action.act(conversationAction(run.chat, 'pause')),
-      stop: () => action.act(conversationAction(run.chat, 'stop')),
+      pause: () => action.act(conversationAction(run.chat, 'pause', version)),
+      stop: () => action.act(conversationAction(run.chat, 'stop', version)),
       resume: (_standalone: () => Promise<unknown>) => action.act((kind === 'proof' ? api.resumeProof(id, true, {}, resumeOptions)
         : api.resumeResearch(id, true, 0, {}, resumeOptions)).then((result) => applyConversationState(result.conversation_state), applyRefusal)),
     }

@@ -10,7 +10,7 @@ import { ago, count, elapsed, findFolded, plural } from '../format'
 import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
 import { href, notebook, projectHref, type Mode, type Route } from '../router'
-import { conversationAction, deleteConversation, refreshLists, refreshStatus, useApp, useNow, type AppState } from '../store'
+import { conversationAction, deleteConversation, refreshConversationState, refreshLists, refreshStatus, runAction, useApp, useNow, type AppState } from '../store'
 import { BrandMark } from './ModelMark'
 import { ModelPicker } from './ModelPicker'
 import { ProjectNav } from './Projects'
@@ -662,13 +662,27 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
   const pausing = task.state === 'pausing'
   // Work of an Assistant conversation (its turn, or a job its run carries) is paused and stopped with the whole
   // conversation: Pause all, Stop all.
-  const owner = task.run ? task.run[0] : task.kind === 'chat' && app.chats?.find((chat) => chat.id === task.target)?.kind === 'free' ? task.target : null
+  const owner = task.run?.[0] ?? (task.assistant_step ? task.target : null)
+  const state = owner ? app.conversationStates[owner] : undefined
+  const runId = task.run?.[1]
+  const run = runId && state?.runs.find((item) => item.id === runId)
+  // A task snapshot and the conversation's state can arrive in either order. The controls must belong to this row.
+  const current = task.run ? !!run && ['running', 'waiting', 'pausing'].includes(run.state) : state?.step?.task === task.id
+  const cancelVersion = run && run.state === 'waiting' && run.run_actions?.includes('cancel') ? run.version : undefined
+  useEffect(() => {
+    if (owner) refreshConversationState(owner).catch((reason: Error) => setError(reason.message))
+  }, [owner, app.resync])
   const label = queued ? 'Cancel queued work' : pausing ? 'Pausing…' : owner ? 'Pause all' : 'Pause'
   async function act() {
     setPending(true)
     setError('')
     try {
-      await (queued ? api.cancelQueued(task.id) : owner ? conversationAction(owner, 'pause') : api.pause(task.id))
+      if (queued && task.run) {
+        if (cancelVersion === undefined) throw new Error('This job is no longer waiting.')
+        await runAction(task.run[0], task.run[1], 'cancel', cancelVersion)
+      } else if (queued) await api.cancelQueued(task.id)
+      else if (owner) await conversationAction(owner, 'pause', state?.version)
+      else await api.pause(task.id)
     } catch (reason) {
       setError((reason as Error).message)
       setPending(false)
@@ -676,7 +690,7 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
   }
   const stop = () => {
     setError('')
-    ;(owner ? conversationAction(owner, 'stop') : api.kill(task.id)).catch((reason: Error) => setError(reason.message))
+    ;(owner ? conversationAction(owner, 'stop', state?.version) : api.kill(task.id)).catch((reason: Error) => setError(reason.message))
   }
   const mode = taskMode(task, app)
   // Named as the sidebar and the notebook name them: a conversation's turn by the conversation's title (not by the
@@ -699,12 +713,13 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
         {!queued && working.length > 0 && <span className="work-origin">Working: {working.join(', ')}</span>}
         <ErrorNote>{error}</ErrorNote>
       </div>
-      <button type="button" className="btn btn-small" disabled={pending || pausing}
+      <button type="button" className="btn btn-small" disabled={pending || pausing ||
+        (queued ? !!task.run && cancelVersion === undefined : !!owner && (!current || !state?.controls.pause_all))}
         title={owner && !queued ? 'Pauses every job of this conversation' : undefined}
         aria-label={`${label}: ${task.label} ${task.title}`} onClick={() => void act()}>
         {!queued && <PauseIcon size={15} />} {queued ? 'Cancel' : pausing && task.killed ? 'Stopping…' : label}
       </button>
-      {!queued && (task.kind === 'chat' || owner) && <button type="button" className="btn btn-small btn-delete" disabled={!!task.killed}
+      {!queued && (task.kind === 'chat' || owner) && <button type="button" className="btn btn-small btn-delete" disabled={!!task.killed || (!!owner && (!current || !state?.controls.stop_all))}
         title={owner ? 'Stop everything in this conversation for good. Jobs keep their saved work.'
           : 'Stop this turn for good: it cannot be resumed. Jobs it started keep their saved work.'}
         aria-label={`${owner ? 'Stop all' : 'Stop for good'}: ${task.label} ${task.title}`} onClick={stop}>

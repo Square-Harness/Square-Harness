@@ -19,6 +19,7 @@ Each scope also shows its earlier conversations, read-only, under `conversations
 (`Memory(conversations=...)`), this module only names, lists, windows and searches them.
 """
 from contextlib import contextmanager
+import copy
 from datetime import datetime
 import fcntl
 import hashlib
@@ -690,6 +691,30 @@ def canonical(path):
     return '/' + '/'.join(part for part in path.strip().split('/') if part) if isinstance(path, str) else ''
 
 
+def named_project(path):
+    """The scope of a read under another project, using the tree's own path normalization."""
+    parts = canonical(path).split('/')
+    if len(parts) >= 4 and parts[1] == ROOT[1:] and parts[2] == 'projects':
+        return '/'.join(parts[2:4])
+    return None
+
+
+def read_projects(state):
+    """Call id to source project. Older checkpoints have paths but no stable owners. Never assign
+    those readings to whichever project happens to own the name now."""
+    if 'memory_projects' in state:
+        return state['memory_projects']
+    unknown = {}
+    for message in state.get('messages') or ():
+        for call in message.get('tool_calls') or ():
+            function = call.get('function') or {}
+            if function.get('name') == 'memory':
+                args = function.get('arguments')
+                if not isinstance(args, dict) or named_project(args.get('path')):
+                    unknown[call.get('id')] = None
+    return unknown
+
+
 def undo(folder, name, revision=None):
     """Put back what the last write or deletion of this note replaced. Returns whether the note exists now.
     `revision` is the version that change left (for a deletion, the removed version: _gone): a note changed or
@@ -843,6 +868,34 @@ class Memory:
         the user switched that project's notes off."""
         return scope.startswith('projects/') and (not self.scopes or self._other(scope)['id'] in self.closed)
 
+    def read_with_source(self, args, *, budget):
+        """Return the result and the project whose notes or conversations it may contain.
+        Freeze the directory for this command so a concurrent rename cannot change the owner
+        between checking the switches, reading the file and recording its provenance. The reader
+        shares the turn's mutable sets of named projects and seen notes."""
+        scope = named_project(args.get('path'))
+        if not scope:
+            return self.execute(args, budget=budget), None
+        reader = copy.copy(self)
+        projects = [dict(project) for project in self.others()] if self.others else []
+        reader.others = lambda: projects
+        project = reader._other(scope)['id']
+        result = reader.execute(args, budget=budget)
+        if 'written_by' in result or not reader.scopes or project in reader.closed:
+            return result, None  # the user's notebook is still available with notes off
+        return result, project
+
+    def hidden_reads(self, sources):
+        """Readings no longer allowed after the switch refresh in notes_off. A name can be reused
+        by another project, so only the saved project id can authorize replay."""
+        if not self.scopes:
+            return set(sources)
+        try:
+            available = {project['id'] for project in self._others().values()} - self.closed
+        except (OSError, ValueError):
+            available = set()
+        return {ident for ident, project in sources.items() if project not in available}
+
     def _only_notebook(self, scope):
         return (f'Only the notebook of the project “{self._other(scope)["name"]}”, {ROOT}/{scope}/{OWN["project"]}, can '
                 'be read' + (': the user switched its notes off' if self.scopes else ' here'))
@@ -898,7 +951,9 @@ class Memory:
         return f'{path} ({note["type"]}, {note["modified"][:10]}) — {note["description"]}'
 
     def _saw(self, path, note):
-        self.seen[path] = note['revision']
+        # A later read or write must not relabel an already frozen prompt with a newer revision.
+        # Keep the first revision until the next context rebuild, so stale() notices either change.
+        self.seen.setdefault(path, note['revision'])
 
     def stale(self, seen):
         """The paths of `seen` (a turn's saved `self.seen`) whose note is gone or holds another revision now: what
