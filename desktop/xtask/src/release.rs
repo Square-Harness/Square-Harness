@@ -109,6 +109,33 @@ pub fn package(desktop: &Path, target: &str) -> Result<()> {
     } else {
         json!({"version":version.semver})
     };
+    // Signed updates: the public key goes into the app, and with the private key in
+    // TAURI_SIGNING_PRIVATE_KEY Tauri signs the AppImage / the app archive for the feed.
+    let pubkey = std::env::var("SQH_UPDATER_PUBKEY").unwrap_or_default();
+    let signing = std::env::var("TAURI_SIGNING_PRIVATE_KEY").is_ok_and(|k| !k.trim().is_empty());
+    let mut config = config;
+    if !pubkey.trim().is_empty() {
+        config["plugins"]["updater"]["pubkey"] = json!(pubkey.trim());
+        config["plugins"]["updater"]["requireSignedVersion"] = json!(true);
+    }
+    if let Ok(endpoint) = std::env::var("SQH_UPDATER_ENDPOINT") {
+        config["plugins"]["updater"]["endpoints"] = json!([endpoint]);
+        // Only for a local signed test feed (http://127.0.0.1); never in a release.
+        if std::env::var("SQH_UPDATER_INSECURE_TEST").as_deref() == Ok("1") {
+            ensure!(
+                release_tag.is_none(),
+                "SQH_UPDATER_INSECURE_TEST is for test builds only"
+            );
+            config["plugins"]["updater"]["dangerousInsecureTransportProtocol"] = json!(true);
+        }
+    }
+    if signing {
+        ensure!(
+            !pubkey.trim().is_empty(),
+            "TAURI_SIGNING_PRIVATE_KEY needs SQH_UPDATER_PUBKEY"
+        );
+        config["bundle"]["createUpdaterArtifacts"] = json!(true);
+    }
     let extensions: &[&str] = if mac { &["dmg"] } else { &["deb", "AppImage"] };
     let bundles = if mac { "app,dmg" } else { "deb,appimage" };
     let label = match target {
@@ -204,6 +231,44 @@ pub fn package(desktop: &Path, target: &str) -> Result<()> {
             format!("{hash}  {name}\n"),
         )?;
         println!("{name}  {} bytes  {hash}", dst.metadata()?.len());
+    }
+    if signing {
+        let (dir, from, ext) = if mac {
+            (
+                "macos",
+                "Square Harness.app.tar.gz".to_string(),
+                "app.tar.gz",
+            )
+        } else {
+            (
+                "appimage",
+                format!("Square Harness_{}_amd64.AppImage", version.semver),
+                "AppImage",
+            )
+        };
+        let name = format!("Square-Harness-{}-{label}.{ext}", version.semver);
+        let src = artifacts.join(dir).join(&from);
+        if mac {
+            fs::copy(&src, files.join(&name))?;
+            let hash = super::python::digest(&files.join(&name))?;
+            fs::write(
+                files.join(format!("{name}.sha256")),
+                format!("{hash}  {name}\n"),
+            )?;
+        }
+        fs::copy(
+            artifacts.join(dir).join(format!("{from}.sig")),
+            files.join(format!("{name}.sig")),
+        )?;
+        // macOS bundles carry the numeric version (CFBundleShortVersionString), which Tauri signs.
+        let signed = if mac {
+            &version.numeric
+        } else {
+            &version.semver
+        };
+        let signature = super::feed::verify(&files.join(&name), &pubkey, signed)?;
+        ensure!(!signature.is_empty());
+        println!("{name}.sig  signature checked");
     }
     super::replace(&files, &dist.join(target))
 }

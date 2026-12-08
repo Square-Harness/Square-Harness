@@ -72,5 +72,13 @@
         "bundleMediaFramework": false
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": [
+        "https://github.com/Square-Harness/Square-Harness/releases/latest/download/latest-desktop.json"
+      ]
+    }
   }
 }

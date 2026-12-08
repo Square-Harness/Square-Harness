@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod feed;
 mod python;
 mod release;
 mod sandbox;
@@ -126,8 +127,9 @@ fn main() -> Result<()> {
             }
         }
         [cmd] if cmd=="notices" => notices(&desktop)?,
+        [cmd, rest @ ..] if cmd=="feed" => feed::write(&desktop, rest)?,
         [cmd] if cmd=="check" => python::check(&desktop.join("src-tauri/resources/python"))?,
-        _ => bail!("Usage: cargo xtask python <target> | notices | version [--tag TAG] | package <target> | check"),
+        _ => bail!("Usage: cargo xtask python <target> | notices | version [--tag TAG] | package <target> | feed <version> <base-url> [notes] | check"),
     }
     Ok(())
 }

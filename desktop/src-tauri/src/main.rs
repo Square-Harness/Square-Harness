@@ -4,6 +4,7 @@
 
 mod contract;
 mod harness;
+mod lab;
 #[cfg(target_os = "linux")]
 mod linux_download;
 mod logfile;
@@ -13,6 +14,7 @@ mod selftest;
 mod settings;
 mod shellpath;
 mod tex;
+mod updates;
 mod webview;
 
 use harness::{Event, Harness, Launch, Running};
@@ -79,6 +81,8 @@ struct Launcher {
     failure: Mutex<Option<String>>,
     oauth_cancel: Mutex<Option<Arc<AtomicBool>>>,
     tex: Arc<tex::Progress>,
+    lab: Arc<Mutex<lab::Status>>,
+    update: Mutex<Option<updates::Pending>>,
     _profile_lock: std::fs::File,
 }
 
@@ -231,7 +235,11 @@ fn harness_event(app: &AppHandle<Wry>, event: Event) {
             _ => {}
         },
         Phase::Pausing(_, view) => show(app, view),
-        Phase::Quitting(_) => app.exit(0),
+        Phase::Quitting(_) => {
+            if !updates::install_on_exit(app) {
+                app.exit(0)
+            }
+        }
         _ => {}
     }
 }
@@ -269,7 +277,9 @@ fn quit(app: &AppHandle<Wry>) {
         }
         Phase::Idle => {
             drop(phase);
-            app.exit(0);
+            if !updates::install_on_exit(app) {
+                app.exit(0);
+            }
         }
         exiting => *phase = exiting,
     }
@@ -349,6 +359,7 @@ fn launcher_state(launcher: State<Launcher>) -> Value {
         "running": !matches!(*launcher.phase.lock().unwrap(), Phase::Idle),
         "tex": launcher.tex_status(),
         "tex_choice": settings.tex,
+        "lab": *launcher.lab.lock().unwrap(),
         "failure": *launcher.failure.lock().unwrap(),
         "log_tail": launcher.harness.log.tail(),
     })
@@ -578,9 +589,11 @@ fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&MenuItemBuilder::with_id("tex_status", "LaTeX Status").build(app)?)
         .item(&MenuItemBuilder::with_id("tex_again", "Install LaTeX Again").build(app)?)
+        .item(&MenuItemBuilder::with_id("lab_status", "Python Lab Status").build(app)?)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&MenuItemBuilder::with_id("show_log", "Show Log").build(app)?)
-        .item(&MenuItemBuilder::with_id("releases", "Releases and Updates").build(app)?)
+        .item(&MenuItemBuilder::with_id("check_updates", "Check for Updates…").build(app)?)
+        .item(&MenuItemBuilder::with_id("releases", "Releases").build(app)?)
         .item(&MenuItemBuilder::with_id("licences", "Licences").build(app)?)
         .build()?;
     menu.append(&workspace)?;
@@ -630,9 +643,19 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
                 .title("LaTeX")
                 .show(|_| {});
         }
+        "lab_status" => {
+            let launcher = app.state::<Launcher>();
+            let status = launcher.lab.lock().unwrap().clone();
+            app.dialog()
+                .message(lab::describe(&status))
+                .kind(MessageDialogKind::Info)
+                .title("Python Lab")
+                .show(|_| {});
+        }
         "show_log" => {
             let _ = show_log(app.clone());
         }
+        "check_updates" => updates::check(app),
         "releases" => {
             let _ = app.opener().open_url(RELEASES, None::<&str>);
         }
@@ -668,6 +691,7 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             settings::private_dir(&data)?;
@@ -689,10 +713,13 @@ fn main() {
                 failure: Mutex::new(None),
                 oauth_cancel: Mutex::new(None),
                 tex: Arc::new(tex::Progress::new(tex::status(&paths, tex_choice))),
+                lab: Arc::new(Mutex::new(lab::Status::Checking)),
+                update: Mutex::new(None),
                 _profile_lock: profile_lock,
             });
             // LaTeX is prepared in the background; the interface opens meanwhile.
             app.state::<Launcher>().prepare_tex(false);
+            lab::spawn(paths.clone(), Arc::clone(&app.state::<Launcher>().lab));
             let handle = app.handle().clone();
             wait_for_termination(handle.clone());
             app.set_menu(menu(&handle)?)?;
