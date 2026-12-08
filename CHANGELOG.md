@@ -47,6 +47,9 @@
   continues with the notes as they are. A job that was waiting or paused when you switched notes off gets none.
   A project's path in a request (`projects/corelab/PROJECT.md`) no longer also selects a project whose name starts
   the same way (Core).
+- **A message sent while the Assistant writes a reply** appears once that reply ends, after it, with its own answer
+  below; no line under the box any more. The notebook's Agents list counts scheduled work as scheduled (not
+  finished), and Parallel work counts a job from the moment it starts.
 - **One set of controls per conversation.** Beside the text box, **Pause** (or **Resume**) and **Stop** act on
   everything the conversation runs. On the page of a job a conversation started, Pause, Resume and Stop act on the
   whole conversation too, and a job can no longer run twice (once from its page and once from the conversation).

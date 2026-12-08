@@ -712,7 +712,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !sending ? (text, button) => send(text, button) : undefined}
-            onOffer={free && !sending ? startOffer : undefined} />}
+            onOffer={free && !sending ? startOffer : undefined} liveChain={conversation?.step?.live ? conversation.step.chain : null} />}
           {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
           {routing && !lives.some((turn) => free ? turn.own : true) && (
             <div className="entry message message-model">
@@ -804,8 +804,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>
         {/* The reply's wait for the model provider, while the Assistant writes; otherwise the conversation's work's. */}
         <ModelWaitNote taskId={own?.task.id ?? task?.id} />
-        {free && conversation?.waiting_message && <p className="queued-note" role="status">
-          <Square variant="ready" size={12} /> Read as soon as the current reply ends.</p>}
         {!free && work.queued && <p className="queued-note" role="status">{work.queued.position && work.queued.position > 1 ? `Waiting for a free place: ${work.queued.position - 1} ahead of this one.` : 'Next to start, as soon as a place frees up.'} You can cancel it above.</p>}
         {!blocked && capacityFull(app.snapshot, app.status) && <BusyNote queue />}
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
@@ -876,9 +874,34 @@ function Intro({ mode, onPick }: { mode: ChatMode; onPick: (text: string) => voi
 type Step = { item: TranscriptItem; index: number }
 type Turn = { start: number; user?: TranscriptItem; steps: Step[] }
 
-function group(items: TranscriptItem[]): Turn[] {
-  const turns: Turn[] = []
+/** The order the transcript is drawn in. A message sent while another reply was being written (`during_step`) is saved
+ * at once, before that reply's items: it is drawn where its own answer begins, after the reply that was in progress,
+ * and not at all while another reply is still being written (as a message queued behind a turn was before). Indices
+ * stay those of the transcript (cards and lanes find their items by them). */
+function displayOrder(items: TranscriptItem[], liveChain?: string | null): Step[] {
+  const steps: Step[] = []
+  const last: Step[] = []
+  const pending = new Map<string, Step>()
   items.forEach((item, index) => {
+    const chain = item.chain
+    if (item.role === 'user' && item.during_step && chain) {
+      if (items.some((other, at) => at > index && other.chain === chain)) pending.set(chain, { item, index })
+      else if (!liveChain || liveChain === chain) last.push({ item, index })
+      return
+    }
+    const message = chain ? pending.get(chain) : undefined
+    if (message) {
+      steps.push(message)
+      pending.delete(chain!)
+    }
+    steps.push({ item, index })
+  })
+  return [...steps, ...last]
+}
+
+function group(ordered: Step[]): Turn[] {
+  const turns: Turn[] = []
+  ordered.forEach(({ item, index }) => {
     if (item.role === 'user' || !turns.length) turns.push({ start: index, user: item.role === 'user' ? item : undefined, steps: item.role === 'user' ? [] : [{ item, index }] })
     else turns[turns.length - 1].steps.push({ item, index })
   })
@@ -900,7 +923,7 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onOffer }: {
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onOffer, liveChain }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   runStates?: Chat['run_states']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
@@ -908,8 +931,10 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
   onAnswer?: (text: string, button: TurnButton) => Promise<void>
   /** Starts the Proof offered under a reply (its run); false when refused. Absent while a message is being sent. */
   onOffer?: (run: string) => Promise<boolean>
+  /** The chain of the Assistant's reply being written, if any: a message sent during it waits, undrawn, for it. */
+  liveChain?: string | null
 }) {
-  const turns = group(items)
+  const turns = group(displayOrder(items, liveChain))
   // Which message a card or reply answers (7.6 of the stage-3 specification): its chain's user item.
   const users = new Map<string, TranscriptItem>()
   for (const item of items) if (item.role === 'user' && item.chain) users.set(item.chain, item)

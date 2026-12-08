@@ -769,7 +769,7 @@ class RunExecutor:
                 # Paused or stopped between its creation and its admission.
                 self._forget(handle)
                 raise KeyboardInterrupt
-            handle.state = 'running'
+            self._running(handle)
             handle.thread = threading.Thread(target=self._execute, args=(handle, work), name='square-run-' + record['id'],
                                              daemon=True)
             handle.thread.start()
@@ -953,7 +953,7 @@ class RunExecutor:
             admitted = self._apply(chat_id, run_id, 'admit')
             if admitted is None or admitted.get('state') != 'running':
                 return  # paused or stopped between its creation and its admission
-            handle.state = 'running'
+            self._running(handle)
             started = True
             self._execute(handle, lambda carrier: work(carrier, admitted))
         except BaseException as exc:  # noqa: BLE001 - the record then reads paused (no carrier)
@@ -976,6 +976,12 @@ class RunExecutor:
             return store.load_chat(self.hub.root, chat_id).get('assistant_state') or {}
         except (OSError, ValueError, store.NotFound):
             return {}
+
+    def _running(self, handle):
+        """The run is admitted and works: its task is published at once, so that the page counts it from its start
+        (Parallel work, the sidebar), not from its first activity."""
+        handle.state = 'running'
+        self.hub._publish_task(handle)
 
     def _stopped_before_start(self, turn, handle):
         event = 'stop' if turn.killed or handle.killed else 'pause'
@@ -1010,7 +1016,7 @@ class RunExecutor:
             admitted = self._apply(handle.chat_id, handle.run_id, 'admit')
             if admitted is None or admitted.get('state') != 'running':
                 raise KeyboardInterrupt
-            handle.state = 'running'
+            self._running(handle)
 
     def _release_claims(self, handle):
         # Caller holds self._lock.

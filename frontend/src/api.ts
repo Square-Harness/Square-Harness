@@ -712,6 +712,8 @@ export type TranscriptItem = AgentOrigin & {
   role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment'
   /** In an Assistant conversation: the chain (the message at work) this item belongs to. */
   chain?: string
+  /** A message sent while another reply of the conversation was being written. */
+  during_step?: boolean
   /** A tool item that brought a run's end to its chain (a work update): the run's id. */
   work_update?: string
   /** On a notice: the Assistant changed this note of its memory. */

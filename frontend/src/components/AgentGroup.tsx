@@ -316,6 +316,8 @@ function batchTitle(lanes: AgentLane[]) {
   if (pausing && pausing === running) return (pausing === 1 ? 'Agent pausing…' : pausing + ' agents pausing…')
   if (running) return agents(running) + (running > 1 ? ' working in parallel' : ' working') + (waiting ? ' · ' + waiting + ' waiting' : '')
   if (waiting) return agents(waiting) + ' waiting to start'
+  const scheduled = lanes.filter(lane => lane.status === 'scheduled').length
+  if (scheduled === n) return n === 1 ? 'Scheduled' : n + ' scheduled'
   if (done === n) return agents(n) + ' finished'
   const paused = lanes.filter(lane => lane.result.variant === 'paused').length
   if (paused && done + paused === n) return (done ? done + ' of ' + n + ' agents finished · ' : '') + (paused === 1 && !done ? 'Agent paused' : paused + ' paused')

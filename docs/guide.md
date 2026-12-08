@@ -661,8 +661,8 @@ refused with a short message and the buttons redraw to the current state.
   gives its LaTeX between `$` signs.
 - **The text box always works** in a conversation with the Assistant: jobs run in
   the background and never block it. A message sent while the Assistant is writing
-  a reply is saved at once, and the line under the box says it will be read as soon
-  as that reply ends.
+  a reply is saved at once and read as soon as that reply ends: it appears in the
+  conversation then, after that reply, with its own answer below it.
 - **Ask the Assistant about Square Harness** ("what can you do?", "how does the
   review work?", "what happens to my files?"): it reads the matching section of
   this guide and answers from it. A message that calls a skill with `@` is not
