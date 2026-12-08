@@ -88,16 +88,19 @@
   what you said while notes were off, and stops as soon as you write again in that conversation or change your
   notes or their switches. Its cost is counted in the conversation's usage. A note holds what you said, with no
   example, consequence or requirement you did not give.
-- **Memory, after its review.** "Forget" now leaves nothing behind: the text kept for an **Undo** is erased when
-  you send your next message in that conversation, when you delete the conversation and when the application
-  starts, and **Delete** on the Memory page asks first and erases at once. Deleting a project erases the notes kept
+- **Memory, after its review.** "Forget" no longer leaves the note's text in the memory: the text kept for an
+  **Undo** is erased when you send your next message in that conversation, when you delete the conversation and
+  when the application starts, and **Delete** on the Memory page asks first and erases at once. The conversations
+  where it was said still hold it, like any message. Deleting a project erases the notes kept
   for it. A full folder (500 notes) is said to you, and no other note is changed to make room. When the notes no
-  longer all fit in a request, the short ones keep their text, so an old preference is still applied. Outside any
+  longer all fit in a request, the short ones keep their text first, so an old short preference is not pushed out
+  by newer notes; with hundreds of notes some are only found by search. Outside any
   project, "the project notes" is no longer answered from another project: the Assistant says that the
   conversation is in no project and asks which one you mean; a project you name in other words is still read. A
   skill started with its handle receives the notebook of a project its request names. The review after the reply
   no longer reads a message sent while notes were off, nor its reply; comes back after a failure instead of losing
-  what you said; and can read several notes before updating one. Switching notes off also takes them out of a turn
+  what you said, and gives up after two failures that produced output; and can read several notes before updating
+  one, within a number of rounds that follows the length of what it reads. Switching notes off also takes them out of a turn
   already running. A note is refused for a key, not for a formula that contains the word "token".
 - **Import and export of memory.** **Import…** on the Memory page reads what another assistant keeps about you (a
   `CLAUDE.md`, `AGENTS.md`, Claude Code memory files, ChatGPT's memory): keys are removed, the model proposes

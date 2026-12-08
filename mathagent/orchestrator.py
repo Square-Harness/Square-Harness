@@ -555,8 +555,9 @@ def _needs_input(value):
     return isinstance(value, dict) and value.get('status') == 'needs_input'
 
 
-def _without_notes(messages):
-    """A worker's copy of the conversation, without the Assistant's exchanges about its notes.
+def _without_notes(messages, only=None):
+    """A worker's copy of the conversation, without the Assistant's exchanges about its notes. `only`: the calls
+    to leave out, by ID, instead of all (a turn whose notes were switched off: what it did with them before).
 
     The notes describe the user beyond this conversation: a worker has no use for the list of them or for a
     note being written, and its saved requests go into feedback reports as plain text, where nothing removes
@@ -575,10 +576,12 @@ def _without_notes(messages):
                 kept_ids.add(message.get('tool_call_id'))
     kept = []
     for message in messages:
-        if message.get('role') == 'tool' and message.get('tool_name') == 'memory' and message.get('tool_call_id') not in kept_ids:
+        if (message.get('role') == 'tool' and message.get('tool_name') == 'memory' and message.get('tool_call_id') not in kept_ids
+                and (only is None or message.get('tool_call_id') in only)):
             continue
         calls = message.get('tool_calls')
-        dropped = [call for call in calls or () if (call.get('function') or {}).get('name') == 'memory' and call.get('id') not in kept_ids]
+        dropped = [call for call in calls or () if (call.get('function') or {}).get('name') == 'memory'
+                   and call.get('id') not in kept_ids and (only is None or call.get('id') in only)]
         if dropped:
             calls = [call for call in calls if call not in dropped]
             if not calls and not (message.get('content') or '').strip():
@@ -1381,19 +1384,31 @@ class Orchestrator:
             # Notes forgotten or changed while this chain waited (the hub's resume step): what it read or wrote of
             # them is not sent again.
             messages = _without_note_paths(messages, self.state['dropped_notes'])
-        return _without_notes(messages) if self._notes_dropped() else messages
+        hidden = self._notes_dropped()
+        return messages if hidden is None else _without_notes(messages, only=hidden)
 
     def _notes_dropped(self):
-        """Whether the user switched notes off while this turn runs. Memory refuses every later command; the notes
-        the turn already holds leave it too: the block of the standing context, the copy for its workers, and what
-        it read or wrote with the tool (_without_notes; a notebook, written by the user, stays)."""
+        """With notes switched off, the memory calls the model no longer sees (None while notes are on). Memory
+        refuses every later command; the notes the turn already holds leave it too: the block of the standing
+        context, the copy for its workers, and what it read or wrote with the tool before (_without_notes; a
+        notebook, written by the user, stays). The calls are listed once, at the first request that finds notes
+        off, whether the switch came while the turn ran, while it was paused (the turn then resumes with a new
+        Memory, which never had notes) or before it began: what the tool answers afterwards, its refusals, stays
+        in view, or the model repeats a call whose answer it cannot see. From then on the turn is one without
+        notes: the read-only tool and no memory policy (`writable`)."""
         notes = getattr(self.agent, 'memory', None)
-        if notes is None or not notes.switched_off():
-            return False
-        self.agent.standing_context = memory.standing(getattr(self.agent, 'personal_context', ''),
-                                                      getattr(self.agent, 'project_context', ''), notes.context(0))
-        self.agent.notes_context = ''
-        return True
+        if notes is None or not notes.notes_off():
+            return None
+        if 'notes_hidden' not in self.state:
+            self.state['notes_hidden'] = [call.get('id') for message in self.state['messages']
+                                          for call in message.get('tool_calls') or ()
+                                          if (call.get('function') or {}).get('name') == 'memory']
+        if notes.writable:
+            self.agent.standing_context = memory.standing(getattr(self.agent, 'personal_context', ''),
+                                                          getattr(self.agent, 'project_context', ''), notes.context(0))
+            self.agent.notes_context = ''
+            notes.writable = False
+        return set(self.state['notes_hidden'])
 
     def _payload(self, tools, instruction='', output_cap=None, lead_input_limit=None):
         self._notes_dropped()  # before the standing context is read below

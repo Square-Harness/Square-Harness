@@ -199,11 +199,15 @@ def _arguments(call):
     return arguments if isinstance(arguments, dict) else None
 
 
-def _call(client, payload):
-    """One model call: (content, thinking, tool calls, final event)."""
+def _call(client, payload, done=None):
+    """One model call: (content, thinking, tool calls, final event). `done['produced']` is set as soon as the model
+    writes anything: a stream that dies afterwards reports no usage, and its failure is not a free one (the hub
+    retries a free failure without counting it)."""
     content, thinking, calls, final = '', '', [], {}
     for event in generation_stream(client, payload, lambda *_: None):
         message = event.get('message') or {}
+        if done is not None and (message.get('content') or message.get('thinking') or message.get('tool_calls')):
+            done['produced'] = True
         if isinstance(message.get('content'), str):
             content += message['content']
         if isinstance(message.get('thinking'), str):
@@ -252,11 +256,17 @@ def review(agent, claim, standing, execute, done=None):
 
 def _calls(agent, client, messages, tool, users, gone, execute, done, output):
     """The calls of one review. It goes on while a round gives the model something to act on that it has not had
-    before (a note it read, a write that was refused) and stops when it calls no tool, when a round only wrote, or
-    when a round only repeats earlier commands. The output allowance (`output` tokens) and the time bound it
-    (review)."""
+    before (a note it read, a write that was refused and can be corrected) and stops when it calls no tool, when a
+    round only wrote, or when a round only repeats earlier commands. Three things bound it: the output allowance
+    (`output` tokens), the time (review), and the rounds. The rounds follow the same count as the allowance, one
+    note per message and one more: for each, a round to read and a round to write or correct, after the first.
+    Without that bound a model that viewed something else each round sent the whole growing context again every
+    time, for as long as its short answers left output (267 calls with a scripted model)."""
     asked = {}  # each command sent, by its arguments: the command's name
+    rounds = 2 * (len(users) + 1) + 1
     while True:
+        if done['calls'] >= rounds:
+            raise Unfinished('the review did not finish in the rounds a stretch of this length is given')
         cap = int(min(output - store._turn_usage(client.snapshot())['output_tokens'], client.remaining_tokens, agent.predict))
         if cap <= 0:
             raise Unfinished('the review used its output allowance before it finished')
@@ -264,7 +274,7 @@ def _calls(agent, client, messages, tool, users, gone, execute, done, output):
                    'tools': [tool], 'options': {'num_ctx': agent.ctx, 'num_predict': cap,
                                                          'temperature': agent.temperature, 'top_p': agent.top_p}}
         done['calls'] += 1
-        content, thinking, calls, final = _call(client, payload)
+        content, thinking, calls, final = _call(client, payload, done)
         calls = [call for call in calls if (call.get('function') or {}).get('name') == 'memory']
         if final.get('done_reason') == 'length':
             raise Unfinished('the model ran out of output before it answered')
@@ -274,10 +284,15 @@ def _calls(agent, client, messages, tool, users, gone, execute, done, output):
                          'tool_calls': calls})
         pending = False  # whether this round leaves the model something new to act on
         for call in calls:
-            args, reason = None, ''
+            args, reason, final_refusal = None, '', False
             # The same call sent again brings nothing new, whatever it is: a round of such calls ends the review.
-            key = hashlib.sha256(json.dumps((call.get('function') or {}).get('arguments'), ensure_ascii=False,
-                                            sort_keys=True, default=str).encode()).hexdigest()
+            # The command is compared as the tree reads it, not as it is spelled (spacing, the order of its fields).
+            try:
+                sent = _arguments(call)
+                sent = {**sent, 'path': memory.canonical(sent.get('path'))} if isinstance(sent, dict) else sent
+            except ValueError:
+                sent = (call.get('function') or {}).get('arguments')
+            key = hashlib.sha256(json.dumps(sent, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
             known = key in asked
             asked.setdefault(key, None)
             try:
@@ -302,9 +317,10 @@ def _calls(agent, client, messages, tool, users, gone, execute, done, output):
                                          'one of the user\'s messages of the stretch. Keep only what the user said.')
                     if path in gone and not memory.grounded(words, [text for text, sent in users if gone[path] is not None
                                                                      and sent is not None and sent > gone[path]]):
-                        reason = f'{path}, which the user removed'
-                        raise ValueError(f'The user removed {path}. Write there again only when a message the user '
-                                         'sent after removing it asks for it, quoted in user_words.')
+                        reason, final_refusal = f'{path}, which the user removed', True
+                        raise ValueError(f'The user removed {path}: what it said is not to be saved again, there or '
+                                         'in any other note, unless a message the user sent after removing it asks '
+                                         'for it (then quote that message in user_words).')
                 result = execute(args)
                 if args['command'] == 'view':
                     pending = True
@@ -313,7 +329,8 @@ def _calls(agent, client, messages, tool, users, gone, execute, done, output):
                     # What a note holds changed: reading it again is a new question.
                     asked = {sent: command for sent, command in asked.items() if command != 'view'}
             except ValueError as exc:
-                pending = pending or not known
+                # A write at a path the user removed is not something to correct: it gives no further round.
+                pending = pending or not (known or final_refusal)
                 done['refused'] += 1
                 done['reasons'].append(f'{(args or {}).get("command")}: {reason or exc}')
                 result = {'error': str(exc)}

@@ -312,6 +312,13 @@ def mark_explained(base):
         return True
 
 
+def switched_off(base, project_id):
+    """Whether the user's switches leave notes off now, for everything or for this project. For what cannot ask a
+    Memory (a worker that holds a copy of the notes while it runs)."""
+    switches = load_settings(base)
+    return not switches['enabled'] or project_id in switches['projects_off']
+
+
 def forget_project(base, project_id):
     """Drop a deleted project from the switches."""
     folder = Path(base) / '.mathagent' / 'memory'
@@ -482,8 +489,8 @@ def _checked(description, kind, text):
 
 
 def secret(text):
-    """The start of what in `text` looks like a credential, or '': a key this server holds, or a match of the patterns
-    a feedback report removes (gui.feedback.secret_in), whose list is kept in one place."""
+    """The kind of credential `text` holds, never its text, or '': a key this server holds, or one of the precise
+    shapes of gui.feedback.secret_in, whose list is kept in one place."""
     from .gui.feedback import secret_in
     return secret_in(text)
 
@@ -563,7 +570,8 @@ def write(folder, name, *, description, kind, text, revision=None, chat='', sour
         if not exists:
             held = [p.name for p in folder.iterdir() if _NAME.fullmatch(p.name)]
             if len(held) >= MAX_NOTES:
-                raise Full(FULL)
+                # Said to whoever writes: the user on the Memory page reads this, the model is told FULL (Memory).
+                raise Full(f'This folder holds {MAX_NOTES} notes, the most it can: delete or merge some to make room.')
             if not replace:
                 # The same text under another name adds nothing, and a model repeating itself under fresh names
                 # could fill the folder in one turn.
@@ -799,7 +807,8 @@ class Memory:
         self.chat_id, self.on_change, self.on_open, self.others = chat_id, on_change, on_open, others
         self.by = by
         self._full = set()  # the scopes a create found full in this turn: nothing more is written there (FULL)
-        self.request, self._asked = request, set()  # the other projects NOT_NAMED was already said for
+        # NOT_NAMED: the readings it was answered to, and the projects that a reading sent again opened for the turn.
+        self.request, self._asked, self._named = request, set(), set()
         # {path: revision} of every note whose line or text this tree has put before a model (the context blocks, the
         # tool's results and writes; a deletion leaves its `_gone` revision): a saved turn resumed later checks them
         # (stale), so that a note forgotten or changed since is never sent again from what the turn saved.
@@ -816,10 +825,11 @@ class Memory:
         self.scopes = {} if self.off else dict(self._scopes)
         self.conversations = None if self.off else self._conversations
 
-    def switched_off(self):
-        """Whether the user switched notes off since this turn began with them."""
+    def notes_off(self):
+        """Whether the user's switches leave this turn without notes now, whenever they were set: before the turn,
+        while it runs, or while it was paused. (A tree built to keep no notes, the terminal's, is not such a turn.)"""
         self._refresh()
-        return self.writable and not self.scopes
+        return self.notes and not self.scopes
 
     def _unavailable(self):
         """Why this turn has no note scope."""
@@ -918,10 +928,15 @@ class Memory:
         """The notes for the prompt, within `chars`: each note's line and, under it, its text. A model does not
         reliably open a note on the strength of its description (live runs: a saved convention was ignored), so
         the text is given while it fits. When the texts do not all fit, every note keeps its line before any keeps
-        its text (the most recently changed first, should even the lines not fit), and the texts go to the shortest
-        notes first: the block then carries as many of them as it can, a note does not lose its text because newer
-        ones arrived (live: a preference 300 notes old stopped being applied), and a long note is the one opened
-        on demand. Notes stay in the order they were created, so a new one changes only the end of the block.
+        its text, and the texts go to the shortest notes first: the block then carries as many of them as it can, a
+        note does not lose its text because newer ones arrived (live: a preference 300 notes old stopped being
+        applied), and a long note is the one opened on demand. When not even the lines all fit (hundreds of notes,
+        or a small context), half of the room goes to notes given whole, shortest first, and the rest to the lines
+        of the others, most recently changed first; the remaining notes are counted, to be searched. Lines first
+        left no room for any text there, and a note that is only a line is not applied. A short note then keeps its
+        text however old it is; a long one, or one among very many short ones, may be only a line or not listed:
+        nothing can promise every note a place in a block of fixed size. Notes stay in the order they were
+        created, so a new one changes only the end of the block.
 
         The two lists after the notes (the other projects, the recent conversations of this conversation's own
         scope) are short and take their lines first, at most a quarter of the block between them: a request that
@@ -953,16 +968,33 @@ class Memory:
             side -= len(line) + 1
             recent.append(line)
         room -= sum(len(line) + 1 for line in named + recent)
+        # The headings of those two lists and the lines about this conversation's place are part of the block too:
+        # uncharged, they put it about a thousand characters over `chars`.
+        if not worker:
+            room -= (len(OTHERS) + 60 if others else 0) + (len(TALKS_HEAD) + len(OTHER_TALKS) + 240 if self.conversations is not None else 0) + 260
         closed = ' [text not shown: open it]'
-        listed, full = set(), {}
+        listed, full, whole = set(), {}, 0
+        costs = {path: len(self._listed(path, note)) + len(closed) + 1 for scope, path, note in rows}
+        by_size = sorted(rows, key=lambda row: (row[2]['chars'], row[2]['modified']))
+        if sum(costs.values()) > room:
+            share = room // 2
+            for scope, path, note in by_size:
+                cost = costs[path] + note['chars'] + 1
+                if cost > share:
+                    break
+                share -= cost
+                whole += note['chars'] + 1
+                listed.add(path)
+            room -= sum(costs[path] for path in listed) + whole  # their lines, and their texts set aside
         for scope, path, note in sorted(rows, key=lambda row: row[2]['modified'], reverse=True):
-            cost = len(self._listed(path, note)) + len(closed) + 1
-            if room < cost:
+            if path in listed:
+                continue
+            if room < costs[path]:
                 break
-            room -= cost
+            room -= costs[path]
             listed.add(path)
-        for scope, path, note in sorted((row for row in rows if row[1] in listed),
-                                        key=lambda row: (row[2]['chars'], row[2]['modified'])):
+        room += whole
+        for scope, path, note in (row for row in by_size if row[1] in listed):
             if note['chars'] + 1 > room + len(closed):
                 break  # the shortest text left does not fit: none does
             try:  # it is indented line by line
@@ -985,7 +1017,7 @@ class Memory:
             elif path in listed:
                 lines.append(self._listed(path, note) + closed)
         if len(listed) < len(rows):
-            lines.append(f'[{len(rows) - len(listed)} older notes are not listed: view {ROOT}/user/notes'
+            lines.append(f'[{len(rows) - len(listed)} more notes are not listed: search {ROOT}, or view {ROOT}/user/notes'
                          + (f' or {ROOT}/project/notes' if 'project' in self.scopes else '') + ']')
         if not rows:
             lines.append('(No notes yet.)')
@@ -1036,19 +1068,27 @@ class Memory:
         if not name or not isinstance(request, str):
             return False
         whole = re.compile(('(?<!\\w)' if _edge(name[0]) else '') + re.escape(name) + ('(?!\\w)' if _edge(name[-1]) else ''))
-        path = re.compile(r'(?<![\w-])projects/(?:' + '|'.join(re.escape(key) for key in (slug, project['id']) if key)
-                          + r')(?![\w-])')
-        return bool(whole.search(_plain(request)) or path.search(request))
+        # Its path: in this tree, whole (projects/a is not projects/algebra), or the notebook's older address. The
+        # project's folder of files, projects/<id>/, is not its notebook: a request about a file there names no notes.
+        tree = re.compile(re.escape(ROOT[1:]) + '/projects/(?:' + re.escape(slug) + '|' + re.escape(project['id'])
+                          + ')(?![\\w-])')
+        return bool(whole.search(_plain(request)) or tree.search(request)
+                    or f'projects/{project["id"]}/{OWN["project"]}' in request)
 
-    def _check_named(self, scope):
-        """Refuse once, with NOT_NAMED, the reading of another project that the user's message does not name."""
+    def _check_named(self, scope, path):
+        """Refuse, with NOT_NAMED, the reading of another project that the user's message does not name, until the
+        model sends again a reading that was refused: the refusal asks it to decide, and only what it sends after
+        reading the refusal is that decision. Kept by reading and not by project: with two readings of the project
+        in one message, the second was served before the model had seen the answer to the first."""
         project = self._other(scope)
-        if self.request is None or project['id'] in self._asked:
+        if self.request is None or project['id'] in self._named:
             return
-        self._asked.add(project['id'])
         slug = next(slug for slug, other in self._others().items() if other['id'] == project['id'])
-        if not self._names(self.request, slug, project):
-            raise ValueError(NOT_NAMED.format(name=project['name'], here=OWN_PROJECT if self.project_id else NO_PROJECT))
+        if self._names(self.request, slug, project) or (project['id'], path) in self._asked:
+            self._named.add(project['id'])
+            return
+        self._asked.add((project['id'], path))
+        raise ValueError(NOT_NAMED.format(name=project['name'], here=OWN_PROJECT if self.project_id else NO_PROJECT))
 
     def other_names(self):
         """The names of the user's other projects, for the routing step (proof_routing.NOTEBOOKS)."""
@@ -1103,7 +1143,7 @@ class Memory:
         scope, rest = (parts[1] if len(parts) > 1 else None), parts[2:]
         if scope == 'projects' and rest:
             scope, rest = f'projects/{rest[0]}', rest[1:]
-            self._check_named(scope)
+            self._check_named(scope, '/'.join(parts))
         if scope not in (None, 'user', 'project', 'projects') and not scope.startswith('projects/'):
             raise ValueError(f'{ROOT} holds user, project and projects' + (
                 f'. Earlier conversations are under {ROOT}/user/{TALKS}' + (f' and {ROOT}/project/{TALKS}' if 'project' in self.scopes else '')
@@ -1175,7 +1215,7 @@ class Memory:
             except Full:
                 # Final for the turn: a model told the folder is full made room in it (FULL).
                 self._full.add(scope)
-                raise
+                raise Full(FULL) from None
             self._saw(path, saved)
             return self._changed('saved', scope, name, path, saved)
         if command == 'delete':

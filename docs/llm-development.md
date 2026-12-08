@@ -572,7 +572,13 @@ The source of truth for the machine-readable version is
   opened. When the notes do not all fit, every note keeps its line and the
   shortest texts are given first, whatever their age: giving the most recent
   first left a preference saved 300 notes ago as a bare line, and it was not
-  applied (0 of 3 live, 3 of 3 after). A folder that reaches `MAX_NOTES` raises
+  applied (0 of 3 live, 3 of 3 after, on a context of a million tokens). When
+  not even the lines fit (301 notes on 128k tokens list 47 lines), half of the
+  room goes to notes given whole, shortest first, and the rest to lines by
+  recency: lines first left no text at all there. No rule gives every note a
+  place in a block of fixed size (`memory.context_chars`, a sixteenth of the
+  context in characters): a long note, or one among hundreds of short ones, is
+  found by `search` only. A folder that reaches `MAX_NOTES` raises
   `memory.Full`, final for the turn and that scope (`Memory._full`): told only
   that the folder was full, the model deleted or rewrote other notes to make
   room (3 of 5 live runs). A turn the controller routes straight to a worker never calls the
@@ -652,20 +658,34 @@ The source of truth for the machine-readable version is
   restore a version deleted later; Delete and Move on the Memory page send the
   revision the editor loaded. The `.previous-<name>` copy is what an Undo
   restores, and it is the removed text itself: it must not outlive the Undo it
-  serves. The Memory page erases at once (`remove(keep=False)`, `memory.erase`).
+  serves. The Memory page erases at once (`remove(keep=False)` for Delete and Move;
+  `memory_save` erases the version an edit replaced, for which no Undo exists).
   A change the Assistant or the review made keeps its copy until the user's next
-  message in that conversation (`Hub._erase_kept(shown=True)` at admission: only
-  lines a reply came after, so a review line added after the reply lasts one
-  message more), until the conversation is deleted, or until the application
-  starts (`Hub.start_memory`, `memory.erase_kept`); the conversation line then
-  carries `expired` and the interface offers no Undo. An erased deletion leaves
+  message in that conversation (`Hub._erase_kept(before=...)` at admission, for
+  the changes `store.kept_memory_changes` says the user had before them: a line
+  the review added after the reply, and every line of the turn that just ended
+  when the message was queued during it (`followup`), last one message more),
+  until the conversation is deleted, or until the application starts or opens
+  another folder (`Hub.start_memory`, `memory.erase_kept`,
+  `store.pending_memory_reviews(expire=True)`); the conversation line then
+  carries `expired` and the interface offers no Undo. A line whose Undo fails
+  for any reason that cannot change (text erased, note changed again, project
+  deleted) is marked by `server.memory_undo`. This concerns the memory folders
+  only: a conversation keeps its messages, the lines with a note's description
+  and, in `assistant_state`, the turn's memory calls and its frozen
+  `standing_context`, until its next turn or its deletion; a turn paused before
+  a note was deleted resumes with the block it started with. An erased deletion leaves
   the marker `memory.ERASED` under the same name, with the deletion's time, so
   `memory.removed` still tells the review not to save it again.
   `Hub.delete_project` removes the project's notes (`memory.discard`) and its
-  switch (`memory.forget_project`). The first read of `projects/<x>` in a turn
+  switch (`memory.forget_project`); a turn paused before and resumed after
+  keeps no project notes (`Hub._memory`). A read of `projects/<x>` in a turn
   whose request (`Memory(request=...)`) does not contain that project's name or
-  path as written is refused once with `memory.NOT_NAMED`, which states the two
-  cases and lets the model send the command again: a project the user describes
+  path as written is refused with `memory.NOT_NAMED`, which states the two
+  cases and lets the model send that reading again, which opens the project for
+  the turn (kept by reading, `Memory._asked`: by project, a second reading in
+  the same message was served before the model saw the first refusal; neither
+  it nor `_full` survives a pause): a project the user describes
   in other words is read on the second call, and "the project" said outside any
   project is answered by a question. The wording alone, in `POLICY`, gave 3 of 8
   right outside a project; the check gives 8 of 8, and 4 of 4 for a project named
@@ -673,8 +693,14 @@ The source of truth for the machine-readable version is
   lookup: keep it so. A skill forced with its handle never calls the Assistant
   model: `mode_calls` puts `Memory.named_notebooks(query)` in
   `state['notebook_source']`, and `agent.py` gives it to the worker through
-  `prompts.with_notebook_evidence`. Switching notes off while a turn runs takes
-  them out of its next request (`Orchestrator._notes_dropped`). Every Assistant call carries the policy text and the
+  `prompts.with_notebook_evidence`. That lookup is exact and has no model
+  behind it: a project named with an everyday word receives its notebook
+  whenever the word appears. With notes off (`Memory.notes_off`), whenever the
+  switch came, `Orchestrator._notes_dropped` lists once the memory calls made
+  until then (`state['notes_hidden']`) and `_without_notes(only=...)` keeps
+  them from the model; later calls and their refusals stay in view, and the
+  turn goes on with the read-only tool and no policy. A worker asks the switch
+  again before each request (`agent.notes_gate`). Every Assistant call carries the policy text and the
   tool description: keep both short (`tests/test_openrouter.py` fits the answer
   ceiling into a 64k context, which the fixed prompt nearly fills).
 - **Memory review and import** (`gui/memory_review.py`). When the conversation loop
@@ -695,12 +721,15 @@ The source of truth for the machine-readable version is
   message admitted while notes are off for its scope carries `notes_off: True`,
   and `store._stretch` marks every item of its chain the same way (an item tagged
   with a chain takes its chain's mark, wake-up replies included; a route card takes
-  its run's chain's; an untagged item, the message before it):
+  its run's chain's; an untagged item, the message before it; a discarded message,
+  which started no turn, changes nothing):
   `memory_review.material` leaves the whole turn out (the reply repeats what the
   user said), also as "previous exchange", so switching notes on later never
   exposes it (`reviewable(claim)` false moves the cursor without a call). A
   stretch is not claimed while the inbox holds a startable event; a chain paused or
-  waiting does not hold it. A notes folder found full stays full for the rest of
+  waiting does not hold it. With notes off now and messages of the stretch sent
+  while they were on, the cursor stays (`_review_notes` False): moving it lost what
+  they said. A notes folder found full stays full for the rest of
   its chain (`state['memory_full']`, the full scopes), and `store.conversation_text`
   gives one `[Work update rN, <skill>, <state>: <outcome>]` line per work update. Deleting or moving a
   conversation, retiring a project and admission cancel its review;
@@ -724,26 +753,37 @@ The source of truth for the machine-readable version is
   water filling (`_fair`), replies counted at most `NOTE_CHARS`). Tools: view,
   create and str_replace, in `review_tool(claim['scopes'])`, which names only the
   note folders the conversation has; every write carries `user_words` that `memory.grounded`
-  finds in a user message of the stretch as whole words pointing to one place
-  (or a whole message), typographic quotes folded; a write at a removed path
+  finds in a user message of the stretch as whole words, typographic quotes folded
+  (any occurrence: a quote that had to point to one place refused a preference
+  said twice); a write at a removed path
   (`memory.canonical`) is refused unless its quote is in a message sent after the
-  removal. A code check cannot judge that the quote supports the note: it stops
-  degenerate quotes and copied replies, not a model that follows an injection.
-  The calls are not counted: the review goes on while a round brought a view or a
-  new refusal, stops after a round of clean writes (one call in the usual case),
-  refuses a command it already sent (keyed by its raw arguments) and is bounded
-  by its output allowance, `(user messages + 1) × NOTE_CHARS`, doubled with
-  reasoning and measured from the usage; `busy_patience(0)`. A fixed count of
-  three calls stopped a review that had to read two notes before updating one.
+  removal, and that refusal gives no further round. Both checks are anchors: a
+  one-word quote passes, and the same sentence under another name is stopped
+  only by the model, which is told what was removed. A code check cannot judge
+  that the quote supports the note: it stops copied replies, not a model that
+  follows an injection.
+  The review goes on while a round brought a view or a refusal it can correct,
+  stops after a round of clean writes (one call in the usual case), refuses a
+  command it already sent (compared as parsed, with its path as the tree reads
+  it) and is bounded three ways: its output allowance, `(user messages + 1) ×
+  NOTE_CHARS`, doubled with reasoning and measured from the usage; its rounds,
+  `2 × (user messages + 1) + 1`, the same count (a round to read and one to
+  write for each expected note); and its time; `busy_patience(0)`. A fixed
+  count of three calls stopped a review that had to read two notes before
+  updating one; with no count, a scripted model that viewed something else
+  each round made 267 calls on its output allowance.
   A call cut by its length or the allowance raises
   `memory_review.Unfinished`. A cancellation keeps the cursor. A failure is
-  recorded by `store.fail_memory_review`: one that spent no output and is an
+  recorded by `store.fail_memory_review`: one that produced no output (none
+  reported and none streamed: `done['produced']`) and is an
   `AgentError` or `OSError` (the provider never answered) costs nothing and is
   tried again when another turn ends (`Hub._review_later`) or at start
   (`store.pending_memory_reviews`); any other is counted, and
-  `store.REVIEW_ATTEMPTS` counted failures on the same stretch give it up, with a
-  log line, so a stretch that cannot be reviewed does not cost a call after every
-  turn. Before, a failed review was simply lost until the conversation's next
+  `store.REVIEW_ATTEMPTS` counted failures from the same cursor give up what the
+  last one read, with a log line (counted by the stretch's end, a conversation
+  that went on, or a note the failing review saved, reset the count every
+  time). A failure that never produces output (a key refused, a context too
+  small) is retried at each turn's end without limit: it costs no generation. Before, a failed review was simply lost until the conversation's next
   message. An unreadable stretch (model withdrawn, conversation deleted) moves
   the cursor, and what any review spent is added through
   `finish_memory_review(end=None)`.
@@ -755,7 +795,9 @@ The source of truth for the machine-readable version is
   by the user or of unknown author. `memory.write` refuses a credential
   (`feedback.secret_in`, which returns the kind and never the text: held keys, the
   precise shapes `feedback._KEYS` and a password inside an address; the scanners
-  are linear in the text. A `NAME=value` line is removed from reports but does
+  are linear in the text (measured to a megabyte on runs of `:`, `=`, `token_`
+  and `eyJ-`). A provider prefix makes a key when the body, taken whole, holds a
+  digit or both cases: lower-case names (`hf_hub_download_timeout`) pass. A `NAME=value` line is removed from reports but does
   not refuse a note: it refused formulas and sentences). Undo from a
   conversation line sends `chat`, and a deletion on the Memory page uses the note's
   `chat`, to mark the lines `undone` (`store.mark_memory_undone`): the review's

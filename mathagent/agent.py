@@ -284,6 +284,11 @@ class Agent:
                                for i, item in enumerate(visible)]
                 # `notebook_source`: the notebook of another project that the request of a skill names (a worker
                 # cannot read notebooks itself), given as a tool result after the request.
+                gate = getattr(self, 'notes_gate', None)
+                if gate is not None and getattr(self, 'notes_context', '') and gate():
+                    # The user switched notes off while this worker runs: its copy of them leaves its next request.
+                    context = [item for item in context if item['content'] != self.notes_context]
+                    self.notes_context = ''
                 payload['messages'] = [system, *context,
                                        *with_notebook_evidence(visible, getattr(self, 'notebook_source', ''), user_index)]
                 if repetition_retry:
