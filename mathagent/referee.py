@@ -587,6 +587,9 @@ class MeteredClient:
         try:
             fd = os.open(runner.directory / 'artifacts' / stream_name, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
             with os.fdopen(fd, 'w', encoding='utf-8') as output:
+                # A nested review's reservation can be smaller than its parent's.
+                if hasattr(self.client, 'wire_output_cap'):
+                    payload = dict(payload, _sh_output_limit=cap)
                 events = self.client.stream(payload)
                 for event in events:
                     output.write(json.dumps(event, ensure_ascii=False) + '\n')

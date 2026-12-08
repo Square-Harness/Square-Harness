@@ -8,7 +8,7 @@ authors:
     given-names: Vincent
   - family-names: Carillo
     given-names: Louis
-version: 1.1.0
+version: 1.2.0
 repository-code: "https://github.com/Square-Harness/Square-Harness"
 license: PolyForm-Noncommercial-1.0.0
 keywords:

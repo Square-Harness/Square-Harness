@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
-import { capacityFull, chatWork, taskById } from '../concurrency'
+import { api, ApiError, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { activeTasks, assistantStep, capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { ScrollThumb } from '../components/ScrollThumb'
@@ -23,6 +23,7 @@ import { workPreferences } from '../panels'
 import { chatNow, keptChat } from '../chatAhead'
 import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
+import { MemoryNotice } from '../components/Memory'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
@@ -40,7 +41,7 @@ import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
 import { go, goStart, href, openFile, parse, useRoute, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
-import { currentThinking, getState, refreshLists, setProjectFilter, useApp, useNow, useTick } from '../store'
+import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
 import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
@@ -50,6 +51,9 @@ import { RevisionActions } from '../components/Changes'
 import { AttachMenu } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
+/** A turn being written into the conversation (or just ended, until the saved transcript has it): the Task that
+ * writes it, whether it is the Assistant's own reply, when it started and whether it waits for the model's output. */
+type Streamed = { id: string; live: LiveTurn; own: boolean; started: number; waiting: boolean }
 
 /** Carry an unsent draft to the new conversation that replaces a deleted one, or a message that failed after its view
  * was left (with the error) to the next view of the same conversation or start page. */
@@ -118,6 +122,16 @@ const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
   && mode !== 'document' && mode !== 'revise' && mode !== 'tikz' && mode !== 'web_research'
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
+/** A skill's name on a card's line ("Starts after r5 Proof (running)"). */
+const skillLabel = (skill?: string | null) => !skill ? 'work' : skill === 'explore' ? 'Exploration'
+  : KINDS[kindOf(skill as RouteMode)]?.label || callName(skill as RouteMode)
+const RUN_BUTTONS: Record<RunAction, { label: string; title: string }> = {
+  start: { label: 'Start now', title: 'Start this work now' },
+  start_after: { label: 'Start after the current work', title: 'Start it once the work under way has ended' },
+  dismiss: { label: 'Dismiss', title: 'Do not start it' },
+  run_now: { label: 'Run now', title: 'Start it now, without waiting any longer' },
+  cancel: { label: 'Cancel', title: 'Do not start it' },
+}
 
 export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: string | null; actions?: ReactNode; onMenu?: () => void }) {
   const app = useApp()
@@ -137,19 +151,38 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const work = chatWork(app.snapshot, id)
   const task = work.active?.task
   const ours = !!task
+  // An Assistant conversation's own reply (its step), told apart from its jobs: whatever they do, the reply being
+  // written shows what it shows with no job (its moving logo, its thinking line and time, its thoughts and tools).
+  const own = mode === 'free' ? assistantStep(app.snapshot, id) : undefined
   // The background (Figures.tsx) works with this conversation when Thinking animations are on: as many as its agents
-  // at work, 1 for the assistant alone, nothing while the turn pauses or is paused.
-  const atWork = task && task.state !== 'pausing' ? Math.max(1, agentLanes.filter(activeAgent).length) : 0
-  const current = work.active?.live?.chat === id ? work.active.live : null
+  // at work, 1 for the assistant alone (its reply counts besides its jobs), nothing while the work pauses or is paused.
+  const agentsAtWork = agentLanes.filter(activeAgent).length
+  const atWork = mode === 'free' ? (own && own.task.state !== 'pausing' ? 1 : 0) + agentsAtWork || (task && task.state !== 'pausing' ? 1 : 0)
+    : task && task.state !== 'pausing' ? Math.max(1, agentsAtWork) : 0
+  // The turns written into this conversation now: an Explore turn; in an Assistant conversation its reply and any job
+  // that writes here (a Literature Check or Explore card, an investigation).
+  const streaming: Streamed[] = (mode === 'free' ? activeTasks(app.snapshot).filter((entry) => entry.live?.chat === id)
+    : work.active?.live?.chat === id ? [work.active] : [])
+    .map((entry) => ({ id: entry.task.id, live: entry.live!, own: !!own && entry.task.id === own.task.id, started: entry.task.started,
+      waiting: !!entry.task.waiting_model_calls }))
   // Keep a finished turn on screen until the saved transcript replaces it.
-  const [lingering, setLingering] = useState<LiveTurn | null>(null)
-  const previous = useRef<LiveTurn | null>(null)
+  const [lingering, setLingering] = useState<Streamed[]>([])
+  const previous = useRef<Streamed[]>([])
   useEffect(() => {
-    if (!current && previous.current) { setLingering(previous.current); setEnded((n) => n + 1) }
-    previous.current = current
-  }, [current])
-  useEffect(() => { setLingering(null) }, [data])
-  const live = current || lingering
+    const ended = previous.current.filter((turn) => !streaming.some((now) => now.id === turn.id))
+    previous.current = streaming
+    if (!ended.length) return
+    setLingering((kept) => [...kept.filter((turn) => !ended.some((gone) => gone.id === turn.id)), ...ended])
+    setEnded((n) => n + 1)
+  })
+  useEffect(() => { setLingering([]) }, [data])
+  // A save can arrive before the task ends or before the effect above clears its last frame. Hand off in this
+  // render, by task: a later step of the same chain, or another worker, can still be writing.
+  const savedStreams = useMemo(() => new Set(data?.transcript.map((item) => item.stream_task)), [data?.transcript])
+  // A turn that just ended stays above the ones still written; the reply comes after a job's.
+  const lives = [...lingering.filter((turn) => !streaming.some((now) => now.id === turn.id)).map((turn) => ({ ...turn, running: false })),
+    ...streaming.map((turn) => ({ ...turn, running: true }))]
+    .filter((turn) => !savedStreams.has(turn.id)).sort((a, b) => Number(a.own) - Number(b.own))
   const routing = work.routing
   const [kept] = useState(() => carriedDraft?.destination === id ? carriedDraft : null)
   useEffect(() => { if (kept === carriedDraft) carriedDraft = null }, [kept])
@@ -252,6 +285,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     return () => window.removeEventListener('square-new-project-chat', prepare)
   }, [id, draft, attachments, sending])
   const [resuming, setResuming] = useState(false)
+  // The conversation control being sent (Pause, Resume or Stop beside an Assistant conversation's box).
+  const [acting, setActing] = useState<'pause' | 'resume' | 'stop' | null>(null)
   const [think, setThink] = useState<boolean>(app.status?.defaults.think ?? true)
   const scroller = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLFormElement>(null)
@@ -422,9 +457,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setAttachments((items) => [...new Set([...items, ...paths])])
   }, currentProject, true)
   useEffect(() => { if (data) setThink(data.settings.think) }, [data?.id])
+  // The chat fetch brings the conversation's page state (its controls and version) along.
+  useEffect(() => { if (data?.id === id) applyConversationState(data?.conversation_state) }, [data, id])
+  const conversation = id && mode === 'free' ? app.conversationStates[id] || (data?.id === id ? data.conversation_state : undefined) : undefined
 
   // Follow new output while the reader is at the bottom; never yank them back up.
-  const liveSize = live ? live.steps.reduce((n, step) => n + (step.type === 'call' ? step.text.length + step.thinking.length : 1), 0) : 0
+  const liveSize = lives.reduce((sum, { live }) => sum + live.steps.reduce((n, step) => n + (step.type === 'call' ? step.text.length + step.thinking.length : 1), 0), 0)
   useLayoutEffect(() => {
     const element = scroller.current
     if (element && pinned.current) element.scrollTop = element.scrollHeight
@@ -451,10 +489,17 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const hasImages = attachments.some(isImagePath)
   const paused = free && assistantResumable(data)
   const pausedInvestigation = paused && !!data?.investigation?.current
-  // While this conversation's own turn runs, a new Assistant message waits in the queue and starts after it.
   const thinking = currentThinking(app)
-  const canQueue = free && !!id && (!!work.active || work.routing) && !work.queued
-  const queuedText = work.queued ? data?.queued_followup?.content || work.queued.title || '' : ''
+  // An Assistant conversation's box is never blocked by work: a message is saved at once and read by the
+  // conversation's next step. Another conversation (Explore) waits for its turn to end.
+  const workBlocks = !free && work.blocked
+  const step = free ? conversation?.step : undefined
+  // What the conversation's controls can do now (its page state), and what is being paused or stopped: the reply
+  // (its step's Task says whether it was stopped) and the runs.
+  const controls = conversation?.controls
+  const stepPausing = step?.status === 'pausing'
+  const pausingAll = stepPausing && !own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && !run.stop_requested)
+  const stoppingAll = stepPausing && !!own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && run.stop_requested)
   const send = async (text?: string, button?: TurnButton) => {
     const model = app.selectedModel?.id
     let raw = text ?? draft
@@ -475,9 +520,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     // server accepts at that place; it is taken out of the message there. What was typed is what is remembered.
     const content = modeCall && call && raw.slice(call.start + 1, call.end) !== call.mode
       ? raw.slice(0, call.start) + '@' + call.mode + raw.slice(call.end) : typed
-    // A new message while the Assistant is paused sets that turn aside (the server says so in the conversation).
-    const queue = canQueue
-    if (!content.trim() || pausedInvestigation || sending || resuming || projectSaving || uploading || (work.blocked && !queue) || (hasImages && !app.status?.image_support)) return
+    if (!content.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return
     const submitted = new Set(attachments)
     const sent = draft
     const uploads = attachments.flatMap(path => {
@@ -492,7 +535,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
       const message = { content, files: attachments, upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button }
-      if (free) await api.route(chatId, message, modeCall, queue)
+      if (free) await api.route(chatId, message, modeCall)
       else await api.send(chatId, message)
       if (text === undefined) rememberMessage(typed)
       // Text typed while the message was being sent stays. At once: a first message's view leaves the start page
@@ -553,11 +596,33 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setThink(value)
     if (id) api.chatSettings(id, { think: value }).catch((reason: Error) => setSendError(reason.message))
   }
-  const resume = async () => {
-    if (!id || resuming) return
-    setResuming(true)
+  // Pause, Resume and Stop beside the message box: Pause all, Resume all and Stop all of the conversation (the reply
+  // being written and every job). A refusal brings the current state, and the buttons redraw from it. A first reply
+  // that had started nothing, stopped, gives its message back to an empty box.
+  const control = async (action: 'pause' | 'resume' | 'stop') => {
+    if (!id || acting) return
+    setActing(action)
     setSendError('')
-    try { await api.resumeAssistant(id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
+    const stopped = action === 'stop' && step?.live ? step : undefined
+    try {
+      const result = await conversationAction(id, action, conversation?.version)
+      if (stopped?.kind === 'first' && stopped.chain && !result.state.chains?.some((chain) => chain.id === stopped.chain && chain.runs.length)) {
+        const message = transcript.find((item) => item.role === 'user' && !item.starts && item.chain === stopped.chain)
+        if (message?.content) setDraft((now) => now.trim() ? now : message.content)
+      }
+    } catch (reason) { setSendError((reason as Error).message) } finally { setActing(null) }
+  }
+  // Start the Proof offered under a reply that says the problem is open (the start of its proposed run): false when
+  // the server refused it.
+  const startOffer = async (run: string) => {
+    if (!id) return false
+    setSendError('')
+    try {
+      await runAction(id, run, 'start', data?.run_states?.[run]?.version ?? 0,
+        { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined })
+      pinned.current = true
+      return true
+    } catch (reason) { setSendError((reason as Error).message); return false }
   }
   const stopInvestigation = async () => {
     if (!id || resuming) return
@@ -565,16 +630,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setSendError('')
     try { await api.stopInvestigation(id, data?.investigation?.id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
-  // Stop for good: a running turn pauses and is then closed; a paused one is closed at once. Saved work is kept.
-  const stop = async () => {
-    if (!id || resuming) return
-    setSendError('')
-    try {
-      if (task) await api.kill(task.id)
-      else { setResuming(true); await api.stopAssistant(id) }
-    } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
-  }
   const transcript = data?.transcript || []
+  // The chain of the Assistant's reply being written, and the messages sent meanwhile that wait for theirs.
+  const liveChain = conversation?.step?.live ? conversation.step.chain : null
+  const queued = useMemo(() => free ? queuedMessages(transcript, liveChain) : [], [free, transcript, liveChain])
   // While paused, the last pause notice is said once, in the line under the conversation, with its time.
   const pauseNotice = paused && !ours ? transcript.map((item) => item.role === 'notice' && item.content.startsWith(PAUSE_NOTICE)).lastIndexOf(true) : -1
   const pausedAt = pauseNotice >= 0 ? clock(transcript[pauseNotice].time || '') : ''
@@ -591,20 +650,27 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const last = transcript.at(-1)
   const errorInChat = taskError && (last?.role === 'notice' && last.content.includes(taskError) ||
     transcript.some(item => item.role === 'route' && item.task === lastTask?.id && item.error === taskError))
-  // Another conversation's work can be queued; this conversation has one active turn.
-  const blocked = work.blocked
-  // Only an Assistant turn is closed by Stop; a job started from a card pauses and resumes from its own page.
-  const stoppable = free && task?.kind === 'chat'
+  // An Explore conversation has one active turn; an Assistant conversation's box is never blocked by work.
+  const blocked = workBlocks
+  // Beside an Assistant conversation's box, each acting on the reply and every job of the conversation: Pause while
+  // something works (Pausing… while it pauses), otherwise Resume when something is paused; under it, Stop whenever
+  // there is something to stop. Enter still sends meanwhile. With nothing working, a typed message puts the Enter
+  // key in their place, as it did beside a paused conversation before.
+  const firstControl = !free || !id ? null : controls?.pause_all || pausingAll || acting === 'pause' ? 'pause'
+    : controls?.resume_all || acting === 'resume' ? 'resume' : null
+  const stopControl = free && !!id && (!!controls?.stop_all || stoppingAll || acting === 'stop')
+  const sideControls = (!!firstControl || stopControl) && (firstControl === 'pause' || !!acting || (!draft.trim() && !hasImages))
   // Nothing running, paused or queued: no Send button, only the Enter key at the end of the field.
-  const keyed = !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
-  const ready = !((blocked && !canQueue) || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support))
+  const keyed = free && id ? !sideControls
+    : !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
+  const ready = !(blocked || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support))
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
   // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
   const chips = <div key="chips" className="composer-top" ref={chipsRow}>
     <WorkspaceSwitch />
     <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
-    <AttachMenu label="Attach files" disabled={sending || projectSaving || (work.blocked && !canQueue)}
+    <AttachMenu label="Attach files" disabled={sending || projectSaving || workBlocks}
       attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
       startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
     {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
@@ -626,7 +692,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
-        {!start && <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours} queued={!!work.queued && !ours && !routing} />}
+        {!start && (free ? <StatusPill {...assistantPill(conversation, routing ? own?.task.started ?? null : undefined, paused)} />
+          : <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours}
+            queued={!!work.queued && !ours && !routing} />)}
         <span className="chat-titlebar-space" />
         <div className="chat-actions">
           {actions}
@@ -645,20 +713,24 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <div className={'sheet-inner chat-inner' + (from ? ' chat-inner-tail' : '')} ref={sheet}>
           {error && <ErrorNote>{error}</ErrorNote>}
           {!data && !error && !firstMessage && <Loading />}
-          {firstMessage && !transcript.some((item) => item.role === 'user') && !live?.user &&
+          {firstMessage && !transcript.some((item) => item.role === 'user') && !lives.some(({ live }) => live.user) &&
             <div className="turn"><UserMessage item={{ role: 'user', content: firstMessage, time: '' }} /></div>}
-          {data && !transcript.length && !live && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
-          {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation}
+          {data && !transcript.length && !lives.length && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
+          {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
-            onAnswer={free && !ours && !routing && !sending && !work.blocked ? (text, button) => send(text, button) : undefined} />}
-          {routing && !live && (
+            onAnswer={free && !sending ? (text, button) => send(text, button) : undefined}
+            onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain} />}
+          {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
+          {routing && !lives.some((turn) => free ? turn.own : true) && (
             <div className="entry message message-model">
               <ModelMark thinking />
-              <ThinkingLine word="Reading your request" since={task?.started} />
+              <ThinkingLine word="Reading your request" since={free ? own?.task.started : task?.started} />
             </div>
           )}
-          {live && <LiveTurnView live={live} mode={mode} investigating={!!data?.investigation?.current} agentsWorking={agentLanes.some(activeAgent)} waitingForOutput={!!task?.waiting_model_calls}
-            running={current === live} started={task?.started} />}
+          {/* The Assistant's reply is never hidden by its jobs; a job writing here keeps its own rule (its thinking
+            shows only while no agent works). */}
+          {lives.map((turn) => <LiveTurnView key={turn.id} live={turn.live} mode={mode} investigating={!turn.own && !!data?.investigation?.current}
+            agentsWorking={!turn.own && agentLanes.some(activeAgent)} waitingForOutput={turn.waiting} running={turn.running} started={turn.started} />)}
           {free && data?.assistant_progress && !agentLanes.some(activeAgent) && <div className="entry">
             <span className="in-margin" />
             <WorkProgressNote progress={data.assistant_progress} status={data.assistant_status || ''} running={ours} />
@@ -670,12 +742,18 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
                 {/* One line: when it paused (the notice in the transcript is not repeated above) and what can be done. */}
                 <p className="notice">{pausedAt ? `Paused at ${pausedAt}. ` : ''}{pausedInvestigation
                   ? (pausedAt ? 'Resume the plan or finish with a report on the evidence collected so far.' : 'The investigation is paused. Resume the plan or finish with a report on the evidence collected so far.')
-                  : (pausedAt ? 'Resume its saved work, stop it for good, or send a new message to set this turn aside.' : 'The assistant is paused. Resume its saved work, stop it for good, or send a new message to set this turn aside.')}</p>
+                  : (pausedAt ? 'Resume continues its saved work and Stop ends it. A new message is answered meanwhile.' : 'The assistant is paused. Resume continues its saved work and Stop ends it. A new message is answered meanwhile.')}</p>
                 {pausedInvestigation && <button type="button" className="btn btn-quiet btn-small" disabled={resuming || work.blocked}
                   onClick={stopInvestigation}>Stop and report</button>}
               </div>
             </div>
           )}
+          {/* A message sent while the Assistant was busy waits here, after everything said so far, until its reply
+            starts; it then takes its place after the reply that was being written. */}
+          {free && queued.map((item) => <div key={'queued-' + item.chain} className="turn turn-queued">
+            <UserMessage item={item} />
+            <p className="message-queued-tag">Queued</p>
+          </div>)}
         </div>}
       </div>
       <form key="composer" className="composer" ref={composer} onSubmit={submit}>
@@ -696,11 +774,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>}
         <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
-        {/* While work runs, Enter still queues a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
+        {/* While work runs, Enter still sends a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
         <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')} ref={fieldBox}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
-            placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
-            onSend={() => { send() }} onKey={boxKeys} disabled={pausedInvestigation || (blocked && !canQueue) || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
+            placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.'
+              : free && (conversation?.busy || conversation?.step?.live) ? 'You can still chat with Square Harness while a process is running.' : undefined}
+            onSend={() => { send() }} onKey={boxKeys} disabled={blocked || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
@@ -708,18 +787,27 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             aria-label={uploading ? 'Uploading…' : 'Send (Enter)'} title={uploading ? 'Uploading…' : 'Send (Enter)'}>
             <EnterIcon size={18} /></button>}
           {!start && !keyed && <div className="composer-actions" ref={sideButtons}>
-          {ours ? <div className="composer-actions-pair">
+          {free ? <div className="composer-actions-pair">
+            {firstControl === 'pause' ? <button type="button" className="btn composer-send" disabled={!controls?.pause_all || !!acting || pausingAll}
+              onClick={() => { void control('pause') }}
+              title="Pause the reply being written and every job of this conversation at their next checkpoint: the work is saved and can be resumed">
+              {pausingAll || acting === 'pause' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{pausingAll || acting === 'pause' ? 'Pausing…' : 'Pause'}</span>
+            </button> : firstControl === 'resume' && <button type="button" className="btn btn-primary composer-send" disabled={!controls?.resume_all || !!acting}
+              onClick={() => { void control('resume') }} title="Resume the paused reply and every paused job of this conversation">
+              <PlayIcon size={16} /> <span>{acting === 'resume' ? 'Resuming…' : 'Resume'}</span>
+            </button>}
+            {stopControl && <button type="button" className="btn btn-delete composer-send" disabled={!controls?.stop_all || !!acting || stoppingAll}
+              onClick={() => { void control('stop') }}
+              title={data?.investigation?.current ? 'Stop the reply being written and every job of this conversation for good; the investigation reports on the evidence collected so far'
+                : 'Stop the reply being written and every job of this conversation for good, scheduled ones included. Jobs keep their saved work.'}>
+              <StopIcon size={16} /> <span>{stoppingAll || acting === 'stop' ? 'Stopping…' : 'Stop'}</span>
+            </button>}
+          </div> : ours ? <div className="composer-actions-pair">
             <button type="button" className="btn composer-send" disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).catch((reason: Error) => setSendError(reason.message))}
-              aria-label={free ? 'Pause' : 'Stop'} title={free ? 'Pause at the next checkpoint: the work is saved and can be resumed' : undefined}>
-              {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : free ? 'Pause' : 'Stop'}</span>
+              aria-label="Stop">
+              {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : 'Stop'}</span>
             </button>
-            {stoppable && <StopButton disabled={!!task?.killed} investigation={!!data?.investigation?.current} onClick={stop} />}
-          </div> : paused && (pausedInvestigation || (!draft.trim() && !hasImages)) ? <>
-            <button type="button" className="btn btn-primary composer-send" disabled={work.blocked || resuming || sending || !!uploading} onClick={resume}>
-              <PlayIcon size={16} /> {resuming ? 'Resuming…' : 'Resume'}
-            </button>
-            <StopButton disabled={work.blocked || resuming || sending} investigation={pausedInvestigation} onClick={stop} />
-          </> : (
+          </div> : (
             <button type="button" className="btn composer-send composer-send-tall" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
               <CloseIcon size={16} /> Cancel queued turn
             </button>
@@ -728,18 +816,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>
         {start && chips}
         </div>
-        <ModelWaitNote taskId={task?.id} />
-        {work.queued && (work.active || work.routing || work.queued.followup ? (
-          <div className="queued-note" role="status">
-            <span><Square variant="ready" size={12} /> Queued:
-              {/* The message and its full stop stay together; one that ends its own sentence gets no second one. */}
-              <span>{queuedText ? <Inline limit={90}>{queuedText}</Inline> : 'your next message'}{/[.!?…]\s*$/.test(queuedText) ? '' : '.'}</span>
-              {work.active || work.routing ? ' It starts when the current turn finishes.' : paused ? ' It starts after you resume the paused turn.' : ' It starts in a moment.'}</span>
-            <button type="button" className="btn btn-quiet btn-small" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
-              <CloseIcon size={14} /> Cancel
-            </button>
-          </div>
-        ) : <p className="queued-note" role="status">{work.queued.position && work.queued.position > 1 ? `Waiting for a free place: ${work.queued.position - 1} ahead of this one.` : 'Next to start, as soon as a place frees up.'} You can cancel it above.</p>)}
+        {/* The reply's wait for the model provider, while the Assistant writes; otherwise the conversation's work's. */}
+        <ModelWaitNote taskId={own?.task.id ?? task?.id} />
+        {!free && work.queued && <p className="queued-note" role="status">{work.queued.position && work.queued.position > 1 ? `Waiting for a free place: ${work.queued.position - 1} ahead of this one.` : 'Next to start, as soon as a place frees up.'} You can cancel it above.</p>}
         {!blocked && capacityFull(app.snapshot, app.status) && <BusyNote queue />}
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
@@ -755,25 +834,30 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   )
 }
 
-/** Ends the turn for good, beside Pause or Resume. The square is the notebook's end mark. */
-function StopButton({ disabled, investigation, onClick }: { disabled: boolean; investigation: boolean; onClick: () => void }) {
-  return <button type="button" className="btn btn-delete composer-send" disabled={disabled} onClick={onClick} aria-label="Stop for good"
-    title={investigation ? 'Stop the investigation for good and report on the evidence collected so far'
-      : 'Stop this turn for good: it cannot be resumed. Jobs it started keep their saved work.'}>
-    <StopIcon size={16} /> <span>Stop</span>
-  </button>
+/** An Assistant conversation's title-bar state (7.5): "Answering" while a reply is being written, "Running" while
+ * its runs work, else "Paused", else "Scheduled". `routed`: the start of a message being saved, before any state. */
+function assistantPill(state: ConversationState | undefined, routed: number | null | undefined, paused: boolean) {
+  const at = (stamp?: string | null) => stamp ? Date.parse(stamp) / 1000 : null
+  if (state?.step?.live) return { started: at(state.step.started_at) ?? routed ?? null, word: 'Answering', paused: false, queued: false }
+  if (state?.busy) return { started: at(state.busy_since), word: 'Running', paused: false, queued: false }
+  if (routed !== undefined) return { started: routed, word: 'Answering', paused: false, queued: false }
+  const runs = state?.runs || []
+  return { started: undefined, paused: paused || runs.some((run) => run.state === 'paused'), queued: false,
+    scheduled: runs.some((run) => run.state === 'scheduled') }
 }
 
 /** The conversation's state in its title bar: how long its work has run, or that it is paused or queued. */
-function StatusPill({ started, paused, queued }: { started?: number | null; paused: boolean; queued: boolean }) {
+function StatusPill({ started, paused, queued, word = 'Running', scheduled = false }: { started?: number | null; paused: boolean
+  queued: boolean; word?: string; scheduled?: boolean }) {
   const now = useNow()
   // Each state has its square, so that the chip still says it when a narrow title bar keeps only the mark.
   if (started !== undefined) {
-    const text = 'Running' + (started ? ', ' + elapsed(now / 1000 - started) : '')
+    const text = word + (started ? ', ' + elapsed(now / 1000 - started) : '')
     return <span className="status-pill" role="status" title={text}><Square variant="running" size={14} /><span className="status-pill-text">{text}</span></span>
   }
   if (paused) return <span className="status-pill status-pill-quiet" role="status" title="Paused"><Square variant="paused" size={14} /><span className="status-pill-text">Paused</span></span>
   if (queued) return <span className="status-pill status-pill-quiet" role="status" title="Queued"><Square variant="ready" size={14} /><span className="status-pill-text">Queued</span></span>
+  if (scheduled) return <span className="status-pill status-pill-quiet" role="status" title="Scheduled"><Square variant="ready" size={14} /><span className="status-pill-text">Scheduled</span></span>
   return null
 }
 
@@ -804,9 +888,43 @@ function Intro({ mode, onPick }: { mode: ChatMode; onPick: (text: string) => voi
 type Step = { item: TranscriptItem; index: number }
 type Turn = { start: number; user?: TranscriptItem; steps: Step[] }
 
-function group(items: TranscriptItem[]): Turn[] {
-  const turns: Turn[] = []
+/** The order the transcript is drawn in. A message sent while another reply was being written (`during_step`) is saved
+ * at once, before that reply's items: it is drawn where its own answer begins, after the reply that was in progress;
+ * until its own reply starts it is not drawn here but at the bottom, marked Queued (queuedMessages). Indices stay
+ * those of the transcript (cards and lanes find their items by them). */
+function displayOrder(items: TranscriptItem[], liveChain?: string | null): Step[] {
+  const steps: Step[] = []
+  const last: Step[] = []
+  const pending = new Map<string, Step>()
   items.forEach((item, index) => {
+    // The card shows the cancellation. A discarded start never launched a worker.
+    if (item.role === 'user' && item.starts && item.discarded) return
+    const chain = item.chain
+    if (item.role === 'user' && item.during_step && chain) {
+      if (items.some((other, at) => at > index && other.chain === chain)) pending.set(chain, { item, index })
+      else if (liveChain === chain || item.discarded) last.push({ item, index })
+      return
+    }
+    const message = chain ? pending.get(chain) : undefined
+    if (message) {
+      steps.push(message)
+      pending.delete(chain!)
+    }
+    steps.push({ item, index })
+  })
+  return [...steps, ...last]
+}
+
+/** The messages sent while the Assistant was busy whose own reply has not started (displayOrder leaves them out). */
+function queuedMessages(items: TranscriptItem[], liveChain?: string | null): TranscriptItem[] {
+  // Generated starts already show their status and Cancel on the job card.
+  return items.filter((item, index) => item.role === 'user' && !item.starts && item.during_step && !!item.chain && !item.discarded
+    && item.chain !== liveChain && !items.some((other, at) => at > index && other.chain === item.chain))
+}
+
+function group(ordered: Step[]): Turn[] {
+  const turns: Turn[] = []
+  ordered.forEach(({ item, index }) => {
     if (item.role === 'user' || !turns.length) turns.push({ start: index, user: item.role === 'user' ? item : undefined, steps: item.role === 'user' ? [] : [{ item, index }] })
     else turns[turns.length - 1].steps.push({ item, index })
   })
@@ -828,13 +946,45 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hiddenPause, running, office, onAnswer }: {
+function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onOffer, liveChain }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
+  runStates?: Chat['run_states']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
   onAnswer?: (text: string, button: TurnButton) => Promise<void>
+  /** Starts the Proof offered under a reply (its run); false when refused. Absent while a message is being sent. */
+  onOffer?: (run: string) => Promise<boolean>
+  /** The chain of the Assistant's reply being written, if any: a message sent during it waits, undrawn, for it. */
+  liveChain?: string | null
 }) {
-  const turns = group(items)
+  const turns = group(displayOrder(items, liveChain))
+  // A write-up's verification offer goes under the last reply of the chain that started it: its result comes back in
+  // a later step (a wake-up), often after other messages, so not in the turn of its route item. Route items saved
+  // without a chain (before chains) keep the offer under their own turn's reply (ModelSteps).
+  const reviewOffers = new Map<number, string[]>()
+  {
+    const writeups = new Map<string, string[]>()
+    const lastReply = new Map<string, number>()
+    items.forEach((item, index) => {
+      if (!item.chain) return
+      if (item.role === 'route' && item.mode === 'writeup' && item.job_id) writeups.set(item.chain, [...(writeups.get(item.chain) || []), item.job_id])
+      if (item.role === 'assistant' && !item.tool_calls?.length && item.content && !item.discarded) lastReply.set(item.chain, index)
+    })
+    for (const [chain, jobs] of writeups) {
+      const at = lastReply.get(chain)
+      if (at !== undefined) reviewOffers.set(at, [...(reviewOffers.get(at) || []), ...jobs])
+    }
+  }
+  // Which message a card or reply answers (7.6 of the stage-3 specification): its chain's user item.
+  const users = new Map<string, TranscriptItem>()
+  for (const item of items) if (item.role === 'user' && item.chain) users.set(item.chain, item)
+  const forMessage = (chain: string) => {
+    const user = users.get(chain)
+    if (!user) return ''
+    if (user.starts) return 'For the card you started'
+    const words = (user.content || '').replace(/\s+/g, ' ').trim()
+    return `For your message “${words.length > 80 ? words.slice(0, 80) + '…' : words}”`
+  }
   const officeByTurn = new Map<number, OfficeOutput[]>()
   for (const output of office || []) {
     if (output.message_index === undefined) continue
@@ -878,11 +1028,13 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, waiting, hidde
     <>
       {turns.map((turn, index) => index < from ? null : (
         <div key={index} className="turn">
-          {turn.user && <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />}
+          {turn.user && (turn.user.starts ? <StartLine item={turn.user} />
+            : <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />)}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
-          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard}
+          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
+            turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} />
+            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
@@ -899,7 +1051,7 @@ const EXPLICIT_CALL = 'User explicitly selected @'
 function sentMessages(transcript: TranscriptItem[]) {
   const sent: string[] = []
   transcript.forEach((item, index) => {
-    if (item.role !== 'user' || !item.content.trim()) return
+    if (item.role !== 'user' || item.starts || !item.content.trim()) return
     let call: TranscriptItem | undefined
     for (let next = index + 1; next < transcript.length && transcript[next].role !== 'user' && !call; next++) {
       if (transcript[next].role === 'route' && transcript[next].reason?.startsWith(EXPLICIT_CALL)) call = transcript[next]
@@ -908,6 +1060,16 @@ function sentMessages(transcript: TranscriptItem[]) {
     if (sent.at(-1) !== text) sent.push(text)
   })
   return sent
+}
+
+/** A start message (a card's Start now, or scheduled work starting with no message at work): one line, never drawn
+ * as the user's words. */
+function StartLine({ item }: { item: TranscriptItem }) {
+  const name = skillLabel(item.required_mode)
+  return <div className="entry route-dismissed start-line" title={item.time ? 'Started ' + ago(item.time) : undefined}>
+    <span className="in-margin" />
+    <span className="muted small">{item.start_kind === 'scheduled' ? `${name} started, as scheduled` : `You started ${name} from its card`}</span>
+  </div>
 }
 
 function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptItem }) {
@@ -944,9 +1106,26 @@ function UserMessage({ item, call }: { item: TranscriptItem; call?: TranscriptIt
 const PAUSE_NOTICE = 'Assistant paused.'
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
-function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office, onAnswer }: {
-  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; hiddenPause: number; running: boolean; office?: OfficeOutput[]
-  onAnswer?: (text: string, button: TurnButton) => Promise<void>
+/** The Proof of a famous open problem, offered under the reply that says so: one button, the start of its proposed
+ * run (a start message with Proof selected). */
+function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
+  const [sending, setSending] = useState(false)
+  const start = () => {
+    setSending(true)
+    void onStart().then((done) => { if (!done) setSending(false) })
+  }
+  return <div className="proof-offer" role="group" aria-label="Proof of an open problem">
+    <button type="button" className="btn btn-small" disabled={sending} onClick={start}>Start the proof</button>
+  </div>
+}
+
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, turnChain, forMessage, reviewOffers }: {
+  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
+  onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
+  /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
+  turnChain?: string; forMessage?: (chain: string) => string
+  /** The write-up jobs whose verification offer goes under the reply at a transcript index (see Transcript). */
+  reviewOffers?: Map<number, string[]>
 }) {
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
@@ -961,10 +1140,12 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
   // a literature check, which keeps its citation mark; older critique and exploration chats
   // keep their own mark.
   let mark: ChatMode | 'check' | 'investigate' = mode
-  const flush = (key: number) => {
+  // The wrapper is keyed by its first step, which does not change as later steps arrive: a key taken from the
+  // step that closes it remounted every block, and lost a memory notice's open dialog, when a route card came.
+  const flush = () => {
     if (!blocks.length) return
     out.push(
-      <div key={'answer' + key} className="entry message message-model">
+      <div key={'answer' + String(blocks[0].key)} className="entry message message-model">
         <ModelMark title={mark === 'investigate' ? 'Investigation' : mark === 'check' ? 'Literature Check' : mark === 'free' ? undefined : MODES[mark].label} />
         <div className="message-body">{blocks}</div>
       </div>,
@@ -973,24 +1154,42 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
   }
   const markFor = (item: TranscriptItem): ChatMode | 'check' | 'investigate' =>
     item.investigation_id ? 'investigate' : item.mode === 'check' ? 'check' : item.mode === 'free' ? 'free' : mode
+  let labelled: string | null = null
   for (let i = 0; i < steps.length; i++) {
     const { item, index } = steps[i]
+    // A card or reply of another message's chain, placed in this turn by the append-only transcript, says which
+    // message it answers (7.6); none when the chains match or either is unknown (older conversations).
+    const owner = item.chain
+    if (owner && turnChain && owner === turnChain) labelled = null
+    else if (owner && turnChain && forMessage && owner !== labelled && (item.role === 'route' || item.role === 'assistant')) {
+      const label = forMessage(owner)
+      if (label) {
+        flush()
+        out.push(<p key={'for' + index} className="for-message">{label}</p>)
+        labelled = owner
+      }
+    }
     if (item.role === 'route') {
-      flush(index)
+      flush()
       const batch = mode === 'free' && item.orchestrated ? groups.get(index) : undefined
-      if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item} />)
+      if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item}
+        run={item.run ? runStates?.[item.run] : undefined} />)
       else if (batch.length) out.push(<AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)
     } else if (item.role === 'assistant') {
-      if (markFor(item) !== mark) { flush(index); mark = markFor(item) }
+      if (markFor(item) !== mark) { flush(); mark = markFor(item) }
       const calls = item.tool_calls || []
       const results: TranscriptItem[] = []
       while (i + 1 < steps.length && steps[i + 1].item.role === 'tool' && results.length < calls.length) results.push(steps[++i].item)
+      // A step that only started work draws nothing (its card says it): no empty Assistant mark under the card.
+      const hidden = (call: NonNullable<TranscriptItem['tool_calls']>[number]) => groups.size > 0 && call.function?.name === 'delegate'
+      if (!item.thinking && !item.content && calls.length && calls.every(hidden)
+          && !(item.run && runStates?.[item.run]?.offer)) continue
       const final = !calls.length
       blocks.push(
         <div key={index} className="step">
           <Thinking text={item.thinking || ''} />
-          {calls.map((call, n) => groups.size > 0 && call.function?.name === 'delegate' ? null :
-            QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{toolLine(call)}</p> : (
+          {calls.map((call, n) => hidden(call) ? null :
+            QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{toolLine(call, results[n]?.content)}</p> : (
             <Collapse key={n} className="tool-step" summary={<span className="tool-line">{toolLine(call)}</span>}>
               <pre className="plain">{results[n]?.content ?? 'No result was recorded.'}</pre>
             </Collapse>
@@ -998,9 +1197,12 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
           {item.content && (item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
             : <Markdown className={final ? 'answer' : 'interim'} fromEnd>{item.content}</Markdown>)}
           {index === officeIndex && officeCard}
-          {final && item.content && steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup' && step.item.job_id)
-            .map(step => <ReviewOffer key={step.item.job_id} job={step.item.job_id!} />)}
+          {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'
+            && step.item.job_id && !step.item.chain).map(step => step.item.job_id!), ...(reviewOffers?.get(index) || [])])]
+            .map(job => <ReviewOffer key={job} job={job} />)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
+          {item.run && runStates?.[item.run]?.offer && runStates[item.run].actions?.includes('start') && onOffer &&
+            <ProofOffer onStart={() => onOffer(item.run!)} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
           </div>}
@@ -1021,7 +1223,7 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
     } else if (item.role === 'notice') {
       // Older saved turns repeat a paused worker's card as a discarded message.
       if (item.discarded && steps.some(({ item: card }) => card.role === 'route' && card.orchestrated &&
-          card.status === 'stopped' && card.error && item.content === 'Not added to the conversation: ' + card.error)) continue
+          (card.status === 'stopped' || card.status === 'paused') && card.error && item.content === 'Not added to the conversation: ' + card.error)) continue
       if (item.content.startsWith(PAUSE_NOTICE)) {
         // While paused, the line under the conversation says it once, with this time; afterwards this is history.
         if (index === hiddenPause) continue
@@ -1029,6 +1231,10 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
         // A later pause means this one was resumed in between.
         const resumed = running || steps.slice(i + 1).some(({ item: next }) => next.role !== 'notice' || next.content.startsWith(PAUSE_NOTICE))
         blocks.push(<p key={index} className="notice notice-history">Paused{item.time && clock(item.time) ? ` at ${clock(item.time)}` : ''}{resumed ? ', then resumed' : ''}.</p>)
+        continue
+      }
+      if (item.memory) {
+        blocks.push(<MemoryNotice key={index} text={item.content} change={item.memory} chatId={chatId} />)
         continue
       }
       blocks.push(<p key={index} className={'notice' + (item.discarded ? ' notice-discarded' : '')}>{item.content}</p>)
@@ -1039,12 +1245,12 @@ function ModelSteps({ steps, mode, chatId, groups, hiddenPause, running, office,
     }
   }
   if (officeCard && officeIndex === undefined) blocks.push(officeCard)
-  flush(-1)
+  flush()
   return <>{out}</>
 }
 
 /** What the model started for a message, at which effort, with a way to cancel it. */
-function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode: ChatMode; index: number; item: TranscriptItem }) {
+function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; chatMode: ChatMode; index: number; item: TranscriptItem; run?: CardRunState }) {
   const app = useApp()
   const [error, setError] = useState('')
   const [acting, setActing] = useState(false)
@@ -1085,8 +1291,15 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
     return api.startRoute(chatId, index, { model: app.selectedModel?.id, mode: activeMode, request: item.request || '', files: item.files || [], limits: limits as Record<string, number> | undefined })
   })
 
+  const runButton = (action: RunAction) => act(() => runAction(chatId, item.run!, action, run?.version ?? 0,
+    action === 'start' || action === 'start_after' || action === 'run_now'
+      ? { model: app.selectedModel?.id, reasoning_effort: currentThinking(app) ?? undefined } : {}))
+
   const task = taskById(app.snapshot, item.task)?.task
-  const { queued, running } = routeActivity(item, app.snapshot)
+  // A card with a run takes its state from the run: it waits (for a slot, or for a file another run writes), works, pauses.
+  const activity = routeActivity(item, app.snapshot)
+  const queued = run ? run.state === 'waiting' : activity.queued
+  const running = run ? run.state === 'running' || run.state === 'pausing' : activity.running
   const research = item.job_id ? app.research?.find(job => job.id === item.job_id) : undefined
   const review = mode === 'literature' ? literatureReviewState(research, item.outputs) : null
   const outputs = review?.outputs || research?.outputs || item.outputs
@@ -1102,21 +1315,44 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
     ({ variant, label: status } = researchLook(research.status, research.running && (!item.orchestrated || running), research.kind))
   }
   let headline: string
-  if (mode === 'critic' && item.status !== 'done' && !queued && !running) { headline = 'Critique retired'; status = ''; variant = 'spent' }
+  if (run?.state === 'proposed') { headline = `${info.label} suggested`; status = 'Not started'; variant = 'ready' }
+  else if (run?.state === 'scheduled') {
+    headline = `${info.label} scheduled`; variant = 'waiting'
+    const names = (run.after || []).map(other => `${other.id} ${skillLabel(other.skill)} (${other.state})`)
+    const stopped = (run.after || []).filter(other => other.state === 'stopped' || other.state === 'cancelled')
+      .map(other => `${other.id} ${skillLabel(other.skill)}`)
+    if (run.reason === 'predecessor_stopped') {
+      status = `Waiting for you: ${stopped.join(' and ') || 'the work it waited for'}, which it waited for, was stopped.`
+      variant = 'paused'
+    } else if (run.reason === 'due') status = (run.actions || []).includes('run_now') ? 'Due; not started' : 'Starting…'
+    else status = names.length ? `Starts after ${names.join(' and ')}` : 'Starts after the current work'
+  }
+  else if (run?.state === 'cancelled') {
+    headline = `${info.label} cancelled`; variant = 'spent'
+    status = run.reason === 'expired' ? 'No longer offered: you moved on.' : 'Cancelled'
+  }
+  else if (mode === 'critic' && item.status !== 'done' && !queued && !running) { headline = 'Critique retired'; status = ''; variant = 'spent' }
   else if (item.status === 'proposed') { headline = `${info.label} suggested`; status = 'Not started'; variant = 'ready' }
   else if (item.status === 'failed') { headline = item.orchestrated ? `${info.label} did not finish` : `Could not start ${info.noun}`; variant = 'error' }
   else if (item.status === 'cancelled') { headline = `${info.label} cancelled`; status = 'Removed from the queue'; variant = 'spent' }
-  else if (queued) { headline = `${info.label} queued`; status = 'Starts when a chat slot opens'; variant = 'ready' }
+  else if (queued) {
+    headline = `${info.label} queued`; variant = 'ready'
+    const target = run?.reason === 'file' ? run.target : undefined
+    status = target ? `Waits for ${(target.holder_skill && KINDS[kindOf(target.holder_skill as RouteMode)]?.label) || 'another job'}${target.holder ? ` (${target.holder})` : ''} to finish writing ${target.path ? displayPath(target.path) : 'its file'}`
+      : 'Starts when a chat slot opens'
+  }
+  else if (run?.state === 'pausing') { headline = `Pausing ${info.noun}`; status = 'At the next checkpoint'; variant = 'running' }
+  else if (run?.state === 'paused') { headline = `${info.label} paused`; status = run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume continues it' : 'Resume continues it'; variant = 'paused' }
   else if (running && task?.state === 'pausing') { headline = `Stopping ${info.noun}`; status = 'At the next checkpoint'; variant = 'running' }
   else if (running) { headline = kind === 'answer' && !item.orchestrated ? 'Answering here' : kind === 'check' && !item.orchestrated ? 'Checking references' : `${item.job_id || item.orchestrated ? 'Running' : 'Starting'} ${info.noun}`; status = ''; variant = 'running' }
-  else if (item.status === 'stopped') { headline = kind === 'answer' && !item.orchestrated ? 'The answer was stopped' : `${info.label} stopped`; status = status || 'Paused'; variant = 'paused' }
+  else if (item.status === 'stopped' || item.status === 'paused') { headline = kind === 'answer' && !item.orchestrated ? 'The answer was stopped' : `${info.label} stopped`; status = status || 'Paused'; variant = 'paused' }
   else if (item.orchestrated && item.status === 'done') { headline = `${info.label} returned`; if (!item.job_id) { status = ''; variant = 'ready' } }
   else if (item.orchestrated) { headline = `${info.label} awaiting resume`; status = 'Paused'; variant = 'paused' }
   else if (kind === 'answer') { headline = 'Answered below'; status = ''; variant = 'complete' }
   else if (kind === 'check') { headline = 'References checked below'; status = ''; variant = 'complete' }
   else { headline = info.label }
   return (
-    <><div className={'entry route route-' + (item.status || 'proposed')}>
+    <><div className={'entry route route-' + (item.status || 'proposed')} data-run={item.run}>
       <span className={`in-margin speaker speaker-model mode-${info.cover}`} title={info.label}><Glyph mode={info.cover} /></span>
       <div className="route-card route-auto">
         <div className="route-line">
@@ -1126,7 +1362,11 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
           {status && <span className="route-status">{status}</span>}
         </div>
         <div className="route-actions">
-          {(queued || running) && (
+          {run ? (run.actions || []).map(action => (
+            <button key={action} type="button" className={'btn btn-small' + (action === 'dismiss' ? ' btn-quiet' : '')}
+              disabled={acting} title={RUN_BUTTONS[action].title} onClick={() => runButton(action)}>
+              {action === 'cancel' && <CloseIcon size={14} />} {RUN_BUTTONS[action].label}</button>
+          )) : (queued || running) && (
             <button type="button" className="btn btn-small" disabled={acting || task?.state === 'pausing'}
               title={queued ? 'Take it out of the queue' : item.orchestrated ? 'Pause the assistant and its current task; their work is saved' : 'Stop at the next checkpoint; the job is kept and can be resumed from its page'}
               onClick={() => act(() => queued ? api.cancelQueued(item.task!) : item.orchestrated ? api.pause(item.task!) : api.cancelRoute(chatId, index))}>
@@ -1136,9 +1376,9 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
           {item.outputs?.revision ? <RevisionActions outputs={item.outputs} />
             : item.outputs?.document ? <DocumentActions outputs={item.outputs} />
             : item.job_id && outputs && <JobDownloads job={item.job_id} outputs={outputs} lead={!queued && !running}
-              partial={item.status === 'stopped' || !!research?.has_preliminary || research?.status === 'partial'} />}
+              partial={item.status === 'stopped' || item.status === 'paused' || !!research?.has_preliminary || research?.status === 'partial'} />}
           {link && <a className="btn btn-small btn-quiet" href={link.url}>{link.label}</a>}
-          {mode !== 'critic' && mode !== 'free' && !item.orchestrated && ['proposed', 'failed', 'cancelled'].includes(item.status || '') && (
+          {mode !== 'critic' && mode !== 'free' && !item.orchestrated && !item.planned && ['proposed', 'failed', 'cancelled'].includes(item.status || '') && (
             <button type="button" className="btn btn-small" disabled={acting} onClick={() => start(mode)}>
               {item.status === 'proposed' ? 'Start' : 'Start again'}
             </button>
@@ -1153,7 +1393,7 @@ function RouteCard({ chatId, chatMode, index, item }: { chatId: string; chatMode
           </Collapse>
         </div>
         {item.answer_id && <SavedWorkerAnswer key={item.answer_id} chat={chatId} id={item.answer_id} />}
-        {item.outcome && item.outcome !== error && !(item.status === 'stopped' && error && item.outcome.includes(error)) &&
+        {item.outcome && item.outcome !== error && !((item.status === 'stopped' || item.status === 'paused') && error && item.outcome.includes(error)) &&
           <p className="muted small">{item.outcome}</p>}
         <ErrorNote>{error}</ErrorNote>
       </div>
@@ -1238,7 +1478,9 @@ export function ArtifactView({ artifact, purpose }: { artifact: Artifact; purpos
 }
 
 /** The turn being written. While the assistant itself thinks (before its answer starts, and between its steps), its
- * logo is alive and a line says so with the time since the turn began; skills at work keep their own square. */
+ * logo is alive and a line says so with the time since the turn began; skills at work keep their own square.
+ * `agentsWorking`: a turn that waits for agents (an investigation's) leaves its thinking to their cards meanwhile; the
+ * Assistant's own reply never waits for its jobs and gets false. */
 function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutput, running, started }: {
   live: LiveTurn; mode: ChatMode; investigating: boolean; agentsWorking: boolean; waitingForOutput: boolean; running: boolean; started?: number | null
 }) {

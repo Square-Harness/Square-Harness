@@ -140,7 +140,7 @@ function DeleteProject({ project, onCancel, onDeleted }: { project: Project; onC
     } catch (reason) { setError((reason as Error).message); setDeleting(false) }
   }
   return <Modal title="Delete this project?" icon={<TrashIcon />} tone="danger" onClose={deleting ? undefined : onCancel}>
-    <p><strong>{project.name}</strong> leaves the list of projects, with its notes.</p>
+    <p><strong>{project.name}</strong> leaves the list of projects, with its notes. The notes the Assistant kept for it (Memory) are erased.</p>
     <p>{chats.length === 1 ? 'Its conversation moves to No project and keeps its messages.' : chats.length ? `Its ${plural(chats.length, 'conversation')} move to No project and keep their messages.` : 'It has no conversations.'} The files in its folder stay where they are.</p>
     {busy && <p className="muted">A conversation in this project is still running or queued. Pause it or wait for it to finish first.</p>}
     <ErrorNote>{error}</ErrorNote>

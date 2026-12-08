@@ -24,7 +24,7 @@ _PICTURE = re.compile(r'\\begin\{(?:tikzpicture|tikzcd)\}.*\\end\{(?:tikzpicture
 
 def instructions():
     """The skill's rules, appended to the worker's goal (the one place the model reads them)."""
-    return '\n\nFIGURE TO DRAW: the user selected @tikz.\n\n' + skill_catalog.load(SKILL).body.strip()
+    return '\n\nFIGURE TO DRAW: the user asked for a figure.\n\n' + skill_catalog.load(SKILL).body.strip()
 
 
 def drawing_rules():

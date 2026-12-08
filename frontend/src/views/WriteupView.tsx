@@ -15,7 +15,7 @@ import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
 import { PdfView } from '../components/PdfView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StreamBody, Thinking, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, jobSentence, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StreamBody, Thinking, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
 
 const STEPS = ['style', 'outline', 'draft', 'compile', 'review', 'export']
 const CONVERSION_STEPS = ['convert_markdown', 'compile', 'export']
@@ -31,7 +31,8 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const tick = useTick(id)
   // The conversation the page is shown in, as a notebook tab: it need not name itself.
   const shownIn = useRouteValue((route) => embedded ? route.id : null)
-  const { data, error } = useLoad(() => api.research(id), [id, tick])
+  const hint = useChatHint(shownIn)
+  const { data, error } = useLoad(() => api.research(id, hint), [id, tick, hint])
   const sources = useLoad(() => api.researchSources(id), [id, tick])
   const [artifact, setArtifact] = useState<string | null>(null)
   const [cite, setCite] = useState<string | null>(null)
@@ -44,7 +45,8 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   if (!data) return <JobLoading error={error} />
   const issues = [...new Set([...data.citation_issues, ...data.warnings])]
   const look = researchLook(data.status, data.running)
-  const resumable = data.progress?.resumable ?? researchResumable(data.status)
+  // A write-up a conversation owns resumes with its conversation (Resume all), or continues once its run has ended.
+  const resumable = control.resumable(data.progress?.resumable ?? researchResumable(data.status))
   const sentence = jobSentence(control, 'Working', resumable && look.variant === 'paused', look.label)
   // Waiting for material, the decision is in the head: write anyway, or stop; what is missing is said below it.
   const waiting = !ours && !data.running && data.status === 'needs_input'
@@ -53,7 +55,8 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
   const action = ours ? null
     : waiting ? <><button type="button" className="btn btn-primary" disabled={deciding} onClick={() => decide('waive')}>Write anyway</button>
         <button type="button" className="btn" disabled={deciding} onClick={() => decide('stop')}>Stop</button></>
-    : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true))} alone={!!shownIn} what="write-up" />
+    : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => control.resume(() => api.resumeResearch(data.id, true))} alone={!!shownIn && !control.run}
+        what="write-up" label={control.resumeLabel} conversation={control.run?.chat_title} />
     : data.compile?.pdf ? <a className="btn" href={api.researchPdfDownloadUrl(data.id)} download>Download PDF</a>
     : data.outputs?.source ? <a className="btn" href={api.researchSourceUrl(data.id)} download={data.outputs.source}>Download all (.zip)</a> : null
   // Every file action once in the tab, by the names the conversation's card uses: Download PDF in the head, the PDF
@@ -86,7 +89,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
             <p className="muted small">Provide it in the conversation and ask again, or write it anyway: what is missing becomes points to check.</p>
           </>}
           {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={task?.id} />}
-          {data.running && <RunningFor owner={owner} shownIn={shownIn} />}
+          {data.running && <RunningFor owner={owner} shownIn={shownIn} title={control.run?.chat_title} />}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
           <JobErrors action={control.actionError} refresh={error} />
         </>} />
