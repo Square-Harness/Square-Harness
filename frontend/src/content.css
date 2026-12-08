@@ -649,16 +649,6 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .composer-send-tall { flex: 1; height: auto; min-height: 72px; }
 .composer-send-tall:not(.btn-primary) { white-space: normal; text-align: center; }
 .composer .queued-note, .composer .error-note, .composer .busy-note, .composer > p { margin-top: 8px; }
-/* An Assistant conversation's three controls, under its message box: always there, enabled by its state. */
-.conversation-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.conversation-controls .btn { display: inline-flex; align-items: center; gap: 6px; }
-/* The work strip above an Assistant conversation's message box: a chip per open run, then the three controls. */
-.work-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
-.work-strip .conversation-controls { margin-top: 0; }
-.work-strip-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.work-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; font: 12px/20px var(--font-ui);
-  color: var(--text-2); background: var(--sheet); border: 1px solid var(--line); border-radius: 999px; cursor: pointer; }
-.work-chip:hover { color: var(--text); border-color: var(--line-strong); }
 /* Which message a card or reply answers, when it is not the message above it. */
 .for-message { margin: 10px 0 2px; font: 12px/18px var(--font-ui); color: var(--text-2); }
 .start-line { margin: 6px 0; }

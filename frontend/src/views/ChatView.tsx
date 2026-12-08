@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type CardRunState, type RunAction, type RunSummary, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
-import { capacityFull, chatWork, taskById } from '../concurrency'
+import { api, ApiError, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { assistantStep, capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { ScrollThumb } from '../components/ScrollThumb'
@@ -44,7 +44,7 @@ import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
-import { activeAgent, deriveAgents, groupsOf, runWords, skillName, type AgentLane } from '../agents'
+import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
 import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
 import { DocumentActions, JobDownloads } from '../components/JobDownloads'
 import { RevisionActions } from '../components/Changes'
@@ -263,7 +263,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     return () => window.removeEventListener('square-new-project-chat', prepare)
   }, [id, draft, attachments, sending])
   const [resuming, setResuming] = useState(false)
-  const [stopping, setStopping] = useState(false)
+  // The conversation control being sent (Pause, Resume or Stop beside an Assistant conversation's box).
+  const [acting, setActing] = useState<'pause' | 'resume' | 'stop' | null>(null)
   const [think, setThink] = useState<boolean>(app.status?.defaults.think ?? true)
   const scroller = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLFormElement>(null)
@@ -471,7 +472,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // conversation's next step. Another conversation (Explore) waits for its turn to end.
   const workBlocks = !free && work.blocked
   const step = free ? conversation?.step : undefined
-  const stepLive = !!step?.live
+  // What the conversation's controls can do now (its page state), and what is being paused or stopped: the reply
+  // (its step's Task says whether it was stopped) and the runs.
+  const controls = conversation?.controls
+  const stepTask = free ? assistantStep(app.snapshot, id)?.task : undefined
+  const stepPausing = step?.status === 'pausing'
+  const pausingAll = stepPausing && !stepTask?.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && !run.stop_requested)
+  const stoppingAll = stepPausing && !!stepTask?.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && run.stop_requested)
   const send = async (text?: string, button?: TurnButton) => {
     const model = app.selectedModel?.id
     let raw = text ?? draft
@@ -568,11 +575,21 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setThink(value)
     if (id) api.chatSettings(id, { think: value }).catch((reason: Error) => setSendError(reason.message))
   }
-  const resume = async () => {
-    if (!id || resuming) return
-    setResuming(true)
+  // Pause, Resume and Stop beside the message box: Pause all, Resume all and Stop all of the conversation (the reply
+  // being written and every job). A refusal brings the current state, and the buttons redraw from it. A first reply
+  // that had started nothing, stopped, gives its message back to an empty box.
+  const control = async (action: 'pause' | 'resume' | 'stop') => {
+    if (!id || acting) return
+    setActing(action)
     setSendError('')
-    try { await conversationAction(id, 'resume') } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
+    const stopped = action === 'stop' && step?.live ? step : undefined
+    try {
+      const result = await conversationAction(id, action)
+      if (stopped?.kind === 'first' && stopped.chain && !result.state.chains?.some((chain) => chain.id === stopped.chain && chain.runs.length)) {
+        const message = transcript.find((item) => item.role === 'user' && item.chain === stopped.chain)
+        if (message?.content) setDraft((now) => now.trim() ? now : message.content)
+      }
+    } catch (reason) { setSendError((reason as Error).message) } finally { setActing(null) }
   }
   // Start the Proof offered under a reply that says the problem is open (the start of its proposed run): false when
   // the server refused it.
@@ -591,32 +608,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setResuming(true)
     setSendError('')
     try { await api.stopInvestigation(id, data?.investigation?.id) } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
-  }
-  // The composer's Stop while the Assistant writes a reply (the live step): that reply is cancelled. A first reply
-  // that had started nothing gives its message back to an empty box.
-  const stopReply = async () => {
-    if (!id || stopping) return
-    setSendError('')
-    setStopping(true)
-    const stopped = step
-    try {
-      const result = await api.stopStep(id)
-      applyConversationState(result.state)
-      if (stopped?.kind === 'first' && stopped.chain && !result.state.chains?.some((chain) => chain.id === stopped.chain && chain.runs.length)) {
-        const message = transcript.find((item) => item.role === 'user' && item.chain === stopped.chain)
-        if (message?.content) setDraft((now) => now.trim() ? now : message.content)
-      }
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.data && typeof reason.data.state === 'object') applyConversationState(reason.data.state as ConversationState)
-      setSendError((reason as Error).message)
-    } finally { setStopping(false) }
-  }
-  // Stop all, for good: a running turn pauses and is then closed; a paused one is closed at once. Saved work is kept.
-  const stop = async () => {
-    if (!id || resuming) return
-    setSendError('')
-    setResuming(true)
-    try { await conversationAction(id, 'stop') } catch (reason) { setSendError((reason as Error).message) } finally { setResuming(false) }
   }
   const transcript = data?.transcript || []
   // While paused, the last pause notice is said once, in the line under the conversation, with its time.
@@ -637,11 +628,17 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     transcript.some(item => item.role === 'route' && item.task === lastTask?.id && item.error === taskError))
   // An Explore conversation has one active turn; an Assistant conversation's box is never blocked by work.
   const blocked = workBlocks
-  // Only an Assistant turn is closed by Stop; a job started from a card pauses and resumes from its own page.
-  const stoppable = free && task?.kind === 'chat'
+  // Beside an Assistant conversation's box, each acting on the reply and every job of the conversation: Pause while
+  // something works (Pausing… while it pauses), otherwise Resume when something is paused; under it, Stop whenever
+  // there is something to stop. Enter still sends meanwhile. With nothing working, a typed message puts the Enter
+  // key in their place, as it did beside a paused conversation before.
+  const firstControl = !free || !id ? null : controls?.pause_all || pausingAll || acting === 'pause' ? 'pause'
+    : controls?.resume_all || acting === 'resume' ? 'resume' : null
+  const stopControl = free && !!id && (!!controls?.stop_all || stoppingAll || acting === 'stop')
+  const sideControls = (!!firstControl || stopControl) && (firstControl === 'pause' || !!acting || (!draft.trim() && !hasImages))
   // Nothing running, paused or queued: no Send button, only the Enter key at the end of the field.
-  // An Assistant conversation always draws its Enter key: Pause all, Resume all and Stop all sit under the box.
-  const keyed = (free && !!id) || (!ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup))
+  const keyed = free && id ? !sideControls
+    : !ours && !(paused && (pausedInvestigation || (!draft.trim() && !hasImages))) && !(work.queued && !work.active && !work.queued.followup)
   const ready = !(blocked || sending || resuming || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support))
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
@@ -732,7 +729,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
-        {free && id && !start && <WorkStrip chat={id} state={conversation} onError={setSendError} />}
         <div className="composer-box">
         {!start && chips}
         {attachments.some((path) => !isImagePath(path)) && <div key="attached" className="composer-attached" role="group" aria-label="Attached to your next message">
@@ -745,7 +741,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>}
         <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
-        {/* While work runs, Enter still queues a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
+        {/* While work runs, Enter still sends a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
         <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')} ref={fieldBox}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.' : undefined}
@@ -753,26 +749,31 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             rows={Math.min(8, Math.max(2, draft.split('\n').length))}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
-          {/* While the Assistant writes a reply the button is Stop (that reply only); Enter still sends a message. */}
-          {!start && keyed && stepLive && <button type="button" className="btn btn-delete composer-send" disabled={stopping || step?.status === 'pausing'}
-            onClick={() => { void stopReply() }} aria-label="Stop this reply" title="Stop the reply being written. Jobs already started go on.">
-            <StopIcon size={16} /> <span>{stopping ? 'Stopping…' : 'Stop'}</span></button>}
-          {!start && keyed && !stepLive && <button type="submit" className={'composer-enter' + (ready ? ' composer-enter-ready' : '')} disabled={!ready}
+          {!start && keyed && <button type="submit" className={'composer-enter' + (ready ? ' composer-enter-ready' : '')} disabled={!ready}
             aria-label={uploading ? 'Uploading…' : 'Send (Enter)'} title={uploading ? 'Uploading…' : 'Send (Enter)'}>
             <EnterIcon size={18} /></button>}
           {!start && !keyed && <div className="composer-actions" ref={sideButtons}>
-          {ours ? <div className="composer-actions-pair">
+          {free ? <div className="composer-actions-pair">
+            {firstControl === 'pause' ? <button type="button" className="btn composer-send" disabled={!controls?.pause_all || !!acting}
+              onClick={() => { void control('pause') }}
+              title="Pause the reply being written and every job of this conversation at their next checkpoint: the work is saved and can be resumed">
+              {pausingAll || acting === 'pause' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{pausingAll || acting === 'pause' ? 'Pausing…' : 'Pause'}</span>
+            </button> : firstControl === 'resume' && <button type="button" className="btn btn-primary composer-send" disabled={!controls?.resume_all || !!acting}
+              onClick={() => { void control('resume') }} title="Resume the paused reply and every paused job of this conversation">
+              <PlayIcon size={16} /> <span>{acting === 'resume' ? 'Resuming…' : 'Resume'}</span>
+            </button>}
+            {stopControl && <button type="button" className="btn btn-delete composer-send" disabled={!controls?.stop_all || !!acting}
+              onClick={() => { void control('stop') }}
+              title={data?.investigation?.current ? 'Stop the reply being written and every job of this conversation for good; the investigation reports on the evidence collected so far'
+                : 'Stop the reply being written and every job of this conversation for good, scheduled ones included. Jobs keep their saved work.'}>
+              <StopIcon size={16} /> <span>{stoppingAll || acting === 'stop' ? 'Stopping…' : 'Stop'}</span>
+            </button>}
+          </div> : ours ? <div className="composer-actions-pair">
             <button type="button" className="btn composer-send" disabled={task?.state === 'pausing'} onClick={() => api.pause(task!.id).catch((reason: Error) => setSendError(reason.message))}
-              aria-label={free ? 'Pause' : 'Stop'} title={free ? 'Pause at the next checkpoint: the work is saved and can be resumed' : undefined}>
-              {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : free ? 'Pause' : 'Stop'}</span>
+              aria-label="Stop">
+              {task?.state === 'pausing' ? <PlayIcon size={16} /> : <PauseIcon size={16} />} <span>{task?.state === 'pausing' ? (task.killed ? 'Stopping…' : 'Pausing…') : 'Stop'}</span>
             </button>
-            {stoppable && <StopButton disabled={!!task?.killed} investigation={!!data?.investigation?.current} onClick={stop} />}
-          </div> : paused && (pausedInvestigation || (!draft.trim() && !hasImages)) ? <>
-            <button type="button" className="btn btn-primary composer-send" disabled={work.blocked || resuming || sending || !!uploading} onClick={resume}>
-              <PlayIcon size={16} /> {resuming ? 'Resuming…' : 'Resume'}
-            </button>
-            <StopButton disabled={work.blocked || resuming || sending} investigation={pausedInvestigation} onClick={stop} />
-          </> : (
+          </div> : (
             <button type="button" className="btn composer-send composer-send-tall" onClick={() => api.cancelQueued(work.queued!.id).catch((reason: Error) => setSendError(reason.message))}>
               <CloseIcon size={16} /> Cancel queued turn
             </button>
@@ -798,63 +799,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     </div>
     </MathMacrosProvider>
   )
-}
-
-/** Ends the turn for good, beside Pause or Resume. The square is the notebook's end mark. */
-function StopButton({ disabled, investigation, onClick }: { disabled: boolean; investigation: boolean; onClick: () => void }) {
-  return <button type="button" className="btn btn-delete composer-send" disabled={disabled} onClick={onClick} aria-label="Stop for good"
-    title={investigation ? 'Stop the investigation for good and report on the evidence collected so far'
-      : 'Stop this turn for good: it cannot be resumed. Jobs it started keep their saved work.'}>
-    <StopIcon size={16} /> <span>Stop</span>
-  </button>
-}
-
-/** Above the message box of an Assistant conversation (7.2 of the stage-3 specification): a chip for each open run
- * (not the proposals), which scrolls to its card, then the conversation's three controls. */
-function WorkStrip({ chat, state, onError }: { chat: string; state?: ConversationState; onError: (message: string) => void }) {
-  const now = useNow()
-  const runs = (state?.runs || []).filter((run) => run.state !== 'proposed')
-  const reveal = (run: string) => document.querySelector(`[data-run="${CSS.escape(run)}"]`)
-    ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  const variant = (run: RunSummary): Variant => run.state === 'running' ? 'running' : run.state === 'waiting' ? 'waiting'
-    : run.state === 'scheduled' ? 'ready' : 'paused'
-  return <div className={'work-strip' + (runs.length ? '' : ' work-strip-quiet')}>
-    {runs.length > 0 && <ul className="work-strip-chips" aria-label="Work of this conversation">
-      {runs.map((run) => <li key={run.id}>
-        <button type="button" className="work-chip" title={`${run.id}: show its card`} onClick={() => reveal(run.id)}>
-          <Square variant={variant(run)} size={11} /> {skillName(run.skill)} · {runWords(run, now / 1000)}
-        </button>
-      </li>)}
-    </ul>}
-    <ConversationControls chat={chat} state={state} onError={onError} />
-  </div>
-}
-
-/** Pause all, Resume all and Stop all of an Assistant conversation, in its work strip. Always shown; each is
- * enabled by the conversation's page state and sends the version it shows (a refusal brings the current state). */
-function ConversationControls({ chat, state, onError }: { chat: string; state?: ConversationState; onError: (message: string) => void }) {
-  const [pending, setPending] = useState<'pause' | 'resume' | 'stop' | null>(null)
-  const controls = state?.controls
-  const pausing = !!state && ((state.step ? state.step.status === 'pausing' : state.turn.status === 'pausing') || state.runs.some((run) => run.state === 'pausing'))
-  const act = async (action: 'pause' | 'resume' | 'stop') => {
-    setPending(action)
-    onError('')
-    try { await conversationAction(chat, action) } catch (reason) { onError((reason as Error).message) } finally { setPending(null) }
-  }
-  return <div className="conversation-controls" role="group" aria-label="This conversation's work">
-    <button type="button" className="btn btn-small" disabled={!controls?.pause_all || !!pending} onClick={() => act('pause')}
-      title="Pause every job of this conversation at its next checkpoint; the work is saved">
-      <PauseIcon size={14} /> <span>{pausing || pending === 'pause' ? 'Pausing…' : 'Pause all'}</span>
-    </button>
-    <button type="button" className="btn btn-small" disabled={!controls?.resume_all || !!pending} onClick={() => act('resume')}
-      title="Resume every paused job of this conversation">
-      <PlayIcon size={14} /> <span>{pending === 'resume' ? 'Resuming…' : 'Resume all'}</span>
-    </button>
-    <button type="button" className="btn btn-small btn-delete" disabled={!controls?.stop_all || !!pending} onClick={() => act('stop')}
-      title="Stop everything in this conversation for good. Jobs keep their saved work.">
-      <StopIcon size={14} /> <span>{pending === 'stop' ? 'Stopping…' : 'Stop all'}</span>
-    </button>
-  </div>
 }
 
 /** An Assistant conversation's title-bar state (7.5): "Answering" while a reply is being written, "Running" while
