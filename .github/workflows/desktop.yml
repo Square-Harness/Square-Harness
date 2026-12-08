@@ -153,6 +153,19 @@ jobs:
           cargo build --locked -p sqh-sandbox
           scratch="$RUNNER_TEMP/probe"; mkdir -m 700 "$scratch"
           target/debug/sqh-sandbox probe --scratch "$scratch" || true
+          if [ "$RUNNER_OS" = macOS ]; then
+            # Diagnosis of the Seatbelt profile: what a trivial program does under it, and what
+            # the system logged as denied.
+            target/debug/sqh-sandbox profile --scratch "$scratch"
+            /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true; echo "allow-default: $?"
+            target/debug/sqh-sandbox run --scratch "$scratch" -- /usr/bin/true; echo "true: $?"
+            target/debug/sqh-sandbox run --scratch "$scratch" -- /bin/echo hi; echo "echo: $?"
+            /usr/bin/sandbox-exec -p "$(target/debug/sqh-sandbox profile --scratch "$scratch")" /usr/bin/true; echo "direct: $?"
+            sleep 2
+            log show --last 2m --style compact --predicate 'sender == "Sandbox" OR subsystem == "com.apple.sandbox.reporting" OR eventMessage CONTAINS "deny"' | tail -60 || true
+            latest="$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1)"
+            [ -n "$latest" ] && head -c 4000 "$latest" || true
+          fi
           cargo test --locked -p sqh-sandbox -- --test-threads 2
 
   release:

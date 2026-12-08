@@ -557,6 +557,12 @@ fn main() {
             std::process::exit(if ok { 0 } else { UNAVAILABLE })
         }
         #[cfg(target_os = "macos")]
+        Some("profile") => {
+            // The Seatbelt profile a run with these folders gets (for diagnosis).
+            let job = parse(args, false);
+            print!("{}", platform::profile(&job.scratch, &job.read));
+        }
+        #[cfg(target_os = "macos")]
         Some("probe-inside") => {
             // Run by `probe` under the Seatbelt profile; prints what was refused.
             let outside = args.next().map(PathBuf::from).unwrap_or_else(|| usage());
