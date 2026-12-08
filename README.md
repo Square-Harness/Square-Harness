@@ -10,7 +10,7 @@ inspection. Around it, the same principles serve literature checks, literature
 reviews, manuscript reviews, explanations, LaTeX write-ups, the slides of a
 talk, figures and numerical experiments.
 
-**Version 1.1.0. Self-host first.** Run the model, harness and workspace on your own
+**Version 1.2.0. Self-host first.** Run the model, harness and workspace on your own
 computer or research server. This setup needs no model-provider API key.
 
 <img alt="A request typed on the start page of the Square Harness web app, the proof at work in the notebook, then the reviewed proof in the conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/demo.gif">
@@ -20,6 +20,16 @@ written and then reviewed in the notebook (about three minutes of work), and
 the reviewed proof in the conversation. The model here is DeepSeek V4.1 Flash,
 through the API trial route.* More at
 [squareharness.org](https://squareharness.org/).
+
+## What’s new in 1.2
+
+- **Memory.** The Assistant can remember your preferences and decisions from
+  one conversation to the next. In Memory, you can review, edit or delete
+  notes, or turn them off for one project or for all projects.
+- **Keep chatting while work runs.** Ask another question while a proof or
+  review runs in the background. The Assistant reports back in the same
+  conversation when the work is done. If it’s already writing a reply, it
+  reads your message as soon as that reply ends.
 
 ## Quick start
 
@@ -68,9 +78,8 @@ Mac. For smaller machines and other model servers, see the
 
 ## What it does
 
-- **Conversations**: ask in plain words. The Assistant answers, or starts
-  focused jobs and reads their results before continuing. Typing `@` calls a
-  skill yourself.
+- **Conversations.** Ask in plain words. The Assistant can answer directly
+  or start jobs in the background. Type `@` to choose a skill yourself.
 - **Prove**: solve, verify and repair, with every attempt kept.
 - **Proof Check**: is this proof correct? A verdict and located issues.
 - **Review** and **Typo**: a pre-submission report on the statements and proofs
@@ -97,8 +106,8 @@ model saw and wrote under `.mathagent/` in your folder. The
 
 ## The web app
 
-Version 1.1 has a new interface. A conversation opens on a start page that
-shows what the skills do. Each skill at work has a card in the conversation and
+A conversation opens on a start page that shows what the skills do.
+Each skill at work has a card in the conversation and
 a tab in the **notebook** beside it, where its steps, its reviews, the prompts
 the model was sent, and the PDFs and `.tex` files it writes open. Personalization
 offers four themes (Blue, Black, Paper, White), eight inks and a choice of

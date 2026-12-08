@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.2.0 — 2026-12-08
+
+**Memory** lets the Assistant carry preferences and project decisions from
+one conversation to the next. You can **keep chatting** while proofs,
+reviews and other jobs run in the background.
+
 - Kimi K3.1 Pro now lets OpenRouter choose among compatible providers as
   capacity changes. Unfinished proofs keep their original provider settings.
 

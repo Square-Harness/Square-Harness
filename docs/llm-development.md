@@ -186,7 +186,7 @@ simpler or equally simple, explicit about what it guarantees, and consistent
 with its surroundings. When a feature would make the code hard to reason about,
 propose a simpler version first.
 
-Version 1.1.0. At each release, also update `frontend/src/whatsNew.ts`: what is
+Version 1.2.0. At each release, also update `frontend/src/whatsNew.ts`: what is
 new in that version (major.minor), at most three items, shown under the skills on
 the start page; a version without an entry shows only its number, and an item's
 link may open a part of the interface but never call a skill.
