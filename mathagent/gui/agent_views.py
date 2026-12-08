@@ -32,7 +32,8 @@ def _progress(value):
 
 # A run's state in the lane vocabulary (the page tells paused from stopped by the lane's `run`).
 RUN_STATUS = {'waiting': 'waiting', 'running': 'running', 'pausing': 'running', 'paused': 'stopped',
-              'finished': 'finished', 'failed': 'failed', 'stopped': 'stopped'}
+              'finished': 'finished', 'failed': 'failed', 'stopped': 'stopped', 'scheduled': 'scheduled',
+              'proposed': 'proposed', 'cancelled': 'stopped'}
 
 
 def _status(card, child, parent_status, error, native, run=None):

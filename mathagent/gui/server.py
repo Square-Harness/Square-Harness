@@ -1723,12 +1723,25 @@ def _run_states(chat, live=None):
     records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
     named = {item.get('run') for item in chat['transcript'] if isinstance(item, dict) and item.get('run')}
     states = {}
+    seen_all = [runs.effective(record, runs.BOOT, True if live is None else bool(live(record)))
+                for record in records.values() if isinstance(record, dict)]
+    open_records = [record for record in seen_all if record.get('state') not in runs.FINAL]
+    starting = Hub._starting_runs(chat)
     for rid in named:
         record = records.get(rid)
         if not isinstance(record, dict):
             continue
-        seen = runs.summary(runs.effective(record, runs.BOOT, True if live is None else bool(live(record))))
-        states[rid] = {key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested')}
+        effective = runs.effective(record, runs.BOOT, True if live is None else bool(live(record)))
+        seen = runs.summary(effective)
+        states[rid] = {key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested', 'version', 'offer',
+                                                  'exact')}
+        states[rid]['actions'] = runs.actions(effective, open_records, starting=rid in starting)
+        # The runs a scheduled record waits for, for the card's "Starts after r5 Proof (running)" line.
+        states[rid]['after'] = [{'id': other, 'skill': (records.get(other) or {}).get('skill'),
+                                 'state': runs.effective(records[other], runs.BOOT,
+                                                         True if live is None else bool(live(records[other]))).get('state')
+                                 if isinstance(records.get(other), dict) else 'finished'}
+                                for other in seen['after']]
         target = seen.get('target')
         if target and seen.get('state') == 'waiting':
             # A run waiting for a file another run writes: the file and that run, for the card's line.

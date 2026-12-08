@@ -27,22 +27,31 @@ class Busy(Exception):
     """A task has no available slot, or its conversation is already active."""
 
 
-STATES = ('waiting', 'running', 'pausing', 'paused', 'finished', 'failed', 'stopped')
-FINAL = ('finished', 'failed', 'stopped')
-ACTIVE = ('waiting', 'running', 'pausing')
+STATES = ('proposed', 'scheduled', 'waiting', 'running', 'pausing', 'paused', 'finished', 'failed', 'stopped',
+          'cancelled')
+FINAL = ('finished', 'failed', 'stopped', 'cancelled')
+ACTIVE = ('waiting', 'running', 'pausing')          # what a process carries
+PLANNED = ('proposed', 'scheduled')                 # not started (stage 3): a proposal, or work scheduled after runs
 # `after_turn` and `set_aside` are only read (records saved before stage 2): nothing writes them any more.
-REASONS = ('slot', 'resume', 'user', 'interrupted', 'retryable_error', 'error', 'file', 'after_turn', 'set_aside')
+# Planned records: `after` (waits for the runs in `after`), `due` (they have ended, or Run now: a step must start it),
+# `predecessor_stopped` (one of them was stopped or cancelled by itself: it waits for the user); cancelled ones:
+# `expired` (a proposal the user moved past), `skipped` (an investigation task its plan skipped), `user`.
+REASONS = ('slot', 'resume', 'user', 'interrupted', 'retryable_error', 'error', 'file', 'after_turn', 'set_aside',
+           'after', 'due', 'predecessor_stopped', 'expired', 'skipped')
 KINDS = ('delegated', 'card', 'page', 'investigation')
 EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', 'pause_by_itself', 'resume',
-          'orphaned', 'reconcile', 'wait_file')
+          'orphaned', 'reconcile', 'wait_file', 'propose', 'schedule', 'due', 'hold_after', 'start', 'cancel')
 # Fields a record may hold. A record never carries context, notes or tool results (see the module docstring).
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
-          'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage')
+          'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage',
+          'after', 'action', 'brief', 'exact', 'offer', 'version')
 
 MESSAGES = {'final': 'This job has already ended.', 'not_paused': 'This job is not paused.',
             'not_running': 'This job is already paused.', 'already_pausing': 'This job is already pausing.',
-            'impossible': 'This change does not apply to the job in its present state.'}
+            'impossible': 'This change does not apply to the job in its present state.',
+            'not_started': 'This job has not started yet.', 'not_planned': 'This job has already started or ended.',
+            'stale': 'This card changed. It now shows the job\'s current state.'}
 
 # The research skills whose jobs live under .mathagent/research.
 RESEARCH_MODES = ('literature', 'referee', 'detailed_review', 'typo_check', 'quick_review', 'writeup', 'summarize')
@@ -108,23 +117,73 @@ def _stopped_or(record, state, reason, now, error=None):
         _end(record, state, reason, now, error)
 
 
-def transition(record, event, *, reason=None, error=None, value=None, result=None, target=None, now, boot):
-    """Return (new record, runtime actions) or raise Refused. Pure: never mutates ``record``.
+def _initial(new, now):
+    new.update(error=None, stop_requested=False, created_at=now, started_at=None, running_since=None, ended_at=None,
+               seconds=0, value=None, result=None, target=None)
+
+
+def transition(record, event, *, reason=None, error=None, value=None, result=None, target=None, after=None, now, boot):
+    """Return (new record, runtime actions) or raise Refused. Pure: never mutates ``record``. Every new record has
+    its ``version`` one higher than the old one (the run buttons send it back, 2.5 of the stage-3 specification).
 
     The caller passes the effective record (``effective``). Runtime actions are performed by the caller after the
     write succeeded: ``admit``, ``cancel``, ``kill``, ``withdraw``, ``resume_carrier``."""
+    new, actions = _transition(record, event, reason=reason, error=error, value=value, result=result, target=target,
+                               after=after, now=now, boot=boot)
+    new['version'] = int((record or {}).get('version') or 0) + 1
+    return new, actions
+
+
+def _transition(record, event, *, reason, error, value, result, target, after, now, boot):
     state = (record or {}).get('state')
     new = copy.deepcopy(record) if record else {}
     actions = ()
     if event == 'create':
         if record and state:
             raise Refused('impossible')
-        new.update(state='waiting', reason=reason or 'slot', error=None, stop_requested=False, boot=boot,
-                   created_at=now, started_at=None, running_since=None, ended_at=None, seconds=0,
-                   value=None, result=None, target=None)
+        _initial(new, now)
+        new.update(state='waiting', reason=reason or 'slot', boot=boot)
         actions = ('admit',)
+    elif event == 'propose':
+        if record and state:
+            raise Refused('impossible')
+        _initial(new, now)
+        new.update(state='proposed', reason=None, boot=None)
+    elif event == 'schedule':
+        if record and state and state != 'proposed':
+            raise Refused('not_planned' if state not in FINAL else 'final')
+        if not state:
+            _initial(new, now)
+            new['boot'] = None
+        new.update(state='scheduled', reason='after', after=list(after or []))
     elif state in FINAL:
         raise Refused('final')
+    elif state in PLANNED:
+        if event == 'due':
+            if state != 'scheduled' or new.get('reason') == 'due':
+                raise Refused('impossible')
+            new.update(reason='due')
+        elif event == 'hold_after':
+            if state != 'scheduled' or new.get('reason') != 'after':
+                raise Refused('impossible')
+            new.update(reason='predecessor_stopped')
+        elif event == 'start':
+            new.update(state='waiting', reason='slot', boot=boot, stop_requested=False, error=None)
+            actions = ('admit',)
+        elif event == 'cancel':
+            new.update(state='cancelled', reason=reason or 'user', ended_at=now)
+        elif event == 'stop':
+            if state == 'proposed':
+                raise Refused('not_started')  # Stop all leaves proposals open (7.3)
+            new.update(state='stopped', reason='user', ended_at=now)  # nothing carries it: no withdraw
+        elif event == 'pause':
+            raise Refused('not_started')
+        elif event == 'resume':
+            raise Refused('not_paused')
+        else:
+            raise Refused('impossible')
+    elif event in ('start', 'cancel', 'due', 'hold_after'):
+        raise Refused('not_planned')
     elif event == 'admit':
         if state != 'waiting':
             raise Refused('impossible')
@@ -238,7 +297,9 @@ def summary(record):
             'started_at': record.get('started_at'), 'ended_at': record.get('ended_at'),
             'seconds': record.get('seconds') or 0,
             'target': ({'path': record['target'].get('path'), 'holder': record['target'].get('holder')}
-                       if isinstance(record.get('target'), dict) else None)}
+                       if isinstance(record.get('target'), dict) else None),
+            'after': [str(rid) for rid in record.get('after') or [] if isinstance(rid, str)],
+            'version': int(record.get('version') or 0), 'offer': record.get('offer'), 'exact': bool(record.get('exact'))}
 
 
 def resumable_by_all(record, turn=None):
@@ -255,9 +316,36 @@ def controls(turn, runs):
     pause_all = bool(live) or any(r.get('state') in ('waiting', 'running') for r in runs)
     pausing = any(r.get('state') == 'pausing' for r in runs) or turn.get('status') == 'pausing'
     resume_all = not pausing and (bool(turn.get('resumable')) or any(resumable_by_all(r, turn) for r in runs))
+    # Stop all also stops scheduled work; it leaves proposals open (7.3 of the stage-3 specification).
     stop_all = (pause_all or resume_all or bool(turn.get('live'))
-                or any(r.get('state') == 'pausing' and not r.get('stop_requested') for r in runs))
+                or any(r.get('state') == 'pausing' and not r.get('stop_requested') for r in runs)
+                or any(r.get('state') == 'scheduled' for r in runs))
     return {'pause_all': pause_all, 'resume_all': resume_all, 'stop_all': stop_all}
+
+
+# What another record must be doing for "Start after the current work" to be offered, and what it waits for (Q2).
+CURRENT_WORK = ('waiting', 'running', 'pausing', 'paused', 'scheduled')
+
+
+def actions(record, records, *, starting=False):
+    """The buttons a run's card offers (2.3 of the stage-3 specification), from its effective state. ``records``:
+    the conversation's effective records; ``starting``: a scheduled record that is due already has its `due` event
+    (or its start message) pending, so it is being started."""
+    state = record.get('state')
+    origin = (record.get('origin') or {}).get('by')
+    if state == 'proposed':
+        if record.get('offer') == 'open_problem':
+            return ['start']
+        busy = any(other.get('id') != record.get('id') and other.get('state') in CURRENT_WORK
+                   for other in records)
+        return ['start', *(['start_after'] if busy else []), 'dismiss']
+    if state == 'scheduled' and origin != 'investigation':
+        if record.get('reason') == 'due' and starting:
+            return ['cancel']
+        return ['run_now', 'cancel']
+    if state == 'waiting' and origin != 'investigation':
+        return ['cancel']
+    return []
 
 
 # -- records derived from conversations saved before runs existed (lazy migration) -----------------------------

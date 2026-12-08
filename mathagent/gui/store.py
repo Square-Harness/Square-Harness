@@ -1926,7 +1926,8 @@ def _update_card(item, fields):
 BOOT = runs.BOOT
 # A route card's status word in the conversation text, for a card with a run (conversation_text).
 _RUN_CARD_STATUS = {'waiting': 'queued', 'running': 'started', 'pausing': 'started', 'paused': 'stopped',
-                    'finished': 'done', 'failed': 'failed', 'stopped': 'stopped'}
+                    'finished': 'done', 'failed': 'failed', 'stopped': 'stopped', 'proposed': 'proposed',
+                    'scheduled': 'scheduled', 'cancelled': 'cancelled'}
 
 
 def run_records(chat):
@@ -1955,7 +1956,7 @@ def _ensure_runs(chat, live=None):
         if record.get('state') in runs.ACTIVE:
             seen = runs.effective(record, BOOT, True if live is None else bool(live(chat, record)))
             if seen is not record:
-                chat['runs'][rid] = {**seen, 'updated_at': _now()}
+                chat['runs'][rid] = {**seen, 'updated_at': _now(), 'version': int(seen.get('version') or 0) + 1}
                 changed = True
     if changed:
         _bump(chat)
@@ -1971,12 +1972,15 @@ def _run_card(chat, run_id):
     return None, None
 
 
-def _apply(chat, run_id, event, kwargs):
+def _apply(chat, run_id, event, kwargs, expect=None):
     """One transition on a loaded chat. Returns (record, actions); raises runs.Refused, except for a change that
-    cannot happen in this state (code `impossible`), which is logged and leaves the record unchanged."""
+    cannot happen in this state (code `impossible`), which is logged and leaves the record unchanged. `expect`: the
+    version a run button saw; another version raises runs.Refused('stale') (never treated as `impossible`)."""
     record = chat['runs'].get(run_id)
     if record is None:
         raise NotFound('Unknown run')
+    if expect is not None and int(record.get('version') or 0) != expect:
+        raise runs.Refused('stale')
     try:
         new, actions = runs.transition(record, event, now=_now(), boot=BOOT, **kwargs)
     except runs.Refused as exc:
@@ -2183,6 +2187,205 @@ def run_for_child(root, chat_id, child_id):
     return max(found, key=lambda r: int(str(r['id'])[1:] or 0)) if found else None
 
 
+# -- planned runs: proposals and scheduled work (stage 3) -------------------------------------------------------------
+
+def _rid_number(rid):
+    try:
+        return int(str(rid)[1:])
+    except ValueError:
+        return 0
+
+
+def _settle_scheduled(chat):
+    """W9, in the caller's write: every scheduled record (not an investigation's) whose predecessors (`after`) have all
+    ended becomes due, with a `due` event for its chain (None when it has no open chain: the start-message path); one
+    whose predecessor was stopped or cancelled waits for the user (`hold_after`). A paused predecessor keeps it
+    waiting. An id that names no record counts as finished. Repeated until nothing changes."""
+    records = chat.get('runs') if isinstance(chat.get('runs'), dict) else None
+    if not records:
+        return
+    changed = True
+    while changed:
+        changed = False
+        for rid in sorted(records, key=_rid_number):
+            record = records[rid]
+            if (record.get('state') != 'scheduled' or record.get('reason') != 'after'
+                    or (record.get('origin') or {}).get('by') == 'investigation'):
+                continue
+            before = [records.get(other) for other in record.get('after') or []]
+            states = [(other or {}).get('state', 'finished') for other in before]
+            if any(state not in runs.FINAL for state in states):
+                continue
+            if any(state in ('stopped', 'cancelled') for state in states):
+                _apply(chat, rid, 'hold_after', {})
+            else:
+                _apply(chat, rid, 'due', {})
+                push_event(chat, 'due', _due_chain(chat, records[rid]), run=rid)
+            changed = True
+
+
+def _due_chain(chat, record):
+    """The chain a due record wakes: its own when that chain is still open, else None (a start message, 3.3)."""
+    state = chain_state(chat, record.get('for'))
+    return record.get('for') if state is not None and state.get('status') not in CLOSED_CHAIN else None
+
+
+def _same_planned(records, origin):
+    """A planned record made by the same call (a crash between its write and the tool result's save, 10.2)."""
+    key = {k: origin.get(k) for k in ('by', 'chain', 'call', 'task', 'child') if origin.get(k) is not None}
+    if len(key) < 2:
+        return None
+    return next((r for r in records.values() if isinstance(r.get('origin'), dict)
+                 and all(r['origin'].get(k) == v for k, v in key.items())), None)
+
+
+def planned_action(record):
+    """What a planned record will run: its `action`, or one rebuilt from a record saved without it."""
+    action = record.get('action') if isinstance(record.get('action'), dict) else None
+    return copy.deepcopy(action) if action else {
+        'mode': record.get('skill'), 'request': record.get('request') or '', 'files': list(record.get('files') or []),
+        'effort': record.get('effort')}
+
+
+@_locked_chat
+def create_planned(root, chat_id, specs, *, live=None, items=()):
+    """W14: planned records and their cards in one write. Each spec: {event: 'propose'|'schedule', action, origin,
+    for, after, exact, offer, card (fields, or None for no card)}. A spec whose origin names a call (or a routing task,
+    or an investigation child) that already made a record returns that record (nothing is created twice). `items`:
+    transcript items appended first. Returns (chat, [records])."""
+    chat = load_chat(root, chat_id)
+    records = _ensure_runs(chat, live)
+    chat['transcript'].extend(dict(item) for item in items)
+    made = []
+    stamp = _now()
+    for spec in specs:
+        origin = copy.deepcopy(spec.get('origin') or {})
+        found = _same_planned(records, origin)
+        if found is not None:
+            made.append(found)
+            continue
+        action = copy.deepcopy(spec['action'])
+        mode = action.get('mode') or 'explore'
+        sequence = (chat.get('run_seq') or 0) + 1
+        rid = f'r{sequence}'
+        base = {'id': rid, 'kind': 'delegated', 'skill': mode, 'request': action.get('request') or '',
+                'effort': action.get('effort'), 'files': list(action.get('files') or []), 'model': None,
+                'origin': origin, 'for': spec.get('for'), 'action': action, 'exact': bool(spec.get('exact')),
+                'offer': spec.get('offer'), 'job': {'kind': runs.job_kind(mode), 'id': None}}
+        record, _ = runs.transition(base, spec.get('event') or 'propose', after=spec.get('after'), now=stamp, boot=BOOT)
+        records[rid] = record
+        chat['run_seq'] = sequence
+        card = spec.get('card')
+        if card is not None:
+            chat['transcript'].append({'role': 'route', 'status': record['state'], 'mode': mode,
+                                       'request': action.get('request') or '', 'files': list(action.get('files') or []),
+                                       'effort': action.get('effort'), 'reason': action.get('reason'), 'planned': True,
+                                       'time': stamp, **card, 'run': rid})
+        made.append(record)
+    _settle_chains(chat)
+    _bump(chat)
+    _save_chat(root, chat)
+    return chat, [copy.deepcopy(chat['runs'][r['id']]) for r in made]
+
+
+@_locked_chat
+def start_planned(root, chat_id, run_id, fields, card_fields, *, version=None, live=None, on_id=None):
+    """W10: a proposed or scheduled record starts as an ordinary delegated run of the step that starts it: `start`,
+    with its `model`, `job`, `checkpoint`, `frozen`, `origin` (the former one kept as `planned`), `for` and `brief`
+    (the fields given), and its card turned into a working card (`card_fields`, `orchestrated`). Raises runs.Refused
+    when it is no longer planned (or `version` differs). Returns (chat, record)."""
+    chat = load_chat(root, chat_id)
+    _ensure_runs(chat, live)
+    record = chat['runs'].get(run_id)
+    if record is None:
+        raise NotFound('Unknown run')
+    if record.get('state') not in runs.PLANNED:
+        raise runs.Refused('not_planned' if record.get('state') not in runs.FINAL else 'final')
+    if on_id is not None:
+        on_id(run_id)
+    before = record.get('origin')
+    new, _ = _apply(chat, run_id, 'start', {}, expect=version)
+    for key, value in fields.items():
+        if key in runs.FIELDS and key not in ('state', 'reason', 'error', 'stop_requested', 'version'):
+            new[key] = copy.deepcopy(value)
+    if isinstance(new.get('origin'), dict) and before and new['origin'] is not before:
+        new['origin'].setdefault('planned', copy.deepcopy(before))
+    index, item = _run_card(chat, run_id)
+    if item is not None:
+        _update_card(item, {**card_fields, 'orchestrated': True})
+        if isinstance(new.get('checkpoint'), dict):
+            new['checkpoint']['card_index'] = index
+            new['checkpoint']['run'] = run_id
+    # A `due` event still pending for it has nothing left to start.
+    chat['inbox'] = [e for e in inbox(chat) if not (e.get('kind') == 'due' and e.get('run') == run_id)]
+    _settle_chains(chat)
+    _bump(chat)
+    _save_chat(root, chat)
+    return chat, copy.deepcopy(new)
+
+
+@_locked_chat
+def run_change(root, chat_id, run_id, event, *, version=None, kwargs=None, card=None, events=(), expire=None,
+               live=None):
+    """W13: a run button's write. The version check (`version`), the transition, the card, the events (kind, chain,
+    fields), the expiry of the other proposals (`expire`: the run ids to keep), the scheduled runs settled, in one
+    write. Raises runs.Refused (`stale` on another version). Returns (chat, record, actions)."""
+    chat = load_chat(root, chat_id)
+    _ensure_runs(chat, live)
+    before = chat['runs'].get(run_id)
+    if before is None:
+        raise NotFound('Unknown run')
+    if version is not None and int(before.get('version') or 0) != version:
+        raise runs.Refused('stale')
+    if event is not None:
+        record, actions = _apply(chat, run_id, event, kwargs or {})
+        if record is before:
+            raise runs.Refused('impossible')
+    else:
+        record, actions = before, ()
+    if card:
+        _, item = _run_card(chat, run_id)
+        if item is not None:
+            _update_card(item, card)
+    for kind, chain, fields in events:
+        push_event(chat, kind, chain, **(fields or {}))
+    if expire is not None:
+        expire_proposals(chat, _now(), keep=expire)
+    _settle_chains(chat)
+    _bump(chat)
+    _save_chat(root, chat, touch=bool(card))
+    return chat, copy.deepcopy(chat['runs'][run_id]), actions
+
+
+def due_runs(chat, chain_id):
+    """The records of a chain that are due (`scheduled/due`), in id order. Read-only."""
+    return [copy.deepcopy(r) for rid, r in sorted(run_records(chat).items(), key=lambda kv: _rid_number(kv[0]))
+            if r.get('for') == chain_id and r.get('state') == 'scheduled' and r.get('reason') == 'due']
+
+
+def open_offer(chat, before):
+    """The newest open-problem offer still proposed and made before `before` (an ISO time), or None. Read-only."""
+    found = [r for r in run_records(chat).values() if r.get('state') == 'proposed' and r.get('offer') == 'open_problem'
+             and (before is None or str(r.get('created_at') or '') < str(before))]
+    return copy.deepcopy(max(found, key=lambda r: _rid_number(r.get('id')))) if found else None
+
+
+def expire_proposals(chat, before, keep=()):
+    """In the caller's write: every proposal made before `before` and not in `keep` is cancelled `expired`; its card
+    says so (P11: only on the user's own acts). Returns the expired ids."""
+    expired = []
+    for rid, record in list(run_records(chat).items()):
+        if (record.get('state') != 'proposed' or rid in set(keep or ())
+                or (before is not None and str(record.get('created_at') or '') >= str(before))):
+            continue
+        _apply(chat, rid, 'cancel', {'reason': 'expired'})
+        _, item = _run_card(chat, rid)
+        if item is not None:
+            _update_card(item, {'status': 'cancelled', 'expired': True})
+        expired.append(rid)
+    return expired
+
+
 @_locked_chat
 def bump_state_version(root, chat_id):
     """Count a change of the conversation's live state that no other write records (a turn registered, pausing,
@@ -2199,7 +2402,7 @@ def _stop_turn_runs(chat, turn_id, live=None):
     records = _ensure_runs(chat, live)
     for rid, record in list(records.items()):
         if (record.get('kind') in ('delegated', 'investigation') and record.get('for') == turn_id
-                and record.get('state') in ('waiting', 'paused')):
+                and record.get('state') in ('waiting', 'paused', 'scheduled')):
             _apply(chat, rid, 'stop', {})
     _bump(chat)
 
@@ -2514,7 +2717,9 @@ def _set_chain(chat, state):
 
 def _settle_chains(chat):
     """Close the waiting chains that have nothing left (no open run, no pending event): `complete` when they
-    committed a reply, else `stopped`. A closed chain in `chains` is archived and leaves it (W6)."""
+    committed a reply, else `stopped`. A closed chain in `chains` is archived and leaves it (W6). Scheduled runs whose
+    predecessors have ended become due first, in the same write (W9, `_settle_scheduled`)."""
+    _settle_scheduled(chat)
     chains = _chain_map(chat)
     for state in [chat.get('assistant_state') or {}, *list(chains.values())]:
         if not isinstance(state, dict) or state.get('status') != 'waiting' or chain_open(chat, {**state, 'status': 'complete'}):

@@ -1500,8 +1500,8 @@ class Hub:
             return any(r.get('state') in ('waiting', 'running') for r in seen.values())
         step = self.loop.step_task(chat_id)
         live_chain = getattr(step, 'chain', None) if step is not None else None
-        return (any(r.get('state') not in runs.FINAL and not (r.get('state') == 'pausing' and r.get('stop_requested'))
-                    for r in seen.values())
+        return (any(r.get('state') not in (*runs.FINAL, 'proposed')
+                    and not (r.get('state') == 'pausing' and r.get('stop_requested')) for r in seen.values())
                 or any(c.get('status') in store.PAUSED and c['id'] != live_chain for c in store.open_chains(chat)))
 
     def _control_one(self, chat_id, run, action):
@@ -1513,6 +1513,8 @@ class Hub:
         current = record.get('state')
         if current in runs.FINAL:
             raise ValueError(f'Run {run} has already ended ({current}).')
+        if current in runs.PLANNED:
+            raise ValueError(f'{run} has not started: cancel it with cancel_run.')
         if action == 'stop' and current == 'pausing' and record.get('stop_requested'):
             raise ValueError(f'Run {run} is already stopping.')
         delegated = record.get('kind') == 'delegated'
@@ -1619,9 +1621,12 @@ class Hub:
         live_chain = getattr(step, 'chain', None) if live else None
         changes = []
         for rid, r in seen.items():
-            if r.get('state') in runs.FINAL or (r.get('state') == 'pausing' and r.get('stop_requested')):
-                continue
+            if (r.get('state') in runs.FINAL or r.get('state') == 'proposed'
+                    or (r.get('state') == 'pausing' and r.get('stop_requested'))):
+                continue  # proposals stay open (Q4); scheduled work stops with the rest
             card = None
+            if r.get('state') == 'scheduled':
+                card = {'status': 'stopped'}
             if r.get('kind') != 'delegated' and r.get('state') in ('waiting', 'paused'):
                 card = {'status': 'cancelled' if r.get('state') == 'waiting' else 'stopped'}
             changes.append((rid, 'stop', {}, card))
@@ -1765,9 +1770,11 @@ class Hub:
                 'investigation': store.investigation_chain(chat) is not None}
         open_runs = sorted((r for r in records if r.get('state') not in runs.FINAL),
                            key=lambda r: int(str(r.get('id', 'r0'))[1:] or 0))
-        listed = [{**runs.summary(r), 'actions': {'resume': runs.resumable_by_all(r, turn), 'continue': False}}
-                  for r in open_runs]
         pending = store.inbox(chat)
+        starting = self._starting_runs(chat, pending)
+        listed = [{**runs.summary(r), 'actions': {'resume': runs.resumable_by_all(r, turn), 'continue': False},
+                   'run_actions': runs.actions(r, open_runs, starting=r.get('id') in starting)}
+                  for r in open_runs]
         held = {c.get('id') for c in chains if c.get('held')}
         listed_chains = [{'id': c.get('id'), 'status': c.get('status'), 'held': bool(c.get('held')),
                           'runs': [r['id'] for r in open_runs if r.get('for') == c.get('id')]} for c in chains]
@@ -1785,7 +1792,20 @@ class Hub:
                 'inbox': {'pending': sum(e.get('chain') not in held for e in pending),
                           'held': sum(e.get('chain') in held for e in pending)},
                 'controls': runs.controls(turn, open_runs),
+                'counts': {'proposed': sum(r.get('state') == 'proposed' for r in open_runs),
+                           'scheduled': sum(r.get('state') == 'scheduled' for r in open_runs),
+                           'due': sum(r.get('state') == 'scheduled' and r.get('reason') == 'due' for r in open_runs)},
                 'busy': busy, 'busy_since': since[0] if busy and since else None}
+
+    @staticmethod
+    def _starting_runs(chat, pending=None):
+        """The due records being started: a `due` event of theirs is pending, or the start message of the chain they
+        now belong to waits in the inbox (the card shows "Starting…" and offers no Run now)."""
+        pending = store.inbox(chat) if pending is None else pending
+        due = {e.get('run') for e in pending if e.get('kind') == 'due'}
+        messages = {e.get('chain') for e in pending if e.get('kind') == 'message'}
+        return due | {rid for rid, r in store.run_records(chat).items() if r.get('state') == 'scheduled'
+                      and r.get('reason') == 'due' and r.get('for') in messages}
 
     def _publish_runs(self, chat_id, chat=None):
         """Send the conversation's page state after a change of its runs or of its live turn."""
