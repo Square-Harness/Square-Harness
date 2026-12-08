@@ -107,7 +107,9 @@ fn ask(app: &AppHandle<Wry>, update: Update) {
     let notes = update
         .body
         .as_deref()
-        .map(|b| format!("\n\n{}", b.trim()))
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(|b| format!("\n\n{b}"))
         .unwrap_or_default();
     let message = format!(
         "Square Harness {} is available (you have {}).{notes}\n\nDownload it now? Running work is \
