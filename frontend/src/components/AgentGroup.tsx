@@ -7,11 +7,11 @@ import { activeAgent, agentLabels, agentSquares, deriveAgents, skillName, stamp,
 import { count, duration, elapsed, plural } from '../format'
 import { coverOf, MODE_CALLS } from '../modeCalls'
 import { fileTabKey, openFile, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
-import { useApp, useNow, useTick } from '../store'
+import { runAction, useApp, useNow, useTick } from '../store'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
 import { candidateLook, proofLook, researchLook } from './Square'
-import { BackIcon, ChevronIcon } from './Icons'
+import { BackIcon, ChevronIcon, CloseIcon } from './Icons'
 import { Glyph } from './Glyph'
 import { changesId, RevisionActions } from './Changes'
 import { DocumentActions, hasDocument, JobDownloads, writeupFiles } from './JobDownloads'
@@ -358,7 +358,7 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
       const a = stamp(lane.started_at), b = laneEnd(lane, now)
       const timed = Number.isFinite(a) && Number.isFinite(b)
       const working = lane.status === 'running'
-      return <li key={lane.id} className={'agent-lane agent-lane-' + lane.status}>
+      return <li key={lane.id} className={'agent-lane agent-lane-' + lane.status} data-run={lane.run?.id}>
         <SkillCover mode={lane.mode} />
         <div className="agent-lane-copy">
           <span className="agent-lane-head">
@@ -372,6 +372,7 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
           {lane.notebook && <NotebookAction lane={lane} />}
           <LaneDocuments lane={lane} />
           {active && chatId && lane.status === 'finished' && lane.answer_id && <EarlyAnswer chat={chatId} lane={lane} />}
+          {chatId && lane.status === 'waiting' && lane.run && <WaitingCancel chat={chatId} run={lane.run.id} />}
         </div>
         <span className="agent-state"><Square variant={lane.result.variant} size={13} />
           {lane.status === 'finished' ? lane.result.label : lane.stateLabel}
@@ -477,6 +478,26 @@ function timeline(lane: AgentLane, current: Activity[]) {
   return [...observations.values()].sort((a, b) => a.time - b.time)
 }
 
+/** A waiting lane's Cancel (7.1 of the stage-3 specification): shown while its run offers it, with the run's version. */
+function WaitingCancel({ chat, run }: { chat: string; run: string }) {
+  const app = useApp()
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const summary = app.conversationStates[chat]?.runs.find((item) => item.id === run)
+  if (!summary?.run_actions?.includes('cancel')) return null
+  const cancel = async () => {
+    setPending(true)
+    setError('')
+    try { await runAction(chat, run, 'cancel', summary.version ?? 0) } catch (reason) { setError((reason as Error).message) }
+    finally { setPending(false) }
+  }
+  return <span className="agent-lane-cancel">
+    <button type="button" className="btn btn-small" disabled={pending} title="Do not start it" onClick={() => void cancel()}>
+      <CloseIcon size={14} /> Cancel</button>
+    <ErrorNote>{error}</ErrorNote>
+  </span>
+}
+
 function TaskList({ title, lanes, onSelect }: { title: string; lanes: AgentLane[]; onSelect: (id: string) => void }) {
   if (!lanes.length) return null
   return <section className="agent-task-section"><h3>{title}</h3>
@@ -516,8 +537,9 @@ export function AgentsTab({ chat, selected, onSelect }: { chat: Chat; selected: 
   if (!selected) return <div className="agent-inspector" ref={inspector}>
     <TaskList title="Working now" lanes={lanes.filter(l => l.status === 'running')} onSelect={onSelect} />
     <TaskList title="Waiting" lanes={lanes.filter(l => l.status === 'waiting')} onSelect={onSelect} />
+    <TaskList title="Scheduled" lanes={lanes.filter(l => l.status === 'scheduled')} onSelect={onSelect} />
     <WaitingForResults tasks={chat.waiting_for_results} />
-    <TaskList title="Finished" lanes={lanes.filter(l => !activeAgent(l)).sort((a, b) =>
+    <TaskList title="Finished" lanes={lanes.filter(l => !activeAgent(l) && l.status !== 'scheduled').sort((a, b) =>
       (stamp(b.ended_at || b.started_at) || 0) - (stamp(a.ended_at || a.started_at) || 0))} onSelect={onSelect} />
   </div>
   const events = lane ? timeline(lane, task?.activity || []) : []

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, TranscriptItem } from './api'
+import type { Agent, AgentStatus, Chat, ProofListItem, ResearchListItem, RunSummary, TranscriptItem } from './api'
 import { proofLook, researchLook, type Variant } from './components/Square'
 import { conversationAnswers, literatureReviewLink, literatureReviewState, researchModeName } from './outputs'
 import { href, PAGE_MODES, type NotebookPage, type PageMode } from './router'
@@ -10,14 +10,38 @@ import { PHASES, workProgressText } from './workProgress'
 import { activityCaption, taskNotice, workNotice } from './workNotice'
 
 export const agentLabels: Record<AgentStatus, string> = {
-  waiting: 'Waiting', running: 'Working', finished: 'Done', failed: 'Interrupted', stopped: 'Stopped',
+  scheduled: 'Scheduled', waiting: 'Waiting', running: 'Working', finished: 'Done', failed: 'Interrupted', stopped: 'Stopped',
 }
 // A worker stopped because the person paused or stopped the work is drawn as a pause, in the neutral colour: red is
 // for failures only.
 export const agentSquares: Record<AgentStatus, Variant> = {
-  waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'paused',
+  scheduled: 'ready', waiting: 'waiting', running: 'running', finished: 'complete', failed: 'halted', stopped: 'paused',
 }
 export const skillName = researchModeName
+
+/** What an open run of an Assistant conversation is doing, in a few words (its work strip chip, Parallel work):
+ * "running 3 min", "waiting for a slot", "waits for r4 (writing paper.tex)", "paused", "scheduled after r5", "due".
+ * `now`: seconds, for a running time. */
+export function runWords(run: RunSummary, now?: number) {
+  if (run.state === 'running') {
+    const since = run.started_at ? Date.parse(run.started_at) / 1000 : null
+    return 'running' + (now && since ? ` ${Math.max(0, Math.floor((now - since) / 60))} min` : '')
+  }
+  if (run.state === 'pausing') return run.stop_requested ? 'stopping' : 'pausing'
+  if (run.state === 'paused') return 'paused'
+  if (run.state === 'waiting') {
+    if (run.reason === 'file' && run.target) return `waits for ${run.target.holder || 'another run'}`
+      + (run.target.path ? ` (writing ${run.target.path.split('/').pop()})` : '')
+    return run.reason === 'slot' ? 'waiting for a slot' : 'waiting'
+  }
+  if (run.state === 'scheduled') {
+    if (run.reason === 'due') return 'due'
+    if (run.reason === 'predecessor_stopped') return 'waiting for you'
+    return run.after?.length ? `scheduled after ${run.after.join(', ')}` : 'scheduled'
+  }
+  if (run.state === 'proposed') return 'proposed'
+  return run.state
+}
 const summaryStages: Record<string, string> = {
   scope: 'Reading the conversation', plan: 'Planning the summary', outline: 'Outlining the summary',
   section: 'Writing the summary', write: 'Writing the summary', draft: 'Writing the summary',
@@ -74,7 +98,10 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume all continues it'
       : run.reason === 'retryable_error' ? 'Paused: ' + (run.error?.message || 'the model stopped answering')
       : 'Paused with the conversation; Resume all continues it'
+    if (status === 'scheduled') look = { label: run?.reason === 'due' ? 'Due' : run?.reason === 'predecessor_stopped'
+      ? 'Waiting for you' : run?.after?.length ? 'Scheduled after ' + run.after.join(', ') : 'Scheduled', variant: 'ready' }
     const step = run?.state === 'pausing' ? 'Pausing…'
+      : status === 'scheduled' ? look.label
       : status === 'waiting' ? 'Waiting to start'
       : pausedHere && look.variant === 'paused' ? pausedStep
       : operational ? (agent.error?.code === 'worker_budget_exhausted' ? '' : taskNotice(agent.error?.message || agent.outcome || '', chat.investigation?.tasks || []))

@@ -670,7 +670,7 @@ def chats(h, body):
     if len(query) > 200:
         raise ValueError('Search for at most 200 characters')
     search = {} if query else None
-    rows = store.list_chats(hub.root, hub.base, query=query or None, search=search)
+    rows = store.list_chats(hub.root, hub.base, query=query or None, search=search, live=hub.runs.live_check)
     live = {t.target for t in hub.active_tasks() if t.kind == 'chat'}
     for row in rows:
         if row['id'] not in live:

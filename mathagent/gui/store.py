@@ -1268,9 +1268,32 @@ def _chat_match(path, chat, file_version, query, search):
     return None
 
 
-def list_chats(root, templates_root=None, *, query=None, search=None):
+def chat_work(chat, live=None):
+    """An Assistant conversation's work for its chat-list row (7.5 of the stage-3 specification), from the effective
+    records: {running: [skill, …], waiting, paused, scheduled, due}; None when it has no record open."""
+    records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
+    work = {'running': [], 'waiting': 0, 'paused': 0, 'scheduled': 0, 'due': 0}
+    for record in records.values():
+        if not isinstance(record, dict) or record.get('state') in runs.FINAL:
+            continue
+        seen = runs.effective(record, BOOT, True if live is None else bool(live(chat, record)))
+        state = seen.get('state')
+        if state in ('running', 'pausing'):
+            work['running'].append(seen.get('skill') or 'work')
+        elif state == 'waiting':
+            work['waiting'] += 1
+        elif state == 'paused':
+            work['paused'] += 1
+        elif state == 'scheduled':
+            work['scheduled'] += 1
+            work['due'] += seen.get('reason') == 'due'
+    return work if work['running'] or any(work[key] for key in ('waiting', 'paused', 'scheduled')) else None
+
+
+def list_chats(root, templates_root=None, *, query=None, search=None, live=None):
     """Saved conversations, newest first. With a query, only those whose title or messages
-    contain it (case- and accent-insensitive), each with `match`, an excerpt ('' for the title)."""
+    contain it (case- and accent-insensitive), each with `match`, an excerpt ('' for the title). An Assistant
+    conversation's row has `work` (chat_work; `live(chat, record)`: whether this process carries a record)."""
     base = _chats(root)
     if base is None:
         return []
@@ -1313,6 +1336,7 @@ def list_chats(root, templates_root=None, *, query=None, search=None):
                       if (chat.get('assistant_state') or {}).get('status') == 'running' else [],
                       'messages': sum(1 for item in chat['transcript'] if item.get('role') == 'user'),
                       'preview': one_line(last, 140), 'math_macros': chat['_display_macros'],
+                      **({'work': chat_work(chat, live)} if chat['mode'] == 'free' else {}),
                       **({'match': match} if folded_query else {})})
     return sorted(chats, key=lambda chat: chat['updated_at'], reverse=True)
 

@@ -1974,7 +1974,9 @@ class Hub:
         since = sorted(s for s in since if isinstance(s, str))
         return {'chat': chat_id, 'version': chat.get('state_version') or 0,
                 'step': {'live': live, 'status': step.state if live else None, 'chain': live_chain,
-                         'kind': getattr(step, 'step_kind', None) if live else None},
+                         'kind': getattr(step, 'step_kind', None) if live else None,
+                         'started_at': datetime.fromtimestamp(step.started, timezone.utc).isoformat()
+                         if live and getattr(step, 'started', None) else None},
                 'waiting_message': live and any(e.get('kind') == 'message' for e in pending),
                 'chains': listed_chains, 'turn': turn, 'runs': listed,
                 'finished_runs': len(records) - len(open_runs),

@@ -285,8 +285,8 @@ export type RunSummary = {
   /** A run waiting for a file another run writes (reason `file`). */
   target?: { path: string | null; holder: string | null } | null
   actions: { resume: boolean; continue: boolean }
-  /** A planned run's buttons, and its version (sent with each button). */
-  run_actions?: RunAction[]; version?: number
+  /** A planned run's buttons, and its version (sent with each button); the runs a scheduled run starts after. */
+  run_actions?: RunAction[]; version?: number; after?: string[]; offer?: string | null
 }
 /** An Assistant conversation's page state: its live step (the Assistant writing a reply), its open chains (one per
  * message still at work), the runs not ended, its inbox, the controls allowed and its version. `turn` is kept for
@@ -294,7 +294,7 @@ export type RunSummary = {
 export type ConversationState = {
   chat: string
   version: number
-  step?: { live: boolean; status: string | null; chain: string | null; kind: 'first' | 'wake' | 'resume' | null }
+  step?: { live: boolean; status: string | null; chain: string | null; kind: 'first' | 'wake' | 'resume' | null; started_at?: string | null }
   /** A message waits while a reply is being written: it is read as soon as that reply ends. */
   waiting_message?: boolean
   chains?: { id: string; status: string; held: boolean; runs: string[] }[]
@@ -335,7 +335,7 @@ export type AgentOrigin = {
 export type Activity = AgentOrigin & {
   kind: 'notice' | 'tool' | 'result'; text: string; time: number; job?: string; id?: string | null
 }
-export type AgentStatus = 'waiting' | 'running' | 'finished' | 'failed' | 'stopped'
+export type AgentStatus = 'scheduled' | 'waiting' | 'running' | 'finished' | 'failed' | 'stopped'
 export type Agent = {
   id: string; turn_id: string; batch_id: string; mode: string; objective: string; effort: string
   status: AgentStatus; card_index: number | null; job_id: string | null; answer_id: string | null
@@ -346,7 +346,7 @@ export type Agent = {
   /** The skill working for this agent right now: a Proof's reference check. */
   using?: { mode: string; role?: string | null } | null
   /** The run behind this lane (its effective state), when the conversation has runs. */
-  run?: { id: string; state: RunState; reason: string | null; error: RunError } | null
+  run?: { id: string; state: RunState; reason: string | null; error: RunError; after?: string[] } | null
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }
@@ -660,8 +660,12 @@ export type ResearchDetail = {
   saved_to?: string | null
 }
 
+/** An Assistant conversation's work on its chat-list row: the skills running, and how many runs wait, are paused,
+ * are scheduled (and due). Null when nothing is open. */
+export type ChatWork = { running: string[]; waiting: number; paused: number; scheduled: number; due: number }
 export type ChatListItem = {
   agent_statuses?: Pick<Agent, 'id' | 'mode' | 'status'>[]
+  work?: ChatWork | null
   project_id?: string | null
   id: string
   kind: 'critic' | 'explore' | 'free'

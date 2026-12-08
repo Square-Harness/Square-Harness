@@ -68,7 +68,8 @@ def _run_view(run):
     if run is None:
         return None
     view = _runs.summary(run)
-    return {key: view[key] for key in ('id', 'state', 'reason', 'error')}
+    return {**{key: view[key] for key in ('id', 'state', 'reason', 'error')},
+            **({'after': list(view['after'])} if view.get('after') and view.get('state') == 'scheduled' else {})}
 
 
 def _lane(child, card, index, turn, batch, parent_status=None, run=None):
@@ -221,6 +222,18 @@ def agents(chat, *, current_only=False, states=None):
                      by_id.get(card.get('run')) if card.get('run') else by_child.get(child.get('id')))
         lanes.append(lane)
         seen.add(lane['id'])
+    # Scheduled work with a card (stage 3, 7.4): a lane that says what it waits for. No lane for proposals, nor for
+    # cancelled records that never started.
+    cards = {item.get('run'): index for index, item in enumerate(items)
+             if item.get('role') == 'route' and item.get('run') and not item.get('orchestrated')}
+    for rid, record in by_id.items():
+        if record.get('state') != 'scheduled' or rid not in cards:
+            continue
+        index = cards[rid]
+        lane = _lane({}, items[index], index, record.get('for') or f'scheduled-{rid}', f'scheduled-{rid}', None, record)
+        if lane['id'] not in seen:
+            lanes.append(lane)
+            seen.add(lane['id'])
     inv = next((chain.get('investigation') for chain in states if chain.get('investigation')), None) or {}
     inv_state = next((chain for chain in states if chain.get('investigation')), {})
     active_turn = inv_state.get('id')

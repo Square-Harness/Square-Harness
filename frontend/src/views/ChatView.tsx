@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { api, ApiError, type CardRunState, type RunAction, type RunSummary, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
@@ -44,7 +44,7 @@ import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
 
-import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
+import { activeAgent, deriveAgents, groupsOf, runWords, skillName, type AgentLane } from '../agents'
 import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
 import { DocumentActions, JobDownloads } from '../components/JobDownloads'
 import { RevisionActions } from '../components/Changes'
@@ -671,8 +671,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
-        {!start && <StatusPill started={free ? (conversation?.busy ? (conversation.busy_since ? Date.parse(conversation.busy_since) / 1000 : null) : routing ? task?.started ?? null : undefined)
-          : ours || routing ? task?.started ?? null : undefined} paused={paused && !(free ? conversation?.busy : ours)} queued={!free && !!work.queued && !ours && !routing} />}
+        {!start && (free ? <StatusPill {...assistantPill(conversation, routing ? task?.started ?? null : undefined, paused)} />
+          : <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours}
+            queued={!!work.queued && !ours && !routing} />)}
         <span className="chat-titlebar-space" />
         <div className="chat-actions">
           {actions}
@@ -731,6 +732,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
+        {free && id && !start && <WorkStrip chat={id} state={conversation} onError={setSendError} />}
         <div className="composer-box">
         {!start && chips}
         {attachments.some((path) => !isImagePath(path)) && <div key="attached" className="composer-attached" role="group" aria-label="Attached to your next message">
@@ -779,7 +781,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>
         {start && chips}
         </div>
-        {free && id && <ConversationControls chat={id} state={conversation} onError={setSendError} />}
         <ModelWaitNote taskId={task?.id} />
         {free && conversation?.waiting_message && <p className="queued-note" role="status">
           <Square variant="ready" size={12} /> Read as soon as the current reply ends.</p>}
@@ -808,7 +809,28 @@ function StopButton({ disabled, investigation, onClick }: { disabled: boolean; i
   </button>
 }
 
-/** Pause all, Resume all and Stop all of an Assistant conversation, under its message box. Always shown; each is
+/** Above the message box of an Assistant conversation (7.2 of the stage-3 specification): a chip for each open run
+ * (not the proposals), which scrolls to its card, then the conversation's three controls. */
+function WorkStrip({ chat, state, onError }: { chat: string; state?: ConversationState; onError: (message: string) => void }) {
+  const now = useNow()
+  const runs = (state?.runs || []).filter((run) => run.state !== 'proposed')
+  const reveal = (run: string) => document.querySelector(`[data-run="${CSS.escape(run)}"]`)
+    ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  const variant = (run: RunSummary): Variant => run.state === 'running' ? 'running' : run.state === 'waiting' ? 'waiting'
+    : run.state === 'scheduled' ? 'ready' : 'paused'
+  return <div className={'work-strip' + (runs.length ? '' : ' work-strip-quiet')}>
+    {runs.length > 0 && <ul className="work-strip-chips" aria-label="Work of this conversation">
+      {runs.map((run) => <li key={run.id}>
+        <button type="button" className="work-chip" title={`${run.id}: show its card`} onClick={() => reveal(run.id)}>
+          <Square variant={variant(run)} size={11} /> {skillName(run.skill)} · {runWords(run, now / 1000)}
+        </button>
+      </li>)}
+    </ul>}
+    <ConversationControls chat={chat} state={state} onError={onError} />
+  </div>
+}
+
+/** Pause all, Resume all and Stop all of an Assistant conversation, in its work strip. Always shown; each is
  * enabled by the conversation's page state and sends the version it shows (a refusal brings the current state). */
 function ConversationControls({ chat, state, onError }: { chat: string; state?: ConversationState; onError: (message: string) => void }) {
   const [pending, setPending] = useState<'pause' | 'resume' | 'stop' | null>(null)
@@ -835,16 +857,30 @@ function ConversationControls({ chat, state, onError }: { chat: string; state?: 
   </div>
 }
 
+/** An Assistant conversation's title-bar state (7.5): "Answering" while a reply is being written, "Running" while
+ * its runs work, else "Paused", else "Scheduled". `routed`: the start of a message being saved, before any state. */
+function assistantPill(state: ConversationState | undefined, routed: number | null | undefined, paused: boolean) {
+  const at = (stamp?: string | null) => stamp ? Date.parse(stamp) / 1000 : null
+  if (state?.step?.live) return { started: at(state.step.started_at) ?? routed ?? null, word: 'Answering', paused: false, queued: false }
+  if (state?.busy) return { started: at(state.busy_since), word: 'Running', paused: false, queued: false }
+  if (routed !== undefined) return { started: routed, word: 'Answering', paused: false, queued: false }
+  const runs = state?.runs || []
+  return { started: undefined, paused: paused || runs.some((run) => run.state === 'paused'), queued: false,
+    scheduled: runs.some((run) => run.state === 'scheduled') }
+}
+
 /** The conversation's state in its title bar: how long its work has run, or that it is paused or queued. */
-function StatusPill({ started, paused, queued }: { started?: number | null; paused: boolean; queued: boolean }) {
+function StatusPill({ started, paused, queued, word = 'Running', scheduled = false }: { started?: number | null; paused: boolean
+  queued: boolean; word?: string; scheduled?: boolean }) {
   const now = useNow()
   // Each state has its square, so that the chip still says it when a narrow title bar keeps only the mark.
   if (started !== undefined) {
-    const text = 'Running' + (started ? ', ' + elapsed(now / 1000 - started) : '')
+    const text = word + (started ? ', ' + elapsed(now / 1000 - started) : '')
     return <span className="status-pill" role="status" title={text}><Square variant="running" size={14} /><span className="status-pill-text">{text}</span></span>
   }
   if (paused) return <span className="status-pill status-pill-quiet" role="status" title="Paused"><Square variant="paused" size={14} /><span className="status-pill-text">Paused</span></span>
   if (queued) return <span className="status-pill status-pill-quiet" role="status" title="Queued"><Square variant="ready" size={14} /><span className="status-pill-text">Queued</span></span>
+  if (scheduled) return <span className="status-pill status-pill-quiet" role="status" title="Scheduled"><Square variant="ready" size={14} /><span className="status-pill-text">Scheduled</span></span>
   return null
 }
 
@@ -909,6 +945,16 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
   onOffer?: (run: string) => Promise<boolean>
 }) {
   const turns = group(items)
+  // Which message a card or reply answers (7.6 of the stage-3 specification): its chain's user item.
+  const users = new Map<string, TranscriptItem>()
+  for (const item of items) if (item.role === 'user' && item.chain) users.set(item.chain, item)
+  const forMessage = (chain: string) => {
+    const user = users.get(chain)
+    if (!user) return ''
+    if (user.starts) return 'For the card you started'
+    const words = (user.content || '').replace(/\s+/g, ' ').trim()
+    return `For your message “${words.length > 80 ? words.slice(0, 80) + '…' : words}”`
+  }
   const officeByTurn = new Map<number, OfficeOutput[]>()
   for (const output of office || []) {
     if (output.message_index === undefined) continue
@@ -956,6 +1002,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
             : <UserMessage item={turn.user} call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />)}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
+            turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
             onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} />
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
@@ -1042,9 +1089,11 @@ function ProofOffer({ onStart }: { onStart: () => Promise<boolean> }) {
   </div>
 }
 
-function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer }: {
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, turnChain, forMessage }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
+  /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
+  turnChain?: string; forMessage?: (chain: string) => string
 }) {
   // The last reply of a turn whose reading designed a talk, with no slides written yet, asks whether to write them.
   const routes = steps.filter(({ item }) => item.role === 'route').map(({ item }) => item)
@@ -1073,8 +1122,21 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   }
   const markFor = (item: TranscriptItem): ChatMode | 'check' | 'investigate' =>
     item.investigation_id ? 'investigate' : item.mode === 'check' ? 'check' : item.mode === 'free' ? 'free' : mode
+  let labelled: string | null = null
   for (let i = 0; i < steps.length; i++) {
     const { item, index } = steps[i]
+    // A card or reply of another message's chain, placed in this turn by the append-only transcript, says which
+    // message it answers (7.6); none when the chains match or either is unknown (older conversations).
+    const owner = item.chain
+    if (owner && turnChain && owner === turnChain) labelled = null
+    else if (owner && turnChain && forMessage && owner !== labelled && (item.role === 'route' || item.role === 'assistant')) {
+      const label = forMessage(owner)
+      if (label) {
+        flush()
+        out.push(<p key={'for' + index} className="for-message">{label}</p>)
+        labelled = owner
+      }
+    }
     if (item.role === 'route') {
       flush()
       const batch = mode === 'free' && item.orchestrated ? groups.get(index) : undefined
@@ -1252,7 +1314,7 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
   else if (kind === 'check') { headline = 'References checked below'; status = ''; variant = 'complete' }
   else { headline = info.label }
   return (
-    <><div className={'entry route route-' + (item.status || 'proposed')}>
+    <><div className={'entry route route-' + (item.status || 'proposed')} data-run={item.run}>
       <span className={`in-margin speaker speaker-model mode-${info.cover}`} title={info.label}><Glyph mode={info.cover} /></span>
       <div className="route-card route-auto">
         <div className="route-line">

@@ -25,7 +25,7 @@ import { clearDrafts } from '../drafts'
 import { ScrollThumb } from './ScrollThumb'
 import { CountSquares, proofLook, researchLook, reviewStatusLook, Square } from './Square'
 import { VARIANT_NAMES, VERDICTS } from '../review'
-import { skillName } from '../agents'
+import { runWords, skillName } from '../agents'
 
 export { BrandMark }
 
@@ -268,6 +268,7 @@ function ChatSideList({ route, app, query }: { route: Route; app: AppState; quer
  * start of its last answer, without a square. */
 export function rowState(chat: ChatListItem, app: AppState, now: number) {
   const work = chatWork(app.snapshot, chat.id)
+  if (chat.kind === 'free') return assistantRowState(chat, app, now, work)
   const running = (chat.agent_statuses || []).filter((agent) => agent.status === 'running')
   // An Assistant conversation's running time is its page state's (since its work began, Q13 of the stage-2
   // specification); another conversation's is its turn's.
@@ -276,6 +277,26 @@ export function rowState(chat: ChatListItem, app: AppState, now: number) {
   const working = running.length > 1 ? `${running.length} agents running` : running.length ? `${skillName(running[0].mode)} running`
     : work.active ? 'Answering' : ''
   if (working) return { variant: 'running' as const, text: working + (started ? ', ' + elapsed(now / 1000 - started) : '') }
+  if (work.queued) return { variant: 'ready' as const, text: 'Queued' }
+  return null
+}
+
+/** An Assistant conversation's row (7.5 of the stage-3 specification): "Answering" only while a reply is being
+ * written; otherwise what its runs do, from its page state when this tab has one, else from the chat list's `work`. */
+function assistantRowState(chat: ChatListItem, app: AppState, now: number, work: ReturnType<typeof chatWork>) {
+  const state = app.conversationStates[chat.id]
+  const since = (stamp?: string | null) => stamp ? ', ' + elapsed(now / 1000 - Date.parse(stamp) / 1000) : ''
+  const stepLive = state ? !!state.step?.live : work.active?.task.kind === 'chat'
+  if (stepLive) return { variant: 'running' as const, text: 'Answering' + (state?.step?.started_at ? since(state.step.started_at)
+    : work.active?.task.started ? ', ' + elapsed(now / 1000 - work.active.task.started) : '') }
+  const running = state ? state.runs.filter((run) => run.state === 'running' || run.state === 'pausing').map((run) => run.skill)
+    : chat.work?.running || []
+  if (running.length) return { variant: 'running' as const, text: (running.length > 1 ? `${running.length} jobs running`
+    : `${skillName(running[0])} running`) + since(state?.busy_since) }
+  const count = (kind: 'paused' | 'scheduled' | 'waiting') => state ? state.runs.filter((run) => run.state === kind).length : chat.work?.[kind] || 0
+  if (count('waiting')) return { variant: 'ready' as const, text: 'Waiting for a slot' }
+  if (count('paused')) return { variant: 'paused' as const, text: 'Paused' }
+  if (count('scheduled')) return { variant: 'waiting' as const, text: 'Scheduled' }
   if (work.queued) return { variant: 'ready' as const, text: 'Queued' }
   return null
 }
@@ -706,6 +727,16 @@ function ParallelWork({ onClose }: { onClose: () => void }) {
   const conversations = active.filter(({ task }) => task.kind === 'chat').map(({ task }) => task.target)
   const skills = conversations.reduce((sum, chat) => sum + runningSkills(app, chat).length, 0)
     + active.filter(({ task }) => task.kind !== 'chat' && !conversations.includes(task.origin_chat ?? null)).length
+  // Every Assistant conversation with open runs, with its runs as its work strip names them (7.7).
+  const openWork = (app.chats || []).filter((chat) => chat.kind === 'free').map((chat) => {
+    const state = app.conversationStates[chat.id]
+    const runs = state ? state.runs.filter((run) => run.state !== 'proposed').map((run) => `${skillName(run.skill)} ${runWords(run)}`)
+      : chat.work ? [...chat.work.running.map((skill) => `${skillName(skill)} running`),
+        ...(chat.work.waiting ? [plural(chat.work.waiting, 'run') + ' waiting'] : []),
+        ...(chat.work.paused ? [plural(chat.work.paused, 'run') + ' paused'] : []),
+        ...(chat.work.scheduled ? [plural(chat.work.scheduled, 'run') + ' scheduled'] : [])] : []
+    return { chat, runs }
+  }).filter(({ runs }) => runs.length)
   return (
     <Modal title="Parallel work" icon={<StackIcon />} onClose={onClose}>
       <p className="modal-lede">Jobs and conversations using workers share {limits.chats} slots. When all slots are in use, additional work waits in the queue. Conversations and their workers can make up to {limits.requests} model requests at once.</p>
@@ -717,6 +748,18 @@ function ParallelWork({ onClose }: { onClose: () => void }) {
           {active.map(({ task }) => <WorkRow key={task.id} task={task} app={app} queued={false} onOpen={onClose} />)}
         </ul> : <p className="work-empty">Nothing is running.</p>}
       </section>
+      {openWork.length > 0 && <section aria-labelledby="parallel-conversations">
+        <h3 className="work-heading" id="parallel-conversations">Conversations with work <span className="aside-count">{openWork.length}</span></h3>
+        <ul className="work-list" role="list">
+          {openWork.map(({ chat, runs }) => <li key={chat.id} className="work-row">
+            <span className="route-cover mode-free" aria-hidden="true"><Glyph mode="free" /></span>
+            <div className="work-name">
+              <a href={href('free', chat.id)} onClick={onClose}><Inline mathProse limit={90}>{chat.title}</Inline></a>
+              <span className="work-origin">{runs.join(' · ')}</span>
+            </div>
+          </li>)}
+        </ul>
+      </section>}
       {queue.length > 0 && <section aria-labelledby="parallel-queue">
         <h3 className="work-heading" id="parallel-queue">Waiting in the queue <span className="aside-count">{queue.length}</span></h3>
         <ul className="work-list" role="list">
