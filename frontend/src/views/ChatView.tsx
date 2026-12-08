@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { api, ApiError, type Chat, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
@@ -11,7 +11,7 @@ import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
-import { QuoteChips, QuotedPassages, ReplySelection } from '../components/ReplyQuote'
+import { QuoteChips, QuotedPassages, ReplySelection, restoredQuotes, storedQuotes } from '../components/ReplyQuote'
 import { ModelMark, ThinkingLine } from '../components/ModelMark'
 import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
@@ -27,7 +27,7 @@ import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../comp
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
-import { loadDraft, saveDraft } from '../drafts'
+import { loadDraft, loadDraftQuotes, saveDraft, saveDraftQuotes } from '../drafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
@@ -160,7 +160,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
   // Passages of replies quoted in the next message (Reply, components/ReplyQuote.tsx).
-  const [quotes, setQuotes] = useState<ReplyQuote[]>([])
+  const [quotes, setQuotes] = useState<ReplyQuote[]>(() => restoredQuotes(loadDraftQuotes(id)))
+  useEffect(() => { saveDraftQuotes(id, storedQuotes(quotes)) }, [id, quotes])
+  // The quote whose chip was clicked, edited in the Reply bubble; an edit ends when its quote leaves the box.
+  const [editing, setEditing] = useState<ReplyQuote | null>(null)
+  useEffect(() => { if (editing && !quotes.includes(editing)) setEditing(null) }, [quotes, editing])
+  const endEdit = useCallback(() => setEditing(null), [])
   // Proposed names are display labels. Draft bytes can only be read or discarded by upload ID.
   const staged = useRef(new Map(kept?.staged))
   const inFlight = useRef(new Set<string>())
@@ -644,7 +649,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       {/* The start page scrolls as a whole column: its thin bar is the column's, not the inner sheet's. */}
       {start && <ScrollThumb key="start-thumb" />}
       <PaneFigure key="figure" chat={id} work={atWork} />
-      <ReplySelection key="reply-quote" root={scroller} enabled={free && !!id} sendable={sendable}
+      <ReplySelection key="reply-quote" root={scroller} enabled={free && !!id} sendable={sendable} editing={editing}
+        onEdit={(quote, changed) => setQuotes((now) => changed ? now.map((item) => item === quote ? changed : item) : now.filter((item) => item !== quote))}
+        onEditEnd={endEdit}
         onQuote={(quote) => {
           setQuotes((now) => [...now, quote])
           composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true })
@@ -713,7 +720,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </p>}
         <div className="composer-box">
         {!start && chips}
-        <QuoteChips key="quotes" quotes={quotes} disabled={sending} onRemove={(at) => setQuotes((now) => now.filter((_, index) => index !== at))} />
+        <QuoteChips key="quotes" quotes={quotes} disabled={sending} editing={editing} onEdit={setEditing} onRemove={(at) => setQuotes((now) => now.filter((_, index) => index !== at))} />
         {attachments.some((path) => !isImagePath(path)) && <div key="attached" className="composer-attached" role="group" aria-label="Attached to your next message">
           {attachments.filter((path) => !isImagePath(path)).map((path) => (
             <AttachedChip key={path} path={path} size={14} upload={staged.current.get(path)}>

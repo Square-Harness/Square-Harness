@@ -30,6 +30,9 @@
   + :is(div, p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6, table, tr, th, td, .katex-display) { margin-inline-start: 1em; }
 .reply-quote-excerpt .katex-display, .reply-quote-excerpt .katex-display > .katex, .reply-quote-excerpt .katex-display > .katex > .katex-html {
   display: inline; margin: 0; padding: 0; }
+/* A quoted code block on that line: its text only, without its Copy button. */
+.reply-quote-excerpt .md-code { display: inline; }
+.reply-quote-excerpt .code-copy { display: none; }
 .reply-quote-row { display: flex; align-items: flex-end; gap: 4px; }
 .reply-quote-field { flex: 1; min-width: 0; min-height: 36px; max-height: 40vh; padding: 7px 0; border: 0; outline: 0; resize: none;
   background: transparent; color: var(--text); font: var(--ui); field-sizing: content; }
@@ -46,18 +49,21 @@
 .reply-quote-action:hover .reply-quote-tip, .reply-quote-action:focus-visible .reply-quote-tip { display: inline-flex; }
 ::highlight(reply-quote) { background-color: color-mix(in srgb, var(--ink) 24%, transparent); }
 
-/* The quotes: in the message box, removable; above a sent message, as it was sent. A long passage shows its first
-   lines, all of it on hover; a click shows it in its reply. */
-.reply-quotes { display: grid; gap: 6px; }
+/* The quotes, as chips side by side: in the message box, removable, a click edits one (the bubble opens on its
+   passage); above a sent message, a click shows the passage's reply. A chip shows its comment's first words (the
+   passage's, without a comment), cut by an ellipsis; all of it is in the hover title. */
+.reply-quotes { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .reply-quotes-draft { padding: 0 2px; }
 .message-user .reply-quotes { margin-bottom: 8px; }
-.reply-quote { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px 6px; min-width: 0;
-  padding: 4px 4px 4px 10px; border-left: 3px solid var(--line-strong); border-radius: 0 var(--r-control) var(--r-control) 0;
-  background: color-mix(in srgb, var(--ink) 5%, transparent); }
-.reply-quote-text { grid-column: 1; min-width: 0; color: var(--text-2); font: var(--small); overflow-wrap: anywhere; cursor: pointer;
-  max-height: 5.5em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 4.3em, transparent 5.5em); }
-.reply-quote-text:hover, .reply-quote-text:focus-visible { max-height: none; mask-image: none; color: var(--text); }
-.reply-quote-text .prose, .reply-quote-text p { font: inherit; margin: 0; }
-.reply-quote-text .katex-display { margin: 2px 0; }
-.reply-quote-comment { grid-column: 1; font: var(--small); color: var(--text); }
-.reply-quote .chip-remove { grid-column: 2; grid-row: 1; }
+.reply-quote-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; min-width: 0;
+  padding: 0 3px 0 0; border: 1px solid var(--line); border-radius: var(--r-control);
+  background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--text); font: var(--small); }
+.reply-quote-chip:hover { border-color: var(--line-strong); }
+.reply-quote-chip-open { border-color: var(--ink); background: color-mix(in srgb, var(--ink) 14%, transparent); }
+.reply-quote-chip-main { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 4px 4px 8px; border: 0;
+  background: none; color: inherit; font: inherit; cursor: pointer; }
+.reply-quote-chip-main:only-child { padding-right: 8px; }
+.reply-quote-chip-main svg { flex: none; color: var(--text-2); }
+/* The words are cut at about the width of the workspace button's name: a chip is that button and its cross. */
+.reply-quote-chip-words { max-width: 6.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-quote-chip-passage .reply-quote-chip-words { color: var(--text-2); }

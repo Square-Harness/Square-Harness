@@ -922,11 +922,23 @@ message**) puts the passage and your comment, if any, in the message box, to
 send later with other passages, files and your message. Ctrl+Enter (⌘+Enter on
 a Mac, **Send reply**) sends your words at once as a reply to that passage,
 with what the message box already quotes or attaches; the text typed in the box
-stays there. Escape closes the bubble. Formulas are quoted as their TeX source.
-The Assistant and its workers read each passage and its comment before your
-message, and later turns still see them. With the box empty, the last comment
-is sent as the message. A sent message shows its passages above it, and a
-click on a passage scrolls to its reply.
+stays there. Escape closes the bubble. While the bubble is open, select another
+passage and the bubble moves to it with what you typed. Scroll and the bubble
+follows its passage; when the passage leaves the screen, the bubble stays at
+the edge, and you can go on writing. Code is quoted as code,
+with its language. Formulas are quoted as their TeX source; part of a formula quotes the TeX of that part (whole symbols,
+fractions or groups: select inside a fraction and the fraction is quoted). The passages in the message box are small chips side by side,
+each showing the first words of its comment (of the passage, without a
+comment); hover one to read all of it. Click a chip to edit it: the
+conversation scrolls back to its passage, marked, and the bubble opens with
+your comment. Enter, or a click elsewhere, saves it (with the passage you
+selected meanwhile, if any), the bin removes it, Escape leaves it as it was. The
+passages in the message box stay there while you visit another conversation or
+reload the page, as an unsent message does. The Assistant and its
+workers read each passage and its comment before your message, and later turns
+still see them. With the box empty, the last comment is sent as the message. A
+sent message shows its passages as chips above it, and a click on one scrolls
+to its reply.
 
 If you ask how to prove a specific proposition in your draft, the Assistant
 assigns the mathematical work to Proof. You can ask for an outline and say

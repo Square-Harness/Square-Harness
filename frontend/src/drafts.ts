@@ -3,7 +3,7 @@
 
 // Unsent messages, kept per conversation in this browser tab (sessionStorage): a draft survives a reload and a
 // visit to another conversation, and goes when the tab closes or the account signs out. Only the text is kept;
-// attachments are chosen again. Nothing is sent to the server.
+// attachments are chosen again; passages quoted with Reply are kept too. Nothing is sent to the server.
 const PREFIX = 'square-draft:'
 const key = (chat: string | null) => PREFIX + (chat || 'new')
 
@@ -16,6 +16,20 @@ export function saveDraft(chat: string | null, text: string) {
     if (text.trim()) sessionStorage.setItem(key(chat), text)
     else sessionStorage.removeItem(key(chat))
   } catch { /* private mode or a full store: the draft lives only on the page */ }
+}
+
+/** The passages quoted in a conversation's unsent message (Reply, components/ReplyQuote.tsx), kept the same way. */
+const quotesKey = (chat: string | null) => PREFIX + 'quotes:' + (chat || 'new')
+
+export function loadDraftQuotes(chat: string | null): unknown {
+  try { return JSON.parse(sessionStorage.getItem(quotesKey(chat)) || '[]') } catch { return [] }
+}
+
+export function saveDraftQuotes(chat: string | null, quotes: unknown[]) {
+  try {
+    if (quotes.length) sessionStorage.setItem(quotesKey(chat), JSON.stringify(quotes))
+    else sessionStorage.removeItem(quotesKey(chat))
+  } catch { /* private mode or a full store: the quotes live only on the page */ }
 }
 
 /** Another person may use this tab next (sign-out, account change). */

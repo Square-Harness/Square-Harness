@@ -6,7 +6,11 @@
   adds the passage, with a comment if you wrote one, to the message box (several passages can go with one message);
   Ctrl/⌘+Enter sends your words at once as a reply to it. Formulas are quoted as their TeX. The Assistant, the
   routing step and the workers read each passage with its comment before the message, and the conversation's
-  history keeps them; a sent message shows them above it.
+  history keeps them. Quoted passages are small chips side by side, each showing the first words of its comment:
+  in the message box, a click on one brings its passage back into view, marked, and reopens its bubble to edit or
+  remove the comment. While a bubble is open, selecting another passage moves the comment to it. Part of a formula
+  can be quoted (the TeX of that part). The quoted passages stay with the unsent message when you visit another
+  conversation.
 - Saving a LaTeX file again during compilation now saves the edits and queues the latest build.
   A PDF that changes while you confirm its replacement is kept.
 - A LaTeX source can be compiled from the file viewer: **Compile** (Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘+S on a

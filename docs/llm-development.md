@@ -2441,8 +2441,16 @@ Assistant's replies in a message. It uses the browser's own selection: a reply i
 rendered Markdown and KaTeX, not numbered lines. `ChatView` wraps each final Assistant
 reply of an Assistant conversation in `[data-reply=<transcript index>]` (`display:
 contents`); a selection with both ends in one of them shows the button once the pointer
-is released (or on `selectionchange` without a pointer down). `quotedText` widens the
-range to whole formulas and writes each one as its TeX (KaTeX's `annotation`). The
+is released (or on `selectionchange` without a pointer down). `quotedText` writes each
+formula as its TeX (KaTeX's `annotation`) and code as code: a block between ``` fences with
+its language, inline code between backticks (`fenced`; a selection inside one piece of code
+is fenced as a whole), so that the model knows it is code and the bubble does not draw a
+`$…$` in it as a formula. A formula the selection cuts gives the TeX of
+the part selected (`texParts.formulaPart`): the source is cut into its top-level pieces
+(a symbol with its scripts, a command with its braced arguments, a group, an environment,
+`\left…\right`), each piece is drawn alone by KaTeX with the conversation's macros, and
+the pieces whose glyphs the selection covers are quoted. When the pieces drawn alone do
+not give the formula's glyphs exactly, the whole formula is quoted. The
 bubble recalls the passage with `Excerpt`: the passage rendered as Markdown, as in the
 reply, and laid on one line by CSS (its blocks `display: inline`, a quad apart), never
 flattened as text and parsed again (a passage that began with a list item became one long
@@ -2453,6 +2461,34 @@ calls `onSend`, which is
 `send(text, undefined, quote)`: the typed words are the message, sent with that passage
 and with the box's quotes and attachments, and the box's text stays (`sent` is empty).
 With an empty box, `send` makes the last comment the message (taken off its passage).
+While the bubble is open, a pointer released on a new passage replaces the passage and
+keeps the comment; one released with no passage closes the bubble, and one pressed
+outside the conversation closes it at once (before what the click does, e.g. Send).
+Closing an edit that way, or clicking another chip, saves it (`commit`); Escape does
+not. A pointer pressed on
+the bubble or on a draft chip (`[data-quote-draft]`) does not count as a selection, nor
+does the `selectionchange` it causes (until the next key).
+The button and the bubble are placed from their measured height (`ResizeObserver`, as a
+comment grows) and from the passage's lines that the conversation shows (`placeOf`): under
+the last of them when they fit, else above the first (anchored by their bottom, so they
+grow upwards), else against the window's bottom edge; above first for a selection drawn
+upwards (its focus before its anchor), where the pointer was released. Once no line of
+the passage is shown, the button goes; the open bubble stays, against the edge the passage
+went past (the conversation's bottom edge, growing upwards, or its top edge), so the comment
+can still be written. Always inside the window.
+Quotes are chips side by side (`Chip`): the comment's first words, or the passage's,
+cut by CSS. A draft quote keeps where its passage is, as the number of characters of
+its reply's text before its two ends (`Spot`), under a symbol (`withSpot`): a spread copy
+keeps it, the request's JSON drops it. The box's quotes are kept per conversation in the
+tab with the draft (`drafts.saveDraftQuotes`, `storedQuotes`/`restoredQuotes`, spots
+included), so they survive a visit to another conversation and a reload. A click on a
+draft chip sets `ChatView`'s `editing`; `ReplySelection` finds the passage again
+(`located`: the range at its spot, kept when it quotes the same text; otherwise only a
+place under the reply or the chip, unmarked), scrolls the conversation so that the
+passage's last line is at the middle of it, whatever the passage's length (`bringIntoView`;
+the bubble goes under it), and opens the bubble with the comment. Enter calls
+`onEdit(quote, changed)`, the bin `onEdit(quote, null)`, and an edit whose quote leaves
+the box ends. A sent message's chips scroll to their reply.
 The request carries `quotes: [{reply, text, comment}]`: `quotes.checked` validates their
 shape, `quotes.check_replies` that each `reply` is an Assistant item of the transcript,
 which is append-only, so the index is stable. The user item keeps the typed `content`
