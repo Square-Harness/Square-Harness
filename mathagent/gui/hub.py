@@ -4181,7 +4181,9 @@ class Hub:
             if open_runs:
                 lines.append('Work not finished:')
                 lines.extend(open_runs)
-            planned_later = [scheduled(r) for r in records.values() if r.get('state') == 'scheduled']
+            # An investigation's plan tasks (5.4) belong to its run, listed above: not the Assistant's to start.
+            planned_later = [scheduled(r) for r in records.values() if r.get('state') == 'scheduled'
+                             and (r.get('origin') or {}).get('by') != 'investigation']
             if planned_later:
                 lines.append('Scheduled (they start by themselves; cancel_run only when the user asks):')
                 lines.extend(planned_later)

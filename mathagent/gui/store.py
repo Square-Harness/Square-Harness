@@ -2802,6 +2802,57 @@ def _settle_chains(chat):
             _bump(chat)
 
 
+def _mirror_plan(chat, state):
+    """An investigation's plan as records (5.4 of the stage-3 specification), in the write that saves its state: a
+    started plan's pending tasks that have no record yet become scheduled records (origin investigation, `after` the
+    records of their `after` tasks, no card; the settling rule ignores them, the investigation starts them); a task
+    the plan skipped cancels its record (`skipped`); when the investigation has ended, its records still scheduled
+    stop. Stop and report stops them first (`_stop_turn_runs`)."""
+    inv = state.get('investigation') or {}
+    chain = state.get('id')
+    tasks = (inv.get('plan') or {}).get('tasks') or []
+    slots = inv.get('tasks') or {}
+    if not chain or not inv.get('approved') or not tasks:
+        return
+    records = _ensure_runs(chat, None)
+    by_child = {(r.get('origin') or {}).get('child'): rid for rid, r in records.items()
+                if (r.get('origin') or {}).get('child')}
+    carrier = (investigation_run(chat, chain) or {}).get('id')
+    specs, made_for = [], []
+    for task in tasks:
+        slot = slots.get(task.get('id')) or {}
+        child = slot.get('child_id')
+        if not child or child in by_child or slot.get('status') != 'pending':
+            continue
+        specs.append({'event': 'schedule', 'for': chain, 'card': None,
+                      'action': {'mode': task.get('mode'), 'request': task.get('objective') or '',
+                                 'effort': task.get('effort'), 'files': list(state.get('files') or [])},
+                      'origin': {'by': 'investigation', 'turn': chain, 'child': child, 'carrier': carrier}})
+        made_for.append(task)
+    changed = False
+    if specs:
+        made = _make_planned(chat, records, specs)
+        by_child.update({record['origin']['child']: record['id'] for record in made})
+        for task, record in zip(made_for, made):
+            record['after'] = [by_child[slots[key]['child_id']] for key in task.get('after') or []
+                               if (slots.get(key) or {}).get('child_id') in by_child]
+        changed = True
+    ended = state.get('status') == 'complete'
+    child_slot = {slot.get('child_id'): slot for slot in slots.values() if slot.get('child_id')}
+    for rid, record in list(records.items()):
+        origin = record.get('origin') or {}
+        if record.get('state') != 'scheduled' or origin.get('by') != 'investigation' or origin.get('turn') != chain:
+            continue
+        if (child_slot.get(origin.get('child')) or {}).get('status') == 'skipped':
+            _apply(chat, rid, 'cancel', {'reason': 'skipped'})
+            changed = True
+        elif ended:
+            _apply(chat, rid, 'stop', {})
+            changed = True
+    if changed:
+        _bump(chat)
+
+
 @_locked_chat
 def checkpoint_investigation(root, chat_id, state, *, stop_runs=None, taking=()):
     """Commit the final report and checkpoint together, including after a crash or a repeated stop. `stop_runs`:
@@ -2811,6 +2862,7 @@ def checkpoint_investigation(root, chat_id, state, *, stop_runs=None, taking=())
     take_events(chat, taking)
     if stop_runs is not None:
         _stop_turn_runs(chat, stop_runs[0])
+    _mirror_plan(chat, state)
     inv = state['investigation']
     record_id = inv['id']
     ident = 'clarification_id' if inv['phase'] == 'clarification' else 'investigation_id'

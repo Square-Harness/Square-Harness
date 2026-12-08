@@ -688,7 +688,18 @@ class RunExecutor:
                     self._forget(handle)
                     return {**copy.deepcopy(STOPPED_VALUE), 'job_id': child.get('job_id')}
                 record = None  # ended without its value (corrupt data): run again under a new record
-            if record is None:
+            if record is not None and record.get('state') in PLANNED:
+                # A task of the investigation's plan, mirrored as a scheduled record (5.4 of the stage-3
+                # specification): it starts now, as the worker the plan dispatches (W10, no card).
+                try:
+                    _, record = store.start_planned(self.hub.root, chat_id, record['id'], {
+                        'skill': mode, 'request': action.get('request') or '', 'effort': action.get('effort'),
+                        'files': list(action.get('files') or []), 'model': turn.model, 'action': copy.deepcopy(action),
+                        'job': {'kind': job_kind(mode), 'id': child.get('job_id') or child.get('native_id')}}, {},
+                        live=self.live_check)
+                except Refused:
+                    raise KeyboardInterrupt from None  # stopped or cancelled meanwhile (Stop all)
+            elif record is None:
                 state = (self.hub_state(chat_id) or {})
                 turn_id = child.get('turn_id') or state.get('id')
                 job_id = child.get('job_id') or child.get('native_id')

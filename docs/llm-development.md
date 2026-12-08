@@ -1404,7 +1404,10 @@ open-problem offer is a proposed record named by its reply item (`run`); routing
 `state['due']`. Stop all stops scheduled records and leaves proposals; Pause all holds chains, so `due` events wait;
 Resume all is also enabled by a startable event older than this process. Routing's `later` tasks become scheduled
 records at once (`ModeOrchestrator._schedule_later`, `state['later_runs']`, origin `routing/task i`, after the
-routed runs). The work status lists **Scheduled** and **Open proposals**. The page: a work strip above the box,
+routed runs). An investigation's plan is mirrored too (`store._mirror_plan`, in the write that saves its state): each
+pending task gets a scheduled record (origin `investigation`, `after` its tasks' records, no card, no buttons, never
+due), `delegate_blocking` starts it, a skipped task's record is `cancelled/skipped`, and the rest stop when the
+investigation ends. The work status lists **Scheduled** (not an investigation's tasks) and **Open proposals**. The page: a work strip above the box,
 status words from the run state, a Scheduled group in the lanes, and the chat list's `work` per Assistant row.
 
 Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
