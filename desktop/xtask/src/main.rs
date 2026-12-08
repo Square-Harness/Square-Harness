@@ -8,6 +8,7 @@ use std::process::Command;
 
 mod python;
 mod release;
+mod sandbox;
 
 fn run(command: &mut Command) -> Result<()> {
     let name = command.get_program().to_string_lossy().into_owned();
@@ -72,21 +73,27 @@ fn notices(desktop: &Path) -> Result<()> {
     fs::create_dir(&legal)?;
     fs::copy(repo.join("LICENSE.md"), legal.join("LICENSE.md"))?;
     fs::copy(repo.join("NOTICE"), legal.join("NOTICE.txt"))?;
-    run(Command::new("cargo")
-        .current_dir(desktop.join("src-tauri"))
-        .args([
-            "about",
-            "generate",
-            "--locked",
-            "--manifest-path",
-            "Cargo.toml",
-            "-c",
-            "../about.toml",
-            "../about.hbs",
-            "-o",
-        ])
-        .arg(legal.join("THIRD-PARTY-RUST.txt")))?;
-    fs::write(legal.join("README.txt"),"Square Harness desktop licences\n\nLICENSE.md and NOTICE.txt cover Square Harness. THIRD-PARTY-RUST.txt lists launcher dependencies.\nThe embedded CPython distribution includes lib/python3.12/LICENSE.txt. Python packages, including the numerical and Office libraries, retain their licence texts and native library notices under lib/python3.12/site-packages/. The web interface lists its dependencies in mathagent/gui/static/THIRD-PARTY-NOTICES.txt under that directory.\n")?;
+    // The launcher and the Python Lab sandbox helper are separate programs of the app.
+    for (crate_dir, notice) in [
+        ("src-tauri", "THIRD-PARTY-RUST.txt"),
+        ("sandbox", "THIRD-PARTY-SANDBOX.txt"),
+    ] {
+        run(Command::new("cargo")
+            .current_dir(desktop.join(crate_dir))
+            .args([
+                "about",
+                "generate",
+                "--locked",
+                "--manifest-path",
+                "Cargo.toml",
+                "-c",
+                "../about.toml",
+                "../about.hbs",
+                "-o",
+            ])
+            .arg(legal.join(notice)))?;
+    }
+    fs::write(legal.join("README.txt"),"Square Harness desktop licences\n\nLICENSE.md and NOTICE.txt cover Square Harness. THIRD-PARTY-RUST.txt lists the launcher's dependencies and THIRD-PARTY-SANDBOX.txt those of the Python Lab sandbox helper (sandbox/sqh-sandbox).\nThe embedded CPython distribution includes lib/python3.12/LICENSE.txt. Python packages, including the numerical and Office libraries, retain their licence texts and native library notices under lib/python3.12/site-packages/. The web interface lists its dependencies in mathagent/gui/static/THIRD-PARTY-NOTICES.txt under that directory.\n")?;
     replace(&legal, &resources.join("legal"))
 }
 
@@ -112,6 +119,7 @@ fn main() -> Result<()> {
         [cmd, target] if cmd=="python" || cmd=="package" => {
             ensure!(target==native, "Build {target} on its native system (host is {native})");
             python::build(&desktop,target)?;
+            sandbox::build(&desktop,target)?;
             if cmd=="package" {
                 notices(&desktop)?;
                 release::package(&desktop,target)?;

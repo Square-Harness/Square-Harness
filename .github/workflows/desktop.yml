@@ -90,6 +90,8 @@ jobs:
         run: cargo xtask package ${{ matrix.target }}
       - name: Run the launcher's tests
         working-directory: desktop
+        env:
+          SQH_REQUIRE_PYTHON: "1"
         run: cargo test --workspace --locked
       - name: Self-test the installed package
         shell: bash
