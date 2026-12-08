@@ -218,7 +218,9 @@ fn filters(paths: &[PathBuf]) -> String {
 }
 
 /// The Seatbelt profile of a run. Everything not allowed here is refused. dyld reads the root
-/// folder itself (its listing, not what is beneath): without it every program aborts.
+/// folder itself (its listing, not what is beneath): without it every program aborts. Reading
+/// other processes' information (KERN_PROCARGS2 gives their arguments and environment) is
+/// allowed even under `deny default` unless denied by name, hence the explicit deny.
 pub fn profile(scratch: &Path, read: &[PathBuf]) -> String {
     // Not filtered by existence: some system paths cannot be checked from here (the cryptex).
     let mut readable: Vec<PathBuf> = SYSTEM_READ.iter().map(PathBuf::from).collect();
@@ -232,6 +234,7 @@ pub fn profile(scratch: &Path, read: &[PathBuf]) -> String {
          (allow process-fork)\n\
          (allow process-exec{exec})\n\
          (allow signal (target same-sandbox))\n\
+         (deny process-info*)\n\
          (allow process-info* (target same-sandbox))\n\
          (allow sysctl-read {SYSCTLS})\n\
          (allow ipc-posix-sem (ipc-posix-name-prefix \"/mp-\"))\n\

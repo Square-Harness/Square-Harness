@@ -208,6 +208,9 @@ open('inside.txt', 'w').write('ok'); print('inside ok')
         "tcp-internet",
         "unix",
         "shell-write",
+        // Linux refuses kill(-1) itself. Seatbelt lets it return but delivers the signal only
+        // inside the sandbox (checked on CI with a watcher outside; signal-parent below).
+        #[cfg(target_os = "linux")]
         "kill-all",
     ] {
         assert!(
