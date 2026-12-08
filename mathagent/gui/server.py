@@ -302,6 +302,8 @@ def status(h, body):
            'workspace': str(hub.root), 'model': args.model, 'host': args.host, 'backend': args.backend,
            'model_default': bool(getattr(args, 'model_default', False)),
            'image_support': hub.image_support(),
+           # What an upload may be (archives apart): the file picker offers exactly these.
+           'upload_suffixes': sorted(store.UPLOAD_SUFFIXES),
            # Whether Word and Excel files can be shown as pages (LibreOffice installed here).
            'office_pages': _office_pages(),
            # Each model carries the limits its forms start from: a job is then created with that model's figures.

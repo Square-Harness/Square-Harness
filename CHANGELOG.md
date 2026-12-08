@@ -69,6 +69,8 @@
   worker are named (reading the file, changing it, checking it).
 - C++ files named `.cc`, `.cxx`, `.hh` or `.hxx` and FreeFEM files (`.edp`, `.idp`) can be uploaded, opened
   in the viewer, and read, written and edited by the model, like the other code files. Nothing is compiled or run.
+- Attach files offers every kind of file an upload accepts: Julia, Rust, C/C++, TOML, JSON, CSV,
+  Word and Excel files are no longer greyed out in the file dialog.
 
 ## 1.2.0 — 2026-12-08
 

@@ -20,6 +20,8 @@ export function DropZone() {
   const input = useRef<HTMLInputElement>(null)
   const imageSupport = useRef(false)
   imageSupport.current = status?.image_support === true
+  const uploadSuffixes = useRef<string[] | undefined>(undefined)
+  uploadSuffixes.current = status?.upload_suffixes
   const uploading = useUploadsPending()
 
   useEffect(() => {
@@ -100,7 +102,10 @@ export function DropZone() {
     const choose = (event: Event) => {
       if (!input.current) return
       pickerTarget = dropTarget()
-      const formats = ['.tex', '.sty', '.cls', '.bib', '.tar.gz', '.tgz', '.tar', '.gz', '.md', '.txt', '.log', '.pdf', '.py']
+      // The server's own list, so that the picker never greys out a file an upload would accept (a server that
+      // does not send it gets the earlier list). Archives are checked apart from it.
+      const accepted = uploadSuffixes.current ?? ['.tex', '.sty', '.cls', '.bib', '.md', '.txt', '.log', '.pdf', '.py']
+      const formats = [...accepted.filter((suffix) => !IMAGE_SUFFIXES.includes(suffix)), '.tar.gz', '.tgz', '.tar', '.gz']
       if (imageSupport.current) formats.push(...IMAGE_SUFFIXES)
       input.current.accept = event instanceof CustomEvent && typeof event.detail === 'string' ? event.detail : formats.join(',')
       input.current.click()

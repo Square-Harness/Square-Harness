@@ -157,6 +157,8 @@ export type Status = {
   host: string
   backend: 'ollama' | 'openai' | 'llamacpp'
   image_support?: boolean
+  /** The extensions an upload may have, archives apart (`store.UPLOAD_SUFFIXES`). */
+  upload_suffixes?: string[]
   /** Word and Excel files can be shown as pages (the server has LibreOffice). */
   office_pages?: boolean
   allow_python: boolean
