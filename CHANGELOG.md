@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When a hosted model disconnects during a private worker response, Square Harness
+  can retry that step within the remaining budget. Completed tool results are
+  kept, and answers already streaming in chat are never automatically restarted.
+
 - Saving a LaTeX file again during compilation now saves the edits and queues the latest build.
   A PDF that changes while you confirm its replacement is kept.
 - A LaTeX source can be compiled from the file viewer: **Compile** (Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘+S on a

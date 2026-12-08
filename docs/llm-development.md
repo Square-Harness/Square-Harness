@@ -1763,7 +1763,7 @@ refusal at once) or `MAX_REFUSALS` sends; refusals do not spend the window's `RE
 A plain HTTP 500 keeps its own count of `RETRIES` retries, apart from busy refusals, and a
 caller-managed replacement window (`generation_window(replacement=True)`, litreview) keeps none.
 Refusals and cooldown waits are announced through `refusal_notices(emit)`, which
-`generation_attempts` and litreview's `_ask` install with their owner's emit ("DeepInfra is busy
+`generation_attempts` installs with its owner's emit ("DeepInfra is busy
 (…); trying again in N s"), at the first refusal and then every `NOTICE_EVERY` seconds at most.
 Live reducers (`ChatCapture._publish`, `frontend/src/concurrency.ts`) add output to the latest
 call step even when a notice follows it. `busy_patience(seconds)` shortens
@@ -1777,10 +1777,16 @@ prefill time), so a silent accepted stream raises `DeepInfraSilentStart` instead
 waiting for the provider's own error. `generation_attempts` replaces a failed logical
 call up to `RETRIES` times within its window's deadline: a failure before output at
 once (silent start) or after a short pause, a failure after output started only when
-the caller restarts the whole call (`replay=True`, the worker wrapper
-`retry_generation_call`) and at most `REPLAYS` times. Conversation streams
-(`generation_stream`, the orchestrator, investigations) pass `replay=False`. Every
-replacement's first message starts with one more space (measured to start silent
+the caller can discard that response, and at most `REPLAYS` times.
+Agent and orchestrator calls opt in through `ActivityOnly`, which forwards
+notices and tool activity and hides model output. Each attempt starts with
+empty text, reasoning and tool calls. History updates and tool execution stay
+outside the loop. Visible conversations and investigation framing keep
+`replay=False`. Private investigation drafts retry inside their revision's
+share. `fit_replay` checks the remaining input and refits the output cap
+before a fresh admission. Literature keeps its unit deferral, silent-start
+allowance and consecutive failure limit across private attempts.
+Every replacement's first message starts with one more space (measured to start silent
 requests more often). The tester ledger charges a failed stream with unknown usage
 an estimate (`HostedQuota.charge(..., estimated=True)`: input bytes plus framing,
 streamed characters plus 256). Proof gives every replacement a fresh dispatch key.
@@ -2596,13 +2602,13 @@ unavailable, rate_limit or fatal), `_stream_error` (errors inside an accepted st
 `openrouter.OpenRouter` uses the selected catalog entry’s wire model and a byte
 estimate for tokenization. Its payload specifies the endpoint order and allowlist,
 required parameters, ZDR, denied data collection, precision filters, price caps,
-standard tier and reported usage. It disables context compression. A 402 is a transient rate limit (its message omits the status, since
-referee.provider_refused stops a review on `HTTP 402`) only when `error.metadata.limit_source` is
-`openrouter_in_flight_budget` (the wording decides only when no source is given); a 403/404/503 naming routing
-rules, data policy or guardrails is fatal with a routing hint. Inside an accepted stream, an error chunk is a busy
-provider (replaced like DeepInfra's) only for codes 408/429/5xx or a busy `metadata.error_type`
-(`_BUSY_CODES`, `_BUSY_TYPES`; generic wording such as "Provider returned error" counts only without a 4xx code);
-any other 4xx keeps its meaning (invalid request, auth, credit) and is not resent. A resume on another provider or
+standard tier and reported usage. It disables context compression. A 402 is retried
+only for `error.metadata.limit_source=openrouter_in_flight_budget` with a valid
+`Retry-After` within the deadline. A 403/404/503 naming routing rules, data
+policy or guardrails is fatal. For both HTTP refusals and errors inside a
+successful HTTP response, a specific `metadata.error_type` outside
+`_BUSY_TYPES` takes precedence over a generic busy code or message.
+Permanent 4xx errors keep their meaning even if the message suggests a retry. A resume on another provider or
 endpoint raises `model_limits.ProviderChanged` (a ValueError), which `workers.worker_error` maps to a retryable
 `provider_changed`, so an Assistant child stays interrupted instead of failing. Its stream
 repeats an empty finish frame carrying usage, which `backends._stream` accepts only for such a class. DeepInfra's

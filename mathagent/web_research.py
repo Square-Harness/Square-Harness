@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from difflib import get_close_matches
 from urllib.parse import parse_qsl, urlsplit
 
+from .agent import ActivityOnly
 from .assistant_budget import BudgetClient
 from .orchestrator import Orchestrator
 from .web import INPUT_KINDS
@@ -501,15 +502,12 @@ class WebResearch(Orchestrator):
 def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_topic=None, previous_sources=None,
                    leads=None):
     """Save each accepted provider/tool step. The chat or child shows only the checked final answer."""
-    def activity(kind, value):
-        if kind in ('tool', 'notice', 'result'):
-            emit(kind, value)
     actions = RESEARCH_ACTIONS if broad else LOOKUP_ACTIONS
     if agent.max_rounds is not None:
         actions = min(actions, agent.max_rounds)
     if state:
         actions = state['limits']['actions']
-    runner = WebResearch(agent, as_of=as_of, broad=broad, actions=actions, checkpoint=save, emit=activity,
+    runner = WebResearch(agent, as_of=as_of, broad=broad, actions=actions, checkpoint=save, emit=ActivityOnly(emit),
                          previous_sources=previous_sources if previous_topic else None, leads=leads)
     if previous_topic:
         request = json.dumps({'current_public_question': request, 'previous_public_topic': previous_topic},

@@ -92,10 +92,10 @@ _GENERATION_ID = re.compile(r'gen-(?:[0-9]{9,13}-)?[A-Za-z0-9]{6,64}')
 # OpenRouter's wording of a refusal that is worth waiting out, matched inside its fields.
 _ROUTER_BUSY = _BUSY + ('rate limited upstream', 'temporarily rate limited', 'retry shortly', 'provider returned error',
                         'no available model provider', 'overloaded')
-# Inside an accepted stream, an upstream failure worth replacing: these codes, or these metadata.error_type values
-# (OpenRouter's stable field). Any other 4xx keeps its own meaning (invalid request, authorization, credit).
+# Transient OpenRouter failures. A specific error type takes precedence over a generic busy code.
+# Other 4xx responses keep their own meaning (invalid request, authorization, credit).
 _BUSY_CODES = {408, 429, 500, 502, 503, 504, 524, 529}
-_BUSY_TYPES = {'rate_limit_exceeded', 'provider_overloaded', 'provider_unavailable', 'timeout'}
+_BUSY_TYPES = {'rate_limit_exceeded', 'provider_overloaded', 'provider_unavailable', 'timeout', 'server'}
 # A request no allowed provider can ever serve (routing rules, parameters): waiting does not help. Matched in the
 # normalized signals (underscores and hyphens read as spaces).
 _UNSERVABLE = ('no endpoints found', 'no allowed providers', 'data policy', 'require parameters', 'requires parameters',
@@ -238,12 +238,19 @@ class OpenRouter(DeepInfra):
         served = super().models()
         return [name for name, wire in self.model_ids.items() if name != wire and wire in served] + served
 
+    def _typed_failure(self, kind):
+        # Only documented transient types opt in. Never infer a retry from words in an unknown type.
+        category, hint = _generation_failure({'type': kind}, self.display)
+        if category in {'quota', 'auth', 'invalid_request'}:
+            return category, hint
+        return 'unknown', 'OpenRouter reported an unrecognized error.'
+
     def _refusal(self, exc, deadline):
         code = exc.code
         if code in {400, 401, 405, 422}:
             return 'fatal', HINTS[code], False
         value = _read_error_body(exc, deadline)
-        _, _, source = _error_fields(value)
+        _, kind, source = _error_fields(value)
         signals = _provider_signals(value)
         if code in {403, 404}:
             if _mentions(signals, _UNSERVABLE):
@@ -252,21 +259,25 @@ class OpenRouter(DeepInfra):
                 return 'fatal', 'Check the OpenRouter credit balance and the key\'s credit limit.', False
             return 'fatal', HINTS[code], False
         if code == 402:
-            # OpenRouter's in-flight budget: the spending of calls still running is counted against the credit
-            # balance; it frees up as they finish. Any other 402 is out of credit. The stated source decides; the
-            # wording only when there is none.
-            if source == 'openrouter_in_flight_budget' or (source is None and _mentions(signals, ('in flight',))):
-                return 'rate_limit', 'the in-flight spending budget is full; waiting for running calls to finish.', True
+            # Only the temporary hold for concurrent requests comes with a retry instruction.
+            # The transport validates the delay and checks it against the original deadline.
+            if source == 'openrouter_in_flight_budget':
+                instructed = bool(exc.headers and exc.headers.get('Retry-After'))
+                return 'rate_limit', 'The in-flight spending budget is full. Wait for running calls to finish.', instructed
             return 'fatal', 'Check the OpenRouter credit balance and the key\'s credit limit.', False
+        if code == 503 and _mentions(signals, _UNSERVABLE):
+            return 'fatal', _ROUTING_HINT, False
+        if code in _BUSY_CODES and kind and kind not in _BUSY_TYPES:
+            # A definitive refusal costs no tokens, including when a gateway masks its cause.
+            category, hint = self._typed_failure(kind)
+            return category, hint, False
         if code == 429:
             if _credit_limit(signals):
                 return 'rate_limit', 'Check the provider credit balance and spending limit.', False
             if _mentions(signals, _BUSY):
                 return 'rate_limit', 'The model is temporarily at capacity.', True
             return 'rate_limit', 'The provider is temporarily limiting requests.', True
-        if code == 503 and _mentions(signals, _UNSERVABLE):
-            return 'fatal', _ROUTING_HINT, False
-        if code in {408, 500, 502, 503, 504, 524, 529}:
+        if code in _BUSY_CODES:
             return 'unavailable', None, True
         return 'fatal', 'The provider request failed; check its service status.', False
 
@@ -280,6 +291,9 @@ class OpenRouter(DeepInfra):
             return 'quota', 'OpenRouter reported a credit or spending limit during generation.'
         if code is not None and 400 <= code < 500 and code not in _BUSY_CODES:
             return _generation_failure({'code': code}, self.display)
+        # A typed error is more specific than a gateway code or a generic failure message.
+        if kind and kind not in _BUSY_TYPES:
+            return self._typed_failure(kind)
         busy = (code in _BUSY_CODES or kind in _BUSY_TYPES
                 or ((code is None or code >= 500) and _mentions(signals, _ROUTER_BUSY)))
         if busy:

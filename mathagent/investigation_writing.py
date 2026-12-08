@@ -8,9 +8,11 @@ import math
 import time
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 
 from .agent import AgentError
-from .call_policy import CallContextError, allocate_call
+from .call_policy import CallContextError, allocate_call, fit_replay
+from .deepinfra import generation_attempts
 from .ledger import MAX_FILE_BYTES
 from .model_limits import substantive_output
 from .project_index import read_text
@@ -214,9 +216,9 @@ def _writing_payload(agent, client, context, cap, input_cap):
             return None, exc.details
         return (payload if info['input_tokens'] <= input_cap else None), info
 
-    payload, _ = fit(context)
+    payload, info = fit(context)
     if payload:
-        return payload
+        return payload, info
     # Preserve the original question, examined statements and reviewed scopes. Each
     # omitted evidence span is marked, and each branch gets space before a long draft.
     fields = [row.get('finding', '') for row in context['findings']] + [context.get('previous draft', '')]
@@ -243,12 +245,12 @@ def _writing_payload(agent, client, context, cap, input_cap):
                  'previous draft': parts[-1]}
         payload, info = fit(value)
         if payload:
-            return payload
+            return payload, info
         width = int(width * min(.8, physical / max(1, info['input_tokens'])))
     raise AgentError('The available writing context cannot carry excerpts from the findings.')
 
 
-def write_answer(agent, context, *, budget=None, usage=None, shares=1):
+def write_answer(agent, context, *, budget=None, usage=None, shares=1, emit=lambda *_: None):
     pool = agent.client
     usage = usage if usage is not None else {'tokens': 0, 'input_tokens': 0}
     if budget is None:
@@ -258,36 +260,54 @@ def write_answer(agent, context, *, budget=None, usage=None, shares=1):
         for key, available in (('tokens', pool.remaining_tokens), ('input_tokens', pool.remaining_input_tokens),
                                ('seconds', pool.remaining_seconds)):
             limits[key] = math.floor(min(budget[key] - usage.get(key, 0), available) / shares)
-        limits['tokens'] = min(limits['tokens'], writer_output_limit(agent))
     if limits['tokens'] < 128 or limits['input_tokens'] < 1 or limits['seconds'] <= 0:
         raise AgentError('The research answer has exhausted its remaining writing allowance.')
     client = pool.fork(copy.copy(pool.client), allowance=usage['tokens'] + limits['tokens'],
                        input_allowance=usage['input_tokens'] + limits['input_tokens'],
                        usage=usage, max_seconds=limits['seconds'])
-    payload = _writing_payload(agent, client, context, limits['tokens'], limits['input_tokens'])
-    pieces, size, finish = [], 0, None
-    # Wait for a shared slot before starting the generation clock, as Proof does.
-    with client.inference_slot():
+    # A revision can use its own remaining share for a replacement. Each physical call
+    # still has the model's output limit, and no partial draft has been published.
+    cap = limits['tokens'] if budget is None else min(limits['tokens'], writer_output_limit(agent))
+    payload, allocation = _writing_payload(agent, client, context, cap, limits['input_tokens'])
+
+    # Start the clock after admission. Release the slot before backoff. Each replacement
+    # goes through client.stream's own admission under the original deadline.
+    with ExitStack() as admission:
+        admission.enter_context(client.inference_slot())
         started = time.monotonic()
+
+        def before_retry(_error):
+            admission.close()
+            return fit_replay(client, payload, allocation)
+
         try:
-            for event in client.stream(payload):
-                if agent.workspace.cancelled():
-                    raise KeyboardInterrupt
-                if not isinstance(event, dict) or (event.get('message') is not None and not isinstance(event['message'], dict)):
-                    raise AgentError('The research answer stream contained an invalid message.')
-                message = event.get('message') or {}
-                piece = message.get('content') or ''
-                if message.get('tool_calls') or not isinstance(piece, str):
-                    raise AgentError('The research answer contained an unexpected tool request or message.')
-                size += len(piece.encode('utf-8'))
-                if size > MAX_FILE_BYTES:
-                    raise AgentError('The research answer exceeds the saved record size.')
-                pieces.append(piece)
-                if event.get('done'):
-                    finish = event.get('done_reason')
+            with generation_attempts(client, emit, before_retry=before_retry,
+                                     deadline=client.deadline) as attempts:
+                for attempt in attempts:
+                    with attempt:
+                        return _write_once(agent, client, payload)
         finally:
             if budget is not None:
                 usage['seconds'] = usage.get('seconds', 0) + time.monotonic() - started
+
+
+def _write_once(agent, client, payload):
+    pieces, size, finish = [], 0, None
+    for event in client.stream(payload):
+        if agent.workspace.cancelled():
+            raise KeyboardInterrupt
+        if not isinstance(event, dict) or (event.get('message') is not None and not isinstance(event['message'], dict)):
+            raise AgentError('The research answer stream contained an invalid message.')
+        message = event.get('message') or {}
+        piece = message.get('content') or ''
+        if message.get('tool_calls') or not isinstance(piece, str):
+            raise AgentError('The research answer contained an unexpected tool request or message.')
+        size += len(piece.encode('utf-8'))
+        if size > MAX_FILE_BYTES:
+            raise AgentError('The research answer exceeds the saved record size.')
+        pieces.append(piece)
+        if event.get('done'):
+            finish = event.get('done_reason')
     answer = ''.join(pieces).strip()
     if not answer or finish != 'stop':
         raise AgentError('The research answer did not finish. The worker findings remain available.')
@@ -396,7 +416,7 @@ class ProgressiveAnswer:
                                                            for case in cases],
                    'findings': findings, 'previous draft': draft}
         def compose():
-            return write_answer(run.agent, context, budget=writing_budget, usage=usage,
+            return write_answer(run.agent, context, budget=writing_budget, usage=usage, emit=run.emit,
                                 shares=1 if settled else max(2, len(inv['tasks']) - len(keys) + 1))
 
         answer = ''

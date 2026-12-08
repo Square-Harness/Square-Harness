@@ -14,7 +14,7 @@ import time
 import uuid
 
 from . import bibcheck, briefs, documents, images, revisions, texcheck, tikz
-from .agent import AgentError
+from .agent import ActivityOnly, AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
 from .call_policy import MIN_PROOF_REVIEW_TOKENS, CallContextError
@@ -726,6 +726,7 @@ def run_worker(host, parent, budget, action, child, save):
                 save()
             host.activity(mode, child.get('job_id'), item)
 
+    activity = ActivityOnly(emit)
     if kind == 'explore' and online:
         # As in an Explore chat: check_reference, charged to this worker's share and
         # given at most the time of a reference check at the worker's own effort.
@@ -962,9 +963,9 @@ def run_worker(host, parent, budget, action, child, save):
             if result_error:
                 result['error'] = result_error
         elif mode in ('document', 'tikz'):
-            result, outcome = _write_document(host, agent, action, goal, emit, child, state_lock, save, root)
+            result, outcome = _write_document(host, agent, action, goal, activity, child, state_lock, save, root)
         elif mode == 'revise':
-            result, outcome = _revise_document(host, agent, action, goal, emit, child, state_lock, save, root)
+            result, outcome = _revise_document(host, agent, action, goal, activity, child, state_lock, save, root)
         else:
             legacy_packet = child.get('source_overview') if kind == 'explore' else None
             if legacy_packet:
@@ -983,10 +984,10 @@ def run_worker(host, parent, budget, action, child, save):
                         with state_lock:
                             child['source_reading'] = copy.deepcopy(state)
                             save()
-                    answer, coverage = explore_sources(agent, files, goal, emit, child.get('source_reading'), save_reading,
+                    answer, coverage = explore_sources(agent, files, goal, activity, child.get('source_reading'), save_reading,
                                                        requested=action['request'])
                 else:
-                    answer = agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True)
+                    answer = agent.run(goal, activity, fresh=True, recover_empty_tool_answer=True)
                     if legacy_packet and not legacy_packet.startswith('SOURCE TEXT'):
                         agent.last_stop_reason = 'Only the saved source excerpts are available for this resumed reading.'
                         answer += '\n\n' + agent.last_stop_reason

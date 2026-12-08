@@ -152,6 +152,17 @@ def _fit_read_history(messages, projected, seen):
     return False
 
 
+class ActivityOnly:
+    """A worker that shows progress but never publishes a partial model response can safely replay it."""
+
+    def __init__(self, emit):
+        self.emit = emit
+
+    def __call__(self, kind, value):
+        if kind in ('notice', 'tool', 'result'):
+            self.emit(kind, value)
+
+
 class Agent:
     def __init__(self, client, workspace, model='qwen3.8:27b', ctx=8192,
                  predict=4096, think=True, mode='prove', max_rounds=None,
@@ -224,6 +235,41 @@ class Agent:
         if tools:
             payload['tools'] = tools
         return payload
+
+    def _generate(self, payload, emit, buffer_text):
+        """Retry one unpublished response. Tool execution and history changes belong to the caller."""
+        from .call_policy import fit_replay
+        from .deepinfra import generation_attempts
+
+        def before_retry(_error):
+            return fit_replay(self.client, payload, self.last_allocation)
+
+        private = isinstance(emit, ActivityOnly)
+        with generation_attempts(self.client, emit, replay=private,
+                                 before_retry=before_retry if private else None) as attempts:
+            for attempt in attempts:
+                with attempt:
+                    return self._generate_once(payload, emit, buffer_text)
+
+    def _generate_once(self, payload, emit, buffer_text):
+        assistant = {'role': 'assistant', 'content': ''}
+        calls, thinking, stats = [], '', None
+        # A metered client may shrink the cap on admission. Keep that mutation local to this attempt.
+        request = dict(payload, options=payload['options'].copy())
+        for event in self.client.stream(request):
+            msg = event.get('message', {})
+            if msg.get('thinking'):
+                thinking += msg['thinking']
+                emit('thinking', msg['thinking'])
+            if msg.get('content'):
+                assistant['content'] += msg['content']
+                if not buffer_text:
+                    emit('text', msg['content'])
+            calls.extend(msg.get('tool_calls') or [])
+            if event.get('done'):
+                keys = ('eval_count', 'eval_duration', 'prompt_eval_count', 'done_reason')
+                stats = {k: event[k] for k in keys if k in event}
+        return assistant, calls, thinking, stats
 
     def run(self, query, emit=lambda kind, value: None, fresh=False, *, instruction=None, recover_empty_tool_answer=False,
             on_first_response=None):
@@ -336,27 +382,14 @@ class Agent:
                     self.optional_leads = ''
             self.last_allocation = allocation
             emit('start', '')
-            assistant = {'role': 'assistant', 'content': ''}
-            calls, thinking, done = [], '', False
             # A spontaneous final can race a result. Publish it only when all requested evidence has been seen.
             buffer_text = bool(tools and tasks and tasks.pending_receipts(messages))
-            from .deepinfra import generation_stream
             from .backends import RepetitionLoop
             try:
-                for event in generation_stream(self.client, payload, emit):
-                    msg = event.get('message', {})
-                    if msg.get('thinking'):
-                        thinking += msg['thinking']
-                        emit('thinking', msg['thinking'])
-                    if msg.get('content'):
-                        assistant['content'] += msg['content']
-                        if not buffer_text:
-                            emit('text', msg['content'])
-                    calls.extend(msg.get('tool_calls') or [])
-                    if event.get('done'):
-                        self.last_stats = {k: event[k] for k in ('eval_count', 'eval_duration',
-                            'prompt_eval_count', 'done_reason') if k in event}
-                        done = True
+                assistant, calls, thinking, stats = self._generate(payload, emit, buffer_text)
+                done = stats is not None
+                if done:
+                    self.last_stats = stats
             except RepetitionLoop as exc:
                 self.last_stats = dict(exc.stats)
                 emit('discard', '')

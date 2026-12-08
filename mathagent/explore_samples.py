@@ -14,6 +14,7 @@ import json
 import threading
 import time
 
+from .agent import ActivityOnly
 from .source_tasks import UNREADABLE_SOURCES, explore_sources
 
 MAX_EXPLORE_SAMPLES = 5
@@ -145,7 +146,7 @@ def combined_reading(agent, make_reader, paths, request, emit, samples, *, histo
             # Parallel streams would interleave in one live answer. Tool use and notices stay visible.
             if kind in ('notice', 'tool'):
                 say(kind, f'Reading {index}: {value}')
-        return forward
+        return ActivityOnly(forward)
 
     def read(index, reader):
         started = time.monotonic()

@@ -16,6 +16,7 @@ import unicodedata
 
 from .agent import AgentError
 from .call_policy import allocate_call
+from .deepinfra import generation_attempts
 from .jsonutil import loads
 from .model_limits import DEFAULT_TEMPERATURE, substantive_output
 
@@ -90,8 +91,16 @@ def manuscript_head(text, budget=None):
     return (title + '\n' + body)[:budget].strip()
 
 
-def bounded_json(client, model, ctx, system, user, schema, output, *, temperature=DEFAULT_TEMPERATURE):
+def bounded_json(client, model, ctx, system, user, schema, output, *, temperature=DEFAULT_TEMPERATURE,
+                 emit=lambda kind, text: None):
     """One short structured call outside the conversation; the answer as a dict, or AgentError."""
+    with generation_attempts(client, emit) as attempts:
+        for attempt in attempts:
+            with attempt:
+                return _bounded_json_once(client, model, ctx, system, user, schema, output, temperature)
+
+
+def _bounded_json_once(client, model, ctx, system, user, schema, output, temperature):
     output = substantive_output(client, output)
     payload = {'model': model, 'stream': True, 'think': False, 'format': schema,
                'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],

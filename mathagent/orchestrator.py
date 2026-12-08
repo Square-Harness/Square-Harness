@@ -23,11 +23,11 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from .agent import AgentError
+from .agent import ActivityOnly, AgentError
 from .api_profiles import HOSTED_PROFILES
 from .assistant_budget import AssistantBudget
 from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
-from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, prefer_different_upstream
+from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, fit_replay, prefer_different_upstream
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
 from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA,
                      effort_for, previous_web_context, previous_web_objective)
@@ -1331,16 +1331,19 @@ class Orchestrator:
         if output_char_limit is not None:
             return self._stream_once(payload, output_char_limit)
 
+        private = isinstance(self.emit, ActivityOnly)
+
         def before_retry(_error):
             if not self._call_room():
+                return False
+            if private and not fit_replay(self.agent.client, payload, self.state['next_allocation']):
                 return False
             self.state.setdefault('interrupted_main_calls', []).append({
                 'main_call': self.state['main_calls'], **copy.deepcopy(self.state['last_call'])})
             self._save()
             return True
 
-        # The answer is shown as it streams: only a request that produced nothing is sent again.
-        with generation_attempts(self.agent.client, self.emit, before_retry=before_retry, replay=False) as attempts:
+        with generation_attempts(self.agent.client, self.emit, before_retry=before_retry, replay=private) as attempts:
             for attempt in attempts:
                 with attempt:
                     try:
@@ -1822,7 +1825,7 @@ class Orchestrator:
                 try:
                     value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, SLIDES_ASKED,
                                          'ATTACHED DOCUMENTS: ' + ', '.join(documents) + '\n\nMESSAGE:\n' + state['query'],
-                                         SLIDES_ASKED_SCHEMA, SLIDES_ASKED_OUTPUT, temperature=self.agent.temperature)
+                                         SLIDES_ASKED_SCHEMA, SLIDES_ASKED_OUTPUT, temperature=self.agent.temperature, emit=self.emit)
                     asked = value.get('slides') is True
                 except (AgentError, CallContextError, ValueError, TypeError, OSError):
                     asked = False

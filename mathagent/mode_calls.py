@@ -576,7 +576,7 @@ class ModeOrchestrator(Orchestrator):
             self.emit('progress', 'Writing the question of the literature review…')
             user = 'TITLE, ABSTRACT AND INTRODUCTION OF THE MANUSCRIPT:\n' + head
             value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, BRIEF_POLICY, user,
-                                 BRIEF_SCHEMA, BRIEF_OUTPUT, temperature=self.agent.temperature)
+                                 BRIEF_SCHEMA, BRIEF_OUTPUT, temperature=self.agent.temperature, emit=self.emit)
             goal = literature_goal(value, text)
             copied = copied_phrases(value, text) if goal is None else []
             if copied:
@@ -585,7 +585,7 @@ class ModeOrchestrator(Orchestrator):
                 value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, BRIEF_POLICY, user
                                      + '\n\nYOUR PREVIOUS ANSWER COPIED THESE PHRASES OF THE MANUSCRIPT WORD FOR WORD; restate '
                                      'every sentence in your own words:\n' + '\n'.join('- ' + c for c in copied[:8]),
-                                     BRIEF_SCHEMA, BRIEF_OUTPUT, temperature=self.agent.temperature)
+                                     BRIEF_SCHEMA, BRIEF_OUTPUT, temperature=self.agent.temperature, emit=self.emit)
                 goal = literature_goal(value, text)
         except (AgentError, CallContextError, ValueError, TypeError, OSError, IndexError, UnicodeError) as exc:
             return None, ('the question of the literature review could not be written from the manuscript '
@@ -649,7 +649,7 @@ class ModeOrchestrator(Orchestrator):
             self.emit('progress', 'Placing the results in the literature…')
             value = bounded_json(self.agent.client, self.agent.model, self.agent.ctx, POSITION_POLICY,
                                  position_prompt(report, text, references, marks, self.agent.workspace.result_chars),
-                                 POSITION_SCHEMA, POSITION_OUTPUT, temperature=self.agent.temperature)
+                                 POSITION_SCHEMA, POSITION_OUTPUT, temperature=self.agent.temperature, emit=self.emit)
         except (AgentError, CallContextError) as exc:
             return missing_position('the position could not be written from the literature review '
                                     f'({str(exc)[:160] or type(exc).__name__}); that review is on its own card')
