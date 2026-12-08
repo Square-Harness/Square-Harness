@@ -12,6 +12,7 @@ import { Inline, Markdown, StreamingMarkdown } from '../components/Markdown'
 import { taskHref } from '../components/Shell'
 import { issueLook, Square } from '../components/Square'
 import { bytes, count, firstLine } from '../format'
+import { researchModeName } from '../outputs'
 import { href, useRouteValue } from '../router'
 import { applyConversationState, applyRefusal, conversationAction, onStream, useApp } from '../store'
 
@@ -315,12 +316,43 @@ export function useLiveStream(job: 'proof' | 'research', id: string, file: strin
   return value
 }
 
-export function toolLine(call: ToolCall): string {
+/** The fields of a tool result saved as JSON (a receipt), or an empty object. */
+function receiptOf(result?: string): Record<string, unknown> {
+  if (!result) return {}
+  try {
+    const value = JSON.parse(result)
+    return value && typeof value === 'object' ? value as Record<string, unknown> : {}
+  } catch { return {} }
+}
+
+/** A tool call as one short line. `result`: the saved tool result, read for the run tools and work updates (their
+ * skill is in the receipt, not in the call). */
+export function toolLine(call: ToolCall, result?: string): string {
   const fn = call.function || { name: '?', arguments: {} }
   let args: Record<string, unknown> = {}
   if (typeof fn.arguments === 'string') {
     try { args = JSON.parse(fn.arguments) } catch { return `${fn.name} ${fn.arguments}` }
   } else args = fn.arguments || {}
+  const receipt = receiptOf(result)
+  const field = (value: unknown) => typeof value === 'string' ? value : ''
+  const runName = (mode: unknown, run: unknown) => {
+    const name = field(mode) ? researchModeName(field(mode)) : 'work'
+    return field(run) ? `${name} (${field(run)})` : name
+  }
+  // A work update (a run's result, pause or due start, recorded by the controller) or a run tool of the Assistant.
+  const update = /_(update|due)_\d+$/.exec(call.id || '')
+  if (fn.name === 'read_result' && update) {
+    const run = receipt.run || args.run
+    if (update[1] === 'due') return `The scheduled ${runName(receipt.skill, run)} is due`
+    if (receipt.status === 'paused') return `The ${runName(receipt.mode, run)} paused`
+    return `Result of the ${runName(receipt.mode, run)}`
+  }
+  if (fn.name === 'start_run') return `Started the ${runName(receipt.mode, args.run)}`
+  if (fn.name === 'propose_run') return `Proposed a ${runName(args.skill, receipt.run)}`
+  if (fn.name === 'schedule_run') return `Scheduled ${field(args.run) ? 'the proposed ' + field(args.run) : 'a ' + runName(args.skill, null)}`
+  if (fn.name === 'cancel_run') return `Cancelled ${field(args.run) || 'a run'}`
+  if (fn.name === 'pause_run') return field(args.run) === 'all' ? 'Paused all the work' : `Paused ${field(args.run) || 'a run'}`
+  if (fn.name === 'stop_run') return field(args.run) === 'all' ? 'Stopped all the work' : `Stopped ${field(args.run) || 'a run'}`
   if (fn.name === 'delegate') {
     const mode = typeof args.mode === 'string' ? args.mode.replaceAll('_', ' ') : 'task'
     const effort = typeof args.effort === 'string' ? ` · ${args.effort} effort` : ''
@@ -353,7 +385,7 @@ export function toolLine(call: ToolCall): string {
 }
 
 /** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
-export const QUIET_TOOLS = new Set(['read_result', 'read_guide', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
+export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'read_guide', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
 export function Thinking({ text, live }: { text: string; live?: boolean }) {
   if (!text) return null

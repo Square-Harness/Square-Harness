@@ -1153,7 +1153,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
         <div key={index} className="step">
           <Thinking text={item.thinking || ''} />
           {calls.map((call, n) => groups.size > 0 && call.function?.name === 'delegate' ? null :
-            QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{toolLine(call)}</p> : (
+            QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{toolLine(call, results[n]?.content)}</p> : (
             <Collapse key={n} className="tool-step" summary={<span className="tool-line">{toolLine(call)}</span>}>
               <pre className="plain">{results[n]?.content ?? 'No result was recorded.'}</pre>
             </Collapse>
