@@ -13,6 +13,60 @@
   conversation.
 - Squares that work at the same time turn together: a skill started later joins the others at the same point
   of their cycle.
+- Each requested file carries its own source of proof material and its own
+  dependencies. A selected writer can prepare the same plan as ordinary chat.
+- Source selection and web restrictions follow the plan through worker starts
+  and resumes. Check and Review can reuse the requested evidence depth, scope
+  and saved material. Reusing an earlier result checks its identity.
+- Office tools follow the planned operation. Local conversion and recompilation
+  remain available through explicit commands. A delayed Python computation
+  keeps its original arguments and user authorization.
+
+- Independent jobs can run together. Each later job waits for the results it uses. If a proof needs a
+  verified reference, the reference check must succeed before Proof starts. A failed requirement also
+  blocks the jobs that depend on it. **Run now** cannot bypass that requirement.
+- The routing step uses the selected model. When supported, text-only classification and automatic
+  checks of a proof target usually skip the separate reasoning step. Checks for shared prerequisites,
+  images, model-requested inspections and corrections use the selected reasoning level.
+- The routing step and the Assistant share the same rules for choosing a write-up, a document, a figure or
+  a change to a file. You can apply selected corrections from an earlier review without repeating the review.
+- A write-up asked for with nothing but its subject ("a LaTeX document on Fourier series") is written instead of
+  failing for lack of material; what it would need and you did not give (a proof, a reference) is asked for.
+- A scheduled writer receives the reviewed proof from the job it waited for. If the review did not
+  accept the proof, the file stays unchanged. When the job can use unreviewed findings, you can choose
+  **Run now** to include them with a warning.
+- The Assistant checks the plan against the requested files, asks for a correction once and can still
+  complete missing work after a review or a calculation. A direct reply alone cannot create a text file.
+- The routing step sees the finished work of the conversation and can build on it: "put that proof into the
+  file" writes the proof already found instead of proving it again, and "apply corrections 2 and 4" applies them
+  without a second check. The worker receives the saved text itself. A proof that its review did not accept is
+  passed on as such, and the file says so.
+- The routing step reads restrictions on online sources from the conversation. The saved restriction
+  follows the work through corrections, scheduled starts and resumed replies. Turning off web search
+  in settings still prevents online searches.
+- When the Assistant's preparation of a Proof gives no task, Proof no longer works from your words alone: it
+  also receives the statement as the routing step read it, to check against your request.
+- A request is no longer handed to a worker chosen from its first words before the routing step reads it.
+  "Review the literature on this paper's topic" starts a literature review, not a referee report; a question
+  about a document's spelling convention is answered, not turned into a typo check; "What is wrong with the
+  proof of Theorem 1 in this paper?" no longer gets a second, general reading task beside its check.
+- Document reports missing material separately from the file. A literal final line beginning with
+  `MISSING:` stays in the file. The Assistant can obtain a missing source and revise the saved draft.
+- For a complete Excel range that fits in one preview, the reader can supply the count, sum, mean and
+  both sample and population standard deviations, with the cells used for each numeric column.
+- The Assistant's short preparation of a Proof task (the precise statement it hands to Proof) is no longer skipped
+  in a folder with many files. Its input limit was a fixed 16,384 tokens whatever the model; it is now a quarter
+  of the model's context, and never less than before.
+- When a file needs a new proof, the plan identifies the proof and the writer that will use it.
+  The original request remains available to the worker alongside its assigned statement.
+- A file name the routing step writes as a path ("./notes.tex") is read as the file it names; its plan was
+  discarded before.
+- A routing step that ended in blank lines and failed (seen on requests for a computation) no longer does.
+- A file you did not name, attach or get from this conversation is never changed on a guess, and no proof is started
+  on a statement taken from such a file: the Assistant first asks you to confirm the file, by its name.
+- The Document worker's card says when it plans and when it writes the file, instead of showing the last file it
+  looked at, and it no longer looks through the folder when the request gives it no file. The steps of a Revise
+  worker are named (reading the file, changing it, checking it).
 
 ## 1.2.0 — 2026-12-08
 
@@ -2173,7 +2227,7 @@ reviews and other jobs run in the background.
   lets chats and the Assistant try to falsify claims with small bounded
   experiments (`/sanity-check`, `@sanity_check`; `--no-numerical-checks`).
   Generated figures and files appear in the conversation. See
-  [docs/guide.md](docs/guide.md#python-lab-and-sanity-check).
+  [docs/guide.md](docs/guide.md#python-lab-and-the-sanity-check).
 
 - Robustness fixes found in live tests and code review: a structured answer
   that turns into whitespace is stopped and its complete fields kept (a reading

@@ -54,11 +54,10 @@ Keep the harness independent of the model:
 - A model's facts live in its catalog entry: context, output per call,
   reasoning levels, sampling fields, images. Code asks the entry or the helpers
   above. It never tests a model's name.
-- A routing decision is a plan, and a plan that cannot run is not an error. When
-  a planned worker cannot start (a source it does not read, a missing file),
-  `mode_calls` records it under `proof_routing.unrunnable`, starts the workers
-  that can run, and tells the Assistant to do the rest with its own tools. The
-  turn fails only when the Assistant itself cannot do the work.
+- A valid plan may still ask a worker to read an unsupported source or a
+  missing file. `mode_calls` records refusals in `proof_routing.unrunnable`
+  and returns the work to the Assistant. Check the dependent tasks before
+  dispatching their predecessors. An inadmissible graph must not run in part.
 - Without a tokenizer, input is counted from what the provider reported.
   `DeepInfra.count_input_tokens` takes the reported prompt tokens of the longest
   message prefix already sent and bounds only the new messages by their bytes.
@@ -1161,10 +1160,9 @@ The source of truth for the machine-readable version is
     gets it with each of its own reads (`ModeOrchestrator._routing_inspect`):
     it writes the revise objective before the Assistant reads anything, and
     without the table it counted the frames itself and named the wrong one.
-    `documents.requested_name` and `proof_routing.writer_needs_proof` are
-    wording heuristics: check a change to them against requests that name a
-    file as an input or a model, and against a proof the message supplies or
-    points to.
+    The routing decision supplies the intended output and its source. `documents.requested_name`
+    checks the basename against the current user message. The target of a revision still needs
+    designation, a readable path and a current version. A supporting source cannot be its target.
   - For an explicit request to supply a missing proof, the writer's admission
     checks the Proof job bound to the user's original objective. It receives
     the saved argument only on a completed, positively reviewed proof. A
@@ -1240,7 +1238,12 @@ The source of truth for the machine-readable version is
     earlier turn, a worker result or the routing model's own wording never
     counts. `_validated_tasks` drops a proposed `python_lab` task without such
     a clause, and `mode_calls.routed_python_task` accepts a delegation only for
-    the exact request saved in that validated decision. The gate cannot tell a
+    the exact request saved in that validated decision. The controller binds
+    each execution receipt to its user turn, task ID, approved text, assigned files,
+    source scope and effort. The scheduler carries the original action through a
+    delayed start. Earlier results enter as data, outside that action. The existing
+    wording check is retained for execution authority during this transition.
+    The gate cannot tell a
     pasted, unquoted exercise ("Simulate a random walk …") from the user's own
     request: there the routing model's judgment is the remaining barrier;
   - the Assistant cannot start `sanity_check`, nor `python_lab` outside the
@@ -1436,20 +1439,23 @@ workers are records with `origin.by investigation` (no events; Resume all never 
 terminal (`terminal_investigation.py`) waits on that carrier Task, pauses it on Ctrl-C and resumes it with
 Resume all (`/investigate-resume`); it reads the investigation's chain, not the newest one.
 
-**Planned runs** (stage 3 of the never-busy redesign: proposals and scheduled work). A record can exist before
-it starts: `proposed` (waits for the user's button or words) or `scheduled` (reason `after`: waits for the runs in
-its `after` list; `due`: may start; `predecessor_stopped`: one of them was stopped or cancelled, so it waits for the
-user). Planned records end as `cancelled` (reason `user`, `expired`, `skipped`) or become ordinary runs when they
-start (`start`, which keeps the id and the card). They carry `action` (mode, request, files, effort, …), `brief`,
-`exact` (start as saved without a model call), `offer` (`open_problem`), `for` and `origin` (`proposal`,
-`schedule`, `routing`, `offer`, `button`); every record has a `version`, bumped on each transition. Planned records
-refuse every carrier event. `runs.actions(record, records)` gives a card's buttons (proposed: `start`,
-`start_after`, `dismiss`; scheduled: `run_now`, `cancel`; a waiting run: `cancel`). `Hub.run_action(chat, run,
-action, version)` (`POST /api/chats/<id>/runs/<rid>`, under the control lock) refuses a stale version with 409, the
-conversation state and `run_states`. The writes: W9 `_settle_scheduled` (inside `_settle_chains`, so every write
-that settles chains first applies `due` to scheduled records whose predecessors all ended, finished or failed, and
-pushes a `due` event; `hold_after` when one was stopped or cancelled; a paused one keeps it waiting), W10
-`start_planned`, W11 a start message, W12 proposals at the step's commit (`commit_step(expire_before=)`), W13
+**Planned runs** (stage 3 of the never-busy redesign). A proposed run waits
+for the user. A scheduled run waits for its predecessors (`after`) or is
+ready to start (`due`). A hold records `predecessor_stopped`,
+`proof_not_accepted` or `prerequisite_failed`. Each record keeps its action,
+origin, version and card when it starts. An exact run starts from its saved
+action without asking the model for another brief. Cancellation ends the
+record with reason `user`, `expired` or `skipped`. `runs.actions` uses
+`runs.start_blocked` to decide whether to offer Run now. A failed requirement
+leaves only Cancel.
+
+`Hub.run_action(chat, run, action, version)` (`POST /api/chats/<id>/runs/<rid>`, under the control lock) refuses a stale version with 409, the
+conversation state and `run_states`. W9 `store._settle_scheduled` runs inside
+`_settle_chains`. It propagates failed requirements to dependent jobs, leaves
+paused predecessors waiting and queues a `due` event for each newly eligible
+job. A stopped or cancelled predecessor holds ordinary dependent work.
+The remaining writes are W10 `start_planned`, W11 a start message,
+W12 proposals at the step's commit (`commit_step(expire_before=)`), W13
 `run_change` (buttons and `cancel_run`/`schedule_run`), W14 `create_planned` (idempotent by the origin's
 call/task/child). A `due` event of an open chain wakes it as a **due step** (`state['due']`, a work update with the
 saved action and the outcomes of the runs it waited for): exact records start at once (`Orchestrator._start_due
@@ -1457,15 +1463,18 @@ saved action and the outcomes of the runs it waited for): exact records start at
 (`child['start']`, or `_due_match` by skill), and `_finish` starts any due run the step left unstarted. A `due`
 event with no open chain gets a **start message** (`Hub._start_due_messages`, one write with the event taken) that
 opens a chain for it; Start now does the same through `post_message(starts=rid)`. The Assistant has `propose_run`
-in every step and `schedule_run`, `cancel_run` in first steps; `start_run` for due runs, and in first steps for any
-planned record; these run after the batch's other calls. Open proposals expire only when a message's first step
+in every step and `schedule_run`, `cancel_run` in first steps. It can use `start_run` for due runs
+and in first steps for eligible planned records. These run after the batch's other calls. Open proposals expire only when a message's first step
 starts or schedules work (`state['expires_proposals']`), or on another proposal's Start now or Start after. The
 open-problem offer is a proposed record named by its reply item (`run`); routing's `accepts_offer` adds it to
 `state['due']`. Stop all stops scheduled records and leaves proposals; Pause all holds chains, so `due` events wait;
-Resume all is also enabled by a startable event older than this process. Routing's `later` tasks become scheduled
-records at once (`ModeOrchestrator._schedule_later`, `state['later_runs']`, origin `routing/task i`, after the
-routed runs). An investigation's plan is mirrored too (`store._mirror_plan`, in the write that saves its state): each
-pending task gets a scheduled record (origin `investigation`, `after` its tasks' records, no card, no buttons, never
+Resume all is also enabled by a startable event older than this process.
+`ModeOrchestrator._schedule_later` submits the routing graph's deferred tasks
+to the existing scheduler. `state['later_runs']` maps each entry of `later`
+to its saved run ID. Each run waits only for its own predecessors.
+
+`store._mirror_plan` mirrors an investigation's plan in the write that saves
+its state. Each pending task gets a scheduled record (origin `investigation`, `after` its tasks' records, no card, no buttons, never
 due), `delegate_blocking` starts it, a skipped task's record is `cancelled/skipped`, and the rest stop when the
 investigation ends. The work status lists **Scheduled** (not an investigation's tasks) and **Open proposals**. The page: status words
 from the run state, a Scheduled group in the lanes, and the chat list's `work` per Assistant row (no work strip
@@ -1477,19 +1486,21 @@ and adds `Hub.PAUSE_NOTICE`, in one write; `conversation.can_start` skips held e
 (`apply_runs(release=True)`) and Stop all discards them (`discard`, the Stop notice); a shutdown leaves them unheld.
 A chain whose step raises `ProviderChanged` (a restart on another endpoint, images on a model without images) is
 held the same way, with one line giving the reason, and Resume all tries again; a saved chain is still never sent to
-another endpoint unasked. Routing gets the conversation's work not ended (`Hub._routing_work`: run, skill, state,
-request; `route_request(current_work=)`, `proof_routing.CURRENT_WORK`, policy 19): a request about that work
-(cancel, stop, pause or change it) answers `about_current_work`, and the decision becomes `direct` with no tasks,
-so the Assistant acts with its run tools. `stop_run` and `cancel_run` answer `stopping`/`stopped`/`cancelled` and
+another endpoint unasked. `Hub._routing_work` supplies the run ID, skill,
+state and request of each unfinished job to `route_request(current_work=)`.
+When the user asks to control those jobs, `about_current_work` selects
+`direct` with no new tasks, so the Assistant acts with its run tools.
+`stop_run` and `cancel_run` answer `stopping`/`stopped`/`cancelled` and
 name the scheduled runs that now wait for the user (`Hub._dependents`, `scheduled_after_it`); `pause_run` says they
 keep waiting. An investigation paused by a provider error records `task.pause_error`, so its run is
 `paused/retryable_error` (`runs._task_update`), with a notice; no step is woken (its chain has none). A card says
 `paused` while its run is paused (`store._paused_cards`, at every save), never `stopped`. Every chat step's end
 publishes a `runs` event (other pages' chat-list rows). `waiting_routed_tasks` leaves out later tasks that are
-scheduled runs. Crash and pause windows (STAGE3 10.2): a resumed step re-delegates a child still marked `start`
-without its `run` (the record is found by its child and resumed); a resumed routed step names the later records an
-earlier pass wrote (`_schedule_later(existing_only=True)`; resume steps get the `schedule_later` hook too); Resume
-all resumes the runs a paused chain already names, and leaves to its resume step only the delegations still pending.
+scheduled runs. A resumed step reattaches a child still marked `start` without
+its `run`. Replaying a graph after a crash reuses the saved records by chain
+and task, or creates them if the write never happened. Older plans without
+task IDs only look up existing records on resume. Resume all resumes the runs
+a paused chain already names and leaves its pending delegations to that chain.
 A talk design read in the background stays `fresh` when its work update arrives after a message of the user.
 
 **Edges settled after the review of the memory branch.** Forgotten notes: `memory.Memory.seen` holds the revision
@@ -1906,15 +1917,10 @@ and kind ("step 2 (Exploration)"), never by plan ID.
 The dependency scheduler protects planned Proof slots and their prerequisites
 from discretionary skips. Select a restricted claim when its prerequisites have
 settled. Keep it distinct from the general target in the record and the worker.
-Independent deliverables in an ordinary DS4 turn use a validated batch through
-the native adapters. Each branch receives its own objective. Python Lab requires
-a run request in the current user message (see Security posture). Only tasks
-that can start now are in that batch. A task marked `after_results` by the
-router, and a write-up without files of its own beside other work, is saved in
-the decision's `later` list: it becomes a scheduled run after the batch's runs
-(`state['later_runs']`), started by the due step once they have returned, so its
-worker sees those results (chains saved before keep the delegate-on-wake path). A routed Explore task that asks for
-a LaTeX note or a write-up becomes a Write-up task.
+
+Ordinary hosted turns use the native delegation adapters. For a plan with
+several tasks, see [Routing and dependencies](#routing-and-dependencies).
+Python Lab still requires a run request in the current user message.
 
 The shared routing instructions assign the construction of an argument for a
 specific nontrivial claim to Proof, including when the user asks for an outline.
@@ -2095,9 +2101,9 @@ added. Never trim the policy or narrow the skills a turn may delegate to save pr
 tokens: a small saving is not worth a rule missing from a call or a misjudged
 routing decision that cannot start the right worker.
 
-The Assistant has `write_file` only when the current user message's own words ask
-to save a file (`orchestrator.write_requested`; quotations and code are not the
-user's words). `Orchestrator._write_file` uses `Workspace.write_file` and its
+The Assistant exposes `write_file` for a planned direct save to a path in the current request.
+`Orchestrator._direct_saves` checks the destination again at execution. Most new text files go through
+Document. `Orchestrator._write_file` uses `Workspace.write_file` and its
 per-call approval, refuses to replace an existing file the message does not name,
 excludes the approval wait from the turn's time and saves the result on the
 pending call so a resume never writes twice.
@@ -2181,9 +2187,12 @@ ceiling of 2,048 generated tokens per call and two calls total, rather than
 the ordinary main-agent allowance. The first call may use a read-only context
 tool; the second must delegate to Proof. Enforce that handoff in the controller
 as well as the advertised tool choice, including for backends that do not
-support a forced tool choice. Preparation input is capped at 16,384 tokens per
-call and 32,768 cumulatively, using the backend's counter or a labelled
-estimate. If the full request exceeds that allowance, hand it to Proof; do not
+support a forced tool choice. Preparation input is capped per call at a quarter
+of the model's context (`PROOF_PREP_INPUT_SHARE`), never less than 16,384 tokens
+(`PROOF_PREP_INPUT_FLOOR`), and at twice that cumulatively, using the backend's
+counter or a labelled estimate. The cap follows the context because a fixed one
+is reached by the fixed part of the call alone once folders grow: with a byte
+estimate, a listing of 87 files skipped every preparation. If the full request exceeds that allowance, hand it to Proof; do not
 trim user hypotheses or exact context to fit the preparation call. A handoff
 (`ModeOrchestrator._handoff`) delegates the user's request itself, which is the
 task the card, the Proof page and the index show; the controller note
@@ -2683,8 +2692,12 @@ from a conversation; the body alone is exported too, as `-body.tex` and
 `document-body.tex` in the ZIP).
 `@writeup` and the `summarize` worker mode (a bare `@writeup`, or the Assistant's own delegation) reach it through the Assistant's worker adapter
 with the conversation as material (`store.conversation_record`). With no other
-material, notes pasted under the request are pinned as `request-notes.md`
-(`state['inline_material']`) and printed once in the writing call.
+material, the request itself is pinned as `request-notes.md`
+(`state['inline_material']`) and printed once in the writing call, whatever its
+length: pasted notes, or a subject to write on. There is no length test: a
+400-character threshold made the same request pass or fail with the wording of
+the routing step. What the request does not give is the outline's `needs`
+(`needs_input`), never invented.
 
 Slides (the outline's kind `slides`) are a write-up with a talk design before
 it and their own verification after it. Whether a message asks for slides
@@ -2898,6 +2911,12 @@ finds no text in a selected PDF during ordinary chat, the Assistant can use
 `inspect_office` to try OCR by page. The checkpoint remembers which PDFs
 need this fallback. A request to put worker results in an Office file keeps
 the Office operations available when the Assistant receives those results.
+
+For a complete, single-page XLSX selection without formulas or omitted
+columns, `office._numeric_columns` computes the count, sum, mean and sample
+and population standard deviations by cell range. It accepts a text heading
+followed by at least two finite numbers, or numbers alone. Blanks, booleans
+and mixed data disqualify a column. The summaries must fit the preview budget.
 
 Every value in a preview is a JSON scalar (`_short`): a workbook also holds
 dates, times and durations. The recorded dimension of a sheet is a hint, and
@@ -3305,15 +3324,203 @@ once for a recognized transient rate or capacity response within its short wait
 limit. A continuing rejection checkpoints the job for Resume. Initial connection/header waits remain governed by
 the request timeout.
 
-DS4 unassigned Assistant turns use `proof_routing.route_request` before free
-generation. The bounded, nonthinking structured decision selects a direct answer,
-Proof, an investigation or ordinary specialist routing. Existing explicit mode
-and automatic source/reference selections take precedence. `ModeOrchestrator`
-saves the decision and usage, then runs the short preparation and durable Proof
-handoff when required. A proof request with no statement anywhere
-(`mode_calls.statement_missing`: no file, image, project or earlier message, no
-formula and no content word) asks for it instead (`statement_missing`), routed or
-selected with `@prove`. A routed Proof that the router flags
+### Routing and dependencies
+
+For ordinary Assistant turns across profiles, `proof_routing.route_request`
+asks the selected model for a structured decision. The first call sets
+`think=False` when the model supports it and the current message has no images.
+An automatic read to identify a proof target repeats the classification from the
+original request and the source excerpt. If the draft starts Proof independently
+while another output requires a different root task, check their source sets.
+For overlapping or unspecified sources the same inspection uses the selected
+reasoning level to check for a shared prerequisite. Disjoint sources keep the
+fast read. This adds
+no new call or forced dependency. A single proof reply without a selected
+workflow, recap or saved inputs uses the native Proof path, including its
+confirmation step for open problems. When the model itself requests more
+information, when correcting a plan or when the message has images, the router
+uses the turn's normal reasoning setting. The client reports
+`always_reasons(model)`. A missing capability defaults to reasoning on.
+This choice affects the routing call alone.
+
+A `workers` decision gives each task a unique `id`. Its `after` list names
+the tasks that must finish first. Its `requires` list is the subset whose
+results must succeed. A report can describe a failed check, while a proof
+that relies on a verified source needs the check to succeed. The separate
+`uses` list refers to saved runs of earlier turns. A task may need both.
+The model chooses these relationships. The controller checks the graph the
+model supplied and cannot infer a dependency the model omitted.
+
+`proof_routing._dependencies` rejects duplicate or unknown IDs, cycles and
+requirements outside `after`. The router can correct a decision once. Each file has a
+`producer` and a `proof_source` of `none`, `supplied`, `saved` or `new`. At admission
+`_bind_proofs` associates each output with its writer by ID. A mandatory path through
+another task also delivers the proof itself to that writer. Optional paths stay optional.
+Automatic file inspection may refine the claim. It cannot drop a success condition
+on Proof or its mandatory predecessors. Rebind the endpoints by unique task kind
+or exact input identity and validate the resulting graph again. If task identity
+is ambiguous, request correction or clarification before starting work.
+Only existing IDs are accepted and a question has no run ID. If an assignment needs
+the answer to a clarification, ask first.
+A graph that remains structurally invalid stops before dispatch. The saved
+decision splits the topological order into `tasks` with no predecessors and
+`later` with one or more. The controller checks assignments before starting
+the first batch. Keep the assigned files and the original request available
+when adding a predecessor's result to a task.
+
+In the GUI, `Hub.schedule_later` and `store.create_planned` translate task IDs
+into run IDs, including dependencies between two later jobs, in one write.
+`Hub._planned_context` supplies the same bindings on a wake, a card start
+and a start after the original chain closed. The controller appends saved
+inputs to the exact task. An unreadable required input stops that start.
+Without background runs, `ModeOrchestrator._advance_graph` submits ready
+batches using completed children and the same success test.
+
+`router.evidence_ready` checks the worker's result, including the review
+verdict for Proof. The run record keeps the verdict after its full result
+has been consumed. `gui.runs.failed_requirements` and
+`store._settle_scheduled` propagate a failed requirement through dependent
+tasks, including those waiting only for an intervening task to finish.
+A `prerequisite_failed` job cannot start automatically or through Run now.
+Independent branches can continue.
+
+The rules for the workers that write files (writeup, document, tikz, revise) are
+one text, `router.WRITING_SCOPE`, read by the routing step and by the Assistant
+(`orchestrator.POLICY`). It states principles (which worker by what the user
+wants to obtain, what runs first by where the content comes from, what a
+designated file is, the language of a request) and holds no example request
+and no wording to look for. Change it there, never in one of the two prompts,
+and never add code that rewrites a decision from the words of a request: such
+rewrites overruled correct plans (a typo check added before "apply corrections
+2 and 4", an Explore task turned into a Write-up with no material because its
+request said "LaTeX document"). Three were removed with this text: the typo
+check injected before a revise, Explore turned into Write-up, and `direct`
+turned into a Document.
+
+The following checks also apply before writing.
+
+- A file that needs original mathematics must name a writer linked to a Proof.
+  Each such writer waits for its own proofs. Earlier results travel by saved run ID.
+  The derived `file_needs_proof` summary remains for older consumers. It cannot
+  assign a proof from an unrelated branch. A cached result requires the same
+  action, including format, target, source selection, scope and output name.
+- `gui.runs.bound_proof` reads the proofs named in a Document, Revise or
+  Write-up run's direct predecessors. `router.reviewed_proof` accepts a
+  nonempty, error-free `candidate_complete` answer with outcome `proved` and
+  review status `no_issue_found`. The controller supplies the saved text.
+  `Hub._saved_proof` can reopen the job after the conversation consumed its
+  result. A refutation cannot supply a proof of the requested claim.
+- A failed required Proof blocks the writer. When the writer only waits for
+  Proof to finish, an unaccepted proof instead puts the writer on hold with
+  `proof_not_accepted`. An explicit start after that hold lets the writer
+  include the findings marked as unreviewed. A stopped proof does not grant
+  this permission.
+- No file is changed, and no Proof is started on a statement taken from a
+  file, because a model picked that file. `Orchestrator._designated` accepts a
+  file the user attached or named in their own messages, one this conversation
+  wrote, or one named in the Assistant's last reply (its question "is it X?").
+  A plan that fails this starts nothing (`ModeOrchestrator._complete_routing`
+  holds every task, `UndesignatedFile`), and the Assistant asks the user to
+  confirm the file.
+
+The decision lists the requested replies, new files and file changes in
+`deliverables`. `proof_routing.undelivered` matches each file to one task,
+using its `producer` when given and the target of an edit. A calculation
+counts only for an output assigned to it. Office outputs use the Assistant's
+own tools. Check text files even on a direct route. A clarification, a
+message about current work or a turn left to the Assistant to plan is exempt.
+
+The correction pass retains previously listed files. When a file still has
+no producer, `mode_calls._handed_back` tells the Assistant which work remains.
+`Orchestrator._delivery_pending` keeps the Assistant's tools available within
+the remaining budget and prevents a single worker's reply from closing the
+turn before the Assistant accounts for the missing work.
+
+`Hub._routing_results` lists the run ID, skill, request and outcome of each
+earlier job in `earlier_results`. `ModeOrchestrator._attach_used` reads the
+runs named in `uses` and appends the available saved text to the objective
+when the decision is made. A writer may select the relevant part of a reviewed
+proof without changing the mathematics. A previous argument that did not pass
+review travels with an explicit warning (`USED_UNREVIEWED`).
+
+The router reads the current message and standing source restrictions from
+the conversation. It records `web_restriction` as `none`, `no_web` or
+`given_sources_only`. The strongest restriction reported during inspection
+and correction stays with the decision. `ModeOrchestrator` applies
+`source_tasks.restrict` to the library again on wake. The host passes the
+restriction to each worker and freezes it with scheduled runs.
+`Orchestrator.web_restriction` also governs the Assistant's own tools.
+Turns without a routing decision retain the source checks in `source_tasks`.
+The web setting remains a hard limit. A plan that calls for public web
+retrieval when it is unavailable returns to the Assistant with route `other`.
+
+A `prove` decision carries the statement as the routing step read it (one
+prove task; kept as `statement` in the saved decision). The Assistant's
+preparation still writes the Proof's brief. When it gives no task, the Proof
+starts on the user's request as before, and its solver note
+(`mode_calls._handoff_statement`) now holds that statement as a reading to
+check against the request. Measured: on one request the preparation gave no
+usable task in two runs of two, while the routing step had written a precise
+statement each time and the code discarded it.
+
+A selected writing, review, Explore or Check skill constrains the plan. The
+planner sees the available resources before an inspection. The controller applies
+`source_roles` and the current selection on each inspection, on admission and on
+restore. An instruction to expand a selection or release a standing restriction
+must be attributable to a complete clause of this user message. The model
+interprets that clause. Keep model-free entry points and older checkpoints
+conservative when a decision is missing. A provider failure gives no new access.
+
+`web_scope` distinguishes a single turn, a standing rule, a release and a
+one-turn exception. Standing changes persist on the originating user item.
+The effective scope intersects the installation, parent and worker limits.
+A scoped comparison beside a review goes through the existing public brief.
+The plan supplies evidence depth to Check and coverage and a locator to readers.
+A citation alone cannot satisfy a request for direct statement verification.
+
+Office and Write-up receive the operation chosen for the available resources.
+An action never supplies its own saved artifact bytes. Check the actual version
+and any failed compilation before applying a repair. Keep the compatibility
+paths in `format_request.py` for model-free commands and existing prose shortcuts.
+Explicit local operations include `/convert-markdown`, `/convert-previous` and
+`/compile` in the GUI.
+
+Document calls `report_missing_material` for a gap and writes a TODO in
+the file. The tool is available to the writer while composing the draft.
+`workers._write_document` saves `needs` with the version before publication.
+`_publish_document` includes them in the partial result and the child's
+checkpoint. Resume checks the saved file against its digest before reusing
+the receipt. Never interpret a literal `MISSING:` line as a report.
+
+Once per turn, `DOCUMENT_HAND_BACK` asks the Assistant to obtain a missing
+reference, fact or authorized calculation and have Revise complete the file.
+The hand-back identifies the creating child and its actual output path.
+`_revision_target` checks the saved digest before accepting that output,
+including a numbered one. A missing proof is offered to the user.
+
+In the decision, every flag comes before `reason`, in the schema, in the
+required fields and in the examples: the instructions end the decision at the
+reason, and a required flag listed after it made the model write blank lines
+until the repetition guard stopped the call.
+
+The rules of background work in the Assistant's instructions are assembled for
+each call from the tools offered in it (`orchestrator.background_policy`): a
+sentence about pause_run, stop_run, propose_run, start_run, schedule_run or
+cancel_run is sent only with that tool, and the instructions end with the list
+of the tools of the call (`offered_tools_line`). When you add a tool that is
+not offered in every call, key its sentences the same way.
+
+Check routing changes with synthetic requests and saved decisions outside
+the repository. Compare repeated router calls on the same inputs, including
+held-out requests. Measure latency and quality separately. Replay chains,
+independent branches, failed requirements, restarts and manual starts.
+Then check complete live turns with their workers and inspect the actual
+files.
+
+For Proof, `ModeOrchestrator` retains the original request and the prepared
+statement separately. The preparation tool `missing_statement` can ask the
+user for missing hypotheses without starting a worker. The planner can also
+return a clarification. A routed Proof that the router flags
 `open_problem` is not started: the reply explains, and `Hub._open_problem_card`
 adds a proposed Proof card with its cost that the user can start. A malformed routing decision is an operational failure;
 it must never fall back to an unreviewed direct proof. A routing call the provider refused or could not serve
@@ -3391,15 +3598,10 @@ each data table read one row per line (`tables` in the page metadata, under the
 structure hash). The extraction stops as soon as it passes the 4 MB text limit. On a
 MediaWiki page the article is the parser output inside `#mw-content-text`, not
 a status badge with the same class.
-A dependent task normally starts through the delayed-worker path. For one
-preauthorized Python Lab task, the controller submits the approved request
-unchanged through the usual delegation checks once every planned prerequisite
-has a complete result: its own, or its retry's after an incomplete one. A retry
-that cannot be identified leaves the start to the parent. A Python Lab
-delegation whose request differs from the planned ones is refused with those
-requests quoted, so the parent can copy one. If a reworded call read as a
-retry was another lookup, the calculation starts with the data that arrived and
-its worker reports any input it lacks.
+A dependent Python Lab task uses the same graph as the other workers.
+The user's authorization still applies to its original objective.
+`ModeOrchestrator._start_ready_calculation` retains the single-calculation
+path for older saved plans without task IDs.
 The worker can read complete, cited data from this turn in
 `PARAMS["web_data"]`. Assign keys before cache reads, with structured data before HTML. Verify
 the URL, kind and text hash locally and use at most half the sandbox protocol

@@ -36,7 +36,8 @@ export function runWords(run: RunSummary, now?: number) {
   }
   if (run.state === 'scheduled') {
     if (run.reason === 'due') return 'due'
-    if (run.reason === 'predecessor_stopped') return 'waiting for you'
+    if (run.reason === 'prerequisite_failed') return 'blocked by missing evidence'
+    if (run.reason === 'predecessor_stopped' || run.reason === 'proof_not_accepted') return 'waiting for you'
     return run.after?.length ? `scheduled after ${run.after.join(', ')}` : 'scheduled'
   }
   if (run.state === 'proposed') return 'proposed'
@@ -98,7 +99,9 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume continues it'
       : run.reason === 'retryable_error' ? 'Paused: ' + (run.error?.message || 'the model stopped answering')
       : 'Paused with the conversation; Resume continues it'
-    if (status === 'scheduled') look = { label: run?.reason === 'due' ? 'Due' : run?.reason === 'predecessor_stopped'
+    if (status === 'scheduled') look = { label: run?.reason === 'due' ? 'Due'
+      : run?.reason === 'prerequisite_failed' ? 'Blocked by missing evidence'
+      : run?.reason === 'predecessor_stopped' || run?.reason === 'proof_not_accepted'
       ? 'Waiting for you' : run?.after?.length ? 'Scheduled after ' + run.after.join(', ') : 'Scheduled', variant: 'ready' }
     const step = run?.state === 'pausing' ? 'Pausing…'
       : status === 'scheduled' ? look.label

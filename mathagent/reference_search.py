@@ -47,11 +47,7 @@ class StandardReferenceSearch:
         return False
 
     def _standard_kind(self):
-        human = (self.state.get('reference_context') or {}).get('query')
-        value = (human if isinstance(human, str) and human.strip() else self.state['goal']).casefold()
-        book = re.search(r'\b(?:books?|textbooks?|monographs?|livres?|ouvrage)\b', value)
-        paper = re.search(r'\b(?:articles?|papers?)\b', value)
-        return 'book' if book and not paper else 'article' if paper and not book else 'any'
+        return self.state.get('standard_kind', 'any')
 
     def _standard_eligible(self, record, candidate=None):
         kind = str(record.get('type') or '').casefold()

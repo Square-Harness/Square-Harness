@@ -219,6 +219,7 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
         for name in names:
             path = Path(folder) / name
             if (name.startswith('.') or path.is_symlink() or is_project_notebook(path)
+                    or path in workspace.excluded_files
                     or (source_suffix(path) not in allowed and path not in workspace.pinned)):
                 continue
             try:
@@ -236,7 +237,9 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
         kind = 'PDF' if path.suffix.lower() == '.pdf' else 'image' if path.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp') \
             else source_suffix(path).lstrip('.') or 'file'
         amount = f'{nbytes / 1e6:.1f} MB' if nbytes >= 1e6 else f'{max(1, round(nbytes / 1e3))} kB'
-        label, title = _file_title(path, deadline)
+        # Listing a candidate by name never grants the planner a read outside the selection.
+        label, title = (('', '') if workspace.selected_files_only and path not in workspace.pinned
+                        else _file_title(path, deadline))
         # The time too: of two versions of a document saved the same day, the newer is the one meant.
         line = (f'{rel} · {kind} · {amount} · {time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))}'
                 + (f' · {label}: {title}' if title else '') + (' · attached to this message' if path in workspace.pinned else ''))

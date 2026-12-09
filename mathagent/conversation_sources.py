@@ -3,32 +3,15 @@
 
 """Resolve source references from the human's current request and attachments."""
 import re
-import unicodedata
 
 from .literature import question_urls
-from .worker_errors import WorkerInputError
 
 
 _NAMED = re.compile(r'(?<![\w./-])([\w-][\w.-]*(?:/[\w.-]+)*\.(?:tar\.gz|tgz|tar|gz|pdf|tex|md|txt|sty|cls|bib|py|json|ya?ml|toml|csv|png|jpe?g|webp))(?![\w-]|\.\w)', re.I)
 _DOCUMENTS = ('.pdf', '.tex', '.md', '.txt', '.tar.gz', '.tgz', '.tar', '.gz')
 _TEMPLATES = ('.bib', '.sty', '.cls')
 _IMAGES = ('.png', '.jpg', '.jpeg', '.webp')
-_DOCUMENT = (r'(?:articles?|papers?|manuscripts?|documents?|preprints?|(?:lecture )?notes?|lectures?|'
-             r'handouts?|chapters?|texts?|sources?|manuscrits?|fichiers?|cours|polycopies?|chapitres?|textes?)')
-_IMAGE = r'(?:images?|screenshots?|pictures?|captures?)'
-_POINTER = (r'\b(?:this|that|attached|same|previous|earlier|the|my|your|these|those|all(?: the)?|'
-            r'cet|cette|ce|le|la|les|au|aux|du|mon|ma|meme|precedent|ces|tous les|toutes les)\s+'
-            r'(?:(?:same|previous(?:ly)?|earlier|attached|uploaded|meme|precedent)\s+)*')
-_PDF_POINTER = re.compile(_POINTER + r'pdfs?\b')
-_OLDER_PDF = re.compile(r'\b(?:earlier|previous(?:ly (?:sent|uploaded|attached))?|precedent|anterieur)\s+pdfs?\b|'
-                        r'\bpdfs?\s+(?:precedent|anterieur|.{0,45}\b(?:earlier|previously|plus tot))\b')
 _WEB_LINK = re.compile(r'\[[^\[\]\n]*\]\(\s*<?https?://\S+|<?https?://[^\s<>"`\]]+>?', re.I)
-_COMPARISON = re.compile(r'\b(?:in (?:the )?light of|in view of|with reference to|alongside|compared? (?:it )?(?:with|to)|'
-                         r'[àa] la lumi[èe]re de|en tenant compte de|en comparaison avec)\b', re.I)
-_PRIOR_SUBJECT = re.compile(r'\b(?:your|previous|earlier|prior|same|attached|uploaded)\s+'
-                           r'(?:(?:previous|earlier|prior|referee)\s+)*(?:report|review|comment|manuscript|paper|pdf)\b|'
-                           r'\b(?:(?:ton|votre)\s+(?:rapport|avis|commentaire)|'
-                           r'(?:rapport|article|manuscrit|relecture)\s+pr[ée]c[ée]dent)', re.I)
 
 
 def without_web_links(text):
@@ -50,15 +33,8 @@ def instruction_prose(query, *, keep_quoted_urls=False):
 
 
 def review_paper_urls(query):
-    """Candidate manuscripts in the user's instruction. An explicit comparison can name a supporting paper."""
-    if '://' not in query:
-        return []
-    instruction = instruction_prose(query, keep_quoted_urls=True)
-    subject = _COMPARISON.split(instruction, maxsplit=1)[0]
-    primary = question_urls(subject)
-    if subject == instruction or primary or _PRIOR_SUBJECT.search(subject):
-        return primary
-    return question_urls(instruction)
+    """Literal URL candidates only. The plan distinguishes primary from supporting sources."""
+    return question_urls(instruction_prose(query, keep_quoted_urls=True)) if '://' in query else []
 
 
 def _instruction(query):
@@ -67,17 +43,13 @@ def _instruction(query):
     return re.sub(r'(?m)^\s*>.*$', ' ', text)
 
 
-def _prose(instruction):
-    text = re.sub(r'`[^`\n]*`', ' ', instruction)
-    return ''.join(c for c in unicodedata.normalize('NFKD', text).casefold() if not unicodedata.combining(c))
-
-
-def references_previous_pdf(query):
-    return bool(_PDF_POINTER.search(_prose(_instruction(query))))
-
-
 def _named_sources(query, attachments, suffixes):
     query = without_web_links(query)
+    # A quoted filename can designate a source, an example sentence containing one cannot.
+    def literal(match):
+        value = match[0][1:-1]
+        return match[0] if value in attachments or _NAMED.fullmatch(value) else ' '
+    query = re.sub(r'"[^"\n]*"|“[^”\n]*”|«[^»\n]*»', literal, query)
     # A dropped file may contain spaces. Prefer the whole recorded name over
     # the last word of that name, including when the user uses inline code.
     inline = list(re.finditer(r'`([^`\n]*)`', query))
@@ -120,62 +92,11 @@ def check_upload_mentions(query, selected, renamed):
 
 def conversation_sources(query, supplied, transcript, *, mode=None, inherit=True,
                          suffixes=_DOCUMENTS + _TEMPLATES + _IMAGES, known_names=()):
-    """Inherit only an unambiguous user attachment for a source-dependent follow-up.
-
-    Worker output, workspace discovery and attached document contents cannot
-    select another source. New explicit attachments always take precedence.
-    """
+    """Bind explicit attachments and literal paths. The planner resolves references to earlier material."""
     if supplied:
         return list(supplied)
-    # Pasted source text and generated-proof follow-ups select their own text.
-    proof = re.search(r'(?i)\b(?:proof|preuve|démonstration)\s*[.:]', query)
-    statement = re.search(r'(?i)\b(?:lemma|theorem|proposition|lemme|théorème)\b', query)
-    corrected = re.search(r'(?i)\b(?:corrected (?:proof|argument)|your (?:proof|argument)|(?:proof|argument) you (?:gave|wrote)|preuve corrigée?|ta preuve|votre preuve)\b', query)
-    if proof and statement:
-        return []
-    history = [list(dict.fromkeys(item['files'])) for item in reversed(transcript)
-               if item.get('role') == 'user' and item.get('files')]
-    instruction = _instruction(query)
-    attached = dict.fromkeys(name for group in [known_names, *history] for name in group)
-    named = _named_sources(instruction, attached, suffixes)
-    if named or not inherit:
-        return named
-    if review_paper_urls(query) and (mode in ('referee', 'detailed_review') or
-            mode is None and re.search(r'\b(?:review|referee|relecture|relis(?:ez)?|relire|revue|rapport de lecture)\b',
-                                       instruction_prose(without_web_links(instruction)), re.I)):
-        return []  # An explicit review link identifies this turn's manuscript, even after another attachment.
-    if corrected:
-        return []
-    if re.search(r'(?i)\b(?:previous|last|above|précédente?|ci-dessus)\s+(?:proof|result|preuve|résultat)\b', query):
-        return []
-    text = _prose(instruction)
-    target = bool(re.search(r'\b(?:theorem|lemma|proposition|corollary|theoreme|lemme)\s+(?:\d+(?:\.\d+)*|[a-z])\b', text))
-    plural = bool(re.search(r'\b(?:these|those|all(?: the)?|ces|tous les|toutes les)\s+'
-                            r'(?:pdfs?|' + _DOCUMENT + r')\b', text))
-    if _PDF_POINTER.search(text):
-        suffixes = ('.pdf',)
-        if not plural and _OLDER_PDF.search(text):
-            alternatives = [name for name in attached if name.lower().endswith(suffixes)]
-            if len(alternatives) > 1:
-                raise WorkerInputError('Which earlier PDF should I use? Name one of: ' + ', '.join(alternatives) + '.',
-                                       code='ambiguous_source', details={'sources': alternatives})
-    elif re.search(_POINTER + _IMAGE + r'\b', text):
-        suffixes = _IMAGES
-    elif (target or mode in ('referee', 'detailed_review', 'typo_check')
-          or re.search(r'\b(?:its|son|sa|ses)\s+(?:(?:first|main|next|last|premier|premiere|principal|principale)\s+)?'
-                       r'(?:theorem|lemma|proposition|corollary|result|theoreme|lemme|corollaire|resultat)\b', text)
-          or re.search(_POINTER + r'(?:' + _DOCUMENT + r'|proof|result|preuve|resultat)\b', text)):
-        suffixes = _DOCUMENTS
-    else:
-        return []
-    for group in history:
-        sources = [name for name in group if name.lower().endswith(suffixes)]
-        if not sources:
-            continue
-        if len(sources) == 1 or plural:
-            if mode == 'writeup':
-                return [name for name in group if name in sources or name.lower().endswith(_TEMPLATES)]
-            return sources
-        raise WorkerInputError('Which source should I use: ' + ', '.join(sources) + '?',
-                               code='ambiguous_source', details={'sources': sources})
-    return []
+    attached = dict.fromkeys(known_names)
+    for item in transcript:
+        if item.get('role') == 'user' and not item.get('discarded'):
+            attached.update(dict.fromkeys(item.get('attached_files', item.get('files', ()))))
+    return _named_sources(_instruction(query), attached, suffixes)

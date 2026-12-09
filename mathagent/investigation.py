@@ -29,10 +29,12 @@ from .ledger import MAX_FILE_BYTES, _atomic_write, _directory, _read
 from .investigation_writing import ProgressiveAnswer, exact_review, writer_output_limit
 from .orchestrator import Orchestrator, WorkerInterrupted
 from .prompts import with_notebook_evidence
-from .source_tasks import _instruction_text, excludes_external_sources
+from .refcheck import EVIDENCE
+from .source_tasks import excludes_outside, restrict
 from .tools import schema
 
 VERSION = 1
+LITERATURE_REQUIREMENTS = ('none', 'required', 'cache_only', 'forbidden')
 MODES = ('explore', 'check', 'literature', 'prove', 'quick_review')
 EFFORTS = ('low', 'medium', 'high')
 FRAME_FAILURES, CONTROL_OUTPUT, CONTROL_INPUT = 4, 1024, 32768
@@ -53,6 +55,10 @@ for a genuinely conditional non-Proof follow-up and explain its condition in the
 the user explicitly asks to run as optional. Explore supports numerical checks
 when the sandbox is available. Check looks up a bibliographic reference. Use Explore or Proof for a mathematical
 calculation or an internal consistency check. When external sources are excluded, omit reference-search workers.
+Set literature_requirement from the user's instructions: required for requested external prior work, cache_only
+for a requested search restricted to cached records, forbidden if outside sources are excluded, otherwise none.
+For each Check set evidence to standard (recommendations), precise (support or attribution), statement (exact
+wording or hypotheses) or bibliography (entry-by-entry audit of a supplied list).
 When the request includes prior work, schedule a nonoptional Check for a focused lookup or Literature for a survey,
 alongside independent mathematics. Distinguish external prior work from findings in the conversation, project or
 an attached paper. Explore can reason about the mathematics but its recollection does not check the literature.
@@ -90,6 +96,7 @@ TASK_SCHEMA = _object({
     'id': _string(pattern='^t[1-9][0-9]*$'), 'mode': dict(type='string', enum=list(MODES)),
     'effort': dict(type='string', enum=['high'], description='High for every new task.'),
     'objective': _string(),
+    'evidence': dict(type='string', enum=list(EVIDENCE), description='Evidence needed by a Check only.'),
     'after': dict(type='array', items=_string()),
     'claim': dict(type='string', enum=['target', 'variant'], description='Required for every prove task.'),
     'candidate': {**_object(CASE_FIELDS, CASE_FIELDS), 'description': 'A standalone fallback proposition for a variant Proof.'},
@@ -99,8 +106,9 @@ TASK_SCHEMA = _object({
 PROPOSE = schema('propose', 'Set the exact statement and start the fixed research plan.', {
     'statement': _string(description='Only one precise mathematical statement; no workflow instructions or background.'),
     'reading': dict(type='string'),
+    'literature_requirement': dict(type='string', enum=list(LITERATURE_REQUIREMENTS)),
     'tasks': dict(type='array', items=TASK_SCHEMA, minItems=1),
-}, ('statement', 'tasks'))
+}, ('statement', 'literature_requirement', 'tasks'))
 DECIDE = schema('decide', 'Record bounded decisions after inspecting new evidence.', {
     'skip': dict(type='array', items=_object({'task': _string(), 'reason': _string()}, ('task', 'reason'))),
     'stop_reason': _string(),
@@ -120,26 +128,6 @@ def _normalized_statement(statement):
     return ' '.join(statement.split())
 
 
-def _requests_literature(query):
-    """Recognize explicit instructions to look up prior work, excluding a local recap or a prohibition."""
-    text = _instruction_text(query)
-    if excludes_external_sources(query) or re.search(r"\b(?:only|solely|uniquement|seulement)\b.{0,45}\b"
-            r"(?:attached|provided|lecture|notes|documents?|project|conversation|ci-joint|fourni|projet)\b", text):
-        return False
-    for clause in re.split(r'[.;!?\n,]|\b(?:and|then|puis|et)\b', text):
-        if re.search(r"\b(?:not|no|never|don't|without|avoid|sans|pas|evite)\b|"
-                     r"\b(?:our|this|the current|the attached|ce|notre) (?:project|conversation|discussion|notes|projet|workspace|folder|files?|paper|lecture)\b", clause):
-            continue
-        if re.search(r"\b(?:look (?:at|up|into)|check|survey|search|consult|review|explore|"
-                     r"cherche\w*|consult\w*|examin\w*)\s+(?:(?:the|existing|recent|scholarly|published|"
-                     r"la|les|dans|deja)\s+)*(?:literature|litterature|prior work|what is (?:already )?known|"
-                     r"ce (?:qui est (?:deja )?connu|que l.on sait))\b|"
-                     r"\b(?:find|give|cite|locate|trouve\w*|cite\w*)\s+(?:me |us |des |a |some |primary |published )*"
-                     r"(?:references?|sources?(?! of\b)|papers?|articles?)\b", clause):
-            return True
-    return False
-
-
 def _validate_case(case, target):
     if (not isinstance(case, dict) or set(case) != set(CASE_FIELDS)
             or any(not _bounded(case[k]) for k in CASE_FIELDS)):
@@ -150,8 +138,12 @@ def _validate_case(case, target):
 
 def validate_plan(plan, files=(), max_effort='high', task_limit=None):
     """Reject ambiguous, cyclic, unbounded or unapproved work before any dispatch."""
-    if not isinstance(plan, dict) or set(plan) - {'statement', 'reading', 'tasks'}:
-        raise ValueError('Only statement, reading and tasks belong in a plan.')
+    if not isinstance(plan, dict) or set(plan) - {'statement', 'reading', 'literature_requirement', 'tasks'}:
+        raise ValueError('Unexpected fields in a research plan.')
+    # Plans saved before literature requirements were recorded keep their approved task graph.
+    requirement = plan.get('literature_requirement', 'none')
+    if requirement not in LITERATURE_REQUIREMENTS:
+        raise ValueError('Choose an allowed literature requirement.')
     if not _bounded(plan.get('statement')):
         raise ValueError('Provide the complete nonempty statement within the saved record size.')
     if not isinstance(plan.get('reading', ''), str):
@@ -172,6 +164,8 @@ def validate_plan(plan, files=(), max_effort='high', task_limit=None):
         allowed = EFFORTS if mode == 'literature' else EFFORTS[:EFFORTS.index(max_effort) + 1]
         if mode not in MODES or effort not in allowed:
             raise ValueError(f'{name} must use an allowed mode and effort ({", ".join(allowed)}).')
+        if 'evidence' in task and (mode != 'check' or task['evidence'] not in EVIDENCE):
+            raise ValueError('Only a Check may select a reference evidence level.')
         if not _bounded(task.get('objective')):
             raise ValueError(f'{name} needs a precise nonempty objective.')
         deps = task.get('after')
@@ -191,6 +185,11 @@ def validate_plan(plan, files=(), max_effort='high', task_limit=None):
             raise ValueError('A fixed special-case Proof needs a precise candidate and a Boolean fixed_case flag.')
         if mode == 'quick_review' and not files:
             raise ValueError('Proof Check needs an attached source file.')
+    references = [t for t in tasks if t['mode'] in ('check', 'literature')]
+    if requirement == 'forbidden' and references:
+        raise ValueError('The request excludes outside sources. Omit reference searches.')
+    if requirement in ('required', 'cache_only') and not any(not task.get('optional') for task in references):
+        raise ValueError('Include a reference check or literature survey as a required task.')
     reached = set()
     while True:
         previous = len(reached)
@@ -609,13 +608,15 @@ class Investigation(Orchestrator):
         # Freeze the actual effort before reserving the plan's budget. Saved plans keep their original allowances.
         tasks = [{**task, 'effort': ('high' if self.inv['max_effort'] == 'high' or task['mode'] == 'literature'
                                      else task['effort'])} for task in plan['tasks']]
-        query = self.state['query']
-        if (excludes_external_sources(query) and not re.search(r'\b(?:cached|cache|en cache)\b', query, re.I)
-                and any(t['mode'] in ('check', 'literature') for t in tasks)):
-            raise ValueError('The user excluded external sources. Use Explore or Proof for mathematical checks and omit reference searches.')
-        if (self.agent.workspace.literature.online and _requests_literature(query)
-                and not any(t['mode'] in ('check', 'literature') and not t.get('optional') for t in tasks)):
-            raise ValueError('The request asks for prior work. Include a reference check or literature survey as a required task.')
+        requirement = plan.get('literature_requirement')
+        if requirement is None:
+            raise ValueError('Specify whether the user requires external literature, cached records or neither.')
+        library = self.agent.workspace.literature
+        assigned = (getattr(library, 'assigned_sources', None) is not None
+                    or getattr(library, 'restriction', None) == 'given_sources_only')
+        if (assigned or (excludes_outside(library, self.state['query']) and requirement != 'cache_only')) and any(
+                t['mode'] in ('check', 'literature') for t in tasks):
+            raise ValueError('Outside sources are unavailable. Omit reference searches or clarify conflicting instructions.')
         candidates = set()
         for task in tasks:
             if task.get('claim') == 'variant' and 'candidate' not in task:
@@ -822,7 +823,11 @@ class Investigation(Orchestrator):
                  'context': context, 'evidence_jobs': list(dict.fromkeys(evidence_jobs)), 'investigation_limits': dict(limits),
                  'allocation': limits['tokens'], 'usage': {'tokens': 0, 'input_tokens': 0}, 'result': None,
                  'action': {'mode': task['mode'], 'effort': task['effort'], 'request': request,
-                            'files': files, 'reason': task['objective']}}
+                            'files': files, 'reason': task['objective'],
+                            **({'evidence': task['evidence']} if 'evidence' in task else {})}}
+        requirement = self.inv['plan'].get('literature_requirement')
+        if requirement in ('cache_only', 'forbidden'):
+            child['action']['web_restriction'] = 'no_web' if requirement == 'cache_only' else 'given_sources_only'
         self.state['children'].append(child)
         slot.update(child_id=child['id'], status='running', approach=task['objective'], evidence_jobs=evidence_jobs)
         self.state['actions'] += 1
@@ -1095,6 +1100,13 @@ class Investigation(Orchestrator):
                 validate_plan(self.inv['plan'], self.state['files'], self.inv['max_effort'])
                 if self.inv.get('approval_sha256') and self.inv['approval_sha256'] != _approval_digest(self.inv):
                     raise AgentError('The saved plan or its limits were changed after it was prepared. No further step was started.')
+                requirement = self.inv['plan'].get('literature_requirement')
+                if requirement in ('cache_only', 'forbidden'):
+                    # Reapply on resume as well as dispatch. A plan may narrow the turn's source permissions.
+                    library = self.agent.workspace.literature
+                    if getattr(library, 'restriction', None) != 'given_sources_only':
+                        scope = 'no_web' if requirement == 'cache_only' else 'given_sources_only'
+                        restrict(library, scope, self.state['files'])
             if self.inv['phase'] in ('planned', 'approval'):
                 self._start_plan()
             if self.inv['phase'] == 'running':

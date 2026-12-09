@@ -325,7 +325,7 @@ export type CardRunState = {
   target?: { path: string | null; holder: string | null; holder_skill: string | null }
   /** The run's version (sent with each button), its buttons, the runs a scheduled run starts after, and its kind of
    * offer ('open_problem') or exact start. */
-  version?: number; actions?: RunAction[]; after?: { id: string; skill: string | null; state: RunState }[]
+  version?: number; actions?: RunAction[]; after?: { id: string; skill: string | null; state: RunState; missing?: boolean }[]
   offer?: string | null; exact?: boolean
 }
 

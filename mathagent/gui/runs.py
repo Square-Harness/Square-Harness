@@ -34,10 +34,12 @@ ACTIVE = ('waiting', 'running', 'pausing')          # what a process carries
 PLANNED = ('proposed', 'scheduled')                 # not started (stage 3): a proposal, or work scheduled after runs
 # `after_turn` and `set_aside` are only read (records saved before stage 2): nothing writes them any more.
 # Planned records: `after` (waits for the runs in `after`), `due` (they have ended, or Run now: a step must start it),
-# `predecessor_stopped` (one of them was stopped or cancelled by itself: it waits for the user); cancelled ones:
+# `predecessor_stopped` (one of them was stopped or cancelled by itself: it waits for the user), `proof_not_accepted`
+# (a writer whose Proof ended without a proof its review accepted: it waits for the user's decision),
+# `prerequisite_failed` (an explicit requirement did not succeed and cannot be bypassed). Cancelled records:
 # `expired` (a proposal the user moved past), `skipped` (an investigation task its plan skipped), `user`.
 REASONS = ('slot', 'resume', 'user', 'interrupted', 'retryable_error', 'error', 'file', 'after_turn', 'set_aside',
-           'after', 'due', 'predecessor_stopped', 'expired', 'skipped')
+           'after', 'due', 'predecessor_stopped', 'proof_not_accepted', 'prerequisite_failed', 'expired', 'skipped')
 KINDS = ('delegated', 'card', 'page', 'investigation')
 EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', 'pause_by_itself', 'resume',
           'orphaned', 'reconcile', 'wait_file', 'propose', 'schedule', 'due', 'hold_after', 'start', 'cancel',
@@ -46,7 +48,7 @@ EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', '
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
           'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
           'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage',
-          'after', 'action', 'brief', 'exact', 'offer', 'version')
+          'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override')
 
 MESSAGES = {'final': 'This job has already ended.', 'not_paused': 'This job is not paused.',
             'not_running': 'This job is already paused.', 'already_pausing': 'This job is already pausing.',
@@ -118,6 +120,87 @@ def _stopped_or(record, state, reason, now, error=None):
         _end(record, state, reason, now, error)
 
 
+WRITERS = ('document', 'revise', 'writeup')
+
+
+def evidence_ready(record):
+    """Only a successful result satisfies a requirement. The compact verdict survives consumption of value."""
+    from ..router import evidence_ready as successful
+    if not record or record.get('state') != 'finished':
+        return False
+    value = record.get('value')
+    if not isinstance(value, dict):
+        value = record.get('result') or {}
+        if 'evidence_ready' in value:
+            return value['evidence_ready'] is True
+        if record.get('skill') == 'prove':
+            return False  # A legacy summary alone cannot certify a Proof.
+    return successful(record.get('skill'), value)
+
+
+def failed_requirements(record, records):
+    """Direct edges that cannot deliver evidence, including tasks already blocked upstream."""
+    missing = []
+    for rid in record.get('after') or ():
+        other = records.get(rid)
+        required = rid in (record.get('requires') or ())
+        if not other:
+            if required or record.get('plan_id'):
+                missing.append(rid)
+        elif other.get('reason') == 'prerequisite_failed' or (
+                required and other.get('state') in FINAL and not evidence_ready(other)):
+            missing.append(rid)
+    return missing
+
+
+def start_blocked(record, records):
+    """Guard both manual and automatic starts. Run now can advance ordinary schedules, never graph edges
+    or a writer past its unfinished proof. Explicit requirements also need positive evidence."""
+    if record.get('state') != 'scheduled':
+        return False
+    if record.get('reason') == 'prerequisite_failed' or failed_requirements(record, records):
+        return True
+    before = [records.get(rid) or {} for rid in record.get('after') or ()]
+    proofs = [r for r in before if r.get('skill') == 'prove'] if record.get('skill') in WRITERS else []
+    if record.get('reason') == 'predecessor_stopped' and any(not evidence_ready(r) for r in proofs):
+        return True  # a stop is not permission to write an unreviewed argument
+    if record.get('plan_id') or record.get('requires') or proofs:
+        return any(r.get('state') not in FINAL for r in before)
+    return False
+
+
+def bound_proof(record, records, saved=None):
+    """The Proof a planned writer is bound to: a writer that waits for Proof runs (`after`) writes what
+    they establish. Returns None when the record is not such a writer, else
+    {'runs': their ids, 'ended': they have all ended, 'accepted': every one of them gave a proof its review accepted,
+    'text': those proofs (or, when not accepted, what the Proofs returned), 'status': the status of the first one not
+    accepted}. A record keeps a Proof's full result only until the conversation has read it; `saved(record)` gives it
+    from then on, as the Proof job saved it (without it, such a Proof counts as not accepted: the writer waits)."""
+    from ..router import reviewed_proof
+    if not isinstance(record, dict) or record.get('skill') not in WRITERS:
+        return None
+    proofs = [(rid, records.get(rid) or {}) for rid in record.get('after') or []]
+    proofs = [(rid, other) for rid, other in proofs if other.get('skill') == 'prove']
+    if not proofs:
+        return None
+    texts, status = [], None
+    for rid, other in proofs:
+        value = other.get('value')
+        if not isinstance(value, dict) and saved is not None and other.get('state') == 'finished':
+            value = saved(other)
+        value = value if isinstance(value, dict) else {}
+        text = reviewed_proof(value) if other.get('state') == 'finished' else ''
+        if not text and status is None:
+            # What the Proof ended with, as its result says it: the writer and the user are told this, not a guess.
+            status = ', '.join(f'{label} {value[key]}' for key, label in (('status', 'status'), ('outcome', 'outcome'),
+                                                                         ('review_status', 'review'))
+                               if isinstance(value.get(key), str) and value[key]) or str(other.get('state') or 'unknown')
+        texts.append(text or (value.get('answer') if isinstance(value.get('answer'), str) else '').strip())
+    return {'runs': [rid for rid, _ in proofs], 'ended': all(other.get('state') in FINAL for _, other in proofs),
+            'accepted': status is None,
+            'text': '\n\n'.join(text for text in texts if text), 'status': status}
+
+
 def _initial(new, now):
     new.update(error=None, stop_requested=False, created_at=now, started_at=None, running_since=None, ended_at=None,
                seconds=0, value=None, result=None, target=None)
@@ -160,14 +243,18 @@ def _transition(record, event, *, reason, error, value, result, target, after, n
     elif state in FINAL:
         raise Refused('final')
     elif state in PLANNED:
+        if event in ('due', 'start') and new.get('reason') == 'prerequisite_failed':
+            raise Refused('dependency', 'A required result was not verified.')
         if event == 'due':
             if state != 'scheduled' or new.get('reason') == 'due':
                 raise Refused('impossible')
+            if new.get('reason') == 'proof_not_accepted':
+                new['proof_override'] = True  # explicit Run now after the review hold
             new.update(reason='due')
         elif event == 'hold_after':
             if state != 'scheduled' or new.get('reason') != 'after':
                 raise Refused('impossible')
-            new.update(reason='predecessor_stopped')
+            new.update(reason=reason if reason in ('proof_not_accepted', 'prerequisite_failed') else 'predecessor_stopped')
         elif event == 'start':
             new.update(state='waiting', reason='slot', boot=boot, stop_requested=False, error=None)
             actions = ('admit',)
@@ -334,6 +421,11 @@ def controls(turn, runs):
 CURRENT_WORK = ('waiting', 'running', 'pausing', 'paused', 'scheduled')
 
 
+def current_work(record):
+    """Only jobs that can still run are candidates for a new Start after the current work."""
+    return record.get('state') in CURRENT_WORK and record.get('reason') != 'prerequisite_failed'
+
+
 def actions(record, records, *, starting=False):
     """The buttons a run's card offers (2.3 of the stage-3 specification), from its effective state. ``records``:
     the conversation's effective records; ``starting``: a scheduled record that is due already has its `due` event
@@ -343,11 +435,12 @@ def actions(record, records, *, starting=False):
     if state == 'proposed':
         if record.get('offer') == 'open_problem':
             return ['start']
-        busy = any(other.get('id') != record.get('id') and other.get('state') in CURRENT_WORK
-                   for other in records)
+        busy = any(other.get('id') != record.get('id') and current_work(other)
+                   for other in (records.values() if isinstance(records, dict) else records))
         return ['start', *(['start_after'] if busy else []), 'dismiss']
     if state == 'scheduled' and origin != 'investigation':
-        if record.get('reason') == 'due' and starting:
+        by_id = records if isinstance(records, dict) else {r.get('id'): r for r in records}
+        if (record.get('reason') == 'due' and starting) or start_blocked(record, by_id):
             return ['cancel']
         return ['run_now', 'cancel']
     if state == 'waiting' and origin != 'investigation':

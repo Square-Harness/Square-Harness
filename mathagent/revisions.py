@@ -792,8 +792,9 @@ def instructions(name, lines, check_note='', look=False, slides=''):
             'passage before you change it; use read_file only for the other files you need.' + check +
             ' You only write: you cannot search, prove or compute. What you add comes from the objective (it carries the '
             'results of the workers that ran before you), the conversation and the files. Never write a proof, the '
-            'outline of a proof, a computed value or a citation that they do not give; an elementary step, the '
-            'details of a proof already in the file, a definition, a rewording, a reorganisation or a translation '
+            'outline of a proof, a computed value or a citation that they do not give. Even a one-line missing '
+            'proof needs a reviewed Proof result. A review identifying a gap cannot supply that result. '
+            'A definition, a rewording, a reorganisation or a translation '
             'is yours to write. If part of the objective needs content they do not give, leave that part out. '
             'You cannot run the file either: never say what running it gives. When the user reports a defect (a bug, '
             'a wrong result, an error), trace the reported behaviour through the code by hand, on the user\'s own '
@@ -1414,88 +1415,19 @@ class Versions:
                               labels=('this conversation\'s version', 'now'))
 
 
-_NAMED_FILE = re.compile(r'(?<![\w./-])([\w-][\w./-]*(?:' +
-                         '|'.join(re.escape(suffix) for suffix in sorted(TEXT | {'.pdf', '.docx', '.xlsx'}, key=len, reverse=True)) +
-                         r'))(?![\w/-]|\.\w)', re.I)
-_SUPPORT = re.compile(
-    r"\b(using|use|consult|based on|according to|following|with help from|from|drawing on|refer to|"
-    r"en utilisant|utilise[rz]?|d.apres|selon|a partir de|a l.aide de|en suivant|en consultant)"
-    r"(?:\s+(?:the|my|attached|provided|reference|example|style|guide|content|material|in|of|"
-    r"le|la|les|du|des|fichier|document))*\s*[`'’\"«“]*\s*$")
-
-
-def _file_roles(query, known, preferred=()):
-    """Explicit mentions, distinguished from files used as sources or examples."""
-    from .source_tasks import _fold, _named_file_mentions
-    names = list(dict.fromkeys(known))
-    basenames = {Path(name).name for name in names}
-    for match in _NAMED_FILE.finditer(query):
-        if match[1] not in basenames:
-            names.append(match[1])  # Keep unknown names too: a missing target cannot default to an attachment.
-    roles = {}
-    previous_end, last_support = 0, False
-    for start, end, name in _named_file_mentions(query, names):
-        # A bare name in a project chat normally denotes the selected attachment. The
-        # exact full path still wins when the user explicitly names another folder.
-        attached = [p for p in preferred if Path(p).name == query[start:end]]
-        if len(attached) == 1:
-            name = attached[0]
-        prefix = _fold(query[previous_end:start])
-        context = _SUPPORT.search(prefix)
-        support = bool(context)
-        if context and context[1] == 'from':
-            # "Remove a section from draft.md" edits the draft itself.
-            support = not re.search(r'\b(remove|delete|drop|cut|strip|omit)\b[^.;\n]*$', prefix[:context.start()])
-        if last_support and re.fullmatch(r"[\s,`'\"’”»]*(?:(?:and|or|et|ou)\s+)?[`'\"«“]*", prefix):
-            support = True
-        if re.match(r"^[`'\"’”»]*\s+(?:as (?:a |an |the )?|comme (?:un |une )?)"
-                    r"(?:reference|source|example|template|style guide|modele|exemple)\b", _fold(query[end:])):
-            support = True
-        roles.setdefault(name, []).append(support)
-        previous_end, last_support = end, support
-    return roles
-
-
-def supporting_file(query, name, known=()):
-    """True only when every explicit mention of this path identifies it as supporting material."""
-    mentions = _file_roles(query, [name, *known]).get(name)
-    return bool(mentions) and all(mentions)
-
-
-def named_target(query, files, workspace, limit=5000, *, explicit=False):
-    """The one file a message selecting @revise asks to change, when that is unambiguous: the only file of the folder
-    whose path or name it writes or, unless `explicit`, its only attached text file (a default: the attachment may be
-    material for a change to a file the message describes). None otherwise: the main agent identifies the file from
-    the conversation, or asks which one."""
-    from itertools import islice
-    attached = []
+def named_target(query, files, workspace, *, explicit=False):
+    """An attachment fallback only. The plan supplies target and supporting roles."""
+    if explicit:
+        return None
+    attached = set()
     for name in files:
         try:
             path = workspace.path(name)
-        except ValueError:
+        except (ValueError, OSError):
             continue
         if path not in workspace.excluded_files and is_revisable(path):
-            attached.append(path.relative_to(workspace.root).as_posix())
-    known = list(attached)
-    if _NAMED_FILE.search(query):
-        known.extend(path.relative_to(workspace.root).as_posix() for path in islice(workspace.files(), limit))
-        # A selected attachment can be supporting material for an explicitly named different target.
-        explicit = [match[1] for match in _NAMED_FILE.finditer(query)]
-        explicit.extend(re.findall(r'[`"“«]([^`"”»\n]+)[`"”»]', query))
-        for name in explicit:
-            try:
-                path = workspace.path(name)
-            except (ValueError, OSError):  # a quoted passage is not a path
-                continue
-            if (source_suffix(path) in workspace.allowed_types and path not in workspace.excluded_files
-                    and is_revisable(path)):
-                known.append(path.relative_to(workspace.root).as_posix())
-        roles = _file_roles(query, known, attached)
-        targets = [name for name, uses in roles.items() if not all(uses)]
-        if targets:
-            return targets[0] if len(targets) == 1 and targets[0] in known else None
-        attached = [name for name in attached if name not in roles]
-    return attached[0] if len(attached) == 1 and not explicit else None
+            attached.add(path.relative_to(workspace.root).as_posix())
+    return next(iter(attached)) if len(attached) == 1 else None
 
 
 def is_revisable(path):
