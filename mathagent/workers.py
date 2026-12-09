@@ -1579,7 +1579,7 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     if not summary:
         try:
             prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide)
-            summary = agent.run(prompt, emit, fresh=True).strip()
+            summary = revisions.readable_summary(agent.run(prompt, emit, fresh=True))
             if agent.last_stop_reason:
                 summary = ''
         except (AgentError, ValueError, OSError):
