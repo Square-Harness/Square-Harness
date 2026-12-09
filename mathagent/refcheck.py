@@ -22,7 +22,7 @@ from urllib.parse import unquote, urlsplit
 from .jsonutil import loads
 from .reporting import usage_footer
 from .ledger import _atomic_write, _bytes
-from .literature import UNLIMITED_SOURCE, bibliography_entry, bibliography_keys, cited_keys, cites_place, has_place, place_number, question_urls
+from .literature import LiteratureError, UNLIMITED_SOURCE, bibliography_entry, bibliography_keys, cited_keys, cites_place, has_place, place_number, question_urls
 from .model_limits import is_ds4, substantive_output, workflow_budget
 from .research import ResearchRunner, remaining_limit, _working_reference_prompt
 from .reference_search import StandardReferenceSearch
@@ -670,8 +670,53 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         self.emit('notice', 'Reading the source supplied in the question: ' + url)
         return True
 
+    def _given_files(self):
+        """The workspace files this check is limited to (the request's given_sources_only, source_tasks.restrict)."""
+        assigned = getattr(self.literature, 'assigned_sources', None)
+        return sorted(source[len('workspace:'):] for source in assigned or ()
+                      if isinstance(source, str) and source.startswith('workspace:'))
+
+    def _verify_given_files(self):
+        """A check limited to the files it was given reads those files: each becomes a supplied document, checked
+        in turn with read_paper and search_paper. Without this the check could neither search (the request forbids
+        it) nor open the files (a check pins nothing), and "locate the result in the attached paper" ended with
+        "No reference could be confirmed" and no line of the paper read (live on 1056a93, #todo-bugs B26)."""
+        s = self.state
+        if s['check'].get('lookup') != 'precise' or s['check'].get('given_files') or not self.literature:
+            return False
+        # Guesses passed by the caller are dropped: under this restriction no registry or other paper can check them.
+        places = list(dict.fromkeys(_PLACE.findall(s['goal'])))
+        candidates = []
+        for name in self._given_files():
+            try:
+                document_id = self.literature.import_local(name)['document_id']
+                metadata, _ = self.literature._document(document_id)
+            except (LiteratureError, ValueError, OSError, KeyError) as exc:
+                s['warnings'].append(f'{name} could not be read: {exc}')
+                continue
+            eid = f'E{len(s["evidence"]) + 1}'
+            result = json.dumps({k: metadata.get(k) for k in ('document_id', 'text_sha256', 'canonical_identifier',
+                                                               'requested_url', 'source_url', 'total_lines', 'title')})
+            s['evidence'].append({'id': eid, 'tool': 'open_paper', 'arguments': {'identifier_or_url': 'workspace:' + name},
+                                  'artifact': self._artifact('evidence-' + eid, result), 'result': result,
+                                  'round': s['rounds_started'], 'candidate': len(candidates)})
+            candidates.append({'authors': [], 'title': metadata.get('title') or name, 'year': '',
+                               'locator': places[0] if len(places) == 1 else '', 'why': f'{name}, given with the request',
+                               'source_type': 'unknown', 'source': 'given_file', 'supplied_document': document_id,
+                               'rounds': 0, 'notes': [], 'claimed': None, 'verdict': None})
+        if not candidates:
+            return False
+        # Nothing but these files may be read: no trace through other papers, no search for an open paper.
+        s['check'].update(given_files=True, discover=False)
+        s.update(candidates=candidates, current=0, phase='verify')
+        self.emit('notice', 'Reading the ' + ('file' if len(candidates) == 1 else f'{len(candidates)} files')
+                  + ' given with the request: ' + ', '.join(self._given_files()))
+        return True
+
     def _recall(self):
         if (self.proof_source or self.state['check'].get('proof_source')) and self._verify_supplied_document():
+            return
+        if self._verify_given_files():
             return
         seeded = self._resolve_identifiers()
         if not seeded and self._verify_supplied_document():
@@ -959,7 +1004,8 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                            'When you have enough evidence, reply with short notes and no tool calls.'
                            if c.get('supplied_document') or c.get('source_stage') == 'read_primary' else VERIFY_METHOD)
             tools = self._schemas()
-            primary_only = s['check'].get('fallback') == 'primary_only' or self._unscoped_fast_path(c)
+            primary_only = (s['check'].get('fallback') == 'primary_only' or bool(s['check'].get('given_files'))
+                            or self._unscoped_fast_path(c))
             if primary_only:
                 tools = [t for t in tools if t['function']['name'] in ('read_paper', 'search_paper')]
             result = self._call('verify', instruction, cap=1200, tools=tools)
