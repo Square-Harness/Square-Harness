@@ -603,6 +603,9 @@ body:has(.session-reconnect) > .modal-scrim:not(:has(.session-reconnect)) { visi
 .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 12px; font-size: 14px; }
 .crumb { padding: 3px 6px; border: 0; border-radius: 6px; background: none; color: var(--ink); cursor: pointer; font: inherit; font-weight: 700; }
 .crumb:hover { background: var(--ink-soft); }
+/* The folder shown: a name, not a link. */
+.crumb-here, .crumb-here:hover { display: inline-block; background: none; color: var(--text); cursor: default; }
+.folder-active { font-weight: 700; color: var(--text-2); }
 .crumb-sep { color: var(--text-3); margin: 0 1px; }
 .folder-here { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; margin-bottom: 10px; background: var(--ink-soft); border-radius: 6px; font-size: 14px; }
 .folder-list { margin: 0 0 12px; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); max-height: 44vh; overflow-y: auto; }
