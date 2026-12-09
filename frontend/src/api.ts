@@ -258,6 +258,8 @@ export type TaskSummary = {
   target: string | null
   origin_chat?: string | null
   label: string
+  /** The model this task runs on. */
+  model?: string | null
   title: string
   state: TaskState
   error: string | null
@@ -354,6 +356,8 @@ export type Agent = {
   using?: { mode: string; role?: string | null } | null
   /** The run behind this lane (its effective state), when the conversation has runs. */
   run?: { id: string; state: RunState; reason: string | null; error: RunError; after?: string[] } | null
+  /** The model this worker's run was started with. */
+  model?: string | null
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }

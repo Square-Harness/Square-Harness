@@ -11,7 +11,7 @@ import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
 import { href, notebook, projectHref, type Mode, type Route } from '../router'
 import { conversationAction, deleteConversation, refreshConversationState, refreshLists, refreshStatus, runAction, useApp, useNow, type AppState } from '../store'
-import { BrandMark } from './ModelMark'
+import { BrandMark, JobModel } from './ModelMark'
 import { ModelPicker } from './ModelPicker'
 import { ProjectNav } from './Projects'
 import { ErrorNote, Meter, Modal } from './common'
@@ -705,7 +705,7 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
     <li className="work-row">
       {mode ? <span className={`route-cover mode-${mode}`} aria-hidden="true"><Glyph mode={mode} /></span> : <Square variant={queued ? 'ready' : 'running'} size={16} />}
       <div className="work-name">
-        <span className="work-kind">{!queued && <Square variant="running" size={11} />}{task.kind === 'chat' ? 'Assistant' : task.label}{queued && ' · queued'}</span>
+        <span className="work-kind">{!queued && <Square variant="running" size={11} />}{task.kind === 'chat' ? 'Assistant' : task.label}<JobModel model={task.model} />{queued && ' · queued'}</span>
         {task.target
           ? <a href={taskHref(task, app)} onClick={onOpen}><Inline mathProse limit={90}>{title}</Inline></a>
           : <span><Inline mathProse limit={90}>{title}</Inline></span>}

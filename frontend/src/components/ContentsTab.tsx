@@ -7,6 +7,7 @@ import { activeAgent, deriveAgents, skillName, stamp, type AgentLane } from '../
 import { ago, displayPath, elapsed, plural } from '../format'
 import { openFile, openResult, openWorkPanel, type WorkSelection } from '../router'
 import { useApp, useNow } from '../store'
+import { JobModel } from './ModelMark'
 import { AgentsTab, laneStatus, LaneAttempts, LaneMark, openLane, SkillCover, SkillStats, WaitingForResults, workSeconds } from './AgentGroup'
 import { ChevronIcon, FileIcon } from './Icons'
 import { Inline, MathMacrosProvider } from './Markdown'
@@ -69,7 +70,7 @@ function AgentList({ chat }: { chat: Chat }) {
           <SkillCover mode={lane.mode} />
           <span className="contents-text">
             <span className="contents-name">{skillName(lane.mode)}{repeated.has(lane.mode) && lane.objective
-              ? <>: <Inline mathProse limit={90}>{lane.objective}</Inline></> : null}</span>
+              ? <>: <Inline mathProse limit={90}>{lane.objective}</Inline></> : null}<JobModel model={lane.model} /></span>
             <span className="contents-status">{activeAgent(lane) || lane.status !== 'finished' ? <LaneMark lane={lane} /> : null}<span>{laneStatus(lane)}</span><LaneAttempts lane={lane} /></span>
           </span>
           {Number.isFinite(seconds) && <time className="contents-time">{elapsed(seconds)}</time>}
