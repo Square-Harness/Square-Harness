@@ -27,6 +27,7 @@ from .model_limits import is_ds4, substantive_output, workflow_budget
 from .research import ResearchRunner, remaining_limit, _working_reference_prompt
 from .reference_search import StandardReferenceSearch
 from .writeup import entry_identifiers
+from .worker_errors import WorkerInputError
 from . import bibcheck
 
 LEVELS = ('read', 'cited', 'located', 'contradicted', 'not_found')
@@ -61,113 +62,7 @@ EFFORTS = {
 TOOLS = ('search_papers', 'find_quotes', 'open_paper', 'read_paper', 'search_paper', 'lookup_identifier')
 
 
-def _unaccented(pattern):
-    import unicodedata
-    return ''.join(c for c in unicodedata.normalize('NFKD', pattern) if not unicodedata.combining(c))
-
-
-def _accepted(text):
-    """The request without a clause that declines precision ("no need for the exact page"):
-    declining it must not opt into the expensive workflow. Later positive requests are kept."""
-    return re.sub(_unaccented(
-        r"\b(?:without|no need|do not need|don't need|don’t need|sans|pas besoin de)\b"
-        r"(?:(?!\b(?:but|mais|and|et)\b)[^,.;!?]){0,70}"
-        r"(?:exact|precise|précis\w*|precis\w*|theorem number|numéro)"
-        r"(?:(?!\b(?:but|mais|and|et)\b)[^,.;!?])*"),
-        '', _fold(text), flags=re.I)
-
-
-def precise_reference_request(text):
-    """Human-requested precision, never the assistant's stricter restatement."""
-    text = _accepted(text)
-    return re.search(_unaccented(
-        r'\b(?:exact|precise|précis\w*|precis\w*)\s+(?:(?:bibliographic|theorem|lemma)\s+)?'
-        r'(?:reference|référence|citation|place|location|locator|chapter|chapitre|section|page|number|edition)\b'
-        r'|\b(?:theorem|thm|lemma|proposition|section|chapter|chapitre|théorème|page)\s+(?:number|numéro|\d)'
-        r'|\b(?:verify|check|confirm|vérif\w*)\b.{0,60}(?:citation|attribution)'
-        r'|\b(?:verify|check|confirm|vérif\w*)\s+(?:this|that|the|the given|a|cette|la|une)\s+(?:reference|référence)\b'
-        r'|\b(?:check|verify|confirm|vérif\w*)\s+(?:whether|if)\b.{0,50}(?:reference|référence|citation)'
-        r'|\b(?:give|find|provide|identify|locate|donne\w*|trouve\w*)\s+(?:me\s+)?(?:the|la|le)\s+(?:page|section|chapter|chapitre)\b'
-        r'|\b(?:which|what|quel\w*)\b.{0,40}(?:chapter|chapitre|section|page|theorem number|numéro du théorème)'
-        r'|\b(?:reference|citation|theoreme|lemme|proposition|section|page)\s+(?:(?:is|must be|should be|soit)\s+)?exact\w*\b'
-        r'|\bnumero\s+(?:du|de la)\s+(?:theoreme|lemme|proposition|section|page)\b'
-        r'|\b(?:which|what|quelle|verify|check|confirm)\b.{0,25}\bedition\b'
-        r'|\b(?:check|verify|confirm|look up|search)\b.{0,40}\bprecisely\b'
-        r'|\bnumbered\s+(?:theorem|lemma|proposition|corollary|result)'
-        r'|\bwhich\s+(?:theorem|lemma|proposition|corollary)\s+(?:of|in)\b'
-        r'|\bwhere\s+(?:exactly|precisely)\b|\bwhere\s+in\s+(?:th(?:at|e|is)\s+|their\s+|his\s+|her\s+)?(?:paper|book|article|work|text)\b'
-        r'|\b(?:is|was)\s+(?:it|this|that)\s+stated\s+where\b|\bou\s+exactement\b'), text, re.I | re.S) is not None
-
-
-def statement_request(text):
-    """The human asks for the exact statement of a result, which only a read passage can give."""
-    return re.search(_unaccented(
-        r'\b(?:exact|precise|full|complete|precis\w*)\s+(?:\w+\s+)?(?:statement|form|formulation|wording)\b'
-        r'|\bwhat\s+(?:exactly\s+)?does\s+(?:it|the\s+\w+)\s+state\b'
-        r'|\bquote\b.{0,40}\bstatement\b'
-        r'|\benonce\s+(?:exact|precis|complet)'), _accepted(text), re.I | re.S) is not None
-
-
-def standalone_reference_request(text):
-    """One source-finding objective; a subject conjunction is not another task."""
-    if not isinstance(text, str) or precise_reference_request(text):
-        return False
-    from .source_tasks import _instruction_text
-    value = _instruction_text(text).strip()
-    sources = (r'\b(?:references?|sources?|books?|textbooks?|monographs?|papers?|articles?|preprints?|publications?|'
-               r'arxiv\s+(?:entr(?:y|ies)|submissions?)|'
-               r'livres?|ouvrages?|manuels?|bibliograph\w*)\b')
-    where_proved = re.search(r'\bwhere\b.{0,80}\b(?:proved|proven|published)\b', value)
-    if not re.search(sources, value) and not where_proved:
-        return False
-    # The same nouns occur in source-reading tasks and ordinary observations.
-    # Require an actual request for a source, in imperative or question form.
-    intent = (where_proved
-              or re.search(r'\b(?:check|verify)\b.{0,30}\b(?:latest|newest|most recent)\b.{0,60}' + sources, value)
-              or re.search(r'\b(?:give|find|suggest|recommend|provide|locate|identify|cite|'
-                           r'point (?:me|us)|look(?:ing)? for|search(?:ing)? for|need|want|'
-                           r'would like|donne\w*|trouve\w*|recommande\w*|cherche\w*|'
-                           r'conseill\w*|besoin)\b.{0,180}' + sources, value)
-              or re.search(r'\b(?:what|which|any|quel\w*)\b.{0,80}' + sources, value)
-              or re.search(r'\b(?:is|are) there\b.{0,80}' + sources, value)
-              or re.search(r'\b(?:do|would|could) you know\b.{0,80}' + sources, value)
-              or re.match(r'^(?:(?:a|an|some|classical|standard|good|suitable|recent|un|une)\s+){0,5}'
-                          + sources + r'\s+(?:for|on|about|pour|sur)\b', value))
-    if not intent:
-        return False
-    # Detect independent instructions in either order, including a new sentence
-    # such as "Include a complete proof". A "proof of X" inside the desired
-    # reference's subject does not request a proof from the assistant.
-    lead = (r'(?:^(?:(?:please|can you|could you|would you|i want you to|'
-            r'i would like you to)\s+)*|'
-            r'\b(?:and|also|then|et|puis|ensuite)\s+|[.!?;]\s+)')
-    work = (r'(?:prove|explain|derive|calculate|compute|demonstrate|justify|establish|'
-            r'show|outline|summari[sz]e|review|audit|apply|write|'
-            r'prouve\w*|demontre\w*|explique\w*|redige\w*|'
-            r'(?:include|add|provide|give)\s+(?:(?:me|us)\s+)?'
-            r'(?:(?:a|an|the|full|complete|detailed|rigorous|short|brief)\s+)*'
-            r'(?:proof|explanation|derivation|calculation|review)|'
-            r'(?:check|verify|audit|correct)\s+(?:(?:the|my|these|this|those|our|all)\s+)?'
-            r'(?:proof|hypothes\w*|assumptions|conditions|comput\w*|calculat\w*|derivations?|notes?|steps?|'
-            r'arguments?|work|answers?|claims?|values?|results?|bounds?|formulas?|identit\w*|estimates?|'
-            r'constants?|signs?|factors?|algebra|maths?|mathematics)|'
-            r'(?:(?:a|an|the|complete|full|detailed)\s+)*(?:proof|explanation|derivation))\b')
-    if re.search(lead + work, value):
-        return False
-    # Asking whether something is right is a check of that thing, whatever book it comes from.
-    if re.search(r'\b(?:any|a|some)\s+(?:mistakes?|errors?|typos?)\b|\b(?:is|are)\s+(?:this|these|it|that|my|the)\b'
-                 r'.{0,60}\b(?:right|correct|true|valid|wrong)\b', value):
-        return False
-    if re.search(r'\b(?:for|pour)\s+(?:(?:theorem|result)\s+)?a\s+(?:and|et)\s+'
-                 r'(?:(?:theorem|result)\s+)?b\b', value):
-        return False
-    return True
-
-
-def simple_standard_reference_request(text):
-    return standalone_reference_request(text)
-
-
+EVIDENCE = ('standard', 'precise', 'statement', 'bibliography')
 CANDIDATE = {
     'type': 'object', 'additionalProperties': False, 'required': ['authors', 'title', 'year', 'locator', 'why'],
     'properties': {
@@ -475,16 +370,14 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
               material='', reading_request='', explore_request='', **overrides):
         # An attached reference list (.bib or text) whose entries are each checked against the registries.
         self._bibliography_material = str(material or '')
+        if lookup not in (*EVIDENCE, 'auto'):
+            raise ValueError('Unknown reference evidence level.')
+        self._evidence = lookup
+        # A statement needs the same source-reading budget as a precise locator.
+        # Direct, unplanned Check jobs resolve their scope in the saved plan phase.
+        lookup = 'standard' if lookup == 'standard' else 'precise'
         self._reading_request = reading_request if lookup == 'standard' else ''
         self._explore_request = str(explore_request or '') if lookup == 'precise' else ''
-        if lookup not in ('standard', 'precise'):
-            raise ValueError('lookup must be standard or precise')
-        human = reference_context.get('query') if isinstance(reference_context, dict) else None
-        words = human if isinstance(human, str) and human.strip() else question
-        if lookup == 'standard' and asker is None and (precise_reference_request(words) or statement_request(words)):
-            # Precision is the human's request: the user's own words, never the Assistant's restatement
-            # of them. An exact statement can be given only from a passage read in a precise check.
-            lookup = 'precise'
         if effort not in EFFORTS:
             raise ValueError('Choose low, medium or high effort')
         effort = 'high'
@@ -511,7 +404,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
     def _call(self, role, instruction, *, cap, **kwargs):
         # Recall, verifying source passages and selecting applicable references all
         # require a substantive judgment, including when the result is structured.
-        return super()._call(role, instruction, cap=substantive_output(self.agent, cap), **kwargs)
+        if role != 'scope':
+            cap = substantive_output(self.agent, cap)
+        return super()._call(role, instruction, cap=cap, **kwargs)
 
     def _pin(self, names, prefix):
         return []  # a check never pins workspace files: queries stay public topic words
@@ -523,7 +418,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                 'statement': '', 'keywords': [], 'candidates': list(self._guesses), 'current': 0,
                 'discovered': False, 'answer': '', 'standard_author': '',
                 'check': {**{k: self._level[k] for k in ('candidates', 'verify_rounds', 'discover')},
-                          'lookup': self._lookup, 'asker': self._asker,
+                          'lookup': self._lookup, 'evidence': self._evidence, 'asker': self._asker,
                           **({'proof_source': self.proof_source} if self.proof_source else {})}}
 
     # -- context -----------------------------------------------------------------
@@ -534,7 +429,8 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         fixed = 'QUESTION:\n' + (assignment or s['goal']) + '\n'
         if assignment:
             fixed += '\nSEARCH TOPIC supplied by the answering worker:\n' + s['goal'] + '\n'
-        fixed += 'Lookup mode: ' + s['check'].get('lookup', 'precise') + '.\n'
+        if role != 'scope':
+            fixed += 'Evidence required: ' + s['check'].get('evidence', s['check']['lookup']) + '.\n'
         if s['statement']:
             label = ('UNVERIFIED SEARCH INTERPRETATION (must not strengthen the QUESTION or human context):'
                      if s['check'].get('lookup') == 'standard' else 'RESULT SOUGHT:')
@@ -605,16 +501,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             self.state['draft'] = self.state['answer']
             self.state['phase'] = 'done'
         elif phase == 'plan':  # the research runner's first phase
-            # Entry-by-entry registry checking is only for a reference list the user gave: an attached list, or a
-            # request that is itself a list. A check nested in a review or another check, or a question about
-            # what a cited work states, keeps the ordinary path that reads the cited place.
-            nested = (self.state.get('check') or {}).get('asker') is not None
-            material = self.state.get('bibliography_material') or ''
-            entries = ([] if nested else bibcheck.parse_entries(material) if material else
-                       bibcheck.parse_entries(self.state['goal']) if bibcheck.is_reference_list(self.state['goal']) else [])
-            if entries:
-                self.state['bibliography_entries'] = entries
-            self.state['phase'] = 'bibliography' if entries else 'recall'
+            self._plan_evidence()
         elif phase == 'bibliography':
             # A reference list: every entry is checked against the registries, without a model call.
             entries = self.state['bibliography_entries']
@@ -624,6 +511,41 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             self.state['phase'] = 'answer'
         else:
             raise ValueError('Unknown check phase: ' + phase)
+
+    def _plan_evidence(self):
+        """Resolve unplanned checks once. Parsing a bibliography never authorizes a registry audit."""
+        s, check = self.state, self.state['check']
+        evidence = check.get('evidence', check.get('lookup', 'precise'))
+        entries = []
+        if evidence in ('auto', 'bibliography') and check.get('asker') is None:
+            query = (s.get('reference_context') or {}).get('query') or s['goal']
+            entries = bibcheck.parse_entries(s.get('bibliography_material') or query)
+        if evidence == 'auto':
+            prompt = (f'{len(entries)} reference entries could be parsed from the supplied material. '
+                      'Identify the evidence the user asks this Check to provide. Use standard for a suitable '
+                      'reference or reading recommendation, precise for exact attribution, support or location, '
+                      'statement for the wording or hypotheses of a result, and bibliography only for an '
+                      'entry-by-entry audit of a supplied list. A question citing works is not a list audit. '
+                      'Return a single JSON object with the evidence field.')
+            result = self._call('scope', prompt, cap=256, think=False, format_schema={
+                'type': 'object', 'additionalProperties': False, 'required': ['evidence'],
+                'properties': {'evidence': {'type': 'string', 'enum': list(EVIDENCE)}}})
+            try:
+                value = loads(result['text'])
+            except (TypeError, ValueError):
+                value = None
+            evidence = value.get('evidence') if isinstance(value, dict) else None
+            if evidence not in EVIDENCE:
+                raise WorkerInputError('Specify whether to find a reference, verify a result or audit a list.',
+                                       code='invalid_worker_input')
+        check['evidence'] = evidence
+        if evidence == 'standard':
+            check.update(lookup='standard', candidates=3, verify_rounds=1, discover=False)
+        if evidence == 'bibliography':
+            if not entries:
+                raise WorkerInputError('Supply a parseable reference list or a BibTeX file.', code='needs_source')
+            s['bibliography_entries'] = entries
+        s['phase'] = 'bibliography' if evidence == 'bibliography' else 'recall'
 
     def _human_words(self):
         """The text whose identifiers, links and cited work are checked: the request this check was given, else the
@@ -802,7 +724,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         if parent:
             instruction += '\n' + FALLBACK_TASK + '\n'
         if standard:
-            instruction += ('Also include search_queries: two short alternative complete public topic queries. '
+            instruction += ('Include requested_kind: book or article only if the user restricts the answer '
+                            'to that type, otherwise any. Keep it separate from each candidate’s source_type. '
+                            'Also include search_queries: two short alternative complete public topic queries. '
                             'The second uses a common terminology variant or removes a nonessential modifier; '
                             'keep the essential setting and do not include guessed authors. '
                             'Include author as the explicitly named author of a latest-publication request, '
@@ -837,24 +761,20 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         self.state['keywords'] = [k.strip() for k in (keywords if isinstance(keywords, list) else [])
                                   if isinstance(k, str) and k.strip()]
         if standard:
+            kind = value.get('requested_kind')
+            self.state['standard_kind'] = kind if kind in ('book', 'article') else 'any'
             queries = value.get('search_queries')
             self.state['standard_queries'] = [query.strip() for query in (queries if isinstance(queries, list) else [])
                                               if isinstance(query, str) and query.strip()]
             author = value.get('author')
             author = ' '.join(author.split()) if isinstance(author, str) else ''
-            goal = ' '.join(_fold(self.state['goal']).split())
-            name = re.escape(_fold(author))
-            recent = re.search(r'\b(?:latest|newest|most recent|last|plus recent\w*|dernier\w*)\b', goal)
-            named = re.search(r'(?<!\w)' + name + r'(?!\w)', goal) if author else None
-            by_author = re.search(r'\b(?:papers?|articles?|preprints?|publications?|works?|entr(?:y|ies)|submissions?|'
-                                 r'papiers?|travaux|prepublications?|soumissions?|entrees?)\s+'
-                                 r"(?:(?:by|of|from|for|de|par)\s+|d['’]\s*)(?:\w+\s+){0,3}"
-                                 + name + r'(?!\w)', goal) if author else None
-            author_papers = re.search(r'(?<!\w)' + name + r"(?:['’]s)?\s+(?:(?:latest|newest|most recent|last)\s+)?"
-                                     r'(?:papers?|articles?|preprints?|publications?|arxiv)\b', goal) if author else None
-            self.state['standard_author'] = (author if len(author) <= 120 and
-                re.fullmatch(r"[^\W\d_](?:[^\W\d_]|[ .’'\-])*", author) and recent and named and (by_author or author_papers)
-                and self._standard_kind() != 'book' else '')
+            # Recall determines whether a latest-publication search was requested. A generated
+            # identity can only be used when the user actually supplied that name.
+            human = (self.state.get('reference_context') or {}).get('query') or self.state['goal']
+            goal = ' '.join(_fold(human).split())
+            named = author and re.search(r'(?<!\w)' + re.escape(_fold(author)) + r'(?!\w)', goal)
+            self.state['standard_author'] = (author if len(author) <= 120 and named and
+                re.fullmatch(r"[^\W\d_](?:[^\W\d_]|[ .’'\-])*", author) and self._standard_kind() != 'book' else '')
             if self.state['standard_author']:
                 self.state['candidates'] = []
         if not self.state.get('standard_author'):
@@ -912,7 +832,9 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             e.setdefault('candidate', label)
 
     def _confirmed(self):
-        return sum(1 for c in self.state['candidates'] if RANK[(c['verdict'] or {}).get('level', 'not_found')] >= RANK['cited'])
+        # A secondary citation can locate a theorem, but cannot establish its exact statement.
+        minimum = 'read' if self.state['check'].get('evidence') == 'statement' else 'cited'
+        return sum(1 for c in self.state['candidates'] if RANK[(c['verdict'] or {}).get('level', 'not_found')] >= RANK[minimum])
 
     def _checked_alias(self, candidate, record):
         """Only a previously established result for the same work and obligation can finish this lead."""
@@ -933,8 +855,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
             # For recognizing the user's choice, tolerate sentence punctuation and versionless restatements.
             prose = re.sub(r'[!?]+(?=\s|$)', '', text)
             return {*question_identifiers(prose), *question_urls(prose)}
-        return (precise_reference_request(parent) or statement_request(parent)
-                or bool(targets(parent) & targets(goal)))
+        return bool(targets(parent) & targets(goal))
 
     def _record_fallback(self, decision):
         s = self.state
@@ -1654,6 +1575,8 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         if s['check'].get('lookup') == 'standard':
             return self._compose_standard()
         out = []
+        if s['check'].get('evidence') == 'statement' and chosen and not self._confirmed():
+            out.append('**The exact statement could not be verified in the original work.**')
         if not chosen and s['candidates']:
             out.append('**No reference could be confirmed.** The guesses below were checked; treat them as leads only.')
         elif not chosen:
@@ -1737,7 +1660,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
                          'published': record.get('published'), 'updated': record.get('updated'),
                          'suitability': c.get('suitability'),
                          'metadata_confirmed': bool(v.get('record')),
-                         'exact_statement_confirmed': v['level'] in ('read', 'cited')})
+                         'exact_statement_confirmed': v['level'] == 'read'})
         others = [{'reference': describe(c).replace('*', ''), 'place': None if reading_list else c['locator'],
                    'level': (c.get('verdict') or {}).get('level', 'not_checked'),
                    'reasons': (c.get('verdict') or {}).get('reasons', [])} for c in self.state['candidates']
@@ -1748,7 +1671,8 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         value = {'status': self.state['status'], 'check_id': self.state['id'], 'references': refs, 'not_confirmed': others,
                  **({'identifiers_in_question': identifiers} if identifiers else {}),
                  'stop_reason': self.state.get('stop_reason', ''),
-                 'note': 'Only read/cited references have a checked place. Any other place is unchecked memory: '
+                 'note': 'Only a directly read source verifies an exact statement. A secondary citation may '
+                         'confirm its location. Any other place is unchecked memory: '
                          'give it as "by memory, I think it is in …", never as a checked place.'}
         if self.state['check'].get('lookup') == 'standard':
             value.update(lookup='standard', disposition='answer_with_qualification',
@@ -1832,6 +1756,8 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         self.state['status'] = 'answered' if self._confirmed() and not gaps else 'partial'
         self.state['stop_reason'] = ('Some requested places remain unconfirmed.' if gaps else 'Check finished.' if self._confirmed()
                                      else 'Check finished without a confirmed place; see the levels below.')
+        if self.state['check'].get('evidence') == 'statement' and not self._confirmed():
+            self.state['stop_reason'] = 'The exact statement could not be verified in the original work.'
         if self.state['status'] == 'partial' and self.state['check'].get('fallback') == 'primary_only':
             self.state['stop_reason'] = ('Direct evidence did not establish the optional attribution. Omit or qualify '
                                          'it and support the mathematical answer independently.')

@@ -12,7 +12,8 @@ from urllib.parse import parse_qsl, urlsplit
 from .assistant_budget import BudgetClient
 from .orchestrator import Orchestrator
 from .web import INPUT_KINDS
-from .source_tasks import RESTRICTIONS, declines_lookup, excludes_external_sources
+from .source_tasks import excluded_url, excludes_outside
+from .worker_errors import WorkerInputError
 
 # A lookup usually needs a search, a page and a passage. A briefing can follow several independent leads.
 LOOKUP_ACTIONS = 10
@@ -130,9 +131,7 @@ def allowed(workspace, query):
     library = getattr(workspace, 'literature', None)
     available = bool(getattr(workspace, 'web', None) and library and library.online
                      and getattr(library, 'assigned_sources', None) is None)
-    if getattr(library, 'restriction', None) in RESTRICTIONS:
-        return available  # the routing step read the user's restriction, and the library carries it
-    return available and not declines_lookup(query) and not excludes_external_sources(query)
+    return available and not excludes_outside(library, query)
 
 
 def _plain_urls(text):
@@ -220,6 +219,8 @@ class PublicWeb:
         return [s for s in self.web.schemas() if s['function']['name'] in NAMES]
 
     def execute(self, name, args, *, on_result=None):
+        if name == 'open_url' and excluded_url(self.web.literature, args.get('url')):
+            return json.dumps({'error': 'The user excluded this source from the current request.'})
         if name == 'search_web' and args.get('freshness') in ('day', 'week', 'month', 'year'):
             from .web_search import date_window
             args = {**args, 'freshness': '/'.join(date_window(args['freshness'], as_of=self.as_of))}
@@ -503,6 +504,8 @@ class WebResearch(Orchestrator):
 def run_public_web(agent, request, *, as_of, broad, state, save, emit, previous_topic=None, previous_sources=None,
                    leads=None):
     """Save each accepted provider/tool step. The chat or child shows only the checked final answer."""
+    if not allowed(agent.workspace, request):
+        raise WorkerInputError('Public lookup is outside this task’s allowed source scope.')
     actions = RESEARCH_ACTIONS if broad else LOOKUP_ACTIONS
     if agent.max_rounds is not None:
         actions = min(actions, agent.max_rounds)

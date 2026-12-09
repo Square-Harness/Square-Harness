@@ -1160,11 +1160,9 @@ The source of truth for the machine-readable version is
     gets it with each of its own reads (`ModeOrchestrator._routing_inspect`):
     it writes the revise objective before the Assistant reads anything, and
     without the table it counted the frames itself and named the wrong one.
-    `documents.requested_name` and `proof_routing.writer_needs_proof` are
-    wording heuristics: check a change to them against requests that name a
-    file as an input or a model, and against a proof the message supplies or
-    points to. On a turn the routing step planned, its `file_needs_proof`
-    replaces `writer_needs_proof` (see the routing section).
+    The routing decision supplies the intended output and its source. `documents.requested_name`
+    checks the basename against the current user message. The target of a revision still needs
+    designation, a readable path and a current version. A supporting source cannot be its target.
   - For an explicit request to supply a missing proof, the writer's admission
     checks the Proof job bound to the user's original objective. It receives
     the saved argument only on a completed, positively reviewed proof. A
@@ -1240,7 +1238,12 @@ The source of truth for the machine-readable version is
     earlier turn, a worker result or the routing model's own wording never
     counts. `_validated_tasks` drops a proposed `python_lab` task without such
     a clause, and `mode_calls.routed_python_task` accepts a delegation only for
-    the exact request saved in that validated decision. The gate cannot tell a
+    the exact request saved in that validated decision. The controller binds
+    each execution receipt to its user turn, task ID, approved text, assigned files,
+    source scope and effort. The scheduler carries the original action through a
+    delayed start. Earlier results enter as data, outside that action. The existing
+    wording check is retained for execution authority during this transition.
+    The gate cannot tell a
     pasted, unquoted exercise ("Simulate a random walk …") from the user's own
     request: there the routing model's judgment is the remaining barrier;
   - the Assistant cannot start `sanity_check`, nor `python_lab` outside the
@@ -2098,9 +2101,9 @@ added. Never trim the policy or narrow the skills a turn may delegate to save pr
 tokens: a small saving is not worth a rule missing from a call or a misjudged
 routing decision that cannot start the right worker.
 
-The Assistant has `write_file` only when the current user message's own words ask
-to save a file (`orchestrator.write_requested`; quotations and code are not the
-user's words). `Orchestrator._write_file` uses `Workspace.write_file` and its
+The Assistant exposes `write_file` for a planned direct save to a path in the current request.
+`Orchestrator._direct_saves` checks the destination again at execution. Most new text files go through
+Document. `Orchestrator._write_file` uses `Workspace.write_file` and its
 per-call approval, refuses to replace an existing file the message does not name,
 excludes the approval wait from the turn's time and saves the result on the
 pending call so a resume never writes twice.
@@ -3256,11 +3259,18 @@ the request timeout.
 
 ### Routing and dependencies
 
-On hosted Assistant turns without an explicit skill, `proof_routing.route_request`
+For ordinary Assistant turns across profiles, `proof_routing.route_request`
 asks the selected model for a structured decision. The first call sets
 `think=False` when the model supports it and the current message has no images.
 An automatic read to identify a proof target repeats the classification from the
-original request and the source excerpt. When the model itself requests more
+original request and the source excerpt. If the draft starts Proof independently
+while another output requires a different root task, check their source sets.
+For overlapping or unspecified sources the same inspection uses the selected
+reasoning level to check for a shared prerequisite. Disjoint sources keep the
+fast read. This adds
+no new call or forced dependency. A single proof reply without a selected
+workflow, recap or saved inputs uses the native Proof path, including its
+confirmation step for open problems. When the model itself requests more
 information, when correcting a plan or when the message has images, the router
 uses the turn's normal reasoning setting. The client reports
 `always_reasons(model)`. A missing capability defaults to reasoning on.
@@ -3275,11 +3285,16 @@ The model chooses these relationships. The controller checks the graph the
 model supplied and cannot infer a dependency the model omitted.
 
 `proof_routing._dependencies` rejects duplicate or unknown IDs, cycles and
-requirements outside `after`. For a single writer that needs a proof, a
-mandatory path through another job also binds the proof itself to the writer.
-This adds no ordering. An optional path stays optional. The router can correct
-the plan once. When the correction only clears a contradictory file proof
-flag, keep the validated graph, including the original success requirements.
+requirements outside `after`. The router can correct a decision once. Each file has a
+`producer` and a `proof_source` of `none`, `supplied`, `saved` or `new`. At admission
+`_bind_proofs` associates each output with its writer by ID. A mandatory path through
+another task also delivers the proof itself to that writer. Optional paths stay optional.
+Automatic file inspection may refine the claim. It cannot drop a success condition
+on Proof or its mandatory predecessors. Rebind the endpoints by unique task kind
+or exact input identity and validate the resulting graph again. If task identity
+is ambiguous, request correction or clarification before starting work.
+Only existing IDs are accepted and a question has no run ID. If an assignment needs
+the answer to a clarification, ask first.
 A graph that remains structurally invalid stops before dispatch. The saved
 decision splits the topological order into `tasks` with no predecessors and
 `later` with one or more. The controller checks assignments before starting
@@ -3317,10 +3332,11 @@ turned into a Document.
 
 The following checks also apply before writing.
 
-- If `file_needs_proof` is true, the graph must link a writer to a Proof
-  task. A writer can have other prerequisites, and unrelated work can start
-  independently. For turns without a routing decision,
-  `Orchestrator._writer_needs_proof` retains the earlier wording heuristic.
+- A file that needs original mathematics must name a writer linked to a Proof.
+  Each such writer waits for its own proofs. Earlier results travel by saved run ID.
+  The derived `file_needs_proof` summary remains for older consumers. It cannot
+  assign a proof from an unrelated branch. A cached result requires the same
+  action, including format, target, source selection, scope and output name.
 - `gui.runs.bound_proof` reads the proofs named in a Document, Revise or
   Write-up run's direct predecessors. `router.reviewed_proof` accepts a
   nonempty, error-free `candidate_complete` answer with outcome `proved` and
@@ -3380,21 +3396,27 @@ check against the request. Measured: on one request the preparation gave no
 usable task in two runs of two, while the routing step had written a precise
 statement each time and the code discarded it.
 
-On the hosted profiles no worker is chosen beforehand from the wording of the
-request (`source_tasks.automatic_source_action`, the plain-review start), and
-no reading task is recognised from it and added to the plan
-(`requested_source_tasks`): the routing step plans those turns alone
-(`ModeOrchestrator._new_state`, `route_request`). Both remain for the profiles
-without a routing step. Measured on 23 requests, 6 runs each: the same worker
-on every request the wording was read rightly, and a wrong or extra worker on
-those it was read wrongly, with the suggestion (100 of 138 right) against
-without (125 of 138). The reference suggestion
-(`mode_calls.automatic_reference_action`) changed no decision and stays, with
-the lock on the reply of a lone reference check (`_reference_only_request`).
-The compile, package-removal and Markdown-conversion follow-ups
-(`format_request.py`) stay: they do something no worker does (rebuild a saved
-write-up, convert without a model), and the routing step alone sends "compile
-it" to the Assistant, which has no tool for it.
+A selected writing, review, Explore or Check skill constrains the plan. The
+planner sees the available resources before an inspection. The controller applies
+`source_roles` and the current selection on each inspection, on admission and on
+restore. An instruction to expand a selection or release a standing restriction
+must be attributable to a complete clause of this user message. The model
+interprets that clause. Keep model-free entry points and older checkpoints
+conservative when a decision is missing. A provider failure gives no new access.
+
+`web_scope` distinguishes a single turn, a standing rule, a release and a
+one-turn exception. Standing changes persist on the originating user item.
+The effective scope intersects the installation, parent and worker limits.
+A scoped comparison beside a review goes through the existing public brief.
+The plan supplies evidence depth to Check and coverage and a locator to readers.
+A citation alone cannot satisfy a request for direct statement verification.
+
+Office and Write-up receive the operation chosen for the available resources.
+An action never supplies its own saved artifact bytes. Check the actual version
+and any failed compilation before applying a repair. Keep the compatibility
+paths in `format_request.py` for model-free commands and existing prose shortcuts.
+Explicit local operations include `/convert-markdown`, `/convert-previous` and
+`/compile` in the GUI.
 
 Document calls `report_missing_material` for a gap and writes a TODO in
 the file. The tool is available to the writer while composing the draft.
@@ -3428,13 +3450,10 @@ independent branches, failed requirements, restarts and manual starts.
 Then check complete live turns with their workers and inspect the actual
 files.
 
-Existing explicit mode and automatic source or reference selections take
-precedence. `ModeOrchestrator`
-saves the decision and usage, then runs the short preparation and durable Proof
-handoff when required. A proof request with no statement anywhere
-(`mode_calls.statement_missing`: no file, image, project or earlier message, no
-formula and no content word) asks for it instead (`statement_missing`), routed or
-selected with `@prove`. A routed Proof that the router flags
+For Proof, `ModeOrchestrator` retains the original request and the prepared
+statement separately. The preparation tool `missing_statement` can ask the
+user for missing hypotheses without starting a worker. The planner can also
+return a clarification. A routed Proof that the router flags
 `open_problem` is not started: the reply explains, and `Hub._open_problem_card`
 adds a proposed Proof card with its cost that the user can start. A malformed routing decision is an operational failure;
 it must never fall back to an unreviewed direct proof. A routing call the provider refused or could not serve

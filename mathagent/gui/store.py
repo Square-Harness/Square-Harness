@@ -3045,6 +3045,12 @@ def _set_chain(chat, state):
     checkpoint are kept only until the chain records its child complete: this write records it (W4)."""
     previous = chat.get('assistant_state') or {}
     ident = (state or {}).get('id')
+    # Keep persistent scope changes on the owning request when a completed chain is archived.
+    plan = (state or {}).get('proof_routing') or {}
+    if ident and plan.get('web_scope') in ('standing', 'release'):
+        index = chain_user_index(chat, ident)
+        if index < len(chat.get('transcript', ())) and chat['transcript'][index].get('chain') == ident:
+            chat['transcript'][index].update(web_scope=plan['web_scope'], web_restriction=plan.get('web_restriction'))
     chains = _chain_map(chat)
     saved = chain_state(chat, ident)
     if isinstance(state, dict) and isinstance(saved, dict) and saved.get('held') and 'held' not in state:

@@ -35,7 +35,6 @@ from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
 from . import charts, memory, self_knowledge, texcheck
 from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
-from .refcheck import standalone_reference_request
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
 
@@ -584,27 +583,6 @@ def _ends_with_work_plan(text):
     return _PROMISE.match(last) is not None
 
 
-# The user's own words ask to save or create a file ("save this as notes.tex", "crée un fichier ...").
-_SAVE_REQUEST = re.compile(
-    r"\b(?:save|write|store|put|create|export|keep|enregistr\w*|sauvegard\w*|cree[rz]?|ecri(?:s|re|vez)|mets|mettez)\b"
-    r"[^.!?;\n]{0,100}?(?:\b(?:file|fichier)s?\b|\b[\w-]+\.(?:tex|md|txt|bib|sty|cls|py|csv|json)\b)")
-
-
-# A file the message names as an input ("a script that reads data.csv", "using results.json"): not a file to save.
-_INPUT_FILE = re.compile(
-    r"\b(?:reads?|reading|loads?|loading|opens?|opening|parses?|parsing|from|using|uses|lit|lis|lire|charge\w*|depuis|"
-    r"ouvre\w*)\s+(?:(?:the|a|an|my|this|le|la|les|l'|un|une|mon|ma|ce|cette)\s*)?[\w-]+\.(?:tex|md|txt|bib|sty|cls|py|csv|json)\b")
-
-
-def write_requested(query):
-    """Whether the current user message itself asks to save a file (never a quotation, code block or source, nor a
-    file it names as an input)."""
-    from .source_tasks import _NEGATION, _instruction_text
-    text = _instruction_text(re.sub(r'`([\w./-]+\.\w{1,5})`', r'\1', query))
-    return any(_SAVE_REQUEST.search(_INPUT_FILE.sub(' ', clause)) and not _NEGATION.search(clause)
-               for clause in re.split(r'[!?;\n]|\.(?=\s|$)', text))
-
-
 def _needs_input(value):
     """A write-up worker's result that stopped for missing material (nothing was written)."""
     return isinstance(value, dict) and value.get('status') == 'needs_input'
@@ -693,6 +671,12 @@ def _without_note_paths(messages, paths):
 
 
 def _delegate_schema(background=False):
+    from .proof_routing import TASK_OPTIONS
+    schema = copy.deepcopy(TASK_SCHEMA)
+    schema['properties'].update({k: TASK_OPTIONS[k] for k in ('proof_source', 'output_name')})
+    schema['properties']['proof_source'] = {**TASK_OPTIONS['proof_source'], 'description':
+        'Required for a writing recovery. Use none for ordinary text, supplied for a proof already given. '
+        'Never create original mathematics in a writer.'}
     return {'type': 'function', 'function': {
         'name': 'delegate',
         'description': 'Run one existing mathematical worker for a precise objective. '
@@ -700,7 +684,7 @@ def _delegate_schema(background=False):
                           'The worker returns before you decide the next step. ') + 'A proof can pin an explicit PDF or '
                        'cached doc-ID in files. To use only verified passages from a specific research entry, '
                        'name its exact entry ID in the proof objective.',
-        'parameters': copy.deepcopy(TASK_SCHEMA),
+        'parameters': schema,
     }}
 
 
@@ -900,7 +884,7 @@ class Orchestrator:
         elif workspace is not None and hasattr(workspace, 'allowed_types'):
             # The planners' view of the open folder (the routing step and this agent), frozen for the turn.
             from .tools import workspace_overview
-            self.state['workspace_overview'], self.state['workspace_paths'] = workspace_overview(workspace)
+            self.state['workspace_overview'], self.state['workspace_paths'] = workspace_overview(workspace, title_seconds=0)
         self.state['images'] = copy.deepcopy(getattr(self.agent, 'image_refs', []))
         self.state['history_prefix_count'] = len(self.state['messages']) - 1
         # What of `messages` the conversation's history already holds (its steps commit from here), and how much
@@ -1213,10 +1197,8 @@ class Orchestrator:
                 tools.append(schema('web_lookup', 'Look up one identifiable public fact, link or diagnostic in chat. '
                                     'Provide a standalone objective with public names, dates or URLs only.',
                                     lookup, ['request']))
-            # write_file only when the user's own message asks to save a file; each write still needs approval.
-            from .documents import composed_text_format
-            writable = ({'write_file'} if write_requested(self.state['query'])
-                        and not composed_text_format(self.state['query']) and not self._writer_needs_proof() else set())
+            # Direct saves are confined to an explicitly planned file and still require diff approval.
+            writable = {'write_file'} if self._direct_saves() else set()
             reads = READ_ONLY_TOOLS
             stated = self.web_restriction()
             if (stated != 'none' if stated is not None else
@@ -1275,7 +1257,7 @@ class Orchestrator:
             tools.append(schema('schedule_run', 'Schedule work to start by itself after runs of this conversation have '
                                 'ended, when the user asks for that ("then write it up"). Name a proposal by run, or '
                                 'give skill and request.', {
-                                    'run': copy.deepcopy(run), 'skill': {'type': 'string', 'enum': list(skills)},
+                                    'run': copy.deepcopy(run), 'skill': {'type': 'string', 'enum': [s for s in skills if s != 'python_lab']},
                                     'request': {'type': 'string'}, 'files': copy.deepcopy(files),
                                     'effort': copy.deepcopy(effort),
                                     'after': {'type': 'array', 'items': {'type': 'string'}, 'description':
@@ -1290,6 +1272,8 @@ class Orchestrator:
         """A proposal's or a new scheduled run's action from propose_run / schedule_run arguments, checked as a
         delegation is (skill among those the user could call, files readable); raises ValueError."""
         skill = args.get('skill')
+        if skill == 'python_lab' and name == 'schedule_run':
+            raise ValueError('A computation needs its approved graph task or a user-started Python Lab card.')
         if skill not in self._proposable():
             raise ValueError(f'{name} requires a skill among: ' + ', '.join(self._proposable()))
         request = args.get('request')
@@ -1954,17 +1938,6 @@ class Orchestrator:
         stated = (self.state.get('proof_routing') or {}).get('web_restriction')
         return stated if stated in RESTRICTIONS else None
 
-    def _writer_needs_proof(self):
-        """Whether a file this turn writes must contain a proof that nobody has given yet. A writer is then admitted
-        only with the reviewed proof of a Proof job (_validate_delegate). It is the routing step's judgement
-        (file_needs_proof) on the turns it planned. A turn it did not plan (a skill the user selected, a profile
-        without a routing step, a decision saved before the field existed) keeps the wording heuristic."""
-        decision = self.state.get('proof_routing') or {}
-        if isinstance(decision.get('file_needs_proof'), bool):
-            return decision['file_needs_proof']
-        from .proof_routing import writer_needs_proof
-        return writer_needs_proof(self.state['query'])
-
     def _writer_proof_child(self):
         route = self.state.get('proof_routing') or {}
         needed = {key for t in route.get('later', []) if t['mode'] in ('document', 'revise', 'writeup')
@@ -1988,7 +1961,19 @@ class Orchestrator:
         return reviewed_proof(child.get('result')) if child and child.get('status') == 'complete' else ''
 
     def _validate_delegate(self, args, *, planned=False):
+        from .proof_routing import TASK_OPTIONS
         keys = set(args) - {'format', 'target'}
+        if planned:
+            keys.difference_update(TASK_OPTIONS)
+        elif args.get('mode') in ('document', 'revise', 'writeup', 'tikz'):
+            keys.difference_update(('proof_source', 'output_name'))
+            if 'output_name' in args:
+                from .documents import requested_name
+                if args['mode'] not in ('document', 'tikz') or not requested_name(self.state['query'], args['output_name']):
+                    raise ValueError('Use the exact output name from the current user request.')
+        else:
+            args.pop('proof_source', None)
+            keys.discard('proof_source')
         if args.get('mode') == 'web_research' and type(args.get('continues_web_topic')) is bool:
             keys.discard('continues_web_topic')
         if isinstance(args.get('talk'), str) or talk_step(args):
@@ -2085,27 +2070,24 @@ class Orchestrator:
             raise ValueError(wait)
         if target is not None:
             args['files'] = list(dict.fromkeys([target, *args['files']]))  # the worker reads the file it changes
-        if args['mode'] in ('document', 'revise') and not planned:
-            from .proof_routing import writer_needs_proof
-            if self._writer_needs_proof():
-                objective = self.state['query']
-                route = self.state.get('proof_routing') or {}
-                planned = [t for t in [*route.get('tasks', []), *route.get('later', [])]
-                           if t['mode'] in ('revise', 'document')]
-                if len(planned) > 1:
-                    same = [t for t in planned if t['mode'] == args['mode'] and t.get('target') == target
-                            and (args['mode'] != 'document' or not t.get('format') or t.get('format') == args.get('format'))]
-                    if len(same) != 1:
-                        raise ValueError('Identify the particular planned document for this writing assignment.')
-                    objective = same[0]['request']  # Preserve the separate file's assigned objective.
-                    if (not re.search(r'\b(?:proof|prove|preuve|demonstration)\b', objective, re.I)
-                            and any(writer_needs_proof(t['request']) for t in planned if t is not same[0])):
-                        return  # A separate, explicitly non-proof deliverable.
+        if args['mode'] in ('document', 'revise', 'writeup') and not planned and not (
+                self.state.get('compile_job') or self.state.get('previous_experiments')
+                or self.state.get('conversion_style_mode') or talk_step(args)):
+            route = self.state.get('proof_routing') or {}
+            if args['mode'] == 'revise' and target and target == (self.state.get('document_gaps') or {}).get('document'):
+                return  # The exact published receipt and its current digest were checked in _revision_target.
+            if (route.get('undelivered') or route.get('about_current_work') or route.get('assignment_recovery')
+                    or route.get('route') == 'other') and not route.get('file_needs_proof') and not route.get('later'):
+                if args.get('proof_source') in ('none', 'supplied'):
+                    return
+            if route.get('policy_version', 0) >= 23 or route.get('fallback'):
+                raise ValueError('Use the writing task and inputs of the saved plan. Ask for clarification if missing.')
+            # Compatibility for old delegations. Never infer proof permission from a worker's paraphrase.
+            if route.get('file_needs_proof') is not False:
                 proof = self._writer_proof_text(self._writer_proof_child())
                 if not proof:
-                    raise ValueError('This document needs an original proof. Delegate to Proof first. Only its '
-                                     'completed, positively reviewed proof of this request can be inserted.')
-                args['request'] = objective + REVIEWED_PROOF + proof
+                    raise ValueError('This older writing request needs a reviewed proof or a fresh plan.')
+                args['request'] = self.state['query'] + REVIEWED_PROOF + proof
 
     def _revision_target(self, args):
         """The file a revise delegation modifies: one existing text file of the folder (the user identifies it; the
@@ -2116,11 +2098,13 @@ class Orchestrator:
             raise ValueError('revise requires target: the one file of the folder to modify')
         if workspace is None or not hasattr(workspace, 'path'):
             raise ValueError('No folder is open: there is no file to modify')
-        from .revisions import is_revisable, named_target, supporting_file
+        from .revisions import is_revisable, named_target
         from .source_tasks import named_explore_sources
         query, attached = self.state['query'], self.state['files']
         # A file the message names is the file to change. Its only attachment is the default, not the only choice.
-        stated = named_target(query, attached, workspace, explicit=True)
+        route = self.state.get('proof_routing') or {}
+        stated = next((t['target'] for t in [*route.get('tasks', ()), *route.get('later', ())]
+                       if t.get('mode') == 'revise' and t.get('target') == target), None)
         binding = stated or named_target(query, attached, workspace) or (self.state.get('write_prepare') or {}).get('target')
         proposed = target.strip()
         if binding in attached and proposed == Path(binding).name and proposed != binding:
@@ -2135,7 +2119,9 @@ class Orchestrator:
             raise ValueError('Choose the actual file to edit, rather than a symbolic link.')
         known = [*self.state.get('workspace_paths', []), *attached, relative]
         named, excluded = named_explore_sources(workspace, query, known)
-        if relative in excluded or path in workspace.excluded_files or supporting_file(query, relative, known):
+        supporting = {item['source'] for item in route.get('source_roles', ())
+                      if item.get('role') in ('supporting', 'excluded')}
+        if relative in excluded or path in workspace.excluded_files or relative in supporting:
             raise ValueError(f'{relative} is excluded or is supporting material for this request.')
         # A writer can hand back a fresh, possibly numbered output. Its exact saved version is a
         # revision target in its own right, even when the user's attachments were only inputs.
@@ -2371,13 +2357,15 @@ class Orchestrator:
         if args['mode'] == 'prove':
             files, left_out = self._readable_proof_files(files)
         source_key = self._source_key(files)
-        request = ' '.join(args['request'].split()).casefold()
+        # A repeated objective can have different destinations, input permissions or reading requirements.
+        # Compare the complete action. Only the explanation for starting it is incidental.
+        def identity(action):
+            return {k: v for k, v in action.items() if k != 'reason'}
+        key = identity({**args, 'files': files})
         # `fresh`: a planned record must start, never be answered by an earlier identical child (3.4).
         duplicate = None if fresh else next((item for item in self.state['children'] if item['status'] == 'complete'
                           and not _needs_input(item.get('result'))  # a write-up waiting for material is asked again
-                          and item['action']['mode'] == args['mode']
-                          and (args['mode'] != 'check' or item['action']['files'] == files)
-                          and ' '.join(item['action']['request'].split()).casefold() == request
+                          and identity(item['action']) == key
                           and item.get('source_key', [] if not item['action']['files'] else None) == source_key), None)
         if duplicate is not None:
             pending['child_id'] = duplicate['id']
@@ -2739,6 +2727,12 @@ class Orchestrator:
             # feedback, allowing one corrected action within the same budget.
             return {'error': str(exc), 'status': 'invalid_action'}
 
+    def _direct_saves(self):
+        plan = self.state.get('proof_routing') or {}
+        return {item['file'] for item in plan.get('deliverables', ()) if item.get('kind') == 'new_file'
+                and item.get('producer') == 'write_file' and isinstance(item.get('file'), str)
+                and item['file'] and item['file'] in self.state['query'] and not plan.get('file_needs_proof')}
+
     def _write_file(self, pending, args):
         """One approved write. The user sees the diff; a file the message does not name is never replaced."""
         if isinstance(pending.get('result'), dict):
@@ -2748,6 +2742,8 @@ class Orchestrator:
             raise ValueError('Saving a file needs a request to save it in your current message')
         if set(args) != {'path', 'content'} or not all(isinstance(args[key], str) for key in args):
             raise ValueError('write_file requires exactly a path and text content')
+        if args['path'] not in self._direct_saves():
+            raise ValueError('The requested path does not match the planned save.')
         target = workspace.path(args['path'])
         if target.exists() and args['path'] not in self.state['query'] and target.name not in self.state['query']:
             raise ValueError(f'{args["path"]} already exists and your message does not name it; '
@@ -3041,13 +3037,11 @@ class Orchestrator:
         return child['result'] if child and child['status'] == 'complete' and isinstance(child.get('result'), dict) else None
 
     def _reference_only_request(self):
-        from .source_tasks import _instruction_text
-        query = self.state['query']
-        return ((self.state.get('proof_routing') or {}).get('route') != 'workers'
-                and not self.state['files']
-                and not re.search(r'https?://|www\.|(?<![\w.])\S+\.(?:pdf|tex|md|txt)\b', query, re.I)
-                and (self.state.get('automatic_reference_mode') is True
-                     or standalone_reference_request(_instruction_text(query))))
+        route = self.state.get('proof_routing') or {}
+        return (self.state.get('automatic_reference_mode') is True or self.state.get('required_mode') == 'check'
+                or (route.get('route') == 'workers' and len(route.get('tasks', ())) == 1
+                    and route['tasks'][0]['mode'] == 'check' and not route.get('later') and not route.get('question')
+                    and len(route.get('deliverables', ())) == 1 and not route.get('chat_recap')))
 
     def _qualified_reference_answer(self):
         if not self._reference_only_request() or len(self.state['children']) != 1:
@@ -3471,16 +3465,20 @@ class Orchestrator:
                     self._save()
                 self._warning(f'Scheduled work {entry["run"]} could not start: {exc}')
 
-    def _attach_inputs(self, task, runs, required=()):
+    def _attach_inputs(self, task, runs, required=(), *, saved_proof=False):
         """Use saved outputs for both earlier turns and predecessors of this plan."""
         read = getattr(self.agent, 'used_result', None)
         used = []
+        has_proof = False
         for run in runs:
             found = read(run) if callable(read) else None
             if not found or not (found.get('text') or '').strip():
                 if run in required:
                     raise ValueError(f'Required result {run} could not be read.')
                 continue
+            if run in required and found.get('evidence_ready') is False:
+                raise ValueError(f'Required result {run} did not succeed.')
+            has_proof |= found.get('mode') == 'prove'
             if found.get('mode') == 'prove' and found.get('accepted') and task['mode'] in ('revise', 'document', 'writeup'):
                 prefix = REVIEWED_PROOF
             elif found.get('mode') == 'prove' and not found.get('accepted'):
@@ -3489,6 +3487,8 @@ class Orchestrator:
                 prefix = USED_RESULT.format(skill=found.get('skill'), run=run, outcome=found.get('outcome'))
             task['request'] += prefix + found['text']
             used.append(run)
+        if saved_proof and not has_proof:
+            raise ValueError('The selected proof is unavailable.')
         return used
 
     def _start_planned_child(self, rid, request=None, pending=None):
@@ -3503,6 +3503,14 @@ class Orchestrator:
         action = copy.deepcopy(entry.get('action') or {})
         if entry.get('plan_id'):
             request = None  # The graph was validated with this objective and these input bindings.
+        if action.get('mode') == 'python_lab':
+            from .proof_routing import execution_matches
+            if entry.get('state') == 'proposed' and self.state.get('starts') != rid:
+                raise ValueError('Start a proposed computation from its card.')
+            if 'execution_grant' in action and not execution_matches(action, entry.get('plan_id')):
+                raise ValueError('The saved computation no longer matches the approved action.')
+            request = None  # Starting a card never authorizes a different computation.
+        prior_inputs = action.pop('prior_inputs', '')
         args = {**action, 'request': request or action.get('request') or ''}
         args.setdefault('files', [])
         args.setdefault('reason', 'Scheduled or proposed work, started.')
@@ -3526,7 +3534,7 @@ class Orchestrator:
                 args['request'] = (saved + UNREVIEWED_PROOF.format(status=bound.get('status') or 'unknown')
                                    + (bound.get('text') or '(the Proof returned no text)'))
 
-        inputs = {'mode': args['mode'], 'request': ''}
+        inputs = {'mode': args['mode'], 'request': prior_inputs}
         if entry.get('inputs'):
             self._attach_inputs(inputs, entry['inputs'], entry.get('requires') or ())
             if args['mode'] != 'python_lab':
@@ -3563,6 +3571,8 @@ class Orchestrator:
         child = self._child(holder, args, fresh=True)
         with self._state_lock:
             child['start'] = rid
+            if args['mode'] == 'python_lab' and action.get('execution_grant'):
+                child['execution_task'] = entry['plan_id']
             if args['mode'] == 'python_lab' and inputs['request']:
                 # Keep the authorized objective byte-for-byte identical. The inputs are data, not a new task.
                 child['context']['prerequisites'] = inputs['request']

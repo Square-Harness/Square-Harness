@@ -39,7 +39,7 @@ import zipfile
 
 from .call_policy import CONTEXT_MARGIN, count_input
 from .jsonutil import loads as json_loads
-from .format_request import can_recover_previous_markdown, conversion_source, manuscript_append_request, package_removal_target
+from .format_request import can_recover_previous_markdown, conversion_source, package_removal_target
 from .ledger import _atomic_write, _bytes, _directory, _now, _regular
 from . import texcheck
 from .texcheck import POSITIONAL as _POSITIONAL
@@ -1089,9 +1089,14 @@ def _without_packages(document, packages):
     return preamble + restore(masked[marker.start():])
 
 
-def requested_package_removal(state, query):
+def requested_package_removal(state, query, *, target=None):
     """Resolve a removal request against one missing .sty imported by the saved editable document."""
-    target = package_removal_target(query)
+    if target is None:
+        target = package_removal_target(query)
+    elif isinstance(target, str):
+        target = target.casefold().removesuffix('.sty')
+    else:
+        return ''
     compiled = state.get('compile') or {}
     if (not target or state.get('kind') != 'writeup' or state.get('conversion_source')
             or not compiled.get('available') or compiled.get('ok')):
@@ -3366,8 +3371,13 @@ class WriteupRunner(ResearchRunner):
     def start(self, goal, *, template_files=(), template_texts=(), notes='', output='', source_files=(),
               conversation='', variant=None, scoped=False, deliver='folder', style_choice=None, attached_files=None,
               explain_templates=False, experiment_ids=(), reference_records=(), previous_markdown=None, waive_needs=False, ask_review=False,
-              append_requested=None, slides_requested=None, **budgets):
-        self._append_requested = variant is None and (manuscript_append_request(goal) if append_requested is None else append_requested)
+              append_requested=None, slides_requested=None, writeup_operation=None, **budgets):
+        self._writeup_operation = writeup_operation
+        if writeup_operation is not None:
+            append_requested = writeup_operation == 'append'
+        # A standalone writer has no routing call. Its existing outline can choose
+        # an append target from complete manuscripts among the pinned sources.
+        self._append_requested = append_requested if variant is None else False
         # slides_requested: the caller knows the request is for the slides of a talk about the attached documents (or
         # is not). Unknown (None), the plan of the document decides, as for every other kind.
         self._slides_requested = slides_requested if variant is None else False
@@ -3483,7 +3493,7 @@ class WriteupRunner(ResearchRunner):
             _atomic_write(runner.directory / 'state.json', _bytes(json.dumps(runner.state, ensure_ascii=False, indent=2)))
 
     @classmethod
-    def reopen_for_repair(cls, root, job_id, hint='', *, request_id=None):
+    def reopen_for_repair(cls, root, job_id, hint='', *, request_id=None, package=None, expected_digest=None):
         """Reopen an editorial draft that failed to compile for an explicitly requested repair.
 
         Format conversions preserve the pinned source and have no editable writer draft.
@@ -3494,14 +3504,17 @@ class WriteupRunner(ResearchRunner):
             runner.state = _read_state(runner.directory, job_id)
             if request_id and runner.state.get('repair_request_id') == request_id:
                 return True
+            if expected_digest and hashlib.sha256((runner.state.get('document') or '').encode()).hexdigest() != expected_digest:
+                return False
             compiled = runner.state.get('compile') or {}
             if (runner.state.get('kind') != 'writeup' or runner.state.get('status') not in ('partial', 'complete')
                     or runner.state.get('conversion_source')
                     or not runner.state.get('body') or not compiled.get('available') or compiled.get('ok')):
                 return False
             phase = 'assemble'
-            if package_removal_target(hint):
-                package = requested_package_removal(runner.state, hint)
+            target = package_removal_target(hint) if package is None else package
+            if target:
+                package = requested_package_removal(runner.state, hint, target=target)
                 if not package:
                     return False
                 omitted = runner.state.setdefault('omitted_packages', [])
@@ -3522,7 +3535,7 @@ class WriteupRunner(ResearchRunner):
             _atomic_write(runner.directory / 'state.json', _bytes(json.dumps(runner.state, ensure_ascii=False, indent=2)))
         return True
 
-    def compile_saved(self, job_id, request_id):
+    def compile_saved(self, job_id, request_id, *, expected_digest=None):
         """Compile the delivered source and its pinned assets, without restarting its writer."""
         self.directory = _job_directory(self.agent.workspace.root, job_id)
         with self._lock():
@@ -3533,6 +3546,8 @@ class WriteupRunner(ResearchRunner):
             prior = next((a for a in reversed(attempts) if a['request_id'] == request_id), None)
             if prior:
                 return {**self._result(), 'compile_answer': prior['answer']}
+            if expected_digest and hashlib.sha256(s['document'].encode()).hexdigest() != expected_digest:
+                raise ValueError('The selected write-up changed before compilation. Select the current document again.')
             attempt = {'request_id': request_id, 'time': _now(), 'previous_log': (s.get('compile') or {}).get('log')}
             document = s['document']
             published_pdf = bool((s.get('outputs') or {}).get('pdf') and (self.directory / 'artifacts' / 'compiled.pdf').is_file())
@@ -3600,6 +3615,13 @@ class WriteupRunner(ResearchRunner):
             _atomic_write(self.directory / 'state.json', _bytes(json.dumps(s, ensure_ascii=False, indent=2)))
             return {**self._result(), 'compile_answer': answer}
 
+    def _inferred_sources(self, goal):
+        # A planned operation already has its complete file selection. A file
+        # mentioned in an objective must not displace a pinned previous answer.
+        if getattr(self, '_writeup_operation', None) is not None:
+            return []
+        return super()._inferred_sources(goal)
+
     def _skill_folder(self, kind):
         return 'summarize' if self._variant == 'summary' else kind
 
@@ -3635,6 +3657,7 @@ class WriteupRunner(ResearchRunner):
         return {'personal': personal_preferences(getattr(self.agent, 'personal_context', '') or ''),
                 'phase': 'style', 'output_name': self._output, 'variant': self._variant, 'scoped': self._scoped,
                 'attached_files': self._attached_files, 'append_requested': self._append_requested,
+                'writeup_operation': self._writeup_operation,
                 'slides_requested': self._slides_requested,
                 'inline_material': bool(self._inline_material),
                 'deliver': self._deliver, 'request_macros': self._request_macros,
@@ -4178,13 +4201,16 @@ class WriteupRunner(ResearchRunner):
         if preview_note:
             self.state.update(gates=[{'gate': 'G1', 'message': preview_note}], readiness='draft', phase='export')
 
+    def _manuscripts(self):
+        return [s for s in self.state['sources'] if s['path'].lower().endswith('.tex')
+                and not s['path'].startswith(('style-template/', 'saved-template/')) and not s.get('source_archive')]
+
     def _prepare(self):
         """Read the templates, cut the material into parts that fit, and pick a fitting saved style."""
-        if self.state.get('append_requested'):
-            selected = [s for s in self.state['sources'] if s['path'].lower().endswith('.tex')
-                        and not s['path'].startswith(('style-template/', 'saved-template/')) and not s.get('source_archive')]
+        if self.state.get('append_requested') and not self.state.get('append_source'):
+            selected = self._manuscripts()
             candidates = {s['path']: s for s in selected if _manuscript_parts(s['content'])}
-            if selected and len(candidates) != 1:
+            if (selected or self.state.get('writeup_operation') == 'append') and len(candidates) != 1:
                 raise WorkerInputError('Select one complete LaTeX manuscript with an identifiable document ending to append to.',
                                        code='invalid_worker_input')
             if candidates:
@@ -4195,6 +4221,9 @@ class WriteupRunner(ResearchRunner):
         if source:
             self.state.update(phase='convert_markdown', conversion_source=source)
             return
+        if self.state.get('writeup_operation') in ('convert_markdown', 'convert_previous'):
+            raise WorkerInputError('Select one Markdown source and automatic or no style for a lossless conversion.',
+                                   code='invalid_worker_input')
         self.state['macros'], self.state['theorems'], self.state['definitions'] = template_vocabulary(self._templates_in())
         if self.state.get('variant') == 'summary':
             self._pin_experiment_code()  # no outline for a summary
@@ -4283,9 +4312,19 @@ class WriteupRunner(ResearchRunner):
                   if self._conversation_material() else '')
         again = self.state.get('outline_again')
         departures = settable((self.state.get('style') or {}).get('departures'))
+        schema, manuscripts = OUTLINE_SCHEMA, {}
         if self.state.get('append_source'):
             scoped += (' Plan only the requested addition as a paper part. The original manuscript is already '
                        'complete and will be included verbatim. Use its labels and definitions.')
+        elif self.state.get('append_requested') is None and self.state.get('writeup_operation') is None:
+            manuscripts = {s['id']: s['path'] for s in self._manuscripts() if _manuscript_parts(s['content'])}
+            if manuscripts:
+                schema = _OBJECT({**OUTLINE_SCHEMA['properties'],
+                                  'append_to': {'type': 'string', 'enum': ['none', *manuscripts]}})
+                scoped += (' Set append_to to the ID of an existing document only if the user requests adding '
+                           'material at its end, retaining its original body verbatim. Plan just the addition as '
+                           'a paper part in that case. Otherwise set append_to to none. Eligible inputs: '
+                           + json.dumps(manuscripts, ensure_ascii=False))
         head = ('Plan the document the user asks for, as the system message says.' + scoped
                 + ('\n\n' + again if again else '') + '\n\nREQUIRED PARTS:\n' + required_parts()
                 + '\n\nGUIDELINE RULES (every sheet; the ones of this kind of document apply unless the request or '
@@ -4299,7 +4338,7 @@ class WriteupRunner(ResearchRunner):
         compact = ('\n\nKeep the plan compact. Group routine steps without losing distinct mathematical results '
                    'or requested deliverables. Write compact JSON.')
         for hint in ('', compact):
-            material, shown, total = self._planning_material('plan', head, OUTLINE_SCHEMA, cap, hint)
+            material, shown, total = self._planning_material('plan', head, schema, cap, hint)
             # Only this attempt's actual view can establish coverage, including after a format retry.
             self.state['outline_cut'] = {'shown': shown, 'total': total} if shown < total else None
             if total and not shown:
@@ -4308,7 +4347,7 @@ class WriteupRunner(ResearchRunner):
                 self.state['phase'] = 'draft'
                 return
             try:
-                result = self._call('plan', head + material + hint, cap=cap, format_schema=OUTLINE_SCHEMA, think=False,
+                result = self._call('plan', head + material + hint, cap=cap, format_schema=schema, think=False,
                                     trailer='Answer with the JSON object only.')
                 raw = json_loads(result['text']) if result['complete'] else None
             except ResearchBudget:
@@ -4321,6 +4360,13 @@ class WriteupRunner(ResearchRunner):
         if not isinstance(raw, dict):
             self.state['warnings'].append('The outline call gave no usable plan; the document was written without one.')
         else:
+            if manuscripts and raw.get('append_to') not in (None, 'none'):
+                target = raw['append_to']
+                if not isinstance(target, str) or target not in manuscripts:
+                    raise WorkerInputError('Select one complete LaTeX manuscript to append to.')
+                self.state.update(append_requested=True, append_source=target, writeup_operation='append')
+                # Include the target as both source and template, without repeating style selection.
+                self._prepare()
             outline, rules = self._settle_outline(raw)
             low, high = section_range(outline['pages'])
             count = sum(s.get('level', 1) == 1 and s['role'] != 'abstract' for s in outline['sections'])

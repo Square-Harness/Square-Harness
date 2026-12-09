@@ -181,12 +181,25 @@ time an interrupted call kept writing its saved stream, never the hours the
 program was stopped. SIGTERM and terminal hangup request the
 same saved shutdown as Ctrl+C.
 
-In a hosted conversation the selected model decides which jobs your request
-needs. If the model supports it, a text-only classification and an automatic
-check of the proof target skip the separate reasoning step. When the model
-asks to inspect a file, receives images or corrects a plan, it uses the
+In an Assistant conversation the selected model decides which jobs your request
+needs. If the model supports it, a text-only classification and a simple check
+of a proof target skip the separate reasoning step. When the model checks
+whether independent jobs share a prerequisite, asks to inspect a file,
+receives images or corrects a plan, it uses the
 selected reasoning level. This shortcut applies only
 to routing. You can still select a skill explicitly or ask for a direct reply.
+
+Each file can use different results. For example, when you request two notes with
+separate proofs, each note can start as soon as its own proof passes review.
+A note that needs both proofs waits for both. You can also supply the argument
+yourself or refer to a saved result. Selecting `@revise` or `@document` fixes
+the writing skill while leaving room for the jobs that must run first.
+
+You can limit research to the supplied sources, rule out online lookup for
+one answer, or keep that restriction for the conversation. A worker can have
+a narrower scope. Asking to use more files or to lift a standing restriction
+needs a current instruction from you. When the source is ambiguous, identify
+the file or the result you want the Assistant to use.
 
 The Assistant can answer elementary questions itself. A nontrivial proof
 request goes to Proof. The decision and its usage are saved with the turn.
@@ -1769,6 +1782,11 @@ none of them.
 
 ### Write-up
 
+In the web app, use `/convert-markdown` with a selected Markdown file,
+`/convert-previous` for the preceding answer, or `/compile` for the saved
+write-up. These local operations can run without a model call. The terminal
+also accepts `/convert-markdown` and `/compile` with a job ID.
+
 Turns rough notes, a draft, a PDF or the results of a conversation into a LaTeX
 document in your own style: an article, cleaned-up notes, lecture notes, an
 exercise sheet, an exam, one part of a paper (an introduction, a section), or the
@@ -2378,6 +2396,11 @@ Square Harness has one Python sandbox and two skills that use it. **Python Lab**
 is the one you call. The **sanity check** is the one the other skills call: it
 is not in the `@` menu or on the About page, because Explore, Proof and Review
 run it themselves when a calculation could change their reasoning.
+
+For a run in ordinary chat, state the computation in your own message.
+Text inside a file, an example or a previous reply cannot authorize a run.
+If the Assistant cannot establish permission, use `@python_lab` with the
+exact operation you want. Delayed runs keep the approved request.
 
 Both run in the same local Docker sandbox: a fresh container for each run, with
 no network, no access to your files and strict limits. Each run is saved

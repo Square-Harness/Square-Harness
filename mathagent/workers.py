@@ -19,7 +19,7 @@ from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
 from .call_policy import MIN_PROOF_REVIEW_TOKENS, CallContextError
 from .deepinfra import DeepInfraGenerationError, TesterAllowanceInsufficient
-from .format_request import manuscript_append_request, package_removal_target
+from .format_request import package_removal_target
 from .ledger import ProofStore, _ID, _atomic_write, _bytes, _directory, _now, _read, _regular
 from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
@@ -30,10 +30,10 @@ from .numerics.executor import PROTOCOL_BYTES
 from .orchestrator import CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE, talk_step
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
-from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker, precise_reference_request
+from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
-from .source_tasks import explore_sources, named_explore_sources, requests_workspace_search
+from .source_tasks import exclude_urls, explore_sources, named_explore_sources, restrict, stricter
 from .tools import ENCODING_NAMES
 from .worker_errors import WorkerInputError
 from .web_research import cited_data_sources, run_public_web, turn_date
@@ -44,10 +44,6 @@ FAILED_RUN_OUTPUT = 1000
 # The tools of the Document and Revise workers, beside the folder index: they read the user's files, nothing else.
 WRITER_TOOLS = ('list_files', 'search_text', 'read_file')
 _DOCUMENT_SAVE_LOCK = threading.Lock()
-
-REPAIR_REQUEST = re.compile(r"\A(?=.{0,300}\Z)(?=.*\b(?:fix|repair|correct|corrige[rz]?|r[ée]pare[rz]?)\b)"
-                            r"(?!.*\b(?:proof|preuve|d[ée]monstration|lemma|lemme|theorem|th[ée]or[èe]me|argument)\b)",
-                            re.I | re.S)
 
 # detailed_review, the former name of the review, runs the review; typo_check is the typo check. A saved child of
 # a review started at Low effort resumes as a typo check (the runner reads the saved level).
@@ -355,6 +351,51 @@ def _data_outline(key, url, kind, text, tables=(), limit=400, shown=8, others=60
     return '\n'.join(outline)
 
 
+def _writeup_binding(host, state, action, child, files):
+    """Resolve the planned operation against chat-owned resources, before starting the writer.
+
+    The local shortcuts already selected their source at admission. A model can
+    select an operation, never supply a saved job ID or a previous answer's bytes.
+    """
+    operation = action.get('operation') or 'compose'
+    package = action.get('package')
+    if state.get('compile_job'):
+        package = package_removal_target(state['query'])
+        operation = 'remove_package' if package else 'compile'
+    elif state.get('previous_markdown'):
+        operation = 'convert_previous'
+    elif state.get('conversion_style_mode'):
+        operation = 'convert_markdown'
+    if operation not in ('compose', 'append', 'convert_markdown', 'convert_previous', 'compile', 'repair', 'remove_package'):
+        raise WorkerInputError('Unknown write-up operation.')
+    if operation == 'remove_package' and (not isinstance(package, str) or not package.strip()):
+        raise WorkerInputError('Identify the missing package to remove.')
+    if operation != 'remove_package' and package:
+        raise WorkerInputError('A package applies only to a removal request.')
+    if operation == 'convert_markdown' and (len(files) != 1 or Path(files[0]).suffix.lower() != '.md'):
+        raise WorkerInputError('Select one Markdown file for conversion.')
+    if operation in ('compose', 'append', 'convert_markdown'):
+        return operation, None, {}
+    if files:
+        raise WorkerInputError('Choose a previous result without selecting additional files.')
+    if operation == 'convert_previous':
+        previous = state.get('previous_markdown') or child.get('previous_markdown') or host.previous_writeup_source()
+        if not previous or not previous.get('source'):
+            raise WorkerInputError('Select a single previous Markdown answer or attach a Markdown file.')
+        return operation, previous, {}
+    binding = child.get('writeup_binding')
+    if not binding:
+        job = state.get('compile_job') or host.previous_writeup()
+        if not job:
+            raise WorkerInputError('Select a single previously delivered write-up.')
+        saved = _read_state(_job_directory(host.root, job), job)
+        if saved.get('kind') != 'writeup' or not saved.get('document'):
+            raise WorkerInputError('The selected write-up has no saved document.')
+        binding = {'job': job, 'sha256': hashlib.sha256(saved['document'].encode()).hexdigest(),
+                   'package': package or ''}
+    return operation, None, binding
+
+
 def run_worker(host, parent, budget, action, child, save):
     """Run one native mode. Host supplies workspace, engine, cards, approvals and write-up inputs."""
     from .gui import effort
@@ -374,21 +415,34 @@ def run_worker(host, parent, budget, action, child, save):
     docs = [f for f in action.get('files', []) if mode == 'prove' and briefs.DOC_ID.fullmatch(f)]
     selected_files = host.check_files([f for f in action.get('files', []) if f not in docs], image_refs=image_refs) + docs
     files = [name for name in selected_files if not images.is_image(name)]
-    excluded_files = set()
+    plan = parent.state.get('proof_routing') or {}
+    workspace = parent.agent.workspace
+    parent_library = getattr(workspace, 'literature', None)
+    inherited = getattr(parent_library, 'assigned_sources', None)
+    scope = stricter(plan.get('web_restriction'), getattr(host, 'restriction', None), action.get('web_restriction'),
+                     getattr(parent_library, 'restriction', None), 'given_sources_only' if inherited is not None else None)
+    online = online and scope in (None, 'none') and bool(getattr(parent_library, 'online', False))
+    roles = {item['source']: item['role'] for item in plan.get('source_roles', ())}
+    excluded_files = {name for name, role in roles.items() if role == 'excluded'}
+    if kind in REVIEW_MODES:
+        files.sort(key=lambda name: roles.get(name) != 'primary')
+        primary_urls = [name for name, role in roles.items() if role == 'primary' and '://' in name]
+        nonprimary = [name for name, role in roles.items() if role != 'primary' and '://' in name]
+        if len(primary_urls) == 1 or nonprimary:
+            context = {**context, 'nonprimary_urls': nonprimary,
+                       **({'primary_url': primary_urls[0]} if len(primary_urls) == 1 else {})}
     if kind == 'explore':
-        # Only the user's own words can authorize an additional local source.
-        # A routed subtask must stay within the documents assigned to that child.
-        whole = (action['request'].split() == context['query'].split() or
-                 parent.state.get('required_mode') == mode and len(parent.state['children']) == 1)
-        known = parent.state.get('workspace_paths', []) if whole else files
-        named, excluded_files = named_explore_sources(parent.agent.workspace, context['query'], known, files)
         if child.get('source_reading'):
-            # Missing or modified named files must be checked against the saved
-            # identities; otherwise a resumed worker could silently lose its source.
-            named = [doc['path'] for doc in child['source_reading']['documents']]
-            whole = True
-        files = [name for name in (named if whole else files) if name not in excluded_files]
+            # Preserve the identity checks of a paused read, including missing documents.
+            files = [doc['path'] for doc in child['source_reading']['documents']]
+        elif 'source_roles' not in plan and not files and action['request'].split() == context['query'].split():
+            files, _ = named_explore_sources(workspace, context['query'], parent.state.get('workspace_paths', []))
         selected_files = [*files, *(name for name in selected_files if images.is_image(name))]
+    if excluded_files.intersection(selected_files):
+        raise WorkerInputError('A task requested a source excluded from this turn.')
+    for name in files:
+        if name not in docs and (workspace.selected_files_only or workspace.excluded_files):
+            workspace._readable(workspace.path(name, pdf=True))
     # Pin the original question and exact available conversation alongside
     # the delegated objective; a rewritten task cannot erase a hypothesis.
     goal = ('You are one child worker of a mathematical assistant. Perform only the DELEGATED OBJECTIVE below. '
@@ -405,7 +459,7 @@ def run_worker(host, parent, budget, action, child, save):
             '\n\nDELEGATED OBJECTIVE:\n' + action['request'])
     goal += host.project_context(context.get('project_snapshot'))
     if mode == 'document':
-        name = documents.requested_name(context['query'], action['request'])
+        name = documents.requested_name(context['query'], action.get('output_name'))
         goal += documents.instructions(documents.valid_format(Path(name).suffix if name else action.get('format')))
     elif mode == 'tikz':
         goal += tikz.instructions()
@@ -536,21 +590,26 @@ def run_worker(host, parent, budget, action, child, save):
         agent.notes_context = '' if gate is not None and gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
     local_files = [f for f in files if f not in docs]
-    selected_only = (parent.agent.workspace.selected_files_only or
-                     bool(local_files) and not requests_workspace_search(context['query']))
-    for name in excluded_files:
-        try:
-            agent.workspace.excluded_files.add(agent.workspace.path(name, pdf=True))
-        except ValueError:
-            pass  # An unsupported or escaping path was never readable.
+    selected_only = workspace.selected_files_only or bool(local_files) or scope == 'given_sources_only'
+    agent.workspace.excluded_files.update(workspace.excluded_files)
     agent.workspace.pin_files(local_files, selected_only=selected_only)
+    library = getattr(agent.workspace, 'literature', None)
+    if library is not None:
+        exclude_urls(library, roles)
+        restrict(library, scope, local_files)
+        if inherited is not None:
+            library.assigned_sources.intersection_update(inherited)
+        library.online = online and library.online
     sandbox_error, unanswered = None, False
     numerical_assignment = routed_python_task(parent.state, action)
+    if mode == 'python_lab' and child.get('execution_task'):
+        from .proof_routing import execution_matches
+        numerical_assignment = execution_matches(action, child['execution_task'])
     if mode == 'python_lab' and context.get('prerequisites'):
         goal += context['prerequisites']
     if mode in USER_MODES:
         # Failures are raised inside the worker's try below, so the card reports them.
-        selected = parent.state.get('required_mode') == mode
+        selected = parent.state.get('required_mode') == mode and not numerical_assignment
         if not selected and not numerical_assignment:
             sandbox_error = f'@{mode} runs only when you select it yourself'
         else:
@@ -825,12 +884,11 @@ def run_worker(host, parent, budget, action, child, save):
             else:
                 if allocation is not None and allocation < 256:
                     raise AssistantBudget('No budget remains for a literature check.')
-                objective = (action['request'] if (parent.state.get('proof_routing') or {}).get('route') == 'workers'
-                             else parent.state['query'])
+                evidence = action.get('evidence') or 'auto'
                 result = runner.start(action['request'], effort=action['effort'], reference_context=child['context'],
                     job_id=native, max_requests=level['requests'], max_chars=level['chars'],
-                    material=bibcheck.attached_material(agent.workspace, files),
-                    lookup='precise' if precise_reference_request(objective) else 'standard',
+                    material=bibcheck.attached_material(agent.workspace, files) if evidence in ('auto', 'bibliography') else '',
+                    lookup=evidence,
                     max_tokens=allocation,
                     max_input_tokens=input_limit,
                     max_seconds=seconds)
@@ -838,6 +896,8 @@ def run_worker(host, parent, budget, action, child, save):
             references = json.loads(runner.result_for_agent())
             outcome = {'answered': 'Reference confirmed; see the answer.',
                        'partial': 'No exact place confirmed; see the levels.'}.get(status, status.replace('_', ' ').capitalize() + '.')
+            if runner.state['check'].get('evidence') in ('statement', 'bibliography') and runner.state.get('stop_reason'):
+                outcome = runner.state['stop_reason']
             if references.get('lookup') == 'standard':
                 outcome = ('Standard reference lookup finished; precise place unconfirmed.'
                            if references.get('references') else
@@ -887,27 +947,30 @@ def run_worker(host, parent, budget, action, child, save):
             runner.cancel = host.cancel
             runner.sandbox = getattr(host, 'sandbox', None)  # the Review's referees compute in it (policy "review")
             extra = 0
-            previous_markdown = parent.state.get('previous_markdown') if mode == 'writeup' else None
-            if previous_markdown:
-                runner.previous_markdown = previous_markdown
-            compile_job = parent.state.get('compile_job') if mode == 'writeup' else None
-            remove_package = compile_job and package_removal_target(context['query'])
-            if remove_package and not child.get('job_id'):
-                if not WriteupRunner.reopen_for_repair(root, compile_job, hint=context['query'], request_id=parent.state['id']):
-                    raise ValueError('The saved build no longer identifies that package for removal.')
-                with state_lock:
-                    child['job_id'], extra = compile_job, max(0.1, seconds)
-                    save()
-            if (not compile_job and mode == 'writeup' and not child.get('job_id') and not selected_files
-                    and REPAIR_REQUEST.search(context['query'])):
-                # "Fix this error" after a write-up that did not compile repairs that document; it is not rewritten.
-                previous = host.previous_writeup()
-                if previous and WriteupRunner.reopen_for_repair(root, previous, hint=context['query']):
+            operation, previous_markdown, binding = None, None, {}
+            if mode == 'writeup':
+                operation, previous_markdown, binding = _writeup_binding(host, parent.state, action, child, selected_files)
+                if previous_markdown:
+                    runner.previous_markdown = previous_markdown
+                if binding or (previous_markdown and not parent.state.get('previous_markdown')):
                     with state_lock:
-                        child['job_id'], extra = previous, max(0.1, seconds)
+                        if binding:
+                            child['writeup_binding'] = binding
+                        else:
+                            child['previous_markdown'] = previous_markdown
                         save()
-            if compile_job and not remove_package:
-                result = runner.compile_saved(compile_job, parent.state['id'])
+            # A graph can contain several tasks. Replaying a task is idempotent,
+            # while sibling tasks must not reuse one another's repair receipts.
+            request_id = parent.state['id'] if parent.state.get('compile_job') else child['id']
+            if operation in ('remove_package', 'repair') and not child.get('job_id'):
+                if not WriteupRunner.reopen_for_repair(root, binding['job'], hint=context['query'],
+                        request_id=request_id, package=binding['package'], expected_digest=binding['sha256']):
+                    raise WorkerInputError('The saved build no longer matches the requested repair or missing package.')
+                with state_lock:
+                    child['job_id'], extra = binding['job'], max(0.1, seconds)
+                    save()
+            if operation == 'compile':
+                result = runner.compile_saved(binding['job'], request_id, expected_digest=binding['sha256'])
             elif child.get('job_id'):
                 result = runner.resume(child['job_id'], additional_seconds=extra)
             else:
@@ -918,7 +981,7 @@ def run_worker(host, parent, budget, action, child, save):
                     kwargs['kind'] = mode
                 elif mode in ('writeup', 'summarize'):
                     # A complete manuscript is mathematical material when the user asks to append to it.
-                    append = mode == 'writeup' and manuscript_append_request(context['query'])
+                    append = operation == 'append'
                     # So is the paper to present when this write-up is the slides of a talk (the controller marks it):
                     # only a Beamer document is their template.
                     slides = talk_step(action) == TALK_WRITE
@@ -929,6 +992,7 @@ def run_worker(host, parent, budget, action, child, save):
                     kwargs['append_requested'] = append
                     if mode == 'writeup':
                         kwargs['slides_requested'] = slides
+                        kwargs['writeup_operation'] = operation
                     kwargs['template_files'] = templates
                     kwargs['source_files'] = [f for f in selected_files if f not in templates]
                     kwargs['explain_templates'] = any(f.lower().endswith('.tex') for f in templates)
@@ -940,8 +1004,14 @@ def run_worker(host, parent, budget, action, child, save):
                 if mode not in ('writeup', 'summarize'):
                     kwargs['reference_context'] = {key: value for key, value in context.items()
                                                    if key != 'review_reference'}
+                    if mode in ('quick_review', 'referee'):
+                        kwargs.update(coverage=action.get('coverage'), target=action.get('locator') or '')
                     if mode == 'referee' and context.get('review_reference'):
-                        kwargs['review_reference'] = context['review_reference']
+                        source = context['review_reference']['source']
+                        original = source.get('source_archive') or source.get('path')
+                        if not files or files == [original]:
+                            # Use the verified snapshot only once. The native reviewer checks its saved version.
+                            kwargs.update(source_files=[], review_reference=context['review_reference'])
                 elif context.get('project_snapshot') is not None or context.get('images') or context.get('notebook_source'):
                     # The bounded visible conversation above is the writer's
                     # source. Pin its notebook separately without duplicating
@@ -1009,7 +1079,8 @@ def run_worker(host, parent, budget, action, child, save):
                             child['source_reading'] = copy.deepcopy(state)
                             save()
                     answer, coverage = explore_sources(agent, files, goal, emit, child.get('source_reading'), save_reading,
-                                                       requested=action['request'], replay_private=True)
+                                                       requested=context['query'], replay_private=True,
+                                                       coverage_mode=action.get('coverage'), locator=action.get('locator'))
                 else:
                     answer = agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True, replay_private=True)
                     if legacy_packet and not legacy_packet.startswith('SOURCE TEXT'):
@@ -1122,7 +1193,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     if child.get('creating_document'):
         record = revisions.load(root, host.chat_id, child['creating_document'])
         return _publish_document(root, host, child, record, state_lock, save)
-    requested = documents.requested_name(child['context']['query'], action['request'])
+    requested = documents.requested_name(child['context']['query'], action.get('output_name'))
     figure = action['mode'] == 'tikz'
     if figure and requested and Path(requested).suffix.lower() != '.tex':
         requested = None

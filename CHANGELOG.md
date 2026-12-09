@@ -2,12 +2,21 @@
 
 ## Unreleased
 
+- Each requested file carries its own source of proof material and its own
+  dependencies. A selected writer can prepare the same plan as ordinary chat.
+- Source selection and web restrictions follow the plan through worker starts
+  and resumes. Check and Review can reuse the requested evidence depth, scope
+  and saved material. Reusing an earlier result checks its identity.
+- Office tools follow the planned operation. Local conversion and recompilation
+  remain available through explicit commands. A delayed Python computation
+  keeps its original arguments and user authorization.
+
 - Independent jobs can run together. Each later job waits for the results it uses. If a proof needs a
   verified reference, the reference check must succeed before Proof starts. A failed requirement also
   blocks the jobs that depend on it. **Run now** cannot bypass that requirement.
 - The routing step uses the selected model. When supported, text-only classification and automatic
-  checks of a proof target skip the separate reasoning step. Images, model-requested inspections and
-  corrections use the selected reasoning level.
+  checks of a proof target usually skip the separate reasoning step. Checks for shared prerequisites,
+  images, model-requested inspections and corrections use the selected reasoning level.
 - The routing step and the Assistant share the same rules for choosing a write-up, a document, a figure or
   a change to a file. You can apply selected corrections from an earlier review without repeating the review.
 - A write-up asked for with nothing but its subject ("a LaTeX document on Fourier series") is written instead of

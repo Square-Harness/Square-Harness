@@ -27,7 +27,7 @@ import uuid
 from ..agent import Agent, AgentError, ModelNotDispatched, Ollama
 from ..assistant_budget import AssistantBudget, BudgetClient
 from ..call_policy import CallContextError, wire_output_cap
-from ..conversation_sources import check_upload_mentions, conversation_sources, references_previous_pdf, review_paper_urls
+from ..conversation_sources import check_upload_mentions, conversation_sources, review_paper_urls
 from ..deepinfra import DeepInfraGenerationError, DeepInfraRateLimit, TesterAllowanceInsufficient, generation_deadline
 from ..format_request import (can_recover_previous_markdown, compile_followup_request, markdown_conversion_request,
                               package_removal_target, previous_markdown_request)
@@ -45,10 +45,11 @@ from ..research import _job_directory, _read_state
 from ..prompts import FRESH_REVIEW
 from ..litreview import ReviewRunner, review_outcome as _review_outcome
 from ..workers import REVIEW_MODES, run_worker
-from ..refcheck import CheckRunner, nested_checker, precise_reference_request
-from ..review import ReviewBase, runner_class as review_runner, runner_for_state, full_review_requested
+from ..refcheck import CheckRunner, nested_checker
+from ..review import ReviewBase, runner_class as review_runner, runner_for_state
 from ..style import StyleRunner, load_choice, style_path
-from ..source_tasks import RESTRICTIONS, restrict, excludes_external_sources, explore_sources, named_explore_sources, requests_workspace_search
+from ..source_tasks import (RESTRICTIONS, apply_source_plan, excludes_outside, explore_sources,
+                            named_explore_sources, restrict, source_context, stricter)
 from ..explore_samples import MAX_EXPLORE_SAMPLES, combined_reading
 from ..mode_calls import ModeOrchestrator
 from ..router import JOB_MODES, reviewed_proof
@@ -84,7 +85,7 @@ class _ChatWorkerHost:
         self.hub, self.task, self.root, self.chat_id, self.request = hub, task, root, chat_id, request
         # `restriction`: what the routing step read in the request (source_tasks.RESTRICTIONS); None: read the wording.
         self.restriction = restriction if restriction in RESTRICTIONS else None
-        self.online = self.restriction == 'none' if self.restriction else not excludes_external_sources(request)
+        self.online = self.restriction == 'none' if self.restriction else not excludes_outside(None, request)
         # With a run (runs.RunHandle) the worker stops on the run's own cancel; the turn stays its owner.
         self.run = run
         self.args, self.base, self.cancel = hub.model_args(task.model), hub.base, (run.cancel if run else task.cancel)
@@ -123,6 +124,11 @@ class _ChatWorkerHost:
 
     def previous_writeup(self):
         return self.hub._previous_writeup(self.root, self.chat_id, getattr(self, 'child', {}).get('turn_id'))
+
+    def previous_writeup_source(self):
+        chat = store.load_chat(self.root, self.chat_id)
+        before = store.chain_user_index(chat, self.child.get('turn_id'))
+        return store.previous_markdown(self.root, chat, before=before)
 
     def document_folder(self):
         """Where a Document worker saves its file, relative to the open folder: where the conversation's uploads go
@@ -1646,6 +1652,8 @@ class Hub:
                 record = seen.get(rid)
                 if record is None:
                     raise ValueError(f'There is no run {rid} in this conversation.')
+                if record.get('skill') == 'python_lab':
+                    raise ValueError('Start a proposed computation from its card.')
                 if record.get('state') != 'proposed' or (record.get('origin') or {}).get('by') == 'investigation':
                     raise ValueError(f'Run {rid} is not a proposal ({record.get("state")}): only a proposal can be '
                                      'scheduled; give skill and request for new work.')
@@ -2427,10 +2435,15 @@ class Hub:
             choice = MODEL_CHOICES[model]
             context = min(context, choice.context_tokens)
             predict = min(predict, choice.output_tokens)
-        library = LiteratureTools(self.root, online=not excludes_external_sources(source_request),
+        library = LiteratureTools(self.root,
                                   max_requests=args.research_requests if args.research_requests is not None else UNLIMITED_SOURCE,
                                   max_chars=args.research_chars)
-        restrict(library, restriction)  # stated by the routing step: it replaces the reading of the wording
+        # Until the planner decides, only legacy callers need the conservative denial fallback.
+        library.network_available = library.online
+        if restriction in RESTRICTIONS:
+            restrict(library, restriction)
+        elif source_request is None or excludes_outside(None, source_request):
+            library.online = False
         # Proof and Explore can use the configured automatic numerical sandbox.
         numerics = (self.sandbox.automatic_session(self.root, cancel=task.cancel, ctx=context)
                     if mode in ('explore', 'prove') else None)
@@ -2779,12 +2792,16 @@ class Hub:
                 runner.on_accepted = lambda: store.save_template(self.base, Workspace(self.root), save_template,
                                                                  list(template_files))
             style_choice = load_choice(self.base)
-            if (variant or notes.strip() or template_files or texts or image_refs
-                    or not markdown_conversion_request(goal, source_files or runner._inferred_sources(goal),
-                                                       style_mode=style_choice['mode'])):
+            selected = source_files or runner._inferred_sources(goal)
+            convert = (not (variant or notes.strip() or template_files or texts or image_refs)
+                       and markdown_conversion_request(goal, selected, style_mode=style_choice['mode']))
+            if not convert:
+                if goal.strip() == '/convert-markdown':
+                    raise ValueError('Select one Markdown file and automatic or no style for local conversion.')
                 self._ensure_model(agent)
             runner.emit = self._job_emit(task, runner, 'research')
-            return runner.start(goal, source_files=list(source_files), template_files=list(template_files),
+            return runner.start(goal, source_files=list(selected if convert else source_files), template_files=list(template_files),
+                                writeup_operation='convert_markdown' if convert else None,
                                 template_texts=texts, notes=notes, output=output, conversation=conversation,
                                 experiment_ids=experiment_ids, reference_records=reference_records,
                                 variant=variant, scoped=scoped, deliver=deliver, style_choice=style_choice,
@@ -2943,7 +2960,7 @@ class Hub:
                         agent.workspace.excluded_files.add(agent.workspace.path(name, pdf=True))
                     except ValueError:
                         pass
-                agent.workspace.pin_files(text_files, selected_only=selected_documents and not requests_workspace_search(content))
+                agent.workspace.pin_files(text_files, selected_only=selected_documents)
                 self._show_experiments(agent.workspace, self.root, chat_id, task, persist=False)
                 if agent.workspace.literature.online:
                     agent.workspace.checker = nested_checker(agent, emit, request=content)
@@ -3048,11 +3065,11 @@ class Hub:
                     work_limit = workflow_budget('high', self.model_args(task.model))
                     limits = dict(max_tokens=work_limit['tokens'], max_seconds=work_limit['seconds'],
                                   max_input_tokens=self.args.research_input_tokens)
-                # An attached .bib (or reference list) is checked entry by entry.
+                # Pin candidate entries. The Check objective decides whether to audit the list.
                 material = bibcheck.attached_material(Workspace(root, read_types=store.read_types(root)), files)
                 result = runner.start(question, effort='high', **limits, material=material,
                                       max_requests=self.args.research_requests, max_chars=self.args.research_chars,
-                    lookup='precise' if precise_reference_request(question) else 'standard')
+                    lookup='auto')
             except BaseException as exc:
                 self._discarded(chat_id, '', exc)
                 raise
@@ -3473,16 +3490,12 @@ class Hub:
         if not reviews:
             return None
         targets = {(s['sources'][0]['path'], s['sources'][0]['sha256']) for s in reviews if s.get('sources')}
-        if references_previous_pdf(content):
-            selected = conversation_sources(content, [], chat['transcript'])
-            if selected and set(selected) != {path for path, _ in targets}:
-                return None
         if len(targets) != 1:
             raise WorkerInputError('Which reviewed manuscript should I use? Name it or attach it to this message.',
                                    code='ambiguous_source', details={'sources': sorted(p for p, _ in targets)})
         previous = reviews[0]
         return {'job_id': previous['id'], 'source': copy.deepcopy(previous['sources'][0]),
-                'report': previous['draft'], 'followup': not full_review_requested(content)}
+                'report': previous['draft'], 'followup': None}
 
     def _assistant_turn(self, chat_id, content, files=(), resume=False, required_mode=None, required_effort=None, task=None,
                         reasoning_effort=None, upload_ids=(), queued_images=(), model=None, button=None, *,
@@ -3566,8 +3579,8 @@ class Hub:
                         compile_job = None
         initial_style = saved.get('conversion_style_mode') if resume else None
         initial_style = initial_style or load_choice(self.base)['mode']
-        if (not previous_markdown and not previous_experiments and not files and selected_mode in (None, 'writeup')
-                and previous_markdown_request(content, style_mode='auto' if resume else initial_style)):
+        if (not previous_markdown and not previous_experiments and not (files or upload_ids or queued_images)
+                and selected_mode in (None, 'writeup') and previous_markdown_request(content, style_mode='auto' if resume else initial_style)):
             before = store.chain_user_index(chat, chain_id) if resume else None  # R1: the request being answered
             snapshot = store.previous_writeup_source(self.root, chat, before=before, transcript=material['transcript'])
             if snapshot and 'experiment_ids' in snapshot:
@@ -3598,6 +3611,14 @@ class Hub:
                 selected = [name for name in selected if name not in unavailable_sources]
             local_conversion = bool(previous_markdown) or (selected_mode in (None, 'writeup')
                                and markdown_conversion_request(content, selected, style_mode=initial_style))
+            if not resume and selected_mode in (None, 'writeup'):
+                command = content.strip()
+                if command == '/compile' and not compile_job:
+                    raise ValueError('Local compilation needs a single previous write-up and no new files.')
+                if command == '/convert-previous' and not previous_markdown:
+                    raise ValueError('Select one previous Markdown answer and automatic or no style.')
+                if command == '/convert-markdown' and not local_conversion:
+                    raise ValueError('Select one Markdown file and automatic or no style for local conversion.')
             try:
                 if local_conversion or compile_job:
                     image_refs, attached_images = [], []  # These local jobs use their own pinned inputs.
@@ -3690,9 +3711,23 @@ class Hub:
                 for key in ('history', 'messages'):
                     previous[key] = store.image_history(fresh, previous[key])
             source_request = previous['query'] if previous else content
-            main, library = self._engine(task, mode='explore', think=False, source_request=source_request)
+            # Ordinary requests begin offline pending the decision. Only unplanned entry points need the
+            # conservative wording fallback. A resumed decision already carries its own source limits.
             scope = (previous or {}).get('proof_routing') or start_info or {}
-            restrict(library, scope.get('web_restriction'), (previous or {}).get('files') or files or ())
+            unplanned = selected_mode or compile_job or local_conversion or previous_experiments or start_info
+            main, library = self._engine(task, mode='explore', think=False,
+                                         source_request=source_request if unplanned else None,
+                                         restriction=scope.get('web_restriction'))
+            earlier = store.turn_material(fresh, store.chain_user_index(fresh, chain_id))
+            main.source_history = earlier['transcript']
+            standing = source_context(main).get('standing_restriction')
+            main.standing_restriction = standing
+            if start_info and standing:
+                start_info['web_restriction'] = stricter(standing, start_info.get('web_restriction'))
+            if not scope.get('web_restriction') and standing:
+                # The planner may release this limit with current user evidence. Until then stay offline.
+                library.online = False
+            restrict(library, scope.get('web_restriction'))
             if resume:
                 if previous is None or previous.get('id') != saved.get('id'):
                     raise Busy('The paused Assistant turn changed before it could resume.')
@@ -3788,6 +3823,7 @@ class Hub:
                     error = runs.summary(record)['error'] or {}
                     failure = error.get('message') or (record.get('result') or {}).get('outcome')
                     return {'run': run, 'mode': record.get('skill'), 'outcome': 'failed', 'status': 'failed',
+                            'evidence_ready': False,
                             'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                             'text': failure or 'The worker failed without a result.'}
                 saved = record.get('value') or {}
@@ -3801,7 +3837,7 @@ class Hub:
                 if saved.get('cut'):
                     text += '\n[Only part of this saved result is shown.]'
                 found = {'run': run, 'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
-                         'mode': record.get('skill'), 'text': text,
+                         'mode': record.get('skill'), 'text': text, 'evidence_ready': runs.evidence_ready(record),
                          'outcome': (record.get('result') or {}).get('outcome') or saved.get('status') or 'finished'}
                 if record.get('skill') == 'prove':
                     proof = record.get('value') or self._saved_proof(record) or {}
@@ -3854,13 +3890,24 @@ class Hub:
             images.bind(main, image_refs)
             main.turn_image_refs = attached_images
             text_files = [name for name in files if not images.is_image(name)]
-            selected_only = bool(text_files or unavailable_sources) and not requests_workspace_search(content)
+            main.workspace.standing_selection = (not text_files and standing == 'given_sources_only')
+            selected_only = bool(text_files or unavailable_sources or main.workspace.standing_selection)
+            if selected_only and not unavailable_sources:
+                main.workspace.selection_can_expand = main.workspace.readable.copy()
             main.workspace.pin_files(text_files, selected_only=selected_only)
+            # The checkpoint may predate the first application of its completed plan. Keep its original
+            # files unchanged for the controller's resume check, then restore the same effective selection.
+            selection = dict(previous or {'files': files})
+            if scope:
+                apply_source_plan(main, selection, scope)
+            restrict(library, scope.get('web_restriction'), selection.get('files') or ())
             # This interface draws ```chart blocks, chart files of sandbox runs and ```email blocks.
             main.draws_charts = True
             if selected_mode is None:
                 main.office = office.OfficeTurn(main.workspace, chat_id, store.chain_user_index(fresh, chain_id),
                                                source_request, text_files, task.cancel.is_set)
+                if previous is not None:
+                    main.office.apply_operation((previous.get('proof_routing') or {}).get('office_operation'))
             self._show_experiments(main.workspace, root, chat_id, task)
             if previous is not None and previous_markdown:
                 previous['previous_markdown'] = previous_markdown
@@ -3999,8 +4046,8 @@ class Hub:
                         **({'notes_seen': dict(main.memory.seen)} if main.memory is not None else {}),
                         # Its destination, as the chain was saved with it: never resumed on another endpoint.
                         'transport': copy.deepcopy(parent.state.get('transport')),
-                        'selected_only': selected_only, 'source_request': source_request,
-                        'web_restriction': parent.web_restriction(),
+                        'selected_only': main.workspace.selected_files_only, 'source_request': source_request,
+                        'web_restriction': stricter(parent.web_restriction() or standing, action.get('web_restriction')),
                         'reasoning_effort': task.reasoning_effort, 'concurrency': concurrency})
                 return self.runs.delegate_blocking(
                     task, chat_id, action, child,
@@ -4040,7 +4087,7 @@ class Hub:
                 def scheduled_settings():
                     # Routing may still be pending when these tools are installed.
                     settings = self._scheduled_settings(task.model, task.reasoning_effort)
-                    stated = parent.web_restriction()
+                    stated = parent.web_restriction() or standing
                     if stated in RESTRICTIONS:
                         settings['frozen']['web_restriction'] = stated
                     return settings
@@ -4402,7 +4449,7 @@ class Hub:
             if record.get('state') in runs.FINAL or (record.get('origin') or {}).get('by') == 'investigation':
                 continue
             action = store.planned_action(record) if record.get('state') in runs.PLANNED else {}
-            found.append({'run': record.get('id'),
+            found.append({'run': record.get('id'), 'mode': record.get('skill'),
                           'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                           'state': 'blocked' if record.get('reason') == 'prerequisite_failed' else record.get('state'),
                           'request': ((action or {}).get('request') or record.get('request') or '')[:300]})
@@ -4416,7 +4463,7 @@ class Hub:
             if record.get('state') != 'finished' or (record.get('origin') or {}).get('by') == 'investigation':
                 continue
             result = record.get('result') if isinstance(record.get('result'), dict) else {}
-            found.append({'run': record.get('id'),
+            found.append({'run': record.get('id'), 'mode': record.get('skill'),
                           'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
                           'request': (record.get('request') or '')[:300],
                           'outcome': result.get('outcome') or result.get('status') or 'finished'})
@@ -4678,6 +4725,7 @@ class Hub:
             agent.workspace.index = briefs.IndexReader(self.root, agent.index_view)
         agent.workspace.pin_files([name for name in view.get('files') or [] if not images.is_image(name)],
                                   selected_only=bool(frozen.get('selected_only')))
+        apply_source_plan(agent, view, view.get('proof_routing') or {})
         context = runs.RunContext(self, handle, record, child, agent)
         configured, initial_seconds, adaptive, _ = self._assistant_limits(handle.model, agent)
         budget = BudgetClient(agent.client, state=child.pop('budget', None),
@@ -4738,8 +4786,9 @@ class Hub:
     def _assistant_worker(self, task, root, chat_id, parent, budget, action, child, save, source_request, state_lock,
                           run=None):
         stated = getattr(parent, 'web_restriction', None)
+        limit = (stated() if callable(stated) else None) or getattr(parent.agent, 'standing_restriction', None)
         host = _ChatWorkerHost(self, task, root, chat_id, source_request, run=run,
-                               restriction=stated() if callable(stated) else None)
+                               restriction=stricter(limit, action.get('web_restriction')))
         host.bind_child(child)
         # An investigation's worker starts after waiting for its slot: notes switched off meanwhile leave the copy it
         # reads (parent.agent.notes_context), as they leave the investigation's own next call.

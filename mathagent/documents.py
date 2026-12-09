@@ -21,7 +21,7 @@ import unicodedata
 from pathlib import Path
 
 from . import texcheck
-from .tools import CODE, TEXT, schema
+from .tools import TEXT, schema
 from .writeup import compile_latex, renewing
 
 # The formats a document can have: the text kinds the workspace reads (style and class files apart).
@@ -64,7 +64,7 @@ def instructions(fmt):
             'the objective without looking through the folder. You only write: you cannot search, prove or compute. '
             'The results the document '
             'states come from the objective (it carries the results of the workers that ran before you), the '
-            'conversation and the files: never add a proof (beyond an elementary step), a computed value or a '
+            'conversation and the files: never add a proof, even an elementary one, a computed value or a '
             'citation that they do not give; where the objective asks for one that is missing, write a short TODO '
             'note in its place. Your final answer is the complete content of the file and nothing else: no '
             'introduction, no closing remark, no code fence around it. Give the document a title in its own syntax '
@@ -142,104 +142,19 @@ def file_name(text, fmt):
     return (slug or 'document') + '.' + fmt
 
 
-_TYPE = r'(?:(?:Markdown|LaTeX|Python|JSON|CSV|YAML|TOML|plain text|text)\s+)?'
-_NOUN = r'(?:file|document|report|script|module|fichier|rapport)\s+'
-_CALLED = r'(?:(?:named|called|nomm[ée]+|intitul[ée]+|appel[ée]+)\s+)?'
-# What may stand between a cue and the name: "a new Markdown file called".
-_KIND = r'(?:(?:a|an|the|un|une|le|la)\s+)?(?:new\s+)?' + _TYPE + '(?:' + _NOUN + _CALLED + ')?'
-# A cue to save or create under a name: "save it as", "call it", "create".
-_STATED = (r'\b(?:filename(?:\s+is)?|file\s+name(?:\s+is)?|save(?:\s+(?:it|this|the\s+\w+))?\s+(?:as|to)|'
-           r'write(?:\s+it)?\s+to|(?:name|call)\s+it|create|generate|write|crée[rz]?|sous le nom(?:\s+de)?)\s*[:=]?\s*' + _KIND)
-# "the plan as plan.md": only for what a verb of the clause writes, never a comparison (_COMPARED).
-_AS = r'\bas\s+' + _KIND
-_WRITES = re.compile(r'\b(?:save|write|rewrite|export|store|create|generate|produce|output|put|convert|translate|'
-                     r'enregistre\w*|sauvegarde\w*|[ée]cri\w*|cr[ée]e\w*|g[ée]n[èe]re\w*)\b', re.I)
-_COMPARED = re.compile(r'\b(?:same|such|similar|identical)\b[^;:!?\n]*$|\bas\s+\w+\s*$', re.I)
-# A new file announced by its noun: "a CSV file primes.csv with ...", "un fichier notes.md"; not one a verb reads.
-_ANNOUNCED = (r'(?:\b(?:a|an|un|une)\s+(?:new\s+)?|\A\W*)' + _TYPE + _NOUN + r'(?:(?:CSV|JSON|Markdown|LaTeX|Python)\s+)?'
-              + _CALLED)
-_READ = re.compile(r'\b(?:reads?|reading|loads?|loading|opens?|opening|parses?|parsing|from|using|uses?|like|as|lit|lis|lire|'
-                   r'charge\w*|depuis|ouvre\w*|comme)\s+$', re.I)
+def requested_name(query, candidate=None):
+    """Validate a planner-selected output basename against the current user's message.
 
-
-def requested_name(query, objective=None):
-    """The output basename the request states, including a quoted name with spaces: after a cue to save or create
-    ("save it as stats.py", "create notes.md", "the plan as plan.md") or a noun that announces a new file ("a CSV
-    file primes.csv", "a script called stats.py"). A file named as an input or as a model ("reads data.csv", "the
-    same options as solver.py") is not one, nor are initials that end like a one-letter extension ("J.M. Coetzee")."""
-    from .conversation_sources import _instruction
-    text = _instruction(query)
-    extensions = '|'.join(FORMATS)
-    token = (rf'(?:[`"“](?P<long>[\w][\w .()-]*\.(?:{extensions}))[`"”]|(?P<plain>[\w][\w.-]*\.(?:{extensions})))'
-             r"(?![\w/-]|\.\w|['’]s\b)")
-    names = set()
-    for cue in (_STATED, _AS, _ANNOUNCED):
-        for match in re.finditer(cue + token, text, re.I):
-            before = text[:match.start()]
-            clause = re.split(r'[;:!?\n]|\.(?=\s)', before)[-1]
-            if (cue is _AS and (not _WRITES.search(clause) or _COMPARED.search(clause))
-                    or cue is _ANNOUNCED and _READ.search(before)):
-                continue
-            name = match['long'] or match['plain']
-            stem, _, extension = name.rpartition('.')
-            if match['plain'] and len(extension) == 1 and all(len(part) == 1 for part in stem.split('.')):
-                continue
-            names.add(name)
-    if len(names) > 1 and objective:
-        names = {name for name in names if re.search(r'(?<![\w./-])' + re.escape(name) + r'(?![\w/-]|\.\w)', objective)}
-    if len(names) == 1:
-        name = names.pop()
-        if len(name.encode('utf-8')) <= 225:
-            return name
+    A task's paraphrase cannot designate a filename. The publication step still
+    resolves collisions in the destination folder without overwriting a source.
+    """
+    if (not isinstance(candidate, str) or not isinstance(query, str)
+            or not re.fullmatch(r'[\w][\w .()-]*\.\w+', candidate)
+            or not valid_format(Path(candidate).suffix) or len(candidate.encode('utf-8')) > 225):
+        return None
+    if re.search(r'(?<![\w./\\-])' + re.escape(candidate) + r'(?![\w/\\-]|\.\w)', query):
+        return candidate
     return None
-
-
-# A literal output request that the routing model can mistake for an ordinary copyable reply.
-_NEW_TEXT_FILE = re.compile(
-    r"^(?:(?:please|can you|could you|would you|peux-tu|pouvez-vous)\s+)*"
-    r"(?:create|draft|compose|generate|write|prepare|cree[rz]?|redige[rz]?|prepare[rz]?)\s+"
-    r"(?:(?:me|a|an|the|un|une|le|la|new|nouveau|nouvelle|downloadable|standalone|telechargeable)\s+)*"
-    r"(?:(?P<format>markdown|csv|json|plain text)\s+(?:file|document|report|checklist|table|list)\b"
-    r"|(?:file|document|fichier|rapport)\s+(?:in |en )?(?P<suffix>markdown|csv|json|plain text|texte brut)\b)")
-_COPY = re.compile(r'\b(?:verbatim|unchanged|exact copy|word for word|as[- ]is|without chang\w*|exactly (?:this|the following) (?:text|content)|'
-                   r'identique|mot pour mot|tel quel|sans modifi\w*|(?:previous|earlier|last) (?:answer|response))\b')
-_SPECIALIST = re.compile(r'\b(?:proof|prove|theorem|lemma|demonstration|theoreme|preuve|literature|bibliograph\w*|'
-                         r'citation|references?|research|compute|calculate|simulate|verif(?:y|ier)|look up|'
-                         r'lecture notes|exercises?|article|write-up|https?)\b')
-# What code is written to do, as opposed to work asked of the harness: "a script that computes the mean".
-_CODE_VERBS = re.compile(r'\b(?:compute|calculate|simulate|verif(?:y|ier))\b')
-# New content to compose now ("write a script", "create notes.md", "a CSV file ..."), as opposed to text of the
-# conversation to save as it is ("save this as notes.tex"), which the approved copy tool writes.
-_COMPOSES = re.compile(r"\b(?:write|draft|compose|generate|create|prepare|produce|make|cree[rz]?|redige[rz]?|ecri(?:s|re|vez)|"
-                       r"genere[rz]?|prepare[rz]?)\s+(?:(?:me|us|moi|nous)\s+)?(?:(?:a|an|un|une)\b|[\w-]+\.\w{1,5}\b)"
-                       r"|^(?:(?:please|can you|could you|would you|peux-tu|pouvez-vous)\s+)*(?:a|an|un|une)\s+(?:\w+\s+){0,2}"
-                       r"(?:file|document|report|script|module|fichier|rapport)\b")
-# A change to an existing file is a revision, and correspondence is the Assistant's email draft.
-_NOT_A_NEW_FILE = re.compile(r"\b(?:fix|correct|edit|update|modify|revise|rename|shorten|append|reformat|rewrite|improve|"
-                             r"corrige\w*|modifie\w*|renomme\w*|raccourci\w*|e-?mails?|courriels?|mail)\b")
-
-
-def composed_text_format(query):
-    """Recognize straightforward text-file composition when the planner sees no independent research task: a new
-    Markdown, CSV, JSON or plain-text file, or new content of any text format to save under a stated name
-    (requested_name: "write a script that ...; save it as stats.py"). Returns the file's format, or None."""
-    from .source_tasks import _instruction_text
-    text = _instruction_text(query).strip()
-    if (_COPY.search(text)
-            or re.search(r"\b(?:only if|seulement si|ask me first|attends? ma confirmation|"
-                         r"(?:do not|don.t|never) (?:create|save|write)|(?:and|then|also|et|puis) "
-                         r"(?:create|write|generate|send|run|envoie|cree|redige))\b", text)):
-        return None
-    match = _NEW_TEXT_FILE.match(text)
-    if match and not _SPECIALIST.search(text):
-        fmt = match['format'] or match['suffix']
-        return {'markdown': 'md', 'plain text': 'txt', 'texte brut': 'txt'}.get(fmt, fmt)
-    name = requested_name(query)
-    fmt = valid_format(Path(name).suffix) if name else None
-    if not fmt or not _COMPOSES.search(text) or _NOT_A_NEW_FILE.search(text):
-        return None
-    code = fmt == 'py' or '.' + fmt in CODE
-    return None if _SPECIALIST.search(_CODE_VERBS.sub(' ', text) if code else text) else fmt
 
 
 def available_path(folder, name, with_pdf):
