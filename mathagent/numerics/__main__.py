@@ -46,9 +46,8 @@ def main(argv=None):
             return subprocess.call(command, env=docker_environment())
         if args.command == 'doctor':
             print(json.dumps(executor.probe(refresh=True), indent=1))
-            result = executor.run('import numpy, scipy, sympy, mpmath, matplotlib as m, pandas, sklearn, networkx, skfem\n'
-                                  'print(*(x.__version__ for x in (numpy, scipy, sympy, mpmath, m, pandas, sklearn, '
-                                  'networkx, skfem)))', SANITY_DEFAULTS)
+            result = executor.run('import numpy, scipy, sympy, mpmath, matplotlib as m\n'
+                                  'print(*(x.__version__ for x in (numpy, scipy, sympy, mpmath, m)))', SANITY_DEFAULTS)
             print(f'Test run: {result.status} in {result.wall_seconds:.2f} s: {result.stdout.strip()}')
             return 0 if result.ok else 1
         experiments = ExperimentStore(getattr(args, 'workspace', '.'))

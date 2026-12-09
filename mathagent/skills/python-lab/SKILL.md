@@ -66,9 +66,8 @@ rejected with the reason in `warnings`.
 
 NumPy (arrays, linear algebra), SciPy (ODEs, optimization, quadrature, sparse
 eigensolvers), SymPy (exact algebra and calculus), mpmath (arbitrary precision),
-Matplotlib (plots), pandas (tables, grouping, time series), scikit-learn
-(classical machine learning), NetworkX (graphs), scikit-fem (finite elements).
-Nothing else can be installed and there is no network or file access: generate data in the script, or ask the user to paste it.
+Matplotlib (plots). Nothing else can be installed and there is no network or
+file access: generate data in the script, or ask the user to paste it.
 
 ## Numerical standards
 

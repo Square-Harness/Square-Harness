@@ -5,7 +5,3 @@ scipy
 sympy
 mpmath
 matplotlib
-pandas
-scikit-learn
-networkx
-scikit-fem

@@ -85,8 +85,6 @@
   `GNUmakefile`, `Dockerfile` and `Containerfile` by their exact name, and `.mk`, `.cmake` and `.dockerfile` files.
   A second `Makefile` dropped is kept as `Makefile-2`, like any other file; another name without an extension
   (`Makefile (1)`, `Makefile-v2`) is still refused.
-- The Python sandbox (Python Lab and the numerical checks) also has pandas, scikit-learn, NetworkX and scikit-fem.
-  It needs the version 4 image: run `python -m mathagent.numerics build` once.
 - Code files get their own routing rules: a review or a debugging question is answered in the conversation (each
   error with its file, line, cause and corrected line), never by the proof checkers; a correction is one Revise per
   file that changes only the lines it needs; a new code file is a document in its language. When code must follow
