@@ -1875,6 +1875,10 @@ class Hub:
         self._run_actions(chat_id, applied)
         return {}
 
+    # For the model, with the fact of a resume_run (as delegate's own note): the tool is done, the result comes later.
+    RESUMED = ('It is working again from its saved work. Its result arrives in a later message: do not resume or '
+               'delegate it again.')
+
     def _resume_asked(self, chat_id, run):
         """The Assistant's resume_run (7.3), under the control lock: 'all' is Resume all; a run id resumes that paused
         run alone and lifts the hold of its chain, so that its result is reported. The saved work continues: nothing
@@ -1886,7 +1890,7 @@ class Hub:
             before = {rid for rid, r in self._seen_runs(chat_id)[1].items() if runs.resumable_by_all(r)}
             self._resume_all(chat_id, state)
             seen = self._seen_runs(chat_id)[1]
-            return {'run': 'all', 'state': 'resumed',
+            return {'run': 'all', 'state': 'resumed', 'note': self.RESUMED,
                     'resumed': sorted(rid for rid in before if seen.get(rid, {}).get('state') != 'paused')}
         record = self._seen_runs(chat_id)[1].get(run)
         if record is None:
@@ -1900,7 +1904,7 @@ class Hub:
         if after.get('state') == 'paused':
             reason = (after.get('error') or {}).get('message') if isinstance(after.get('error'), dict) else None
             raise ValueError(reason or f'Run {run} cannot be resumed alone now: resume with all.')
-        return {'run': run, 'state': 'resumed'}
+        return {'run': run, 'state': 'resumed', 'note': self.RESUMED}
 
     def _resume_all(self, chat_id, state, only=None):
         """One write: every paused run that Resume all may resume is resumed, no chain is held any more, and a chain
@@ -4129,7 +4133,16 @@ class Hub:
                     # pause_run / stop_run / resume_run only in a step that answers the user's message (7.3), never in
                     # a wake-up
                     # or resume step; _tools leaves them out with an @skill.
-                    parent.run_controls = lambda run, action: self.control_run(chat_id, run, action)
+                    def run_controls(run, action):
+                        fact = self.control_run(chat_id, run, action)
+                        # The work status line was read at the step's start: without this it went on saying
+                        # "paused by the user" after a resume_run, and the model resumed again, then told the user
+                        # the work was still paused (seen live).
+                        refresh = getattr(getattr(parent, 'work_status', None), 'refresh', None)
+                        if callable(refresh):
+                            refresh()
+                        return fact
+                    parent.run_controls = run_controls
                 # The run-state tools (6.2 of the stage-3 specification): schedule_run and cancel_run only in a step
                 # that answers the user's message; start_run may then start any planned record listed here. Routing's
                 # later tasks (not a model tool) also in a resume step, which may finish the routing of a first step.
@@ -4747,6 +4760,16 @@ class Hub:
             if not lines:
                 return ''
             return 'CONTROLLER WORK STATUS (from the controller, not from the user):\n' + '\n'.join(lines)
+
+        def refresh():
+            """The runs as they are now, after a pause_run / stop_run / resume_run of this very step."""
+            try:
+                now = self._model_runs(store.load_chat(self.root, chat['id']))
+            except (OSError, ValueError, KeyError, store.NotFound):
+                return
+            records.clear()
+            records.update(now)
+        text.refresh = refresh
         return text
 
     def _run_delegated(self, handle, record):
