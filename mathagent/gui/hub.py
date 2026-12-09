@@ -986,14 +986,19 @@ class Hub:
             if task.cancel.is_set() or self._closing:
                 raise KeyboardInterrupt
             queued = task not in self.queue
-            if queued:
-                if self._held() < TASK_SLOTS and not self.queue:
-                    task.slot = True
-                    task.granted.set()
-                    return
+            taken = queued and self._held() < TASK_SLOTS and not self.queue
+            if taken:
+                task.slot = True
+                task.granted.set()
+            elif queued:
                 task.queued_at, task.resumed = time.time(), resumed
                 self.queue.insert(next((i for i, t in enumerate(self.queue) if resumed and not t.resumed),
                                        len(self.queue)), task)
+        if taken:
+            # The page counts the work that holds a slot (Parallel work), so it must hear of this one, as it does
+            # of a slot given from the queue (_advance). Published outside the lock, like every task event.
+            self._publish_task(task)
+            return
         if queued:
             self._publish_queue()
             self._publish_task(task)
