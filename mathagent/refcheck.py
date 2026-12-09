@@ -670,6 +670,17 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
         self.emit('notice', 'Reading the source supplied in the question: ' + url)
         return True
 
+    def _scope_literature(self, goal, reference, sources):
+        """A runner's view of the sources keeps, of the files a request limits it to, those it pinned
+        (source_tasks.scoped_literature). A check pins none, so that view lost every given file and nothing at all
+        could be read: the files the worker was limited to (workers: restrict) stay readable here."""
+        super()._scope_literature(goal, reference, sources)
+        parent, scoped = getattr(self.agent.workspace, 'literature', None), self._task_library
+        given = {source for source in getattr(parent, 'assigned_sources', None) or ()
+                 if isinstance(source, str) and source.startswith('workspace:')}
+        if given and scoped is not None and scoped is not parent and getattr(scoped, 'assigned_sources', None) is not None:
+            scoped.assigned_sources = set(scoped.assigned_sources) | given
+
     def _given_files(self):
         """The workspace files this check is limited to (the request's given_sources_only, source_tasks.restrict)."""
         assigned = getattr(self.literature, 'assigned_sources', None)
