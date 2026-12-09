@@ -1536,16 +1536,19 @@ class Hub:
                     pass  # it ended meanwhile: its own end is recorded by its carrier
 
     def control_run(self, chat_id, run, action):
-        """The Assistant's pause_run / stop_run (7.3), called from its live step: `run` a run id or 'all'. 'all' is
-        Pause all / Stop all without a version, except that the calling step itself goes on; one run gets the same
-        transition alone. Returns a short fact for the model; a refusal raises ValueError (a tool error)."""
-        if action not in ('pause', 'stop'):
+        """The Assistant's pause_run / stop_run / resume_run (7.3), called from its live step: `run` a run id or
+        'all'. 'all' is Pause all / Stop all / Resume all without a version, except that the calling step itself goes
+        on; one run gets the same transition alone. Returns a short fact for the model; a refusal raises ValueError
+        (a tool error)."""
+        if action not in ('pause', 'stop', 'resume'):
             raise ValueError('Unknown run action')
         with self._lock:
             if self._closing:
                 raise ValueError('The interface is shutting down.')
         with self._control_lock(chat_id):
-            if run == 'all':
+            if action == 'resume':
+                fact = self._resume_asked(chat_id, run)
+            elif run == 'all':
                 state = self.conversation_state(chat_id)
                 if not self._controllable(chat_id, action):
                     raise ValueError(self.NOTHING[action])
@@ -1872,10 +1875,39 @@ class Hub:
         self._run_actions(chat_id, applied)
         return {}
 
-    def _resume_all(self, chat_id, state):
+    def _resume_asked(self, chat_id, run):
+        """The Assistant's resume_run (7.3), under the control lock: 'all' is Resume all; a run id resumes that paused
+        run alone and lifts the hold of its chain, so that its result is reported. The saved work continues: nothing
+        is delegated again. Returns the fact for the model; ValueError when nothing can resume."""
+        state = self.conversation_state(chat_id)
+        if run == 'all':
+            if not state['controls']['resume_all']:
+                raise ValueError(self.NOTHING['resume'])
+            before = {rid for rid, r in self._seen_runs(chat_id)[1].items() if runs.resumable_by_all(r)}
+            self._resume_all(chat_id, state)
+            seen = self._seen_runs(chat_id)[1]
+            return {'run': 'all', 'state': 'resumed',
+                    'resumed': sorted(rid for rid in before if seen.get(rid, {}).get('state') != 'paused')}
+        record = self._seen_runs(chat_id)[1].get(run)
+        if record is None:
+            raise ValueError(f'There is no run {run} in this conversation.')
+        if not runs.resumable_by_all(record):
+            raise ValueError(f'Run {run} is not paused ({record.get("state")}).'
+                             if record.get('state') != 'paused' else
+                             f'Run {run} belongs to an investigation: resume it with all.')
+        self._resume_all(chat_id, state, only={run})
+        after = self._seen_runs(chat_id)[1].get(run) or {}
+        if after.get('state') == 'paused':
+            reason = (after.get('error') or {}).get('message') if isinstance(after.get('error'), dict) else None
+            raise ValueError(reason or f'Run {run} cannot be resumed alone now: resume with all.')
+        return {'run': run, 'state': 'resumed'}
+
+    def _resume_all(self, chat_id, state, only=None):
         """One write: every paused run that Resume all may resume is resumed, no chain is held any more, and a chain
         paused during a step gets a `resume` event; then the runs' carriers start and the loop is poked (7.1). A run
-        of a chain that resumes its step is re-attached by that step (its pending delegation)."""
+        of a chain that resumes its step is re-attached by that step (its pending delegation). `only` (run ids, the
+        Assistant's resume_run on one run): these runs alone resume and only their chains stop being held; no other
+        chain, held message or investigation is touched."""
         chat, seen = self._seen_runs(chat_id)
         step = self.loop.step_task(chat_id)
         live_chain = getattr(step, 'chain', None) if step is not None else None
@@ -1892,7 +1924,7 @@ class Hub:
                  if child.get('run')}
         handles, changes = {}, []
         for rid, r in seen.items():
-            if not runs.resumable_by_all(r):
+            if not runs.resumable_by_all(r) or (only is not None and rid not in only):
                 continue
             if r.get('kind') == 'delegated':
                 if ((r.get('for') in paused_chains and rid not in named) or r.get('for') in investigations
@@ -1913,8 +1945,10 @@ class Hub:
         try:
             _, applied, refused = store.apply_runs(
                 self.root, chat_id, changes, live=self.runs.live_check,
-                chains={c['id']: {'held': None} for c in chains},
-                events=[('resume', ident, {}) for ident in sorted(paused_chains)], release=True)
+                chains={c['id']: {'held': None} for c in chains
+                        if only is None or c['id'] in {seen[rid].get('for') for rid in only if rid in seen}},
+                events=[('resume', ident, {}) for ident in sorted(paused_chains)] if only is None else [],
+                release=only is None)
         except BaseException:
             for handle in handles.values():
                 self.runs._forget(handle)
@@ -1929,7 +1963,7 @@ class Hub:
                 self.runs.resume_card(chat_id, record)
         for handle in handles.values():  # resumed by nothing (unchanged record): nothing carries it
             self.runs._forget(handle)
-        for chain_id in sorted(unrun):
+        for chain_id in sorted(unrun) if only is None else ():
             try:
                 self._investigation_carrier(chat_id, chain_id)
             except (Busy, ValueError, OSError, AgentError, store.NotFound, ProviderChanged) as exc:
@@ -4034,6 +4068,7 @@ class Hub:
                                'Cancelling scheduled work…' if name == 'cancel_run' else
                                'Pausing work…' if name == 'pause_run' else
                                'Stopping work…' if name == 'stop_run' else
+                               'Resuming work…' if name == 'resume_run' else
                                'Waiting for your approval to save a file…' if name == 'write_file' else
                                'Reading the selected Office file…' if name == 'inspect_office' else
                                'Reading the Square Harness guide…' if name == 'read_guide' else
@@ -4091,7 +4126,8 @@ class Hub:
                 parent.background_runs = True  # delegate returns at once (5.1)
                 step_kind = getattr(task, 'step_kind', None)
                 if step_kind == 'first':
-                    # pause_run / stop_run only in a step that answers the user's message (7.3), never in a wake-up
+                    # pause_run / stop_run / resume_run only in a step that answers the user's message (7.3), never in
+                    # a wake-up
                     # or resume step; _tools leaves them out with an @skill.
                     parent.run_controls = lambda run, action: self.control_run(chat_id, run, action)
                 # The run-state tools (6.2 of the stage-3 specification): schedule_run and cancel_run only in a step

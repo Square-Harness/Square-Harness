@@ -286,6 +286,12 @@ def background_policy(names):
     controls = [name for name in ('pause_run', 'stop_run') if name in names]
     if controls:
         parts.append(' Pause or stop runs only when the user asks in words, with ' + ' or '.join(controls) + '.')
+    if 'resume_run' in names:
+        # Without it, "Resume task" on a paused Proof was answered by delegating the same proof again (live: two
+        # proofs of one theorem, the paused one left paused).
+        parts.append(' When the user asks to resume or continue paused work, resume it with resume_run: it goes '
+                     'on from its saved work.'
+                     + (' Never delegate that work again.' if 'delegate' in names else ''))
     planned = [name for name in ('start_run', 'schedule_run', 'cancel_run') if name in names]
     if 'propose_run' in names or planned:
         parts.append('\n\nWork can also be proposed or scheduled.'
@@ -330,7 +336,7 @@ def offered_tools_line(names):
 
 # The Assistant's controls on the user's words (7.3 of the stage-2 specification): offered only in a step that answers
 # a message of the user, never with an @skill; the interface acts (run_controls) and the result is a short fact.
-RUN_CONTROLS = {'pause_run': 'pause', 'stop_run': 'stop'}
+RUN_CONTROLS = {'pause_run': 'pause', 'stop_run': 'stop', 'resume_run': 'resume'}
 
 # Where the interface draws an ```email block as a letter (frontend/src/email.ts reads the same format).
 POLICY_EMAIL = """
@@ -715,7 +721,8 @@ class WorkerInterrupted(AgentError):
 # Tools that read only the conversation and its saved records: a turn that used no other has read no source
 # (Orchestrator._read_sources, gui.memory_review).
 RECORD_TOOLS = frozenset({'memory', 'read_conversation', 'read_result', 'file_changes', 'list_index', 'read_index',
-                          'pause_run', 'stop_run', 'propose_run', 'start_run', 'schedule_run', 'cancel_run'})
+                          'pause_run', 'stop_run', 'resume_run', 'propose_run', 'start_run', 'schedule_run',
+                          'cancel_run'})
 # The tools that act on planned runs (stage 3): run after the batch's other calls (Orchestrator._complete_pending).
 PLANNED_TOOLS = ('propose_run', 'start_run', 'schedule_run', 'cancel_run')
 DUE_NOTE = ('Scheduled work is due. Start it now with start_run, writing in request what it needs from these '
@@ -1170,6 +1177,8 @@ class Orchestrator:
                                 'asks for it.', run, ['run']))
             tools.append(schema('stop_run', 'Stop work of this conversation for good. Only when the user asks for it.',
                                 copy.deepcopy(run), ['run']))
+            tools.append(schema('resume_run', 'Resume paused work of this conversation from its saved work. Only '
+                                'when the user asks for it.', copy.deepcopy(run), ['run']))
         for tool in self._planned_tools():
             tools.append(tool)
         if self._slides_design() and self._slides_designed_now() is None and not self.state.get('required_mode'):
