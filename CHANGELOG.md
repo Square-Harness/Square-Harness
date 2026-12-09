@@ -13,6 +13,8 @@
   conversation.
 - Squares that work at the same time turn together: a skill started later joins the others at the same point
   of their cycle.
+- The Python sandbox (Python Lab and the numerical checks) also has pandas, scikit-learn, NetworkX and scikit-fem.
+  It needs the version 4 image: run `python -m mathagent.numerics build` once.
 
 ## 1.2.0 — 2026-12-08
 

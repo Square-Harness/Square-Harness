@@ -2454,7 +2454,7 @@ Manage runs with `python -m mathagent.numerics list`,
 (remove stopped containers and those left by a server that is no longer
 running; a live run of another interface is never touched), adding
 `--workspace <folder>` to `list`, `show` and `rerun`. `--no-python-sandbox`
-disables the sandbox entirely. The full numerical-result format requires image `square-harness/python-numerics:3`. The sandbox image is labelled with a digest of
+disables the sandbox entirely. The full numerical-result format requires image `square-harness/python-numerics:4`. The sandbox image is labelled with a digest of
 its build files; after an update that changes them, the harness asks you to
 rebuild it with `python -m mathagent.numerics build`.
 

@@ -968,7 +968,7 @@ Install the parts the user chose in step 1:
 
 - **Python sandbox** (`@python_lab`, and the automatic numerical checks of Explore, Proof and Review): requires Docker (Docker
   Engine on Linux, Docker Desktop on macOS). From the repository, run
-  `.venv/bin/python -m mathagent.numerics build` (builds the required version 3 image and leaves an installed version 2 available for older checkouts), then
+  `.venv/bin/python -m mathagent.numerics build` (builds the required version 4 image and leaves an installed version 3 available for older checkouts), then
   `.venv/bin/python -m mathagent.numerics doctor`; the doctor must report the
   image and a successful test run. Without Docker, the harness works and these
   two skills explain what is missing. Snap-packaged Docker makes `doctor` report
