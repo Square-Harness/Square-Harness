@@ -29,7 +29,7 @@ from .assistant_budget import AssistantBudget
 from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
 from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, fit_replay, prefer_different_upstream
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
-from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
+from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
                      WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
@@ -116,7 +116,7 @@ or after it. Delegate a document only when the user asks for a document or a fil
 "a report", "as a file", "save it"), or when the content is too long for a reply (pages of text, many
 separate points, a program of hundreds of lines, data). New text the user asks to save or create under a
 file name ("write a script that…; save it as stats.py") is always a document, however short.
-""" + WRITING_SCOPE + """
+""" + WRITING_SCOPE + "\n" + CODE_SCOPE + """
 summarize, like writeup, writes up the results of the conversation. Use the Assistant Office tools for Word,
 Excel and PDF forms. To ask the user, end the turn with the question and delegate nothing for that deliverable.
 Delegate

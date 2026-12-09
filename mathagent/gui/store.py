@@ -1685,7 +1685,9 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
                  live=None, events=(), user_fields=None, starts=None, take=()):
     """Append display items (Default mode messages and route cards); returns the first index. `review_from`: a
     conversation the memory review has never followed is followed from these items on (memory_review). `expire`:
-    kept for callers; a Proof offered under a reply no longer expires at the next message (stage 3, 4.4).
+    with a user message, the Python computations still proposed expire (a card is a permission for the message it
+    answers, docs/llm-development.md, Security posture); a Proof offered under a reply no longer expires at the next
+    message (stage 3, 4.4).
     `events`: (kind, chain, fields) added to the inbox in the same write (W1). `user_fields`:
     (chain id, fields) set on that chain's user item. `starts`: (run id, chain id, settings) of the record the user item
     starts (a start message, W11): the record becomes due for that chain (a proposal is scheduled first, and the
@@ -1736,6 +1738,8 @@ def append_items(root, chat_id, items, *, images=None, assistant_state=None, tou
         # A new turn begins: what the conversation's controls allow changes. The earlier turns' records are saved now
         # (lazy migration), so that this turn's children are never mistaken for an older turn's paused work.
         _ensure_runs(chat, live)
+        if expire:
+            expire_proposals(chat, _now(), skills=('python_lab',))
         _bump(chat)
     if review_from:
         chat.setdefault('memory_review', {'cursor': index})
@@ -2662,12 +2666,13 @@ def open_offer(chat, before):
     return copy.deepcopy(max(found, key=lambda r: _rid_number(r.get('id')))) if found else None
 
 
-def expire_proposals(chat, before, keep=()):
-    """In the caller's write: every proposal made before `before` and not in `keep` is cancelled `expired`; its card
-    says so (P11: only on the user's own acts). Returns the expired ids."""
+def expire_proposals(chat, before, keep=(), skills=None):
+    """In the caller's write: every proposal made before `before` and not in `keep` (of one of `skills`, when given) is
+    cancelled `expired`; its card says so (P11: only on the user's own acts). Returns the expired ids."""
     expired = []
     for rid, record in list(run_records(chat).items()):
         if (record.get('state') != 'proposed' or rid in set(keep or ())
+                or (skills is not None and record.get('skill') not in skills)
                 or (before is not None and str(record.get('created_at') or '') >= str(before))):
             continue
         _apply(chat, rid, 'cancel', {'reason': 'expired'})

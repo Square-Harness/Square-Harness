@@ -1110,13 +1110,25 @@ The source of truth for the machine-readable version is
     extracts an explicit output basename from the user's request. Otherwise
     the document title supplies the name. `documents.available_path` checks
     both the source and optional PDF before choosing a stem. If either is
-    occupied, both use the same numbered stem. A failed syntax or compilation
-    check on a new document is reported on the saved draft.
+    occupied, both use the same numbered stem. A new Python or JSON file that
+    does not parse goes back to the worker once for a correction, kept only if
+    it parses (it is parsed, never run). A failed syntax or compilation check
+    on a new document is reported on the saved draft. The rules of the new
+    file's language (`code_rules`) are given with its objective
+    (`workers._language_rules`): the file is the worker's answer, not a
+    `write_file`.
   - `workers._revise_document` edits the one existing text file selected by
     `Orchestrator._revision_target`. Workspace path, file type and 20 MiB
     size checks apply. The model edits a `revisions.Draft` in memory.
     Python and JSON are parsed and standalone TeX is compiled. An edit that
     breaks a previously passing check must pass repair before publication.
+    For Python and JSON the working copy is also parsed at each change
+    (`Draft.guard`, `revisions.PARSED_FORMATS`): a change that leaves a file
+    that parsed with a syntax error is refused, the working copy stays as it
+    was and the worker gets the error. A file that did not parse can be
+    repaired step by step. The first read or change of the working copy
+    carries the rules of the target's language (`code_rules`), which
+    `read_document` would otherwise never show.
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
     writer lock and atomically replaces each file. New files are created
@@ -1226,28 +1238,43 @@ The source of truth for the machine-readable version is
     two runs at once in the process (`referee.PYTHON_SLOTS`); it is off with
     `--no-numerical-checks`;
   - tool arguments can only lower limits;
-  - Python Lab starts in two cases only: the user selects `@python_lab`, or, in
-    a DS4 turn, the **current user message** itself asks for a computation,
-    simulation or plot to be run. The code check is
-    `proof_routing._python_requests`: it reads only the user's own words in
-    that message (no quotation, code block or reported speech), needs an
-    imperative clause such as "simulate …", "plot …", "run a simulation",
-    "compute … numerically" or "use Python to …", and returns nothing when the
-    message declines execution anywhere ("do not run code", "no code", "by
-    hand", "I will code it myself", "only explain"). An attached document, an
-    earlier turn, a worker result or the routing model's own wording never
-    counts. `_validated_tasks` drops a proposed `python_lab` task without such
-    a clause, and `mode_calls.routed_python_task` accepts a delegation only for
-    the exact request saved in that validated decision. The controller binds
-    each execution receipt to its user turn, task ID, approved text, assigned files,
-    source scope and effort. The scheduler carries the original action through a
-    delayed start. Earlier results enter as data, outside that action. The existing
-    wording check is retained for execution authority during this transition.
-    The gate cannot tell a
-    pasted, unquoted exercise ("Simulate a random walk …") from the user's own
-    request: there the routing model's judgment is the remaining barrier;
+  - Python Lab starts in three cases only: the user selects `@python_lab`;
+    the user clicks Start on a proposed Python Lab card; or, in a DS4 turn,
+    the routing step quotes in `authorization` the sentences of the **current
+    user message** that ask for the run. The code check is
+    `proof_routing.quoted_authorization`. It compares the quote with the user's
+    own words in that message only (`instruction_prose`: no quotation, code
+    block or Markdown quote; never an earlier turn, a file, a worker result or
+    tool output), after normalising both (Unicode NFC, one apostrophe, single
+    spaces). The quote must be one or more whole sentences, cut at sentence
+    punctuation of any script (`. ! ? ; :` and their other forms, line ends):
+    a word or part of a sentence is refused, so "exécute" cannot be taken from
+    "N'exécute pas le script." The check reads no meaning and holds no word
+    list, so it works in every language. Whether a sentence asks for a run is
+    the routing model's judgment: a whole sentence that declines execution, or
+    a pasted, unquoted exercise ("Simulate a random walk …"), passes the quote
+    check, and there the model is the remaining barrier.
+    `_validated_tasks` (through `_without_unauthorized_runs`) takes out each
+    `python_lab` task without such a quote, with the tasks that wait for it
+    (`after`) and the files they were to write, and returns it in
+    `proposed_runs`; the rest of the plan runs. An authorized task's request
+    is the quoted sentences themselves, so the model cannot add an experiment,
+    and the same sentences cannot authorize two runs.
+    `ModeOrchestrator._propose_held_runs` turns each held computation into a
+    proposal (`state['proposals']`), written with its card at the end of the
+    step; the card shows the request and the files that will run. Only a click
+    starts it (`_start_planned_child` refuses a proposed `python_lab` that is
+    not the user's start), and the next user message expires it
+    (`store.append_items` with `expire`). Without background runs there is no
+    card: the Assistant asks whether to run it with `@python_lab`.
+    `mode_calls.routed_python_task` accepts a delegation only for the exact
+    request saved in the validated decision. The controller binds each
+    execution receipt (`execution_grant`, which checks the quote again) to its
+    user turn, task ID, approved text, assigned files, source scope and effort.
+    The scheduler carries the original action through a delayed start. Earlier
+    results enter as data, outside that action;
   - the Assistant cannot start `sanity_check`, nor `python_lab` outside the
-    case above;
+    cases above;
   - `numerical-sanity-check` is the shared Python check of the other skills, not
     a skill offered to the user. Explore and Proof engines get it from
     `Hub._engine` (`PythonSandbox.automatic_session`), new Reviews from
@@ -1920,7 +1947,8 @@ settled. Keep it distinct from the general target in the record and the worker.
 
 Ordinary hosted turns use the native delegation adapters. For a plan with
 several tasks, see [Routing and dependencies](#routing-and-dependencies).
-Python Lab still requires a run request in the current user message.
+Python Lab still requires a run request quoted from the current user message,
+or the user's click on its card.
 
 The shared routing instructions assign the construction of an argument for a
 specific nontrivial claim to Proof, including when the user asks for an outline.

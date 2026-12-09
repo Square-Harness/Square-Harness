@@ -157,6 +157,34 @@ picked from a file the user did not designate.
 Write each request to a worker in the language of the user's message, keeping their own terms. A written file
 is in that language unless the user asks for another: say the language in the request."""
 
+# How code is checked when it must follow a source: read by the routing step and the Assistant (CODE_SCOPE), and given
+# to the revise and document workers when the file is code (workers.run_worker).
+CODE_CHECKS = """When code must follow a source (an equation, a numerical scheme, pseudo-code, an algorithm or a passage of
+a paper), first write from the source alone the list of its terms and steps, each with its indices, signs, boundary
+and initial conditions and constants; then write or read the code; then put each term or step in front of the code
+lines that carry it out. A term with no line, or a line with no term, is an error or a choice to state. This is not
+needed to fix a bug that does not depend on such a source."""
+
+_CODE_RUNS = """- Code runs only in python_lab, only for Python, only when the current message asks for a run (quote
+  its words in authorization) or the user accepted a proposed run; otherwise propose it. Output of code not
+  run in this task is never presented as obtained."""
+
+# Code files: which worker checks, corrects, writes or runs them. Read by the routing step and the Assistant right
+# after WRITING_SCOPE, which it replaces for code. Principles only: no wording to look for, no example request.
+CODE_SCOPE = """Code files (by extension; a mathematical text containing code stays a mathematical text) follow these
+rules, which replace the rules above on writing files for them.
+- Review or debug in the conversation: route=direct. Give each error tied to a line (file, line, cause,
+  corrected line), or say none was found. typo_check, quick_review, referee, detailed_review and prove
+  never receive code; a mathematical claim the code depends on is its own task.
+- Correct a file in place: one revise per file, which reads it, finds and corrects the errors, changes
+  only the lines they require, and ends with the list of its corrections. A proof or computation it
+  needs is its own task before it.
+- If it is unclear whether the user wants a review or a correction: review.
+- A new code file to keep: a document task (route=workers), in its extension's format. Code to copy:
+  route=direct.
+""" + _CODE_RUNS + "\n" + CODE_CHECKS
+
+
 PUBLIC_WEB_SCOPE ="""Choose the workflow from the information needed to answer. Finding a known
 person's homepage, a specific recording, a named event's programme or date, or a solution to one
 identified public diagnostic is a focused public lookup even when its subject is mathematics.

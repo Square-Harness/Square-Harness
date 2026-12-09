@@ -85,6 +85,19 @@
   `GNUmakefile`, `Dockerfile` and `Containerfile` by their exact name, and `.mk`, `.cmake` and `.dockerfile` files.
   A second `Makefile` dropped is kept as `Makefile-2`, like any other file; another name without an extension
   (`Makefile (1)`, `Makefile-v2`) is still refused.
+- The Python sandbox (Python Lab and the numerical checks) also has pandas, scikit-learn, NetworkX and scikit-fem.
+  It needs the version 4 image: run `python -m mathagent.numerics build` once.
+- Code files get their own routing rules: a review or a debugging question is answered in the conversation (each
+  error with its file, line, cause and corrected line), never by the proof checkers; a correction is one Revise per
+  file that changes only the lines it needs; a new code file is a document in its language. When code must follow
+  a source (an equation, a scheme, an algorithm, a paper), the worker first lists the source's terms and steps, then
+  puts each in front of the code lines that carry it out.
+- The model gets short rules for Julia, C/C++, FreeFEM and R the first time it reads or writes such a file in a task.
+- A Python or JSON file being revised can no longer be left with a syntax error: such a change is refused and the
+  working copy stays as it was. A new Python or JSON file that does not parse goes back to the worker once.
+- A routed Python Lab run needs whole sentences of your current message, quoted word for word, in any language (the
+  English and French wording check is gone). A computation you did not ask to run no longer cancels the rest of the
+  plan: it appears as a card that shows what will run; only Start runs it, and your next message expires it.
 
 ## 1.2.0 — 2026-12-08
 

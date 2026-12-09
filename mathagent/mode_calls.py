@@ -42,6 +42,8 @@ NO_POSITION_NOTE = ('CONTROLLER REVIEW AND LITERATURE: no literature review was 
 
 # Sandbox modes stay out of general delegation. A scoped, routed execution can also start Python Lab.
 USER_MODES = ('python_lab', 'sanity_check')
+# The card of a computation that the routing step planned and the user did not ask to run (_propose_held_runs).
+HELD_RUN = 'Not run: your message did not ask to run code. Start it here to run exactly this.'
 # Modes a new message can no longer select. The sanity check is the Python check that Explore, Proof and Review run
 # themselves; a summary is @writeup with nothing after it, or a job the Assistant delegates. Both stay worker modes:
 # the Assistant still delegates summarize, and saved turns that selected either one still open and resume.
@@ -130,6 +132,14 @@ def _handed_back(decision):
             'again. Check subsequent results to avoid repeating work. Produce outstanding files with tools or by '
             'delegating, once the results they need exist, and say so if one cannot be done.\n'
             + json.dumps(missing, ensure_ascii=False))
+    held = decision.get('proposed_runs')
+    if held:
+        carded = all(run.get('card') for run in held)
+        left += ('\nThe routing step planned these computations; they were not run, because the current message did not '
+                 'ask for a run. ' + ('A card under your reply proposes each one; the user starts it there. '
+                                      if carded else 'Ask whether to run them with @python_lab. ')
+                 + 'Present no output of them, and say which part of the request waits for them.\n'
+                 + json.dumps([{k: run[k] for k in ('request', 'files')} for run in held], ensure_ascii=False))
     if not refused:
         return left
     return left + ('\nThe routing step planned these workers, and they could not start for the reason given. Do that part of '
@@ -1126,6 +1136,26 @@ class ModeOrchestrator(Orchestrator):
             if used:
                 task['used'] = used
 
+    def _propose_held_runs(self, decision):
+        """The computations the routing step planned without a run the current message asks for
+        (proof_routing._without_unauthorized_runs): each becomes a proposal, written with its card at the step's end
+        (store._commit_proposals). The card shows the request and the files; only a click starts it, and the user's
+        next message expires it (store.append_items). Without background runs there is no card: the Assistant asks."""
+        for i, run in enumerate(decision.get('proposed_runs') or ()):
+            if not getattr(self, 'background_runs', False):
+                continue
+            try:
+                action = self._planned_action({'skill': 'python_lab', 'request': run['request'], 'files': run['files'],
+                                               'reason': HELD_RUN}, 'propose_run')
+            except ValueError:
+                continue
+            call = f"{self.state['id']}_held_run_{i}"
+            with self._state_lock:
+                proposals = self.state.setdefault('proposals', [])
+                if not any(p.get('call') == call for p in proposals):
+                    proposals.append({'call': call, 'action': action, 'reason': action['reason']})
+            run['card'] = True
+
     @staticmethod
     def _task_action(task, decision):
         return {'mode': task['mode'], 'request': task['request'], 'files': list(task.get('files', [])),
@@ -1421,6 +1451,7 @@ class ModeOrchestrator(Orchestrator):
             if state.get('review_reference') and 'review_followup' in decision:
                 state['review_reference']['followup'] = decision['review_followup']
             self._attach_used(decision)
+            self._propose_held_runs(decision)
             state['proof_routing'] = decision = {'status': 'complete', **decision}
             self._save()
         # The restriction on outside sources that the decision states, on this turn's library: the Assistant's own

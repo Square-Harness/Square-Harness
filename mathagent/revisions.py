@@ -141,14 +141,23 @@ def encode_as(text, original, name):
 _NUMBERED = re.compile(r'^\d+: ', re.M)
 
 
+# Formats whose syntax is checked by parsing alone (never run): an edit that breaks it is refused (Draft.guard).
+PARSED_FORMATS = ('py', 'json')
+
+
 class Draft:
     """The working copy a Revise worker edits. Nothing reaches the folder until the controller saves it."""
 
     names = frozenset({'read_document', 'search_document', 'edit_document', 'write_document', 'check_document',
                        'look_document'})
 
-    def __init__(self, name, text, codec='utf-8', check=None, check_note='', look=None, looks=LOOKS, slides=None):
+    def __init__(self, name, text, codec='utf-8', check=None, check_note='', look=None, looks=LOOKS, slides=None,
+                 guard=None):
         self.name, self.text = name, text
+        # The working copy's text -> (ok, message), parsed at each change (PARSED_FORMATS), or None: a change that
+        # leaves a valid file invalid is refused, as SWE-agent refuses an edit its linter rejects; the working copy
+        # stays as it was and the worker gets the error.
+        self.guard = guard
         self.codec = codec  # the codec the file is saved in, or a function of the working copy's text giving it
         self.check = check  # the working copy's text -> (ok, message), or None for a format without a check
         self.check_note = check_note
@@ -276,6 +285,17 @@ class Draft:
             raise ValueError(f'{self.name} is saved as {codec}, which cannot hold {text[exc.start:exc.end]!r}: write '
                              'it another way (a LaTeX command, an escape) and try again. The working copy is unchanged.') from None
 
+    def _guarded(self, text):
+        """Refuse a change that makes a file that parses fail to parse. A file that did not parse before (one being
+        repaired) can be changed step by step."""
+        if self.guard is None or self.guard(self.text)[0] is not True:
+            return
+        ok, message = self.guard(text)
+        if ok is False:
+            raise ValueError(f'This change was refused: it leaves {self.name} with a syntax error ({message}). The '
+                             'working copy is unchanged. Make the change so that the file stays valid, in one edit '
+                             'if it needs several lines.')
+
     def edit_document(self, old_text, new_text, replace_all=False):
         if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
             raise ValueError('Give a nonempty old_text and a new_text')
@@ -296,6 +316,7 @@ class Draft:
             raise ValueError(f'The revised file exceeds {MAX_BYTES // (1024 * 1024)} MiB.')
         text = self.text.replace(old_text, new_text) if replace_all else self.text.replace(old_text, new_text, 1)
         self._encodable(text)
+        self._guarded(text)
         start = self.text[:self.text.index(old_text)].count('\n') + 1
         self.text = text
         end = start + new_text.count('\n')
@@ -308,6 +329,7 @@ class Draft:
             raise ValueError('Give the whole new content of the file')
         content = content.replace('\r\n', '\n')
         self._encodable(content)
+        self._guarded(content)
         self.text = content
         return f'The working copy now has {content.count(chr(10)) + 1} lines.' + self._slides_now()
 

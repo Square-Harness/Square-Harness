@@ -18,6 +18,7 @@ import tempfile
 import time
 from threading import Lock
 
+from . import code_rules
 from .ledger import _ID
 
 # Code in other languages than Python (Julia, Rust, C/C++, FreeFEM, R, MATLAB, JavaScript, shell) and settings,
@@ -298,6 +299,7 @@ class Workspace:
         self.selected_files_only = False
         self.encodings = {}  # path -> encoding of the last read, for files that are not UTF-8
         self.source_archives = {}  # path -> last bounded, immutable source extraction
+        self.code_rules_shown = set()  # languages whose rules (code_rules) this task already gave the model
         if self.literature is None:
             self.readable.discard('.pdf')  # PDF extraction uses the literature backend
 
@@ -719,7 +721,21 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                 # The literature layer returns bounded valid JSON and handles
                 # its own offline gate. Do not split citation JSON mid-record.
                 return self.literature.execute(name, arguments)
-            value = str(getattr(self, name)(**arguments))
-            return value if len(value) <= self.result_chars else value[:self.result_chars] + '\n[TRUNCATED: request a smaller excerpt]'
+            language, rules = None, ''
+            if name in code_rules.TOOLS and isinstance(arguments.get('path'), str):
+                # Rules of the file's language, the first time in this task: the tool runs on a budget reduced by
+                # their size, so that a long excerpt still leaves them room. Only rules within half the budget.
+                language, rules = code_rules.pending(source_suffix(arguments['path']), self.code_rules_shown,
+                                                     self.result_chars // 2)
+            budget, self.result_chars = self.result_chars, self.result_chars - len(rules)
+            try:
+                value = str(getattr(self, name)(**arguments))
+            finally:
+                self.result_chars = budget
+            room = budget - len(rules)
+            value = value if len(value) <= room else value[:room] + '\n[TRUNCATED: request a smaller excerpt]'
+            if language is not None:
+                self.code_rules_shown.add(language)
+            return value + rules
         except (OSError, ValueError, TypeError, UnicodeError) as e:
             return f'Tool error: {e}'

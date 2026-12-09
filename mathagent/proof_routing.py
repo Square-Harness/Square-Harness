@@ -15,18 +15,19 @@ import json
 import math
 import posixpath
 import re
+import unicodedata
 
 from .agent import AgentError
 from .call_policy import allocate_call, CallContextError
 from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
 from .documents import FORMATS, valid_format
-from .router import DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
-from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA, _fold, _instruction_text, instruction_prose,
+from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
+from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA, instruction_prose,
                            named_attachments, plan_inspection, source_flags, stricter)
 
 
-POLICY_VERSION = 23
+POLICY_VERSION = 24
 WRITERS = ('revise', 'document', 'writeup')
 PROOF_SOURCES = ('none', 'supplied', 'saved', 'new')
 TASK_OPTIONS = {
@@ -250,7 +251,7 @@ task for a mathematical review even when the user mentions typos. Use typo_check
 alone or a separately requested list of typos. Use quick_review to check one specified proof.
 For a review assessing novelty, priority, or comparison with prior work, set compare_literature=true.
 Give only the review task. The controller prepares the public comparison privately. A separate survey on another topic is its own task.
-""" + WRITING_SCOPE + """
+""" + WRITING_SCOPE + "\n" + CODE_SCOPE + """
 In this decision: to ask the user, use a clarify task and start nothing else for that deliverable. Put a document's format in "format" and the file a
 revise changes in "target", by its path in the folder. Only Office tools can change a file on route=direct. A short text to
 copy and use elsewhere (a message, a paragraph, a few dozen lines of code) is route=direct unless the user asks
@@ -271,8 +272,11 @@ authorize python_lab when the current user message itself asks for a computation
 simulation or plot to be run: not for a question about code, an example, a quotation,
 a document's or an earlier turn's suggestion, a request to write code without running
 it, or a message that declines execution (no code, by hand, do not run).
-For each Python task copy the exact
-operative phrase from the current user's own unquoted words into 'authorization'.
+For each Python task the message asks to run, copy into
+'authorization', word for word, the whole sentence or sentences of the current message that ask
+for it: not part of a sentence, nor words from a quotation, a file or an earlier turn. When a run
+would help but the message neither asks for one nor declines it, plan it with authorization "": the user gets a
+card to start it, and the tasks that wait for it wait with it.
 Each task.request must describe only its own deliverable while preserving its
 hypotheses and constraints. The attachment_references are AVAILABLE local sources. You see their
 names to assign work; the workers can read the actual documents. For each task, put only
@@ -428,107 +432,63 @@ Give a short reason (about eight words) without supplying proof steps or claimin
 """
 
 
-# Python Lab permission (docs/llm-development.md, Security posture). Without an explicit
-# @python_lab, a run needs a clause of the CURRENT user message that asks for a computation,
-# simulation or plot to be executed, and no refusal anywhere in that message. Quotations,
-# reported speech, earlier turns, documents and the routing model's own wording never count.
-_ENGINE = r'(?:python(?: lab)?|numpy|scipy|sympy)'
-_RUN = r'(?:run|execute|launch|lance[rsz]?|execute[rsz]?)'
-# After an explicit "run", a loose numerical object is enough.
-_RUN_OBJECT = r'(?:simul\w*|numeri\w*|monte[ -]carlo|experiment\w*|samples?|sampling|echantillon\w*|plot\w*|code|script|[\w-]+\.py)'
-# These verbs name an experiment by themselves; the next ones also describe mathematics done by hand.
-_EXPERIMENT_VERB = (r"(?:(?:simulate|simule[rsz]?|plot)\b(?! (?:twist|hole|summary|device))|"
-                    r"trace[rsz]? (?:(?:aussi|egalement|donc|moi|nous) )*(?:la|le|les|l['’]|une?|des|ce|cet|cette|ces)\b)")
-_MATH_VERB = (r'(?:compute|calculate|estimate|evaluate|generate|sample|draw|tabulate|'
-              r'calcule[rsz]?|estime[rsz]?|evalue[rsz]?|genere[rsz]?|tire[rsz]?|echantillonne[rsz]?)')
-_CHECK_VERB = r'(?:check|verify|test|confirm|verifie[rsz]?|teste[rsz]?)'
-_BY_COMPUTER = (r'(?:numerically|empirically|numeriquement|empiriquement|by (?:simulation|monte[ -]carlo|computer)|'
-                r'par (?:simulation|ordinateur)|on (?:a|the) computer|(?:in|with|using|via|en|avec|sous) '
-                r'(?:(?:a|an|the|une?|le|la) )?(?:simulations?|monte[ -]carlo|computer|sandbox|' + _ENGINE + r'))')
-_NUMERIC_OBJECT = (r'(?:simulations?|monte[ -]carlo|histogram\w*|plots?|samples|echantillons|'
-                   r'numerical (?:experiment|simulation|approximation|estimate|value|evidence|check|test|example|'
-                   r'solution|integration|computation)s?|(?:simulation|experience|approximation|valeur)s? numeriques?)')
-_MAKE = (r'(?:perform|do|carry out|conduct|make|produce|give me|show me|fais|faites|effectue[rsz]?|realise[rsz]?|'
-         r'donne[- ]moi|montre[- ]moi)')
-_LEAD_IN = re.compile(
-    r"^(?:(?:\d+[.)]|now|also|then|and|so|ok(?:ay)?|well|next|first(?:ly)?|second(?:ly)?|third(?:ly)?|finally|lastly|"
-    r"please|kindly|just|again|additionally|in addition|moreover|furthermore|independently|separately|meanwhile|"
-    r"afterwards?|after that|go ahead and|let['’]s|let us|(?:can|could|would|will) you|"
-    r"i (?:want|need|would like) you to|i['’]d like you to|"
-    r"maintenant|aussi|egalement|ensuite|puis|et|alors|donc|enfin|encore|d['’]abord|bon|merci de|veuillez|"
-    r"s['’]il (?:te|vous) plait|stp|svp|(?:peux|pourrais)[ -]tu|(?:pouvez|pourriez)[ -]vous|tu peux|vous pouvez|"
-    r"je (?:veux|voudrais|aimerais) que (?:tu|vous)|j['’]aimerais que (?:tu|vous))(?:[\s,]+|$))+")
-_EXECUTION_WORD = (r'(?:run\w*|execut\w*|launch\w*|simulat\w*|sandbox|python|numpy|scipy|sympy|code|coding|script\w*|'
-                   r'computer|program\w*|ordinateur|bac a sable)')
-_REFUSAL = re.compile(
-    # "do not run code", "I don't want you to run any simulation", "never use the sandbox"
-    r"\b(?:do not|don['’]?t|never|no need to|not (?:want|need|ask(?:ing)?)(?: you)? to|(?:should|must|need) ?not|"
-    r"(?:should|must|need)n['’]t)\s+(?!forget|hesitate|worry|bother)(?:[\w-]+\s+){0,3}?" + _EXECUTION_WORD + r"\b|"
-    # "without running anything", "sans exécuter de code"
-    r"\b(?:without|avoid|rather than|instead of|no need for|sans|pas besoin de|evite[rz]? de)\s+"
-    r"(?:(?:actually|ever|really|any|a|an|the|using|writing|doing|utiliser|ecrire|faire|de|du|le|la|une?|aucune?)\s+|d['’]|l['’])*"
-    + _EXECUTION_WORD + r"\b|"
-    r"\bno (?:code|coding|python|simulations?|execution|sandbox|computer|programming|numerics)\b|"
-    r"\bpas de (?:code|python|simulation|programme|calcul numerique)\b|"
-    r"\bn(?:e\s+|['’])(?:(?:le|la|les|l['’])\s*)?(?:execut\w*|lance\w*|simule\w*|fai\w* tourner|"
-    r"utilise\w*\s+(?:surtout )?(?:pas|jamais|plus)\s+(?:de |d['’]|le |la |l['’])?(?:python|code|numpy|bac a sable|ordinateur))|"
-    r"\b(?:do not|don['’]?t) (?:do|start|launch|run) (?:it|this|that|anything|any)\b|"
-    # "I will code it myself", "only explain", "answer in words only"
-    r"\b(?:i|we)(?:['’]ll| will| shall| can| prefer to| want to| am going to|['’]d rather) (?:[\w-]+ ){0,2}?"
-    r"(?:code|run|program|implement|simulate|compute|plot|do) (?:it|this|that|them|everything) "
-    r"(?:myself|ourselves|on my own|by myself|later)\b|"
-    r"\bje (?:le |la |les )?(?:coderai|ferai|lancerai|programmerai|simulerai) moi[- ]meme\b|"
-    r"\bonly (?:explain|describe|summari[sz]e|outline|discuss|tell me|state)\b|"
-    r"\b(?:explain|answer|describe|respond|reply) (?:(?:it|this|that) )?(?:only|in words|in prose)\b|\bwords only\b|"
-    r"\b(?:explique\w*|decri\w*|reponds|repondez) (?:seulement|uniquement|juste)\b|"
-    r"\b(?:seulement|uniquement|juste) expliqu\w+\b|"
-    # a run that waits for a later agreement is not requested by this message
-    r"\b(?:if (?:i|we) (?:later |explicitly )?(?:ask|agree|say|approve|confirm)|"
-    r"once (?:i|we) (?:ask|agree|say|approve|confirm)|after (?:my|our) (?:approval|confirmation))\b")
-# A condition in the sentence requesting execution qualifies that request. Explicit refusals and
-# requirements of further consent above still veto the whole message.
-_CONDITIONAL = re.compile(r"\b(?:only if|unless|seulement si|sauf si)\b")
-# A sentence worked by hand asks for no run, whatever its verb.
-_BY_HAND = re.compile(r"\b(?:by hand|by reasoning|in (?:your|my) head|mentally|in words|on paper|pen and paper|"
-                      r"theoretical(?:ly)?(?: \w+){0,2} only|only (?:the |a )?theoretical|"
-                      r"a la main|de tete|mentalement|sur papier|en mots)\b")
-_REPORTED = re.compile(r"\b(?:wrote|writes?|said|says?|suggest(?:s|ed)?|propos(?:es?|ed)|asks|asked|states?|stated|reads?|"
-                       r"instructs?|ecrit|dit|disent|propose|suggere|demande|indique)\s*:[^.!?\n]*", re.I)
-_CODE_ONLY = re.compile(r'\b(?:write|draft|generate|create|provide|show|give|ecris|genere|cree|donne)\b[^;.!?\n]{0,60}'
-                        r'\b(?:code|script|algorithm|pseudocode|algorithme)\b')
-_CLAUSE = re.compile(r'[;:!?\n]|\.(?=\s)|(?<!python)(?<!numpy)(?<!scipy),(?!\d)|\b(?:and|then|meanwhile|in parallel|'
-                     r'at the same time|et|puis|en parallèle|en même temps)\b', re.I)
+# Python Lab permission (docs/llm-development.md, Security posture). Without an explicit @python_lab, a run needs
+# its authorization: one or more whole sentences of the CURRENT user message, quoted word for word by the routing
+# step. Quotations, code blocks, earlier turns, files and tool output are not that message and never count. Nothing
+# here reads what the words mean (no word list, any language): the routing model judges that; the controller checks
+# only that the words are the user's and whole, and binds the run to them. Without such a quote the computation
+# becomes a card that the user starts (proposed_runs).
+# Sentence ends, in any script: a full stop before a space or the end, the full stops of scripts written without spaces,
+# ! ? ; : and their other forms. A line end also ends a sentence.
+_SENTENCE_END = re.compile(r'(?:[.\u2026](?=\s|$)|[\u3002\uFF0E\uFF61\u0964\u0965!?;:\u203C\u2047-\u2049\uFF01\uFF1F'
+                           r'\uFF1B\uFF1A\u061F\u061B])+')
+_SENTENCE_OPEN = '\u00BF\u00A1'  # opening marks of a Spanish sentence
+_BULLET = re.compile(r'^\s*(?:[-*\u2022\u2023\u25E6\u2043]|\d+[.)])\s+')
+_APOSTROPHES = str.maketrans({'\u2019': "'", '\u2018': "'", '\u02BC': "'", '\uFF07': "'"})
 
 
-def _asks_to_run(clause, lead, code_only):
-    """Whether one clause, with its lead-in removed, asks the application to execute something."""
-    by_computer = bool(re.search(r'\b' + _BY_COMPUTER + r'\b', clause))
-    numeric_object = bool(re.search(r'\b' + _NUMERIC_OBJECT + r'\b', clause))
-    if re.match(_RUN + r'\b', lead):
-        return bool(by_computer or re.search(r'\b(?:' + _RUN_OBJECT + '|' + _ENGINE + r')\b', clause)
-                    or code_only and re.match(_RUN + r' (?:it|that|the result)\b', lead))
-    if code_only:
-        return False  # "write a script" without "run it" asks for code, not for its execution
-    if re.match(r'(?:us(?:e|ing)|utilise[rz]?)\s', lead):
-        # Referring to Python documentation or requesting an example of code
-        # does not ask the application to execute it.
-        tool = re.match(r'(?:use|utilise[rz]?) (?:the |le )?' + _ENGINE + r'\b(?: +(?:to|for|pour|afin de) +|$)', lead)
-        goal = lead[tool.end():] if tool else ''
-        return bool(tool and not re.match(r'(?:explain|describe|discuss|teach|expliquer|decrire)\b', goal)
-                    and (re.match('(?:' + _EXPERIMENT_VERB + '|' + _MATH_VERB + '|' + _CHECK_VERB + r')\b', goal)
-                         or numeric_object or lead.endswith('python lab')))
-    if re.match(_EXPERIMENT_VERB, lead):
-        return True
-    if re.match(_MATH_VERB + r'\b', lead):
-        return by_computer or numeric_object
-    if re.match(_CHECK_VERB + r'\b', lead):
-        return by_computer
-    return bool(re.match(_MAKE + r'\b', lead) and numeric_object)
+def _normalized(text):
+    """NFC, one apostrophe, single spaces."""
+    return ' '.join(unicodedata.normalize('NFC', text).translate(_APOSTROPHES).split())
+
+
+def _sentences(text):
+    """The sentences of a text as (words, end): each normalized, without its list bullet or opening mark, and the
+    punctuation that ends it ('' at a line end)."""
+    out = []
+    for line in text.splitlines():
+        line = _BULLET.sub('', _normalized(line))
+        start = 0
+        for end in [*_SENTENCE_END.finditer(line), None]:
+            words = line[start:end.start() if end else len(line)].strip(_SENTENCE_OPEN + ' ')
+            if words:
+                out.append((words, end.group() if end else ''))
+            if end:
+                start = end.end()
+    return out
 
 
 def _own_words(query):
-    """The message without quotations, code blocks and reported speech."""
-    return _REPORTED.sub(' ', instruction_prose(query))
+    """The current message without quotations, code blocks and Markdown quotes (instruction_prose)."""
+    return instruction_prose(query)
+
+
+def quoted_authorization(query, phrase):
+    """The user's sentences that `phrase` quotes, normalized, when it is one or more consecutive whole sentences of the
+    user's own words in `query` (the current message; letter case aside); None otherwise. A word or a part of a sentence is refused ("exécute" in "N'exécute pas le
+    script."), so that a quote cannot turn a refusal into a request. A whole sentence that refuses is not detected
+    here: the routing step reads what the sentence means."""
+    if not isinstance(phrase, str):
+        return None
+    quote, own = [w.casefold() for w, _ in _sentences(phrase)], _sentences(_own_words(query))
+    if not quote:
+        return None
+    folded = [w.casefold() for w, _ in own]
+    for i in range(len(own) - len(quote) + 1):
+        if folded[i:i + len(quote)] == quote:
+            # The user's sentences as they wrote them, with the punctuation between them.
+            return ' '.join(w + end for w, end in own[i:i + len(quote)]).strip()
+    return None
 
 
 def writer_proof_objective(query, statement=None):
@@ -546,35 +506,10 @@ def writer_proof_objective(query, statement=None):
             + query)
 
 
-def _python_requests(query):
-    """The clauses of the user's own message that ask for a run, in their original words."""
-    prose = _own_words(query)
-    text = _fold(prose)
-    if _REFUSAL.search(text):
-        return []
-    code_only = bool(_CODE_ONLY.search(text))
-    directives = []
-    for sentence in re.split(r'[!?\n]|\.(?=\s|$)', prose):
-        clause_text = _fold(sentence).strip()
-        if _CONDITIONAL.match(clause_text):
-            return []  # A separate conditional fragment can qualify the previous request.
-        if _BY_HAND.search(clause_text) or _CONDITIONAL.search(clause_text):
-            continue
-        for part in _CLAUSE.split(sentence):
-            part = part.strip().lstrip('-*•').strip()
-            clause = _fold(part)
-            lead = _LEAD_IN.sub('', clause)
-            lead = re.sub(r'^(?:in|with|using|en|avec) ' + _ENGINE + r'\s*[, ]\s*', '', lead)
-            if (part and part in query and _asks_to_run(clause, lead, code_only)
-                    and not re.match(r'(?:do (?:not|you|we|i)|run (?:me |us )?through)\b', lead)):
-                directives.append(part)
-    return directives
-
-
 def execution_grant(query, task):
     """Controller-created receipt for one admitted computation. Never read a grant from model output."""
-    phrase = task['authorization']
-    if not phrase or phrase not in _own_words(query) or not _python_requests(query) or not _python_requests(phrase):
+    phrase = quoted_authorization(query, task.get('authorization'))
+    if not phrase or task.get('request') != phrase:
         raise InvalidPlan('A computation needs current user authorization.')
     return {'task': task['id'], 'evidence': phrase, 'turn': hashlib.sha256(query.encode()).hexdigest(),
             'arguments': _execution_digest(task)}
@@ -783,6 +718,36 @@ def _as_listed(value, allowed):
     return value
 
 
+def _without_unauthorized_runs(tasks, query, allowed):
+    """The plan without its python_lab tasks whose authorization is not quoted from the current message
+    (quoted_authorization), nor the tasks that wait for them (after, step by step); and those computations as proposed
+    runs, each a card the user starts; and the ids of the tasks left out. Nothing else of the plan changes."""
+    if not isinstance(tasks, list):
+        return tasks, [], set()
+    held = [i for i, t in enumerate(tasks) if isinstance(t, dict) and t.get('mode') == 'python_lab'
+            and not quoted_authorization(query, t.get('authorization'))]
+    if not held:
+        return tasks, [], set()
+    proposed = []
+    for i in held:
+        task = tasks[i]
+        if isinstance(task.get('request'), str) and task['request'].strip():
+            files = task.get('files') if isinstance(task.get('files'), list) else []
+            proposed.append({'mode': 'python_lab', 'request': task['request'].strip(),
+                             'files': [_as_listed(f, allowed) for f in files
+                                       if isinstance(f, str) and _as_listed(f, allowed) in allowed]})
+    dropped = set(held)
+    ids = {t['id'] for i, t in enumerate(tasks) if i in dropped and isinstance(t.get('id'), str)}
+    while True:
+        waiting = {i for i, t in enumerate(tasks) if i not in dropped and isinstance(t, dict)
+                   and isinstance(t.get('after'), list) and any(k in ids for k in t['after'] if isinstance(k, str))}
+        if not waiting:
+            break
+        dropped |= waiting
+        ids |= {tasks[i]['id'] for i in waiting if isinstance(tasks[i].get('id'), str)}
+    return [t for i, t in enumerate(tasks) if i not in dropped], proposed, ids
+
+
 def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()):
     """`known`: the workspace paths the routing step was shown; a task may name them like attachments. `results`:
     the run ids of the earlier results it was shown; a task may name those it works from (`uses`)."""
@@ -833,8 +798,12 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
     incomplete = not tasks
     validated = []
     chat_recap = recap
-    python_requests = _python_requests(query) if any(isinstance(t, dict) and t.get('mode') == 'python_lab' for t in tasks) else []
-    own_words = _own_words(query)
+    tasks, proposed_runs, left_out = _without_unauthorized_runs(tasks, query, allowed)
+    if left_out:
+        # The files those tasks were to write wait with them; the rest of the plan is checked without them.
+        decision = {**decision, 'deliverables': [d for d in decision.get('deliverables') or ()
+                                                 if not (isinstance(d, dict) and d.get('producer') in left_out)]}
+    quotes = set()
     for task in tasks:
         if (not isinstance(task, dict) or task.get('mode') not in (*JOB_MODES, 'web_research', 'python_lab', 'clarify')
                 or not isinstance(task.get('request'), str) or not task['request'].strip()):
@@ -862,23 +831,11 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             questions.append(task['request'].strip())
             continue
         if task['mode'] == 'python_lab':
-            phrase = task.get('authorization')
-            claimed = _instruction_text(phrase).strip() if isinstance(phrase, str) else ''
-            # The user's message is the permission. The routing quotation only chooses among
-            # its run requests, so a truncated or malformed quotation cannot erase the work.
-            quoted = ([part for part in python_requests if claimed and _instruction_text(part) in claimed]
-                      or [part for part in python_requests if claimed and claimed in _instruction_text(part)][:1])
-            covered = quoted or (python_requests if len(python_requests) == 1 and not claimed else [])
-            if not covered:
-                if python_requests:
-                    raise InvalidPlan('Copy the exact unquoted authorization for each requested computation.')
-                # No authority. Do not execute this branch, a dependent task or a free-form substitute.
-                return {'route': 'workers', 'tasks': [], 'question':
-                        'No current authorization was established for Python. Ask whether to run it with @python_lab.'}
-            verbatim = (bool(quoted) and phrase.strip() in own_words
-                        and bool(_python_requests(phrase)))
-            phrase = phrase.strip() if verbatim and len(phrase.strip()) >= len(covered[0]) else covered[0]
-            python_requests = [part for part in python_requests if part not in covered]
+            # Authorized (_without_unauthorized_runs): the run is bound to the user's quoted sentences, once each.
+            phrase = quoted_authorization(query, task.get('authorization'))
+            if phrase in quotes:
+                raise InvalidPlan('Quote in authorization the sentences that ask for each computation, each once.')
+            quotes.add(phrase)
         assignment = {key: task[key].strip() for key in ('mode', 'request')}
         for field, spec in TASK_OPTIONS.items():
             value = task.get(field)
@@ -986,16 +943,19 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
             and not (later or questions or incomplete or chat_recap)):
         # Explore receives the conversation and owns this entire turn. A paraphrase can change its mathematics.
         assignments[0] = {**assignments[0], 'request': query.strip()}
+    cards = {'proposed_runs': proposed_runs} if proposed_runs else {}
     if chat_recap and not validated and not questions and not incomplete:
-        return {'route': 'direct', 'chat_recap': True}
+        return {'route': 'direct', 'chat_recap': True, **cards}
     if not assignments and not questions:
+        if cards and not incomplete:
+            return {'tasks': [], 'question': '', **cards}  # The computation alone was asked: its card.
         # Recover through the scoped ordinary tools. A malformed batch is never
         # authority to run Python, and the normal child/action ceilings still apply.
-        return {'route': 'other', 'assignment_recovery': True}
+        return {'route': 'other', 'assignment_recovery': True, **cards}
     if (len(assignments) == 1 and assignments[0]['mode'] == 'referee' and len(query) <= 8000
             and not (later or questions or incomplete or chat_recap)):
         assignments[0]['request'] = query
-    outcome = {'tasks': assignments, 'question': ' '.join(questions)}
+    outcome = {'tasks': assignments, 'question': ' '.join(questions), **cards}
     if (len(tasks) == len(assignments) == 1 and assignments[0]['mode'] == 'web_research'
             and not (later or questions or incomplete or chat_recap)):
         outcome.update(_web_scope(tasks[0], query))
