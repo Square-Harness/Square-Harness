@@ -14,13 +14,14 @@ remarks on something the user had checked, long code, data, plans.
 """
 import csv
 import io
+import json
 import re
 import time
 import unicodedata
 from pathlib import Path
 
 from . import texcheck
-from .tools import CODE, TEXT
+from .tools import CODE, TEXT, schema
 from .writeup import compile_latex, renewing
 
 # The formats a document can have: the text kinds the workspace reads (style and class files apart).
@@ -68,42 +69,44 @@ def instructions(fmt):
             'note in its place. Your final answer is the complete content of the file and nothing else: no '
             'introduction, no closing remark, no code fence around it. Give the document a title in its own syntax '
             '(a # heading, \\title, a comment line) when the format has one: the file is named after it. '
-            'When you left such a TODO note, add after the file one last line that starts with MISSING: and lists '
-            'what is missing, separated by semicolons, each as its kind (proof, reference, value or other), a colon '
-            'and a few words; the harness removes that line and passes it on, so that the missing content can be '
-            'obtained. Leave the line out when nothing is missing.')
+            'Before writing, call report_missing_material for each TODO you need to add. Do not report text the '
+            'user supplied for literal reproduction as a gap. Never append a report to the file.')
 
 
-_MISSING_LINE = re.compile(r'\n[ \t]*MISSING:[ \t]*(?P<items>[^\n]*)\s*\Z')
 NEED_KINDS = ('proof', 'reference', 'value', 'other')
 
 
-def take_needs(answer):
-    """The worker's answer without its closing MISSING line, and what that line lists: [{'kind', 'what'}] (the
-    content the objective asked for and no result gave, which the file marks with a TODO note)."""
-    text = answer.replace('\r\n', '\n').rstrip()
-    found = _MISSING_LINE.search(text)
-    if not found:
-        return answer, []
-    needs = []
-    for item in found.group('items').split(';'):
-        kind, _, what = item.partition(':')
-        if not what.strip():
-            kind, what = 'other', item
-        if what.strip():
-            kind = kind.strip().lower()
-            needs.append({'kind': kind if kind in NEED_KINDS else 'other', 'what': what.strip()})
-    return text[:found.start()], needs
+def missing_schema():
+    return schema('report_missing_material', 'Tell the Assistant what the document lacks. Then write the file with '
+                  'a TODO in its place. Only for requested material absent from your sources.',
+                  {'kind': {'type': 'string', 'enum': list(NEED_KINDS)}, 'what': {'type': 'string'}},
+                  ['kind', 'what'])
+
+
+def report_missing(needs, arguments):
+    """Record a writer's hand-back separately from the file. No line of user content is a control message."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return 'Tool error: expected a JSON object.'
+    if (not isinstance(arguments, dict) or arguments.get('kind') not in NEED_KINDS
+            or not isinstance(arguments.get('what'), str) or not arguments['what'].strip()):
+        return 'Tool error: give the kind and a brief description of the missing material.'
+    item = {'kind': arguments['kind'], 'what': arguments['what'].strip()}
+    if item not in needs:
+        needs.append(item)
+    return 'Recorded. Write the document with a TODO where this material belongs.'
 
 
 def take_document(answer, fmt):
     """The file in the worker's answer, and its format: a FORMAT line (chosen by the worker) is removed, and so is
     a single code fence around the whole file."""
     text = answer.replace('\r\n', '\n')
-    declared = _FORMAT_LINE.match(text)
+    declared = _FORMAT_LINE.match(text) if not fmt else None
     if declared:
         text = text[declared.end():]
-        fmt = fmt or valid_format(declared.group(1))
+        fmt = valid_format(declared.group(1))
     fenced = _FENCE.match(text)
     if fenced:
         text = fenced.group('body')

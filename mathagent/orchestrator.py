@@ -30,7 +30,7 @@ from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
 from .call_policy import CallContextError, REPETITION_RECOVERY, allocate_call, fit_replay, prefer_different_upstream
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
 from .router import (DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
-                     effort_for, previous_web_context, previous_web_objective)
+                     WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
 from . import charts, memory, self_knowledge, texcheck
@@ -310,11 +310,12 @@ def background_policy(names):
                      + ' work only when the user asks in words (' + ', '.join(planned) + ')'
                      + ('; a proposal keeps its skill.' if 'start_run' in names else '.'))
     # The proof guard for scheduled work (gui/runs.bound_proof): said whatever the tools, it is what the user sees.
-    parts.append('\n\nA scheduled document or revise that waits for a Proof is started by the controller, with that '
+    parts.append('\n\nA scheduled document, revision or write-up that waits for a Proof is started by the controller, with that '
                  'proof, when the review of the proof found no issue. When the proof was not validated, that work '
                  'waits for the user and the work status line says so: tell the user what the Proof found, that the '
                  'file is unchanged, and that they can leave it as it is, ask for the proof again, or ask to have what '
-                 'was found written in, marked as not reviewed.'
+                 'was found written in, marked as not reviewed. If a prerequisite failed and success was required, '
+                 'the work is blocked. Never offer Run now for a blocked task.'
                  + (' Start it with start_run only when they ask for that.' if 'start_run' in names else '') + '\n')
     return ''.join(parts)
 
@@ -395,8 +396,6 @@ EXCERPT_NOTE = ('This archived worker result is an excerpt of longer sandbox out
 # as the user reads it on the card and above the reviewed text. Other values are unclassified.
 # Budget stops of a worker (Proof and the research runners): the selected skill ended without its result.
 BUDGET_STOPS = ('budget_exhausted', 'budget_violation', 'attempts_exhausted')
-# The result statuses with which each worker reports that it did what was asked.
-WORKER_SUCCESS = ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
 PROOF_OUTCOMES = {'proved': 'Model-reviewed proof', 'refuted': 'Model-reviewed refutation (counterexample)'}
 # The project's earlier records go to the system message under this label, never as a user
 # message before the request: a model took an earlier record there for the current request.
@@ -738,7 +737,7 @@ PLANNED_TOOLS = ('propose_run', 'start_run', 'schedule_run', 'cancel_run')
 DUE_NOTE = ('Scheduled work is due. Start it now with start_run, writing in request what it needs from these '
             'results. It keeps its skill.')
 EXACT_NOTE = 'Started by the controller as it was scheduled.'
-# A scheduled document or revise that waits for a Proof is bound to it (gui/runs.bound_proof): the controller starts it
+# A scheduled document, revision or write-up that waits for a Proof is bound to it (gui/runs.bound_proof): the controller starts it
 # with that proof in its request, the Assistant never rewrites it. The same sentence serves _validate_delegate. The
 # writer receives the whole text and chooses what enters the file (a Proof also says how it read the request, which
 # a paper rarely needs); what it may not do is change the mathematics or add its own.
@@ -1967,6 +1966,14 @@ class Orchestrator:
         return writer_needs_proof(self.state['query'])
 
     def _writer_proof_child(self):
+        route = self.state.get('proof_routing') or {}
+        needed = {key for t in route.get('later', []) if t['mode'] in ('document', 'revise', 'writeup')
+                  for key in t.get('after', [])}
+        if needed:
+            calls = {f"{self.state['id']}_routed_{i}" for i, t in enumerate(route['tasks']) if t.get('id') in needed}
+            runs = {run for t, run in zip(route['later'], self.state.get('later_runs') or []) if t.get('id') in needed}
+            return next((c for c in self.state['children'] if c['action']['mode'] == 'prove'
+                         and (c.get('call_id') in calls or c.get('run') in runs)), None)
         from .proof_routing import writer_proof_objective
         # The Proof planned for the writer, by its exact objective: the one the routing step's decision kept
         # (writer_proof: its own statement, then the request), or the request alone when no proof was planned.
@@ -1980,7 +1987,7 @@ class Orchestrator:
         from .router import reviewed_proof
         return reviewed_proof(child.get('result')) if child and child.get('status') == 'complete' else ''
 
-    def _validate_delegate(self, args):
+    def _validate_delegate(self, args, *, planned=False):
         keys = set(args) - {'format', 'target'}
         if args.get('mode') == 'web_research' and type(args.get('continues_web_topic')) is bool:
             keys.discard('continues_web_topic')
@@ -2058,6 +2065,8 @@ class Orchestrator:
                 # These are controller-owned conversation artifacts, not general workspace reads.
                 sandbox_files.add(filename)
                 continue
+            if args['mode'] == 'prove' and not self._designated(filename):
+                raise UndesignatedFile(f'Confirm that {filename} contains the intended statement before starting Proof.')
             if source_suffix(filename) in OFFICE_SUFFIXES:
                 raise ValueError(f'{filename} is a Word or Excel file. Workers read text, LaTeX and PDF sources. The '
                                  'Assistant reads Office files itself, in an ordinary message without a selected worker.')
@@ -2076,7 +2085,7 @@ class Orchestrator:
             raise ValueError(wait)
         if target is not None:
             args['files'] = list(dict.fromkeys([target, *args['files']]))  # the worker reads the file it changes
-        if args['mode'] in ('document', 'revise'):
+        if args['mode'] in ('document', 'revise') and not planned:
             from .proof_routing import writer_needs_proof
             if self._writer_needs_proof():
                 objective = self.state['query']
@@ -2128,6 +2137,17 @@ class Orchestrator:
         named, excluded = named_explore_sources(workspace, query, known)
         if relative in excluded or path in workspace.excluded_files or supporting_file(query, relative, known):
             raise ValueError(f'{relative} is excluded or is supporting material for this request.')
+        # A writer can hand back a fresh, possibly numbered output. Its exact saved version is a
+        # revision target in its own right, even when the user's attachments were only inputs.
+        gaps = self.state.get('document_gaps') or {}
+        if relative == gaps.get('document'):
+            receipt = next((c.get('document_result') for c in self.state['children']
+                            if c['id'] == gaps.get('child_id') and c['action']['mode'] == 'document'), None)
+            if receipt and receipt.get('after_sha') and receipt['outputs'].get('document') == relative:
+                if hashlib.sha256(path.read_bytes()).hexdigest() != receipt['after_sha']:
+                    raise ValueError(f'{relative} changed after it was written. Ask before revising it.')
+                args['target'] = relative
+                return relative
         if stated and relative != stated:
             raise ValueError(f'The request identifies {stated} as the file to change.')
         if relative not in named:
@@ -2341,7 +2361,8 @@ class Orchestrator:
 
     def _child(self, pending, args, *, shared_proof_objective=None, fresh=False):
         child = next((item for item in self.state['children'] if item['id'] == pending['child_id']), None)
-        files = self._worker_files(args)
+        # A graph action was already checked against its exact file set. Its brief may now contain results.
+        files = list(args['files']) if pending.get('plan_id') else self._worker_files(args)
         if child is not None:
             if args['mode'] == 'check' and child['status'] == 'pending' and not child.get('job_id'):
                 child['action']['files'] = files
@@ -2895,6 +2916,15 @@ class Orchestrator:
             self.state.setdefault('web_evidence', []).extend(fresh)
         return bool(fresh)
 
+    def _delivery_pending(self):
+        """The Assistant must account for work handed back, even after a successful sibling or a repair.
+
+        The flags describe the original hand-back. The final synthesis reads the subsequent results to
+        distinguish delivered files from remaining gaps. It must not be bypassed by a single worker's reply.
+        """
+        decision = self.state.get('proof_routing') or {}
+        return bool(self.state.get('document_gaps') or decision.get('undelivered') or decision.get('unrunnable'))
+
     def _append_result(self, pending, result, extra=None):
         value = result.get('result') or {}
         # A write-up that stopped for missing material goes back to the main agent once in a turn; the second time,
@@ -2903,9 +2933,10 @@ class Orchestrator:
         if handed_back:
             result = dict(result, next_step=WRITEUP_HAND_BACK)
         if (result.get('mode') == 'document' and isinstance(value, dict) and value.get('document') and value.get('needs')
-                and not self.state.get('document_gaps') and not self.state.get('force_final')):
+                and not self.state.get('document_gaps')):
             # A document written with content marked as missing goes back to the main agent, once in a turn.
-            self.state['document_gaps'] = {'needs': copy.deepcopy(value['needs']), 'open': True}
+            self.state['document_gaps'] = {'needs': copy.deepcopy(value['needs']), 'document': value['document'],
+                                           'child_id': result.get('child_id')}
             result = dict(result, next_step=DOCUMENT_HAND_BACK)
         message = {'role': 'tool', 'tool_name': pending['call']['function']['name'],
                    'tool_call_id': pending['call']['id'], **(extra or {}), 'content': json.dumps(result, ensure_ascii=False)}
@@ -2926,7 +2957,13 @@ class Orchestrator:
             self.state['force_final'] = True
             self._warning('The selected operation cannot continue with unchanged inputs. Reporting saved findings and the concrete blocker.')
         required = self._required_worker(pending)
-        if required is not None and not handed_back:
+        # Another document in this batch may still return missing material. Do not close its recovery
+        # path just because a sibling finished first. Execution, budget and proof stops still apply.
+        finish = not self._delivery_pending() and not any(
+            c['action']['mode'] == 'document' and (c.get('status') in ('running', 'pending')
+                                                    or (c.get('result') or {}).get('needs'))
+            for c in self.state['children'])
+        if required is not None and not handed_back and finish:
             # An explicit document request has one durable reading/checking plan.
             # Synthesize its saved result, including pending coverage, instead
             # of starting another whole-manuscript scan in the parent.
@@ -2949,16 +2986,15 @@ class Orchestrator:
                 self.state['required_failed'] = 'prove'
         if handed_back:
             self._warning(WRITEUP_NEEDS)
+        if not finish:
+            return
         if result.get('mode') in ('writeup', 'summarize') and isinstance(value, dict) and value.get('answer') and not handed_back:
             # A delivered document ends the turn: the user writes up results they checked, so no
             # critique of it and no second version; its ready message is the reply.
             self.state['force_final'] = True
             # An earlier hand-back's "needs more material" is no longer true once a document is written.
             self.state['warnings'] = [w for w in self.state['warnings'] if w != WRITEUP_NEEDS]
-        gaps = self.state.get('document_gaps') or {}
-        if gaps.get('open') and result.get('mode') == 'document' and 'next_step' in result:
-            gaps['open'] = False  # this result opened the hand-back: the Assistant keeps its tools for it
-        elif (result.get('mode') in ('document', 'tikz') and isinstance(value, dict) and value.get('document')
+        if (result.get('mode') in ('document', 'tikz') and isinstance(value, dict) and value.get('document')
                 and not (self.state.get('proof_routing') or {}).get('later')):
             # A saved document holds the detailed answer: the reply is a short recap of it, written now,
             # with no further work and no second version.
@@ -3159,9 +3195,10 @@ class Orchestrator:
 
     def _document_delivered(self):
         """A write-up or summary of this turn delivered a document (its message is in its result)."""
-        return any(c['action']['mode'] in ('writeup', 'summarize') and c['status'] == 'complete'
-                   and (c.get('result') or {}).get('answer') and not _needs_input(c.get('result'))
-                   for c in self.state['children'])
+        return not self._delivery_pending() and any(
+            c['action']['mode'] in ('writeup', 'summarize') and c['status'] == 'complete'
+            and (c.get('result') or {}).get('answer') and not _needs_input(c.get('result'))
+            for c in self.state['children'])
 
     def _review_offer(self):
         """The turn's last worker when it is a write-up that delivered its document and asks whether to review it,
@@ -3183,7 +3220,7 @@ class Orchestrator:
         decision = self.state.get('proof_routing') or {}
         children = self.state['children']
         last = children[-1] if children else None
-        if (last is not None and last['action']['mode'] == 'writeup' and last['status'] == 'complete'
+        if (not self._delivery_pending() and last is not None and last['action']['mode'] == 'writeup' and last['status'] == 'complete'
                 and isinstance(last.get('result'), dict)
                 and not any(c is not last and c.get('batch_id') == last.get('batch_id') for c in children)
                 and not any(decision.get(key) for key in ('later', 'question', 'assignment_recovery'))):
@@ -3381,6 +3418,14 @@ class Orchestrator:
                        'status': 'complete', 'child_id': child['id'], 'batch_id': child.get('batch_id')}
             self._append_result(pending, receipt, extra={'work_update': rid, 'for_call': update.get('call')})
 
+    @staticmethod
+    def _due_entry(update, action):
+        # Keep identical bindings on a wake and on a fresh start from a card.
+        return {'run': update['run'], 'skill': action['mode'], 'action': copy.deepcopy(action),
+                'exact': bool(update.get('exact') or update.get('proof') or update.get('plan_id')), 'held': None,
+                **{k: copy.deepcopy(update[k]) for k in ('plan_id', 'inputs', 'requires', 'proof', 'proof_override',
+                                                         'reason', 'web_restriction') if k in update}}
+
     def _record_due(self, update):
         """A scheduled run of this chain is due (3.2): a read_result call and its receipt (the saved request and the
         outcomes of the runs it waited for), and an entry in ``state['due']`` that start_run, a binding delegation or
@@ -3407,10 +3452,7 @@ class Orchestrator:
             due = self.state.setdefault('due', [])
             if not any(entry.get('run') == rid for entry in due):
                 # A writer bound to a Proof is started by the controller, with that proof (_start_planned_child).
-                bound = update.get('proof') if isinstance(update.get('proof'), dict) else None
-                due.append({'run': rid, 'skill': action.get('mode'), 'action': copy.deepcopy(action),
-                            'exact': bool(update.get('exact')) or bound is not None, 'held': None,
-                            **({'proof': copy.deepcopy(bound), 'reason': 'due'} if bound is not None else {})})
+                due.append(self._due_entry(update, action))
             self._save()
         self.emit('result', message['content'])
 
@@ -3429,6 +3471,26 @@ class Orchestrator:
                     self._save()
                 self._warning(f'Scheduled work {entry["run"]} could not start: {exc}')
 
+    def _attach_inputs(self, task, runs, required=()):
+        """Use saved outputs for both earlier turns and predecessors of this plan."""
+        read = getattr(self.agent, 'used_result', None)
+        used = []
+        for run in runs:
+            found = read(run) if callable(read) else None
+            if not found or not (found.get('text') or '').strip():
+                if run in required:
+                    raise ValueError(f'Required result {run} could not be read.')
+                continue
+            if found.get('mode') == 'prove' and found.get('accepted') and task['mode'] in ('revise', 'document', 'writeup'):
+                prefix = REVIEWED_PROOF
+            elif found.get('mode') == 'prove' and not found.get('accepted'):
+                prefix = USED_UNREVIEWED.format(run=run, status=found.get('status') or 'unknown')
+            else:
+                prefix = USED_RESULT.format(skill=found.get('skill'), run=run, outcome=found.get('outcome'))
+            task['request'] += prefix + found['text']
+            used.append(run)
+        return used
+
     def _start_planned_child(self, rid, request=None, pending=None):
         """Start a planned record as a child of this step (start_run, an exact start, the fallback): its saved action,
         with ``request`` as its brief when given; never answered by a cached child, never validated again (its skill
@@ -3439,6 +3501,8 @@ class Orchestrator:
         if entry is None:
             raise ValueError(f'Run {rid} is not startable in this step.')
         action = copy.deepcopy(entry.get('action') or {})
+        if entry.get('plan_id'):
+            request = None  # The graph was validated with this objective and these input bindings.
         args = {**action, 'request': request or action.get('request') or ''}
         args.setdefault('files', [])
         args.setdefault('reason', 'Scheduled or proposed work, started.')
@@ -3456,11 +3520,17 @@ class Orchestrator:
                 args['request'] = saved + REVIEWED_PROOF + (bound.get('text') or '')
             else:
                 first = (getattr(self, 'run_tools', None) or {}).get('step_kind') == 'first'
-                released = entry.get('reason') == 'due' or (first and entry.get('reason') == 'proof_not_accepted')
+                released = entry.get('proof_override') or (first and entry.get('reason') == 'proof_not_accepted')
                 if not released:
                     raise ValueError(PROOF_HELD.format(run=rid))
                 args['request'] = (saved + UNREVIEWED_PROOF.format(status=bound.get('status') or 'unknown')
                                    + (bound.get('text') or '(the Proof returned no text)'))
+
+        inputs = {'mode': args['mode'], 'request': ''}
+        if entry.get('inputs'):
+            self._attach_inputs(inputs, entry['inputs'], entry.get('requires') or ())
+            if args['mode'] != 'python_lab':
+                args['request'] += inputs['request']
 
         def drop():
             self.state['due'] = [e for e in self.state.get('due') or [] if e.get('run') != rid]
@@ -3488,9 +3558,14 @@ class Orchestrator:
         if blocker:
             drop()
             return self._blocked_result(blocker)
+        if entry.get('plan_id'):
+            holder['plan_id'] = entry['plan_id']
         child = self._child(holder, args, fresh=True)
         with self._state_lock:
             child['start'] = rid
+            if args['mode'] == 'python_lab' and inputs['request']:
+                # Keep the authorized objective byte-for-byte identical. The inputs are data, not a new task.
+                child['context']['prerequisites'] = inputs['request']
             child['status'] = 'running'
             child.setdefault('call_id', call_id)
             self._save()
@@ -3601,7 +3676,7 @@ class Orchestrator:
             while self._call_room() or final_rescue:
                 final_rescue = False
                 # While work is due, a predecessor's result is not answered verbatim: the due work starts first (3.4).
-                qualified = None if self.state.get('due') else (
+                qualified = None if self.state.get('due') or self._delivery_pending() else (
                     self._qualified_reference_answer() or self._document_answer()
                     or self._revision_answer() or self._single_worker_answer() or self._proof_answer())
                 if qualified is not None:

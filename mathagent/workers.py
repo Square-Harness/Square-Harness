@@ -428,7 +428,8 @@ def run_worker(host, parent, budget, action, child, save):
             if (len(pending) == 1 and pending[0]['action']['mode'] == 'web_research'
                     and (parent.state.get('proof_routing') or {}).get('web_answer')
                     and len(parent.state['children']) == 1 and (parent.state.get('proof_routing') or {}).get('tasks')
-                    and not any(parent.state['proof_routing'].get(k) for k in ('later', 'question', 'assignment_recovery', 'chat_recap'))):
+                    and not any(parent.state['proof_routing'].get(k) for k in
+                                ('later', 'question', 'assignment_recovery', 'chat_recap', 'undelivered', 'unrunnable'))):
                 reserve = 0  # The checked whole-turn web answer is delivered verbatim.
             elif is_ds4(parent.agent) or any(c['action']['mode'] == 'web_research' for c in pending):
                 # Give small explicit totals room for a worker as well as its reply.
@@ -460,7 +461,10 @@ def run_worker(host, parent, budget, action, child, save):
         answer_id = str(uuid.UUID(child['id'].removeprefix('child_')))
     use_original = (mode in ('writeup', 'summarize') and (parent.state.get('proof_routing') or {}).get('route') != 'workers') or (
         mode == 'literature' and parent.state.get('required_mode') == 'literature')
-    native_request = context['query'] if use_original else child.get('shared_proof_objective', action['request'])
+    # A fresh step can start a scheduled writer without the original routing state. Its saved action
+    # already carries the bound proof, including its review status.
+    native_request = (context['query'] if use_original and not child.get('start')
+                      else child.get('shared_proof_objective', action['request']))
     if native and (not isinstance(native, str) or not _ID.fullmatch(native)):
         raise ValueError('Invalid native worker job ID')
     if kind in ANSWER_MODES:
@@ -497,6 +501,13 @@ def run_worker(host, parent, budget, action, child, save):
                       else child.get('revision_result') if mode == 'revise' else None)
     if saved_document:
         # The file was saved before an interruption: it is the result, never written a second time.
+        try:
+            _verify_publication(root, saved_document['outputs'], saved_document)
+        except (ValueError, OSError) as exc:
+            host.update_card(child, status='failed', outcome=str(exc), error=str(exc))
+            host.saved()
+            return {'status': 'failed', 'answer': str(exc), 'warnings': [str(exc)],
+                    'error': worker_error(exc, mode), 'job_id': None}
         host.update_card(child, status='done', outcome=saved_document['outcome'], native_status=saved_document['result']['status'],
                          outputs=saved_document['outputs'], job_id=None)
         host.saved()
@@ -535,6 +546,8 @@ def run_worker(host, parent, budget, action, child, save):
     agent.workspace.pin_files(local_files, selected_only=selected_only)
     sandbox_error, unanswered = None, False
     numerical_assignment = routed_python_task(parent.state, action)
+    if mode == 'python_lab' and context.get('prerequisites'):
+        goal += context['prerequisites']
     if mode in USER_MODES:
         # Failures are raised inside the worker's try below, so the card reports them.
         selected = parent.state.get('required_mode') == mode
@@ -1132,8 +1145,17 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             emit('notice', 'Drawing the figure' if figure else 'Writing the document')
         emit(kind, value)
 
-    answer = agent.run(goal, steps, fresh=True, recover_empty_tool_answer=True, replay_private=True)
-    schemas = agent.workspace.schemas
+    needs = []
+    schemas, execute = agent.workspace.schemas, agent.workspace.execute
+    if not figure:
+        agent.workspace.schemas = lambda: schemas() + [documents.missing_schema()]
+        agent.workspace.execute = lambda name, arguments, **options: (
+            documents.report_missing(needs, arguments) if name == 'report_missing_material'
+            else execute(name, arguments, **options))
+    try:
+        answer = agent.run(goal, steps, fresh=True, recover_empty_tool_answer=True, replay_private=True)
+    finally:
+        agent.workspace.schemas, agent.workspace.execute = schemas, execute
     agent.workspace.schemas = lambda: []  # continuations and repairs only write
     compiled = None
     try:
@@ -1148,9 +1170,6 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         truncated = agent.last_stats.get('done_reason') == 'length'
         if agent.last_stop_reason and not truncated:
             raise ValueError(agent.last_stop_reason)
-        needs = []
-        if not figure:
-            answer, needs = documents.take_needs(answer)  # what the file marks as missing (documents.instructions)
         text, fmt = (tikz.take_figure(answer), 'tex') if figure else documents.take_document(answer, fmt)
         if not text.strip():
             raise ValueError('The worker returned no figure' if figure else 'The worker returned no document')
@@ -1198,13 +1217,13 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
                   'child_id': child['id'], 'path': path.relative_to(root).as_posix(), 'format': fmt,
                   'created': _now(), 'request': action['request'], 'after_sha': revisions.sha256(data),
                   'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None, 'warnings': warnings}
+        if needs:
+            record['needs'] = needs
         revisions.save_version(root, host.chat_id, record, after=data, after_pdf=pdf)
         with state_lock:
             child['creating_document'] = record['id']
             save()
         result = _publish_document(root, host, child, record, state_lock, save)
-    if needs and isinstance(result[0], dict):
-        result[0]['needs'] = needs  # the Assistant obtains what it can and has the file completed (DOCUMENT_HAND_BACK)
     if pdf is not None and result[0]['outputs'].get('pdf'):
         from .gui import texsync
         try:
@@ -1212,6 +1231,18 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         except (ValueError, OSError):
             pass  # The map is a cache. The saved source and PDF are already durable.
     return result
+
+
+def _verify_publication(root, outputs, record):
+    """Resume must not present an old receipt as a file the user can still open."""
+    from .tools import Workspace
+    for key, digest in (('document', 'after_sha'), ('pdf', 'after_pdf_sha')):
+        if not outputs.get(key) or not record.get(digest):
+            continue  # Older checkpoints did not keep a digest.
+        path = Workspace(root).path(outputs[key], pdf=key == 'pdf')
+        if (path != Path(root).resolve() / outputs[key] or not path.is_file()
+                or path.stat().st_size > revisions.MAX_BYTES or revisions.sha256(path.read_bytes()) != record[digest]):
+            raise ValueError(f'{outputs[key]} changed or disappeared after publication. No file was replaced.')
 
 
 def _publish_document(root, host, child, record, state_lock, save):
@@ -1248,6 +1279,10 @@ def _publish_document(root, host, child, record, state_lock, save):
                     outputs.pop('pdf')
         revisions.update(root, host.chat_id, record['id'], kind='create', warnings=warnings,
                          after_pdf_sha=record.get('after_pdf_sha') if 'pdf' in outputs else None)
+    elif record['kind'] == 'create':
+        _verify_publication(root, outputs, record)
+    else:
+        raise ValueError('The saved version does not belong to a document creation.')
     text, fmt = data.decode('utf-8'), record['format']
     lines = text.count('\n')
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
@@ -1263,9 +1298,12 @@ def _publish_document(root, host, child, record, state_lock, save):
                   'neither gives (the document has them). Its outline:\n' + documents.outline(text, fmt))
     result = {'status': 'partial' if warnings else 'complete', 'answer': answer, 'job_id': None, 'warnings': warnings,
               'document': outputs['document'], 'outputs': outputs}
+    if record.get('needs'):
+        result.update(status='partial', needs=copy.deepcopy(record['needs']))
     with state_lock:
         # Saved before the card: an interruption from here on reuses the file instead of writing another.
-        child['document_result'] = {'outputs': outputs, 'outcome': outcome, 'result': copy.deepcopy(result)}
+        child['document_result'] = {'outputs': outputs, 'outcome': outcome, 'result': copy.deepcopy(result),
+                                    'after_sha': record['after_sha'], 'after_pdf_sha': record.get('after_pdf_sha')}
         child.pop('creating_document', None)
         save()
     return result, outcome

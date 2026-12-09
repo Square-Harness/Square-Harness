@@ -99,6 +99,17 @@ def reviewed_proof(result):
     return ''
 
 
+# The result statuses with which each worker reports that it did what was asked.
+WORKER_SUCCESS = ('complete', 'candidate_complete', 'reviewed', 'answered', 'listed')
+
+
+def evidence_ready(mode, value):
+    """Whether a task produced a successful result for a strict dependency."""
+    if mode == 'prove':
+        return bool(reviewed_proof(value))
+    return isinstance(value, dict) and not value.get('error') and value.get('status') in WORKER_SUCCESS
+
+
 # The workers that write files: which one, and where what it writes comes from. One text for the routing step and
 # the Assistant, so that the two never disagree. It states principles: no wording to look for, no example request.
 WRITING_SCOPE = """Four workers write files, and they only write: none of them proves, searches, computes or checks.

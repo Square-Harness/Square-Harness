@@ -181,13 +181,19 @@ time an interrupted call kept writing its saved stream, never the hours the
 program was stopped. SIGTERM and terminal hangup request the
 same saved shutdown as Ctrl+C.
 
-For DS4 conversations, a short routing decision distinguishes very elementary
-facts (such as expanding a square) from nontrivial proof requests. The latter
-start the saved Proof workflow before the Assistant attempts an argument.
-Explicit mode selections take priority, and a request to use the raw model
-directly is respected. The routing decision and its usage are saved with the
-turn; resuming does not create a second completed Proof job. A malformed or invalid
-routing decision pauses the work instead of authorizing an unchecked direct proof.
+In a hosted conversation the selected model decides which jobs your request
+needs. If the model supports it, a text-only classification and an automatic
+check of the proof target skip the separate reasoning step. When the model
+asks to inspect a file, receives images or corrects a plan, it uses the
+selected reasoning level. This shortcut applies only
+to routing. You can still select a skill explicitly or ask for a direct reply.
+
+The Assistant can answer elementary questions itself. A nontrivial proof
+request goes to Proof. The decision and its usage are saved with the turn.
+If the plan remains invalid after correction, the work pauses before an
+unchecked proof can be given. You can see which jobs wait for which results
+under [Following agents in a conversation](#following-agents-in-a-conversation).
+
 When the model provider is busy and the routing call cannot get an answer within
 about 20 seconds, the message is answered directly instead (the Assistant can still
 start Proof or another workflow itself), and a notice says so; if that turn is
@@ -605,6 +611,10 @@ preview to return to the inspected files.
   in row 1 and the checked total in its own row, and for compatible two-column
   tables a bar chart. **Show all rows** reads the rest of a long table.
   Formula values read from an existing workbook are its saved values.
+  For an Excel selection that fits on one page and contains no formulas,
+  the Assistant can also read a summary of each numeric column. It gives the
+  range, count, sum, mean and both sample and population standard deviations.
+  A column with gaps or mixed data below its heading gets no summary.
 - **Word.** Read paragraphs and tables from .docx. To generate a document,
   attach a template with placeholders such as {{meeting_date}}. The finished
   file keeps the template's styles. The preview shows its text and tables in
@@ -917,13 +927,12 @@ Markdown and text, code (Python, Julia, Rust, C and C++, R, MATLAB, JavaScript,
 shell) and data files. Folders with saved file-type restrictions keep those
 choices. In an older restricted folder the new code group requires explicit
 permission through `POST /api/settings`. Explicitly attached files stay
-available to their conversation and its fresh review. Ask the
-Assistant to save text from the conversation ("save this as notes.tex") and it
-shows the file and its diff for your approval; it does not replace an existing
-file unless your message names it, and it never writes because a document or web
-page asks. To compose a document, ask for a write-up or a document; to change a
-file, ask for the change (see **Revise**). When approving
-a file edit, SH refuses the write if the file changed since the displayed diff.
+available to their conversation and its fresh review. You can ask Document
+to save text from the conversation as a new file, including an exact copy.
+If the name is taken, it numbers the new file. To change an existing file,
+ask for the change (see **Revise**). When the Assistant uses the file approval
+dialog, check the diff before approving it. SH refuses the write if the file
+has changed since the displayed diff.
 Chat mathematics and sidebar previews use supported macros from your requests,
 attachments, your LaTeX macros (under **Memory**), selected writing style and an unambiguous saved
 template. Request and attachment notation outrank personal defaults. Use
@@ -945,10 +954,11 @@ they work: **Pause** (or **Resume**) and **Stop**, on the right of the text box,
 control them with the rest of the conversation's work. A job's card keeps **Cancel** while it waits for a free slot, whoever started
 it. A job that must write a file another job of the conversation is writing
 waits for it, and its card says which job it waits for. Work that has not started
-has a card too: a proposed job (the Assistant suggests it and waits for you) shows
-**Start now**, **Start after the current work** and **Dismiss**; a scheduled job
-(it starts by itself after other work) says what it waits for and shows **Run now**
-and **Cancel**. When a scheduled job starts, a line in the conversation says so.
+has a card too. A proposed job waits for you and offers **Start now**,
+**Start after the current work** when there is other work, and **Dismiss**.
+A scheduled job says what it waits for. You can **Cancel** it. Its card
+offers **Run now** when the job can start. When it starts, a line in the
+conversation says so.
 The Assistant's status says **Answering** only while it writes; otherwise
 it says what the jobs are doing ("Proof running", "2 jobs running", "Scheduled").
 A model step that answers an earlier message is labelled with that message.
@@ -1139,23 +1149,27 @@ message that declines it ("do not run code", "by hand").
 5. **Proposals.** The Assistant can propose a job instead of starting it: its
    card offers **Start now**, **Start after the current work** and **Dismiss**.
    A proposal lasts until you start other work; a question does not end it.
-6. **Scheduled work.** "When the proof is done, write it up" schedules the
-   write-up after the proof: its card says what it waits for, **Run now** starts
-   it at once and **Cancel** drops it. A message that needs several jobs in
-   order gets the later ones as scheduled cards at once. A scheduled job starts
-   by itself when the job it waits for ends, even if that job failed (the
-   Assistant knows what failed); it keeps waiting while that job is paused; if
-   you stopped that job, it waits for you. One exception: a change to a file
-   (or a new document) that waits for a proof gets that proof only when its
-   review found no issue, word for word. When the proof was not validated, the
-   card says so and waits for you: the file is unchanged, the Assistant tells
-   you what the Proof found, and you can leave the file as it is, ask for the
-   proof again, or have what was found written in, marked as not reviewed
-   (**Run now**, or say so). **Stop** stops scheduled jobs too
-   and leaves proposals open. **Run now** keeps the model and reasoning level
-   chosen when you scheduled the job. Cancelling a queued start leaves your
-   other questions in the queue. A job you start stays on its card. The
-   queue and Up-arrow history show only your messages.
+6. **Scheduled work.** Suppose you ask the Assistant to check a reference,
+   use it to prove a lemma, then add the proof to your notes. Proof waits
+   for the reference check and the edit waits for Proof. A separate request
+   to list typos can run alongside the reference check.
+
+   A job that can report a failed check may still run after that check ends.
+   A job that needs a successful check stays blocked if the check fails.
+   The same goes for jobs that depend on the blocked job. **Run now** cannot
+   skip a required result. You can cancel the blocked work and ask again
+   with the missing material.
+
+   A writer waiting for a proof receives the reviewed text when the review
+   found no issue and Proof established the claim. Otherwise the file stays
+   unchanged. If the job allows unreviewed findings, you can choose **Run now**
+   to include them, labelled as unreviewed. If it requires an accepted proof,
+   that option is unavailable.
+
+   Pausing a job keeps dependent work waiting. **Stop** also stops scheduled
+   work and leaves proposals open. A job you start keeps its original card,
+   model and reasoning level. Cancelling a queued start leaves your other
+   questions in the queue. The queue and Up-arrow history show only your messages.
 7. **Files.** Two jobs that write the same file take turns.
 
 If you ask how to prove a specific proposition in your draft, the Assistant
@@ -2203,12 +2217,13 @@ document or the cells of a workbook you attach in place: for a corrected
 workbook the Assistant builds a new one from the cells it read. Mathematical articles, lecture
 notes, exercise sheets and slides use **Write-up**.
 
-The Document worker only writes: it reads your files but cannot search, prove
-or compute. A proof, a reference or a computed result that the document is to
-contain is obtained first, by the skill you would get if you asked for it in
-the conversation (see the table under Revise), and the worker writes from that
-result; where one is still missing, it puts a TODO note instead of writing it
-unchecked.
+Document writes from your material and the results of earlier jobs. It can
+read files. Other skills supply proofs, references and calculations (see the
+table under Revise). If material is missing, Document can leave a TODO and
+tell the Assistant separately. The Assistant can then look for a source or
+obtain a requested calculation and have Revise fill the gap in the saved file.
+For a missing proof it offers to start Proof. A line of your text beginning
+with `MISSING:` remains part of the document.
 
 You can request a particular filename and format, including a quoted name
 with spaces. A request that names the file to save ("write a script that
@@ -2330,7 +2345,8 @@ is to write as it would plan the same request asked in the conversation: what
 needs another skill runs first, and the revision waits for its result and
 writes it into the file. "Complete the missing proof of Lemma 2 in notes.tex"
 or "add the path to prove Proposition 2 at the end of my notes" starts a Proof,
-and the revision writes the proof in once it returns.
+and the revision can insert it once Proof establishes the claim and its
+review finds no issue.
 
 | The change needs | Produced first by |
 |---|---|

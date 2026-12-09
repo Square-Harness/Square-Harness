@@ -2,42 +2,43 @@
 
 ## Unreleased
 
-- The choice between a write-up, a document, a figure and a change to a file follows one set of principles, read by
-  the routing step and the Assistant, and the routing step now reasons before it decides. A document with no stated
-  format is written in Markdown. Corrections you pick from an earlier typo check or review are applied without
-  running that check again. A file is asked for in LaTeX or as ".tex" with the same result.
+- Independent jobs can run together. Each later job waits for the results it uses. If a proof needs a
+  verified reference, the reference check must succeed before Proof starts. A failed requirement also
+  blocks the jobs that depend on it. **Run now** cannot bypass that requirement.
+- The routing step uses the selected model. When supported, text-only classification and automatic
+  checks of a proof target skip the separate reasoning step. Images, model-requested inspections and
+  corrections use the selected reasoning level.
+- The routing step and the Assistant share the same rules for choosing a write-up, a document, a figure or
+  a change to a file. You can apply selected corrections from an earlier review without repeating the review.
 - A write-up asked for with nothing but its subject ("a LaTeX document on Fourier series") is written instead of
   failing for lack of material; what it would need and you did not give (a proof, a reference) is asked for.
-- A scheduled edit that waits for a proof gets that proof only when its review found no issue, word for word. When
-  the proof was not validated, the edit waits for you: the Assistant says what the Proof found and that the file is
-  unchanged, and you choose to leave it, to ask for the proof again, or to have what was found written in, marked
-  as not reviewed. Before, the edit ran after any outcome of the Proof.
-- The routing step first lists what you will obtain (a reply, a new file, a change to a file), and the plan is
-  checked against that list: a file that no task writes or changes is asked for again before anything starts.
-  A check of a file planned without the correction you asked for, or a proof planned without its insertion into
-  the file, is caught there.
+- A scheduled writer receives the reviewed proof from the job it waited for. If the review did not
+  accept the proof, the file stays unchanged. When the job can use unreviewed findings, you can choose
+  **Run now** to include them with a warning.
+- The Assistant checks the plan against the requested files, asks for a correction once and can still
+  complete missing work after a review or a calculation. A direct reply alone cannot create a text file.
 - The routing step sees the finished work of the conversation and can build on it: "put that proof into the
   file" writes the proof already found instead of proving it again, and "apply corrections 2 and 4" applies them
   without a second check. The worker receives the saved text itself. A proof that its review did not accept is
   passed on as such, and the file says so.
-- "Do not search online", "work only from the attached notes" and their equivalents are understood by the routing
-  step, in any language and across the conversation (a refusal stands until you lift it), instead of being
-  matched against a list of phrases. A request that mentions memory or the web without refusing a search is no
-  longer blocked. The setting that turns web search off is unchanged.
+- The routing step reads restrictions on online sources from the conversation. The saved restriction
+  follows the work through corrections, scheduled starts and resumed replies. Turning off web search
+  in settings still prevents online searches.
 - When the Assistant's preparation of a Proof gives no task, Proof no longer works from your words alone: it
   also receives the statement as the routing step read it, to check against your request.
 - A request is no longer handed to a worker chosen from its first words before the routing step reads it.
   "Review the literature on this paper's topic" starts a literature review, not a referee report; a question
   about a document's spelling convention is answered, not turned into a typo check; "What is wrong with the
   proof of Theorem 1 in this paper?" no longer gets a second, general reading task beside its check.
-- A document that could not include something you asked for (a proof, a reference, a value) says so: the
-  Assistant looks up what a worker can find and completes the file, and offers to have a missing proof proved
-  and added.
+- Document reports missing material separately from the file. A literal final line beginning with
+  `MISSING:` stays in the file. The Assistant can obtain a missing source and revise the saved draft.
+- For a complete Excel range that fits in one preview, the reader can supply the count, sum, mean and
+  both sample and population standard deviations, with the cells used for each numeric column.
 - The Assistant's short preparation of a Proof task (the precise statement it hands to Proof) is no longer skipped
   in a folder with many files. Its input limit was a fixed 16,384 tokens whatever the model; it is now a quarter
   of the model's context, and never less than before.
-- A proof asked for a file is given to Proof as the statement the routing step read from the file, followed by
-  your own words, which decide when the two differ. Before, Proof received only a general sentence and your words.
+- When a file needs a new proof, the plan identifies the proof and the writer that will use it.
+  The original request remains available to the worker alongside its assigned statement.
 - A file name the routing step writes as a path ("./notes.tex") is read as the file it names; its plan was
   discarded before.
 - A routing step that ended in blank lines and failed (seen on requests for a computation) no longer does.
@@ -2206,7 +2207,7 @@ reviews and other jobs run in the background.
   lets chats and the Assistant try to falsify claims with small bounded
   experiments (`/sanity-check`, `@sanity_check`; `--no-numerical-checks`).
   Generated figures and files appear in the conversation. See
-  [docs/guide.md](docs/guide.md#python-lab-and-sanity-check).
+  [docs/guide.md](docs/guide.md#python-lab-and-the-sanity-check).
 
 - Robustness fixes found in live tests and code review: a structured answer
   that turns into whitespace is stopped and its complete fields kept (a reading
