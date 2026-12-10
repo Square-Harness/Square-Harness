@@ -582,10 +582,10 @@ def run_worker(host, parent, budget, action, child, save):
         # the reference check and Proof build their own prompts and do not receive the notes.
         # Notes switched off leave a worker as well: one started in the round of the switch (the Assistant drops its
         # own copy only at its next request), and one already running, which asks again before each request (agent.py).
-        notes = getattr(parent.agent, 'memory', None)
+        kept = getattr(parent.agent, 'memory', None)  # not `notes`: that name is the notes module here
         gate = getattr(parent.agent, 'notes_gate', None)
-        if notes is not None and notes.notes:
-            gate = lambda base=notes.base, project=notes.project_id: memory.switched_off(base, project)
+        if kept is not None and kept.notes:
+            gate = lambda base=kept.base, project=kept.project_id: memory.switched_off(base, project)
         agent.notes_gate = gate
         agent.notes_context = '' if gate is not None and gate() else getattr(parent.agent, 'notes_context', '')
     images.bind(agent, image_refs)
