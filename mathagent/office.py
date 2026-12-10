@@ -20,6 +20,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -379,6 +380,25 @@ def _continues(view, last, next_offset):
             'before computing or stating anything about the whole table.')
 
 
+def _numeric_columns(rows, left, start):
+    """Describe the exact cells used. Never silently omit blanks, mixed data or formula results."""
+    summaries = {}
+    for number, cells in enumerate(zip(*rows), left):
+        heading = int(cells[0].data_type in ('s', 'inlineStr'))
+        values = [cell.value for cell in cells[heading:]]
+        if len(values) < 2 or any(type(v) not in (int, float) or not math.isfinite(v) for v in values):
+            continue
+        column = _column_name(number)
+        try:
+            stats = {'count': len(values), 'sum': math.fsum(values), 'mean': statistics.mean(values),
+                     'sample_sd': statistics.stdev(values), 'population_sd': statistics.pstdev(values)}
+        except OverflowError:
+            continue  # Numeric extremes must not prevent reading the original cells.
+        if all(math.isfinite(v) for v in stats.values()):
+            summaries[f'{column}{start + heading}:{column}{start + len(cells) - 1}'] = stats
+    return summaries
+
+
 def _read_workbook(path, sheet, cell_range, offset, page, chars=PAGE_CHARS):
     validate_ooxml(path, '.xlsx')
     openpyxl = _library('openpyxl')
@@ -453,6 +473,11 @@ def _read_workbook(path, sheet, cell_range, offset, page, chars=PAGE_CHARS):
                 if any(value is not None for value in row):
                     last = number
             result.setdefault('warnings', []).append(_continues(result['sheets'][0], last, offset + page))
+        elif not offset and not wide and not formulas:
+            # Only complete selections, within the same preview allowance. No second worksheet read.
+            stats = _numeric_columns(raw, left, start)
+            if stats and len(json.dumps({**result, 'numeric_columns': stats}, ensure_ascii=False)) <= chars:
+                result['numeric_columns'] = stats
         return result
     finally:
         book.close()

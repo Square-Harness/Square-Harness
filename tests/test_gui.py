@@ -91,6 +91,7 @@ class GuiCase(unittest.TestCase):
                                         '--proof-verify-tokens', '2048', *self.extra_args])
         args.workspace = self.root
         args.gui_auto_titles = False  # Scripted workflows opt into cosmetic model calls explicitly.
+        args.gui_memory_review = False  # Likewise the memory review after each turn.
         self.token = server.workspace_token(self.root)
         self.hub = Hub(args)
         self.server = server.bind('127.0.0.1', 0, self.hub, self.token)

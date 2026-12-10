@@ -8,7 +8,7 @@ import { count, duration, plural } from '../format'
 import { humanReason, PlanSteps } from './InvestigationReading'
 import { taskNotice } from '../workNotice'
 import { openWorkPanel } from '../router'
-import { useApp } from '../store'
+import { conversationAction, useApp } from '../store'
 import { ErrorNote, UsageMeters } from './common'
 import { Markdown } from './Markdown'
 import { Square, type Variant } from './Square'
@@ -34,7 +34,7 @@ const planStates: Record<string, string> = {
 
 export function PlanTab({ chat }: { chat: Chat }) {
   const investigation = chat.investigation
-  const { snapshot } = useApp()
+  const { snapshot, conversationStates } = useApp()
   const work = chatWork(snapshot, chat.id)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -49,7 +49,7 @@ export function PlanTab({ chat }: { chat: Chat }) {
     try {
       if (work.active && activeRun) {
         const taskId = work.active.task.id
-        await api.pause(taskId, investigation.id, chat.id)
+        await conversationAction(chat.id, 'pause', conversationStates[chat.id]?.version ?? chat.conversation_state?.version)
         const deadline = Date.now() + 90_000
         while (taskById(await api.task(), taskId)) {
           if (Date.now() >= deadline) throw new Error('The workers are still pausing. Try again when their checkpoints are saved.')

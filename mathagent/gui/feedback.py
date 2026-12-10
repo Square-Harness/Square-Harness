@@ -28,12 +28,130 @@ MAX_TRACE_BYTES = 32 * 1024 * 1024
 _CATEGORIES = {'bug', 'suggestion', 'math'}
 _ARTIFACT = re.compile(r'^\d{4,}-[A-Za-z0-9][A-Za-z0-9_.-]{0,120}\.(?:md|json|jsonl)$')
 _SECRET_KEYS = re.compile(r'(?:apikey|authorization|cookie|password|credential|webhook|privatekey|accesstoken|guitoken|cfaccessjwtassertion|secret)', re.I)
+# Credentials by their shape alone, precise enough that a note holding one is refused (secret_in), and removed first
+# from a report and from an imported memory file (_text): (pattern, replacement, the name secret_in gives it, and a
+# check of the match or None). The name never holds a part of the match: it goes into an error and a log.
+def _key_body(match):
+    """Whether what follows a provider's prefix is a key, not a name that merely starts like one
+    (hf_hub_download_timeout, sk-learn-contrib-imbalanced-learn, npm_config_registry, which refused ordinary notes).
+    Such a name is lower-case words; a key, taken whole, holds a digit or mixes the two cases. Asking for an
+    unbroken run of sixteen letters and digits with a digit in it let real keys through, in reports as in notes:
+    those whose body is cut by - or _ (a third of GitLab's) and those made of letters only."""
+    body = match.group(1)
+    return any(char.isdigit() for char in body) or (any(char.islower() for char in body)
+                                                    and any(char.isupper() for char in body))
+
+
+_KEYS = (
+    # Keys whose prefix names their provider.
+    (re.compile(r'\b(?:sk-(?:di-|or-|proj-|ant-)?|hf_|r8_|fw_|gh[pousr]_|github_pat_|glpat-|npm_|xox[abposr]-|xapp-'
+                r'|xoxe\.xox[bp]-|[sr]k_(?:live|test)_|AIza)([A-Za-z0-9._-]{16,})'), '[REDACTED KEY]',
+     'a key with a provider\'s prefix', _key_body),
+    (re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'), '[REDACTED KEY]', 'an AWS access key', None),
+    # Not \b before eyJ: every -eyJ of a long run was then a new start that read the run to its end (250,000
+    # characters of "eyJ-" held the whole server for six seconds).
+    (re.compile(r'(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '[REDACTED JWT]',
+     'a signed token (JWT)', None),
+    (re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)'),
+     '[REDACTED PRIVATE KEY]', 'a private key', None),
+)
+
+# The two shapes below are found by walking the text once, from the mark that anchors them ("://", ":" or "="). As
+# single patterns they were quadratic or worse on long unbroken text (6,000 characters of "token_token_…" took 29
+# seconds, 12,000 took 233, with every other thread of the server held meanwhile).
+_ADDRESS_SECRET = re.compile(r'[^\s:/@]+:([^\s@/]+)@')
+_SCHEME = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-')
+
+
+def _address_passwords(text):
+    """The spans of the passwords inside addresses: scheme://user:password@host."""
+    spans, at = [], text.find('://')
+    while at >= 0:
+        start = at
+        while start > 0 and text[start - 1] in _SCHEME:
+            start -= 1
+        found = _ADDRESS_SECRET.match(text, at + 3) if any(char.isalpha() for char in text[start:at]) else None
+        if found:
+            spans.append(found.span(1))
+        at = text.find('://', at + 3)
+    return spans
+
+
+_NAME = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-')
+_NAME_WORDS = frozenset(('token', 'secret', 'password', 'passwd', 'pwd', 'apikey', 'accesskey', 'privatekey', 'authtoken',
+                         'auth', 'authorization', 'credential', 'credentials'))
+_NAME_PAIRS = frozenset((('api', 'key'), ('access', 'key'), ('private', 'key')))
+_ASSIGNED = re.compile(r'''\s*(?:Bearer\s+)?["']?([^\s"'`,;]{8,})''', re.I)
+
+
+def _credential_name(name):
+    """Whether a name says it holds a credential: one of its parts, between _ . -, is such a word (GITHUB_TOKEN,
+    db.password, api_key), and every part after it is a word too."""
+    parts = name.lower().split('_')
+    parts = [piece for part in parts for dotted in part.split('.') for piece in dotted.split('-')]
+    # words[i]: every part from i on is a word. Computed once: asked again for each part, a long name made of such
+    # words and ending in a separator was read whole each time.
+    words = [True] * (len(parts) + 2)
+    for index in range(len(parts) - 1, -1, -1):
+        words[index] = words[index + 1] and bool(parts[index])
+    for index, part in enumerate(parts):
+        rest = index + (2 if (part, parts[index + 1] if index + 1 < len(parts) else '') in _NAME_PAIRS else 1)
+        if (part in _NAME_WORDS or rest == index + 2) and words[rest]:
+            return True
+    return False
+
+
+def _named_values(text):
+    """The spans of the values in NAME = value and "name": "value" whose name says it holds a credential, when the
+    value could be one: no space, eight characters or more, letters and digits. A report and an imported file lose
+    them; a note is not refused for one (a recurrence written `token: T_{n+1}=2T_n+1` was)."""
+    spans, done = [], 0
+    # The next of each mark is looked for only once the last one was used: looked for at every step, the mark a text
+    # does not hold was searched to its end each time (a megabyte of "a:" took four seconds).
+    colon, equal = text.find(':'), text.find('=')
+    while True:
+        if colon < 0 and equal < 0:
+            return spans
+        if equal < 0 or 0 <= colon < equal:
+            at, colon = colon, text.find(':', colon + 1)
+        else:
+            at, equal = equal, text.find('=', equal + 1)
+        if at < done:
+            continue
+        end = at
+        while end > 0 and text[end - 1].isspace():
+            end -= 1
+        if end > 0 and text[end - 1] in '"\'':
+            end -= 1
+        start = end
+        while start > 0 and text[start - 1] in _NAME:
+            start -= 1
+        if start == end or not _credential_name(text[start:end]):
+            continue
+        value = _ASSIGNED.match(text, at + 1)
+        if value:
+            # A value without a digit or a letter holds no shorter one that has both: nothing in it is looked at
+            # again, except a mark that ends it, whose own value comes after (secret:refresh_token: abc12345).
+            done = value.end() - 1
+            if any(char.isdigit() for char in value.group(1)) and any(char.isascii() and char.isalpha() for char in value.group(1)):
+                spans.append(value.span(1))
+
+
+def _without(text, spans):
+    for start, end in reversed(spans):
+        text = text[:start] + '[REDACTED]' + text[end:]
+    return text
+
+
+# "the password is ...": only where a report or an import is cleaned.
+_SPOKEN = (re.compile(r"""(\b(?:password|passphrase|passcode)\s+(?:is|was|=|:)\s+["'\u201c]?)"""
+                      r"""(?=[^\s"'`,;]*[0-9])(?=[^\s"'`,;]*[A-Za-z])[^\s"'`,;]{8,}""", re.I), r'\1[REDACTED]')
 _PATTERNS = (
     (re.compile(r'https://hooks\.slack\.com/[^\s<>"\']+', re.I), '[REDACTED WEBHOOK]'),
     (re.compile(r'\bBearer\s+[A-Za-z0-9._~+/-]+=*', re.I), 'Bearer [REDACTED]'),
     (re.compile(r'\b(?:sk-(?:di-)?|hf_)[A-Za-z0-9._-]{8,}'), '[REDACTED KEY]'),
     (re.compile(r'\b(?:xox[bp]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9.-]{8,}'), '[REDACTED SLACK TOKEN]'),
-    (re.compile(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '[REDACTED JWT]'),
+    (re.compile(r'(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '[REDACTED JWT]'),
     (re.compile(r'(?<![A-Fa-f0-9])[A-Fa-f0-9]{64}(?![A-Fa-f0-9])'), '[REDACTED TOKEN OR DIGEST]'),
     (re.compile(r'([?&#](?:token|key|api_key|access_token)=)[^\s&#"\']+', re.I), r'\1[REDACTED]'),
     # Prefix-less provider keys and interface tokens: a long key-shaped string after a credential word.
@@ -157,19 +275,55 @@ def _text(value):
     held = _HELD.get()
     for secret in _held_secrets() if held is None else held:
         value = value.replace(secret, '[REDACTED]')
-    for pattern, replacement in _PATTERNS:
+    for pattern, replacement, _, real in _KEYS:
+        value = pattern.sub(replacement if real is None else
+                            lambda match: replacement if real(match) else match.group(0), value)
+    value = _without(value, _address_passwords(value))
+    value = _without(value, _named_values(value))
+    for pattern, replacement in (_SPOKEN, *_PATTERNS):
         value = pattern.sub(replacement, value)
     return value
 
 
+def scrub(text):
+    """`text` with every credential a report removes replaced by a marker (an import of another assistant's memory)."""
+    return _text(text)
+
+
+def secret_in(text):
+    """What kind of credential `text` holds, or '': a key this server holds, or a credential by a precise shape (_KEYS,
+    a password inside an address). A note of the Assistant's memory refuses it (mathagent.memory.secret). The answer
+    names the kind and never quotes the match: it goes to the model, to a conversation line and to the server's log.
+    The wider patterns of a report (a value after a name such as token or key, a long identifier after such a word)
+    stay out: they refused ordinary mathematical notes."""
+    if any(held in text for held in _held_secrets()):
+        return 'a key this application uses'
+    for pattern, _, kind, real in _KEYS:
+        if any(real is None or real(found) for found in pattern.finditer(text)):
+            return kind
+    return 'a password inside an address' if _address_passwords(text) else ''
+
+
 def _redact(value):
     if isinstance(value, dict):
-        value = {key: item for key, item in value.items() if key not in ('index_view', 'dependency_entries')}
+        value = {key: item for key, item in value.items() if key not in (
+            'index_view', 'dependency_entries', 'standing_context', 'notes_context', 'tool_cache',
+            'personal_context', 'memory_tool', 'frozen', 'notes_seen', 'dropped_notes')}
         for key in ('brief', 'solver_leads'):
             if isinstance(value.get(key), dict):
                 value[key] = {k: v for k, v in value[key].items() if k in ('entries', 'omitted', 'sha256')}
         if value.get('tool_name') in ('read_index', 'list_index') and 'content' in value:
             value['content'] = '[Prior research record omitted]'
+        # The Assistant's notes describe the user beyond this conversation: a report keeps that the memory
+        # tool was used, never what it read or wrote, nor the line announcing a saved note.
+        if value.get('tool_name') == 'memory' and 'content' in value:
+            value['content'] = '[Assistant notes omitted]'
+        if value.get('role') == 'notice' and isinstance(value.get('memory'), dict):
+            value.update(content='[Assistant notes omitted]', memory={'action': value['memory'].get('action')})
+        if value.get('name') == 'memory' and 'arguments' in value:
+            value['arguments'] = '[Assistant notes omitted]'
+        if isinstance(value.get('call'), dict) and (value['call'].get('function') or {}).get('name') == 'memory' and 'result' in value:
+            value['result'] = '[Assistant notes omitted]'  # a memory call of a turn that stopped before its end
         return {key: ('[REDACTED]' if _SECRET_KEYS.search(re.sub(r'[^a-z]', '', key.lower()))
                        or key.lower() in {'token', 'headers', 'request_headers', 'response_headers'} else _redact(item))
                 for key, item in value.items()}
@@ -183,6 +337,10 @@ def _redact(value):
             except (ValueError, RecursionError):
                 pass
         from ..briefs import LEAD_START, LEAD_END
+        from ..memory import CONTEXT, STANDING, WORKER
+        if value.startswith((CONTEXT, STANDING, WORKER)):
+            # The standing context (the user's preferences and the list of notes), wherever a request carrying it was saved.
+            return '[Assistant notes omitted]'
         value = re.sub(re.escape(LEAD_START) + '.*?' + re.escape(LEAD_END), '[Prior research record omitted]', value, flags=re.S)
         return _text(value)
     return value
@@ -218,11 +376,19 @@ def _trace(root, chat_id):
     omissions = []
     related = set()
     entries = list(chat['transcript'])
-    state = chat.get('assistant_state') or {}
-    if isinstance(state, dict):
+    chains = chat.get('chains') if isinstance(chat.get('chains'), dict) else {}
+    states = [state for state in [chat.get('assistant_state'), *chains.values()] if isinstance(state, dict)]
+    for state in states:
         state.pop('personal_context', None)
     files = {'conversation.json': _json(chat)}
-    entries += state.get('children', []) if isinstance(state, dict) else []
+    entries += [child for state in states for child in state.get('children', []) if isinstance(state.get('children'), list)]
+    # A child whose run is still open keeps its worker fields in the run's checkpoint.
+    entries += [record['checkpoint'] for record in (chat.get('runs') or {}).values()
+                if isinstance(record, dict) and isinstance(record.get('checkpoint'), dict)] if isinstance(chat.get('runs'), dict) else []
+    # The jobs the conversation's runs own (a job started from a card, or again from its page).
+    entries += [{'job_id': (record.get('job') or {}).get('id'), 'mode': record.get('skill')}
+                for record in (chat.get('runs') or {}).values()
+                if isinstance(record, dict) and isinstance(record.get('job'), dict)] if isinstance(chat.get('runs'), dict) else []
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get('job_id'):
             continue

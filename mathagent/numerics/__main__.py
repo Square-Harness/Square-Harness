@@ -61,10 +61,16 @@ def main(argv=None):
             if not all(f.name in (record.get('limits') or {}) for f in fields(Limits)) or record.get('truncated'):
                 raise ValueError('This historical record lacks the original code, parameters or complete resource limits for a rerun.')
             limits = Limits(**{f.name: record['limits'][f.name] for f in fields(Limits)})
-            result = executor.run(record['code'], limits, seed=record.get('seed'), parameters=record.get('parameters'))
+            parameters = record.get('parameters')
+            if record.get('web_inputs') is not None:
+                if parameters is not None and not isinstance(parameters, dict):
+                    raise ValueError('This record\'s parameters are malformed, so the run cannot be repeated.')
+                parameters = {**(parameters or {}), 'web_data': _web_data(args.workspace, record['web_inputs'])}
+            result = executor.run(record['code'], limits, seed=record.get('seed'), parameters=parameters)
             saved = experiments.save(code=record['code'], result=result, limits=limits, policy=record['skill'],
                                      image=executor.probe(), seed=record.get('seed'), parameters=record.get('parameters'),
-                                     purpose=f'rerun of {args.experiment_id}', explicit=True)
+                                     purpose=f'rerun of {args.experiment_id}', explicit=True,
+                                     web_inputs=record.get('web_inputs'))
             print(json.dumps(result.as_dict(), indent=1, ensure_ascii=False))
             print(f'Saved {saved["id"]}')
             return 0 if result.ok else 1
@@ -77,6 +83,23 @@ def main(argv=None):
     except (SandboxUnavailable, ValueError, OSError) as exc:
         print(f'Error: {exc}', file=sys.stderr)
         return 2
+
+
+def _web_data(workspace, inputs):
+    """The cited public text a run read, reloaded offline from the workspace cache and checked against its hashes."""
+    from ..literature import LiteratureTools
+    from ..web import WebTools
+    if not isinstance(inputs, dict) or not all(isinstance(source, dict) for source in inputs.values()):
+        raise ValueError('This record\'s web inputs are malformed, so the run cannot be repeated.')
+    web = WebTools(LiteratureTools(workspace, online=False))
+    data = {}
+    for key, source in inputs.items():
+        try:
+            data[key] = web.data_text(source)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            raise ValueError(f'The cited web data {key} ({source.get("source_url")}) is no longer in this workspace\'s '
+                             f'cache as it was read, so the run cannot be repeated: {exc}') from exc
+    return data
 
 
 if __name__ == '__main__':

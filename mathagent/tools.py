@@ -219,6 +219,7 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
         for name in names:
             path = Path(folder) / name
             if (name.startswith('.') or path.is_symlink() or is_project_notebook(path)
+                    or path in workspace.excluded_files
                     or (source_suffix(path) not in allowed and path not in workspace.pinned)):
                 continue
             try:
@@ -236,7 +237,9 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
         kind = 'PDF' if path.suffix.lower() == '.pdf' else 'image' if path.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp') \
             else source_suffix(path).lstrip('.') or 'file'
         amount = f'{nbytes / 1e6:.1f} MB' if nbytes >= 1e6 else f'{max(1, round(nbytes / 1e3))} kB'
-        label, title = _file_title(path, deadline)
+        # Listing a candidate by name never grants the planner a read outside the selection.
+        label, title = (('', '') if workspace.selected_files_only and path not in workspace.pinned
+                        else _file_title(path, deadline))
         # The time too: of two versions of a document saved the same day, the newer is the one meant.
         line = (f'{rel} · {kind} · {amount} · {time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))}'
                 + (f' · {label}: {title}' if title else '') + (' · attached to this message' if path in workspace.pinned else ''))
@@ -278,6 +281,7 @@ class Workspace:
         # the workspace overview (workspace_overview) lists those, never more.
         self.allowed_types = set(self.readable)
         self.index = None
+        self.notes = None  # memory.Memory, read-only here: the direct chat path and the terminal
         self.result_chars = MAX_RESULT  # set from the model's context by its Agent (result_budget)
         self.pinned = set()
         self.excluded_files = set()  # Explicit per-turn file exclusions.
@@ -659,6 +663,8 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
             result.extend(web_schemas)
         if self.index is not None:
             result.extend(self.index.schemas())
+        if self.notes is not None:
+            result.append(self.notes.schema(read_only=True))
         if self.numerics is not None:
             result.extend(self.numerics.schemas())
         if self.checker is not None and self.literature is not None and self.literature.online:
@@ -689,6 +695,10 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                 raise ValueError('Tool arguments must be an object')
             if self.index is not None and name in self.index.names:
                 return self.index.execute(name, arguments, budget=self.result_chars)
+            if self.notes is not None and name == 'memory':
+                if arguments.get('command') not in ('view', 'search'):
+                    raise ValueError('Notes are read-only here: use view or search')
+                return json.dumps(self.notes.execute(arguments, budget=self.result_chars), ensure_ascii=False)
             if self.numerics is not None and name in self.numerics.tool_names:
                 self.numerics.result_chars = self.result_chars
                 return self.numerics.execute(name, arguments)

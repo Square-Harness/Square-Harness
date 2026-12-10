@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import uuid
 from urllib.parse import urlparse, quote
 
 from .agent import Agent, AgentError, Ollama
@@ -29,11 +30,11 @@ from .ledger import ProofStore
 from .tools import Workspace
 from .literature import LiteratureTools, UNLIMITED_SOURCE
 from .litreview import ReviewRunner
-from .refcheck import CheckRunner, nested_checker, precise_reference_request
+from .refcheck import CheckRunner, nested_checker
 from .research import ResearchRunner
 from .review import runner_class as review_runner, runner_for_state, variant_for_state
 from .writeup import WriteupRunner
-from . import __version__
+from . import __version__, bibcheck
 
 # Never let model/file content inject terminal escape sequences.
 def clean(text):
@@ -124,6 +125,8 @@ HELP = '''Commands
                                       result of the --research-file manuscript, e.g. "Lemma 3.2"
   /explain [query]                     Explain a result, a passage or a whole paper from its source
   /writeup [instructions]             LaTeX write-up of --research-file notes in the --template-file style
+  /convert-markdown                    Convert one Markdown --research-file to LaTeX locally
+  /compile [id]                        Compile a saved write-up locally (default: last research job)
   /python-lab [request or code]       Run Python computations and plots in the Docker sandbox
   /experiments                       List saved sandbox experiments
   /investigate <question>              Plan and run a bounded multi-mode investigation
@@ -382,6 +385,17 @@ def main():
                       not args.no_think, args.mode, args.max_rounds,
                       seed=args.seed, temperature=args.temperature, top_p=args.top_p)
         agent.document_output_cap = args.specialist_output_tokens
+        # The terminal keeps and reads no notes. It reads a project's notebook when a request names that project.
+        from . import memory
+        from .gui import projects
+
+        def notebooks():
+            try:
+                return projects.list_projects(workspace.root)
+            except (OSError, ValueError):  # a folder whose `projects` entry is not the interface's: no notebook
+                return []
+        workspace.notes = memory.Memory(workspace.root, workspace.root, others=notebooks, notes=False)
+        agent.project_context = workspace.notes.others_context()
     except (AgentError, OSError, ValueError) as e:
         ui.say(str(e))
         return 2
@@ -554,7 +568,7 @@ def main():
         elif agent.mode == 'check':
             ensure_model()
             runner = CheckRunner(agent, ui.emit)
-            result = runner.start(query, lookup='precise' if precise_reference_request(query) else 'standard',
+            result = runner.start(query, lookup='auto', material=bibcheck.attached_material(workspace, args.research_file),
                                   max_tokens=args.research_tokens, max_input_tokens=args.research_input_tokens,
                                   max_seconds=args.research_seconds if args.research_seconds_explicit else None,
                                   max_requests=args.research_requests, max_chars=args.research_chars)
@@ -565,11 +579,16 @@ def main():
             if args.output and workspace.path(args.output).suffix.lower() != '.tex':
                 raise ValueError('For a write-up, --output names the new .tex file')
             runner = WriteupRunner(agent, ui.emit)
-            if args.template_file or not markdown_conversion_request(query, args.research_file or runner._inferred_sources(query)):
+            selected = args.research_file or runner._inferred_sources(query)
+            convert = not args.template_file and markdown_conversion_request(query, selected)
+            if not convert:
+                if query.strip() == '/convert-markdown':
+                    raise ValueError('Select one Markdown --research-file and no template for local conversion.')
                 ensure_model()
             research_running = True
             last_research_id = ''
-            result = runner.start(query, source_files=args.research_file,
+            result = runner.start(query, source_files=selected if convert else args.research_file,
+                writeup_operation='convert_markdown' if convert else None,
                 template_files=args.template_file, output=args.output or '',
                 max_rounds=args.research_rounds,
                 max_tokens=args.research_tokens if not remote_profile or args.research_tokens_explicit else None,
@@ -581,18 +600,9 @@ def main():
         else:
             if args.output:
                 raise ValueError('--output is for literature/referee reports')
-            from .gui import projects
-            inspection = projects.inspection_source(workspace.root, query)
-            agent.notebook_source = projects.quoted_inspection(inspection)
-            agent.notebook_answer = projects.verbatim_inspection(query, inspection)
-            try:
-                if not agent.notebook_answer:
-                    ensure_model()
-                workspace.checker = nested_checker(agent, ui.emit, request=query) if workspace.literature.online else None
-                chat(agent, query)
-            finally:
-                agent.notebook_source = ''
-                agent.notebook_answer = None
+            ensure_model()
+            workspace.checker = nested_checker(agent, ui.emit, request=query) if workspace.literature.online else None
+            chat(agent, query)
 
     while True:
         try:
@@ -630,6 +640,17 @@ def main():
                         ui.say(f'{item["id"]}  {item["skill"]:<24} {item["status"]:<12} {item.get("purpose") or ""}')
                     if not records:
                         ui.say('No sandbox experiments in this workspace.')
+                elif command == '/convert-markdown' and not rest:
+                    agent.mode = 'writeup'
+                    run_query(command)
+                elif command == '/compile':
+                    if not rest and not last_research_id:
+                        raise ValueError('Supply a saved write-up ID. Use /researches to list jobs.')
+                    runner = WriteupRunner(agent, ui.emit)
+                    result = runner.compile_saved(rest or last_research_id, str(uuid.uuid4()))
+                    ok = runner.state['compile_attempts'][-1].get('ok')
+                    last_job_status = 'complete' if ok else 'error'
+                    ui.say(f"Compiled PDF: {runner.directory / 'artifacts' / 'compiled.pdf'}" if ok else result['compile_answer'])
                 elif command == '/researches':
                     jobs = ResearchRunner.list(workspace.root)
                     if not jobs:

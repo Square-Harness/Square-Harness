@@ -141,7 +141,9 @@ The authenticated gateway endpoint `GET /api/account` returns the verified
 email, the configured application's same-origin Access logout URL and, when
 enabled, the sharing capability. It never
 returns a JWT, provider key or workspace token. The frontend uses this optional
-endpoint for its account menu; ordinary local backends answer an empty object
+endpoint for its account menu and to detect when Access requires a new sign-in.
+Keep it behind the same Access policy as the workspace and preserve the login
+redirect for expired sessions. Ordinary local backends answer an empty object
 and keep the local interface. A public presentation website and a protected app subdomain can
 share a domain while only the app is routed through this gateway.
 
@@ -335,7 +337,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.1.0
+.venv/bin/square-harness --version        # prints: Square Harness 1.2.0
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as
@@ -527,8 +529,10 @@ existing automatic source/reference routes bypass this extra decision.
 After Proof has been selected, Qwen and DS4 prepare a short delegation through
 the existing Assistant tool loop. This stage has its own hard limit: at most
 two calls of 2,048 generated tokens each, including any generated reasoning
-and tool arguments. Preparation also allows at most 16,384 input tokens per
-call and 32,768 in total, from the backend's count or a labelled estimate.
+and tool arguments. Preparation also allows input up to a quarter of the
+model's context per call and twice that in total (16,384 and 32,768 tokens at
+least, which is what a context of `--ctx 40960` gets), from the backend's
+count or a labelled estimate.
 Larger requests hand off to Proof without truncating the original material.
 The first call may read context; the next must delegate to Proof. The
 model-written brief is at most 4,000 characters and collects definitions,

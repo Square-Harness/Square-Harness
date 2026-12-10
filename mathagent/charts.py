@@ -17,7 +17,8 @@ MAX_SERIES, MAX_POINTS, MAX_VIEWS, MAX_TEXT = 8, 2000, 12, 160
 
 FORMAT = ('{"type": "line" | "scatter" | "bar", "title": "...", "x": "x-axis label", "y": "y-axis label", '
           '"series": [{"name": "...", "x": [...], "y": [...]}]}. x and y are lists of equal length; the x of a bar '
-          'chart holds the category names. Optional: "unit" (shown after values), "x_scale" and "y_scale" ("log"). '
+          'chart holds the category names. Line and scatter charts require numeric x coordinates. For dates '
+          'use elapsed time from a labeled origin or a bar chart with date labels. Optional: "unit" (shown after values), "x_scale" and "y_scale" ("log"). '
           f'At most {MAX_SERIES} series. To let the reader switch between cases, replace "series" by '
           '"views": [{"name": "case name", "series": [...]}] and name the choice in "control".')
 
@@ -39,7 +40,8 @@ Place a figure or chart file saved by a run where it supports the argument, on i
 ![caption](path), copying the path exactly as the run or a worker's answer gave it. A worker's answer may
 already place its figures and charts this way: when your reply builds on that answer, keep those lines at the
 steps they support, since a computed figure the user asked for belongs in the reply. When a run saved an
-interactive chart and a static figure of the same data, place the chart. Use this syntax only for a file a
+interactive chart and a static figure of the same data, place the chart. Show each plot once. Do not also
+copy a saved plot into an inline chart block. Use this syntax only for a file a
 run returned, never with an empty or invented path: if no file exists, draw the values with a chart block or
 say nothing about a figure. Files not placed are shown with the run.
 '''

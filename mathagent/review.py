@@ -38,7 +38,6 @@ from .tools import decode_text
 from .reporting import usage_footer
 from .model_limits import is_ds4, output_limit, substantive_output, HOSTED_DS4, ProviderChanged
 from .deepinfra import DeepInfraGenerationError, retry_generation_call
-from .source_tasks import _instruction_text
 from .typocheck import TypoLanes
 
 # 'review' is the referee report on a whole paper (every proof checked, one depth, no effort to choose); 'typos' is
@@ -61,24 +60,6 @@ MANUSCRIPT_VARIANTS = ('review', 'typos')  # they need a pinned manuscript
 LEVELS = ('low', 'medium', 'high')  # of a quick check; a review and a typo check have none
 
 
-def full_review_requested(query):
-    """A repeated review is new work only when the human requests a full rerun."""
-    for clause in re.split(r'[;.!?\n]', _instruction_text(query)):
-        if re.search(r"\b(?:do not|don.t|without|sans|ne\b.*\bpas)\b", clause):
-            continue
-        if re.search(r'\b(?:do|give|write|perform|run|start|make|produce|provide|want|need|redo|repeat|rerun|re-run)\b.{0,40}'
-                     r'\b(?:new|another|fresh|full|complete)\s+(?:referee\s+)?(?:review|report)\b|'
-                     r'^\s*(?:please\s+)?(?:a\s+)?(?:new|another|fresh|full|complete)\s+(?:review|report)\b|'
-                     r'\b(?:review|referee|read|assess)\s+(?:(?:the|this|that|same|whole|entire)\s+){0,2}'
-                     r'(?:paper|manuscript|article)\b.{0,30}\b(?:again|from scratch|once more)\b|'
-                     r'\b(?:review|read|assess)\b.{0,30}\b(?:whole|entire)\s+(?:paper|manuscript)\b|'
-                     r'\b(?:re-review|rereview|reread|re-read)\s+(?:(?:the|this|that|same)\s+)?(?:paper|manuscript|article)\b|'
-                     r'\b(?:fais|faire|ecris|ecrire|donne|donner)\b.{0,40}\b(?:nouvelle|nouveau|complet|complete)\b.{0,30}\b(?:relecture|revue|rapport)\b|'
-                     r'\b(?:refais|refaire|recommence|recommencer)\s+(?:moi\s+)?'
-                     r'(?:(?:tout|toute|le|la|un|une|ce|cette)\s+){0,3}(?:rapport|relecture|revue)\b|'
-                     r'\b(?:relis|relire)\s+(?:tout\s+)?(?:le\s+|cet\s+|ce\s+|l.)?(?:article|papier|manuscrit)\b', clause):
-            return True
-    return False
 # Per effort, for a quick check: verifier passes and whether alleged errors are re-checked.
 # Jobs saved with the retired 'xhigh' and 'poincare' levels resume as 'high'.
 EFFORT = {
@@ -94,16 +75,6 @@ PAPER = dict(main_passes=2, other_passes=1, depth=1, sweeps=('consistency', 'com
 PAGE_REQUEST = re.compile(r'\b(?:pages?|p\.|pp\.)\s*(\d{1,4})(?:\s*(?:-|–|—|to|à|and|et)\s*(\d{1,4}))?\b', re.I)
 SECTION_REQUEST = re.compile(r'(?:\b(?:sections?|sect\.|subsections?)\s+|§\s*)((?:\d+|[A-Z])(?:\.\d+)*)\b'
                              r'|\b(?:appendix|annexe)\s+([A-Z])\b', re.I)
-# A quick review checks one proof. These requests are about every proof of a document, never one of them.
-ALL_UNITS_REQUEST = re.compile(r"\b(?:all|every|each|whole|entire|tou(?:te)?s\s+les|chaque)\b"
-                               r"(?:\s+(?:the|of|its|their|my|these|those|des|ses|mes))*\s+"
-                               r"(?:proofs|results|lemmas|theorems|propositions|statements|claims|arguments|proof|"
-                               r"preuves|démonstrations|résultats|lemmes|théorèmes|preuve|démonstration)\b", re.I)
-WHOLE_DOCUMENT_REQUEST = re.compile(r"\b(?:whole|entire|complete|full|tout(?:e)?\s+(?:la|le|ce|cette))\s+"
-                                    r"(?:note|notes|paper|file|document|manuscript|article|text|draft|preprint)\b|"
-                                    r"\b(?:is|are|check|verify|review|proofread|read|go\s+through|look\s+at)\s+(?:over\s+)?"
-                                    r"(?:this|the|my|these|that|attached)\s+(?:note|notes|paper|file|document|manuscript|"
-                                    r"article|preprint|draft|text)\b(?!['’]s)", re.I)
 KIND_LABEL = {'invalid_inference': 'Invalid inference', 'missing_justification': 'Missing justification',
               'uncertainty': 'Uncertain step'}
 CITE = 'CITE'  # the pseudo-unit that holds the comparison of cited results with the literature
@@ -420,10 +391,13 @@ class ReviewBase(ResearchRunner):
 
     # -- start -----------------------------------------------------------------------
 
-    def start(self, goal, *, kind='referee', source_files=(), target='', reference_context=None, **budgets):
+    def start(self, goal, *, kind='referee', source_files=(), target='', coverage=None, reference_context=None, **budgets):
         if kind != 'referee':
             raise ValueError('The review workflows are referee jobs')
         source_files = images.capture(self.agent, source_files)
+        if coverage not in (None, 'full', 'targeted'):
+            raise ValueError('Unknown review coverage.')
+        self._requested_coverage = coverage
         self._target = str(target or '').strip()
         self._reference = _reference_snapshot(reference_context)[0] if reference_context is not None else None
         self._conversation_sources = False
@@ -478,6 +452,7 @@ class ReviewBase(ResearchRunner):
     def _extra_state(self):
         rounds = getattr(self, '_rounds', 5)
         return {'pipeline': self.PIPELINE, 'variant': self.VARIANT, 'target': getattr(self, '_target', ''),
+                'requested_coverage': getattr(self, '_requested_coverage', None),
                 'level': level_for(rounds), 'map': None, 'unit': None, 'checks': {}, 'confirms': {},
                 'verdict': '', 'concurrency': self.concurrency, 'conversation_sources': self._conversation_sources}
 
@@ -1049,24 +1024,20 @@ class ReviewBase(ResearchRunner):
         if len(sources) == 1:
             return
         request = self.state.get('target') or self.state['goal']
-        matches = [source for source in sources
-                   if manuscript.resolve(manuscript.build(source['content'], source['path']), request)]
-        if re.search(r'(?i)\b(?:previous|last|above|corrected|you gave|your proof|précédent|corrigé)\b', request):
-            assistant_sources = [source for source in (matches or sources) if source.get('role') == 'assistant']
-            if assistant_sources:
-                chosen = assistant_sources[-1]
-                self.state['sources'] = [chosen] + [s for s in sources if s is not chosen]
-                return
+        matches = [source for source in sources if self.state.get('target')
+                   and manuscript.resolve(manuscript.build(source['content'], source['path']), request)]
         if len(matches) == 1:
             chosen = matches[0]
         else:
             schema = {'type': 'object', 'additionalProperties': False, 'required': ['source'],
                       'properties': {'source': {'type': 'string', 'enum': [''] + [source['id'] for source in sources]}}}
-            outlines = [source['id'] + ':\n' + manuscript.outline(manuscript.build(source['content'], source['path']))
+            outlines = [source['id'] + ' (' + source.get('role', 'unknown') + '):\n' +
+                        manuscript.outline(manuscript.build(source['content'], source['path']))
                         for source in sources]
             prompt = ('Which conversation message contains the result requested by the delegated objective? '
                       'Use the exact reference context to identify it. Return its source id, or an empty string '
-                      'if the request is ambiguous.\n\nCANDIDATES:\n' + '\n\n'.join(outlines))
+                      'if the request is ambiguous.\n\nREQUEST:\n' + request +
+                      '\n\nCANDIDATES (oldest first):\n' + '\n\n'.join(outlines))
             result = self._ask('pick-source', prompt, cap=200, schema=schema, key='pick-source')
             source_id = (result['value'] or {}).get('source')
             chosen = next((source for source in sources if source['id'] == source_id), None)
@@ -1125,24 +1096,22 @@ class ReviewBase(ResearchRunner):
         target = self.state.get('target') or ''
         goal = self.state['goal']
         quick = self.VARIANT == 'quick'
-        unit = manuscript.resolve(mapping, target) if target else None
-        if unit is None and not self._is_pasted():
-            unit = manuscript.resolve(mapping, goal)  # a named result wins: "all the claims in the proof of Theorem 2"
         candidates = manuscript.checkable(mapping) if quick else mapping['units']
-        if unit is None:
-            if len(candidates) == 1:
-                unit = candidates[0]
-            elif self._is_pasted() and candidates:
-                unit = max(candidates, key=manuscript.proof_length)
-        if unit is None and not self._is_pasted() and mapping['units'] and (candidates or not quick):
-            whole = quick and len(candidates) > 1 and not self.state.get('conversation_sources')
-            # The user's own message counts too: a delegated objective may reword "is this note correct?".
-            asked = goal + '\n' + str((self.state.get('reference_context') or {}).get('query') or '')
-            if whole and (ALL_UNITS_REQUEST.search(asked) or WHOLE_DOCUMENT_REQUEST.search(asked)):
-                self._one_result_only(candidates, source)
+        multiple = quick and len(candidates) > 1
+        if multiple and self.state.get('requested_coverage') == 'full':
+            self._one_result_only(candidates, source)
+        unit = manuscript.resolve(mapping, target) if target else None
+        if unit is None and not target and not multiple and not self._is_pasted():
+            unit = manuscript.resolve(mapping, goal)
+        if unit is None and len(candidates) == 1 and not target:
+            unit = candidates[0]
+        if unit is None and candidates and (multiple or not self._is_pasted() or target):
             unit = self._ask_unit(mapping)
-            if unit is None and whole:
+            if unit is None and multiple:
                 self._one_result_only(candidates, source)
+            if unit is None and target:
+                raise WorkerInputError('The selected result could not be identified.', code='target_not_found',
+                                       details={'target': target})
         if unit is not None:
             chosen = {k: unit[k] for k in ('id', 'name', 'statement', 'proofs', 'refs', 'statement_refs', 'equations', 'title')}
         elif self._is_pasted() or self.state.get('conversation_sources'):
@@ -1190,7 +1159,8 @@ class ReviewBase(ResearchRunner):
                   'properties': {'unit': {'type': 'string', 'maxLength': 8}}}
         prompt = ('Which statement of the manuscript does this request concern? Answer with its id (such as U3), '
                   'or an empty string if it names none, or concerns the whole manuscript or several statements.'
-                  '\n\nREQUEST:\n' + self.state['goal'] + '\n\nSTATEMENTS:\n' + manuscript.outline(mapping))
+                  '\n\nREQUEST:\n' + self.state['goal'] + '\nRequested focus: ' + (self.state.get('target') or '') +
+                  '\n\nSTATEMENTS:\n' + manuscript.outline(mapping))
         result = self._ask('pick', prompt, cap=200, schema=schema, key='pick')
         uid = str((result['value'] or {}).get('unit') or '').strip()
         return manuscript.unit(mapping, uid)
@@ -1919,17 +1889,42 @@ class PaperReviewRunner(ReviewBase):
             source = reference.get('source') or {}
             path = Path(source.get('path', ''))
             if (not reference.get('job_id') or not isinstance(reference.get('report'), str)
-                    or type(reference.get('followup')) is not bool or not source.get('id')
+                    or (reference.get('followup') is not None and type(reference['followup']) is not bool)
+                    or not source.get('id')
                     or not isinstance(source.get('content'), str) or not path.name or path.is_absolute()
                     or any(part == '..' or part.startswith('.') for part in path.parts)
                     or hashlib.sha256(source['content'].encode()).hexdigest() != source.get('sha256')):
                 raise WorkerInputError('The previous review manuscript snapshot is invalid.', code='needs_source')
             if kwargs.get('source_files'):
                 raise WorkerInputError('Choose either a new manuscript or the saved review manuscript.', code='ambiguous_source')
+            self._check_review_version(source)
             self._review_reference = reference
         kwargs['max_rounds'] = self.ROUNDS  # one depth: the caller chooses no effort
         self._prepare(goal, kwargs)
         return super().start(goal, **kwargs)
+
+    def _check_review_version(self, source):
+        """Refuse ambiguous reuse when a local manuscript has been replaced since the saved report."""
+        if source.get('requested_url') or source.get('role') or source.get('id') == 'P1':
+            return
+        name = source.get('source_archive') or source['path']
+        workspace = self.agent.workspace
+        path = workspace.path(name, pdf=True)
+        if not path.is_file():
+            return  # The job still has its verified immutable copy.
+        try:
+            workspace._readable(path)
+            snapshots = ResearchRunner._pin(self, [name], 'S')
+        except (ValueError, OSError) as exc:
+            raise WorkerInputError('The current manuscript cannot be compared to the saved review. '
+                                   'Select the version to use.', code='needs_source') from exc
+        # An assembled TeX source includes inlined members. Compare the underlying archive bytes
+        # instead of comparing its expanded text against the unexpanded main member.
+        digest = 'archive_sha256' if source.get('source_archive') else 'sha256'
+        if not source.get(digest) or not any(item['path'] == source['path'] and item.get(digest) == source[digest]
+                                             for item in snapshots):
+            raise WorkerInputError('The manuscript has changed since the saved review. Select the version to use.',
+                                   code='changed_source')
 
     def _pin(self, names, prefix):
         return [] if getattr(self, '_review_reference', None) else super()._pin(names, prefix)
@@ -1948,6 +1943,27 @@ class PaperReviewRunner(ReviewBase):
             state.update(review_reference={key: value for key, value in reference.items() if key != 'source'},
                          followup_ranges=None, followup_responses=[], followup_usable=False)
         return state
+
+    def _resolve_review_scope(self):
+        """For unplanned turns, decide once whether to use the previous report as evidence."""
+        reference = self.state.get('review_reference')
+        if not reference or reference.get('followup') is not None:
+            return
+        query = (self.state.get('reference_context') or {}).get('query') or self.state['goal']
+        prompt = ('A prior review exists for the pinned manuscript. Does the user ask about that review '
+                  '(followup) or request an independent new review of this manuscript (fresh)? If the '
+                  'source or requested action is uncertain choose unclear. Decide only from the user request. '
+                  'Return one JSON object with scope.\nManuscript: ' + self.state['sources'][0]['path'] +
+                  '\nRequest:\n' + query)
+        schema = {'type': 'object', 'additionalProperties': False, 'required': ['scope'],
+                  'properties': {'scope': {'type': 'string', 'enum': ['fresh', 'followup', 'unclear']}}}
+        result = self._ask('review-scope', prompt, cap=256, schema=schema, key='review-scope', reference=False)
+        value = result.get('value')
+        scope = value.get('scope') if isinstance(value, dict) else None
+        if scope not in ('fresh', 'followup'):
+            raise WorkerInputError('Specify whether to revisit the earlier report or review the manuscript afresh.',
+                                   code='ambiguous_source')
+        reference['followup'] = scope == 'followup'
 
     def _followup_mode(self):
         return bool((self.state.get('review_reference') or {}).get('followup'))
@@ -2151,6 +2167,8 @@ class PaperReviewRunner(ReviewBase):
     # -- plan ------------------------------------------------------------------------------------------
 
     def _step(self, phase):
+        if phase == 'plan':
+            self._resolve_review_scope()
         if self._followup_mode():
             if phase == 'plan':
                 source = self.state['sources'][0]

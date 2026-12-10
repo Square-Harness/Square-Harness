@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, type Chat, type RouteMode } from '../api'
+import { api, apiFetch, type Chat, type RouteMode } from '../api'
 import { readInvestigationReport, type Finding, type ReportStep } from '../investigationText'
 import { coverOf } from '../modeCalls'
 import { researchModeName, taskReference } from '../outputs'
@@ -140,7 +140,7 @@ function ResultExcerpt({ chatId, step }: { chatId: string; step: Pick<ReportStep
       const literature = step.mode === 'literature'
       try {
         const url = literature ? api.researchReviewDownloadUrl(step.job) : '/api/chats/' + chatId + '/answers/' + step.job
-        const response = await fetch(url, { credentials: 'same-origin', signal: controller.signal })
+        const response = await apiFetch(url, { signal: controller.signal })
         if (!response.ok) throw new Error('The native result is unavailable.')
         const body = literature ? await response.text() : (await response.json()).answer
         if (!controller.signal.aborted) {

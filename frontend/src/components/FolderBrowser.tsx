@@ -50,17 +50,22 @@ export function FolderBrowser({ onClose }: { onClose: () => void }) {
   const rootName = (listing?.root || app.status?.root || '').split('/').filter(Boolean).pop() || 'root'
   const crumbs = path ? path.split('/') : []
   const isCurrent = listing && listing.path === (app.status?.workspace_path || '')
-  const recent = listing ? (listing.recent.includes('') ? listing.recent : [...listing.recent, '']) : []
+  // The folder already shown is not a place to go to: its name in the path, the active workspace and a recent
+  // workspace that is this folder are drawn as text or left out, never as controls that do nothing.
+  const recent = (listing ? (listing.recent.includes('') ? listing.recent : [...listing.recent, '']) : []).filter((item) => item !== path)
+  const here = (label: string) => <span className="crumb crumb-here" aria-current="location">{label}</span>
   if (seeing) return <FilesDialog onClose={onClose} onBack={() => setSeeing(false)} />
   return (
     <Modal title="Select a workspace" icon={<FolderIcon />} onClose={onClose} wide>
       <p className="modal-lede">The agent will have access to the files in the active workspace.</p>
       <nav className="crumbs" aria-label="Folder path">
-        <button type="button" className="crumb" onClick={() => setPath('')}>{rootName}</button>
+        {crumbs.length ? <button type="button" className="crumb" onClick={() => setPath('')}>{rootName}</button> : here(rootName)}
         {crumbs.map((part, index) => (
           <span key={index}>
             <span className="crumb-sep">/</span>
-            <button type="button" className="crumb" onClick={() => setPath(crumbs.slice(0, index + 1).join('/'))}>{listing?.project && listing.path === path && index === crumbs.length - 1 ? listing.project.name : part}</button>
+            {index === crumbs.length - 1
+              ? here(listing?.project && listing.path === path ? listing.project.name : part)
+              : <button type="button" className="crumb" onClick={() => setPath(crumbs.slice(0, index + 1).join('/'))}>{part}</button>}
           </span>
         ))}
       </nav>
@@ -72,9 +77,8 @@ export function FolderBrowser({ onClose }: { onClose: () => void }) {
             <span className="muted">{counts(listing.files)} in this folder</span>
             {listing.holds_projects ? <span className="muted small">The file folders of your projects</span>
               : listing.project ? <span className="muted small">Files of the project <strong>{listing.project.name}</strong>{listing.project.deleted ? ' (deleted)' : ''}</span>
-              : <button type="button" className="btn btn-primary" disabled={!!isCurrent || busy} onClick={() => open(listing.path)}>
-                {isCurrent ? 'This is the active workspace' : 'Select this workspace'}
-              </button>}
+              : isCurrent ? <span className="folder-active">This is the active workspace</span>
+              : <button type="button" className="btn btn-primary" disabled={busy} onClick={() => open(listing.path)}>Select this workspace</button>}
           </div>
           {listing.project && <p className="muted small">A project keeps its files here. {listing.project.deleted ? 'The project was deleted; its files were kept.' : 'Open the project from the conversation list to work with them; this folder cannot be selected as a workspace.'}</p>}
           {busy && <p className="busy-note">Pause all active work and cancel queued turns before selecting another workspace. Chats and jobs belong to the folder they started in.</p>}

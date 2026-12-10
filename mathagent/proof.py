@@ -317,6 +317,7 @@ class ProofRunner:
         self._private_sources = ()
         self._clock = None
         self._seconds_before = 0
+        self._previous_routing = False
 
     @property
     def state(self):
@@ -362,6 +363,7 @@ class ProofRunner:
         receives (and the reviewer reads as the solver's task) in its place."""
         # A caller may reuse its runner for an independent new job. Preflight cannot see the last job's state.
         self.store = None
+        self._previous_routing = False
         self.turns.desk.scope(None, None, None, ())
         for text in (goal, statement if statement is not None else goal):
             if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > MAX_FILE_BYTES:
@@ -539,10 +541,17 @@ class ProofRunner:
         for key in ('host', 'backend'):
             if saved.get(key) != current_provenance[key]:
                 raise ProviderChanged(f'Cannot resume with changed {key}; use the original model endpoint. Saved artifacts remain readable.')
-        if 'provider_routing' in saved and saved['provider_routing'] != current_provenance.get('provider_routing'):
-            order = ', '.join(saved['provider_routing'].get('order', ()))
-            raise ProviderChanged('Resume this proof with the original OpenRouter routing settings '
-                                  f'({order}).')
+        self._previous_routing = False
+        if 'provider_routing' in saved:
+            # Compare JSON types too (in Python, 1 == True). Only a known, complete policy can be restored.
+            policy = json.dumps(saved['provider_routing'], sort_keys=True)
+            if policy != json.dumps(current_provenance.get('provider_routing'), sort_keys=True):
+                previous = getattr(self.agent.client, 'previous_routing_for', None)
+                original = previous(saved['model']) if previous else None
+                if not original or policy != json.dumps(original, sort_keys=True):
+                    raise ProviderChanged('Resume this proof with the original OpenRouter routing settings.')
+                # The transport rebuilds that policy for this proof alone, without trusting saved endpoints.
+                self._previous_routing = True
         for key in ('model', 'ctx', 'seed', 'temperature', 'top_p'):
             setattr(self.agent, key, saved[key])
         images.restore(self.agent, self.state)
@@ -875,6 +884,8 @@ class ProofRunner:
             payload['tools'] = schemas
         elif format_schema is not None:
             payload['format'] = format_schema
+        if self._previous_routing:
+            payload['_sh_previous_routing'] = True
         return payload
 
     def _count(self, messages, cap):

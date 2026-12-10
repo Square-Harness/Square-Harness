@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { api, ApiError, type FeedbackCategory, type FeedbackConfig, type FeedbackImage, type FeedbackPreview, type FeedbackResult } from '../api'
+import { useApp } from '../store'
 import { bytes } from '../format'
 import { ErrorNote, Modal } from './common'
 import { CloseIcon, CommentIcon, PlusIcon } from './Icons'
@@ -36,6 +37,7 @@ export function FeedbackButton({ chatId, chatTitle }: { chatId: string | null; c
 }
 
 function FeedbackDialog({ chatId, chatTitle, onClose }: { chatId: string | null; chatTitle?: string; onClose: () => void }) {
+  const { auth } = useApp()
   const [config, setConfig] = useState<FeedbackConfig | null>(null)
   const [category, setCategory] = useState<FeedbackCategory>('bug')
   const [description, setDescription] = useState('')
@@ -51,12 +53,14 @@ function FeedbackDialog({ chatId, chatTitle, onClose }: { chatId: string | null;
   const [screenshot, setScreenshot] = useState<HTMLCanvasElement | null>(null)
   useEffect(() => () => capture.current?.abort(), [])
   useEffect(() => {
+    if (auth !== 'ok' || config) return
     let current = true
+    setError('')
     api.feedbackConfig().then((value) => { if (current) setConfig(value) }, (reason: Error) => {
       if (current) setError(reason instanceof ApiError && reason.status === 404 ? 'Feedback is unavailable on this server.' : reason.message)
     })
     return () => { current = false }
-  }, [])
+  }, [auth, config])
   const close = () => {
     if (!result && (description.trim() || images.length)) setDiscard(true)
     else onClose()

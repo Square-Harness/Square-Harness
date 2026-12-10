@@ -92,7 +92,7 @@ class OpenRouterWorkflowTests(GuiCase):
     fake_class = FakeOpenRouter
     model = MODEL
     extra_args = ('--backend', 'openai', '--api-profile', 'openrouter', '--allow-remote-model',
-                  '--ctx', '65536')
+                  '--ctx', '131072')
 
     def setUp(self):
         env = patch.dict(os.environ, {'OPENROUTER_ALLOW_LOOPBACK': '1', 'OPENROUTER_API_KEY': FakeOpenRouter.key,
@@ -117,5 +117,5 @@ class OpenRouterWorkflowTests(GuiCase):
         self.assertEqual({c['model'] for c in sent}, {WIRE_MODEL})
         self.assertEqual([c['temperature'] for c in sent], [1.0, 1.0])
         self.assertTrue(all(c['provider']['zdr'] and c['provider']['data_collection'] == 'deny' for c in sent))
-        # The DS4 answer ceiling (384k), fitted into this test's 64k context, not the local default of --predict 1024.
+        # The DS4 answer ceiling (384k), fitted into this test's 128k context, not the local default of --predict 1024.
         self.assertTrue(1024 < sent[-1]['max_tokens'] < MODEL_OUTPUT_TOKENS, sent[-1]['max_tokens'])

@@ -7,7 +7,7 @@ import { ApprovalDialog } from './components/Approval'
 import { DropZone } from './components/DropZone'
 import { FeedbackButton } from './components/Feedback'
 import { ShareButton } from './components/Share'
-import { Login } from './components/Login'
+import { Login, Reconnect } from './components/Login'
 import { JobNavigation } from './components/JobNavigation'
 import { BrandMark, SideSpine, Sidebar, TopBar, useHostedAccount } from './components/Shell'
 import { MODES } from './modes'
@@ -105,6 +105,8 @@ export function App() {
     return <div className="splash paper"><BrandMark size={56} /></div>
   }
   if (app.auth === 'needed') return <Login />
+  const reconnect = app.auth === 'expired' && <Reconnect email={account?.email} />
+  if (reconnect && !app.status) return reconnect
   // A conversation (and About, laid out as one) carries Feedback (and Share) in its title bar; other pages keep them
   // in the top right corner.
   const conversation = ['free', 'critic', 'explore', 'about'].includes(route.mode)
@@ -148,6 +150,7 @@ export function App() {
       </main>
       <ApprovalDialog />
       <DropZone />
+      {reconnect}
     </div>
   )
 }

@@ -5,9 +5,10 @@
 import { useKeptStore } from './keptTabs'
 import { forgetChat as forgetKeptChat } from './chatAhead'
 import {
-  api, ApiError, onUnauthorized,
+  api, ApiError, onUnauthorized, resumeRequests,
   type ModelChoice, type ChatListItem, type ProofListItem, type ResearchListItem, type ThinkingLevel,
   type Status, type StreamChunk, type TaskSnapshot, type TaskSummary, type Approval, type Activity, type TranscriptItem, type Project,
+  type ConversationState, type RunAction,
 } from './api'
 import { activeTasks, reduceActivity, reduceChat, reduceTask, taskById } from './concurrency'
 import { announceEnd } from './attention'
@@ -17,7 +18,7 @@ import { chatDeleteBlocked, deletedChatDestination, withoutDeletedChat } from '.
 export type Connection = 'connecting' | 'open' | 'reconnecting'
 
 export type AppState = {
-  auth: 'checking' | 'ok' | 'needed'
+  auth: 'checking' | 'ok' | 'needed' | 'expired'
   status: Status | null
   selectedModel?: ModelChoice
   pendingThinking?: ThinkingLevel
@@ -34,6 +35,8 @@ export type AppState = {
   resync: number
   /** The folder another tab opened, shown once after this tab followed it. */
   folderNotice?: string
+  /** Assistant conversations' page states (turn, open runs, controls, version), newest version kept. */
+  conversationStates: Record<string, ConversationState>
 }
 
 type ServerEvent =
@@ -52,7 +55,9 @@ type ServerEvent =
   | { type: 'files'; seq: number; path: string }
   | { type: 'projects'; seq: number }
   | { type: 'personalization'; seq: number }
+  | { type: 'memory'; seq: number }
   | { type: 'thinking'; seq: number; level: string }
+  | { type: 'runs'; seq: number; chat: string; state: ConversationState }
 
 const FOLDER_NOTICE = 'square-folder-notice'
 const OWN_SWITCH = 'square-own-folder-switch'
@@ -61,7 +66,7 @@ const EMPTY: TaskSnapshot = { seq: 0, task: null, activity: [], live: null, appr
 let state: AppState = {
   auth: 'checking', status: null, connection: 'connecting', snapshot: EMPTY,
   proofs: null, research: null, chats: null, projects: null, projectFilter: 'all', ticks: {}, resync: 0,
-  folderNotice: takeFolderNotice(),
+  folderNotice: takeFolderNotice(), conversationStates: {},
 }
 const listeners = new Set<() => void>()
 // The tab's logo walks while any work runs, an answer in a conversation included.
@@ -114,6 +119,63 @@ export function useTick(id: string | null | undefined): number {
 function bump(id: string | null | undefined) {
   if (!id) return
   set((s) => ({ ticks: { ...s.ticks, [id]: (s.ticks[id] || 0) + 1 } }))
+}
+
+/** Keep a conversation's page state unless an equal or newer version is already known (an event, an action's
+ * answer, a 409's body or a chat fetch all bring one). */
+export function applyConversationState(value: ConversationState | null | undefined) {
+  if (!value || !value.chat) return
+  const known = state.conversationStates[value.chat]
+  if (known && known.version > value.version) return
+  set((s) => ({ conversationStates: { ...s.conversationStates, [value.chat]: value } }))
+}
+
+/** A conversation action's refusal: apply the state its 409 carries, then rethrow for the caller's error note. */
+export function applyRefusal(reason: unknown): never {
+  if (reason instanceof ApiError && reason.data && typeof reason.data.state === 'object') {
+    applyConversationState(reason.data.state as ConversationState)
+  }
+  throw reason
+}
+
+/** Several rows of Parallel work can belong to one chat. Fetch its controls once before enabling them. */
+const loadingControls = new Map<string, Promise<void>>()
+export function refreshConversationState(chat: string) {
+  const pending = loadingControls.get(chat)
+  if (pending) return pending
+  const request = api.conversationState(chat).then(applyConversationState).finally(() => loadingControls.delete(chat))
+  loadingControls.set(chat, request)
+  return request
+}
+
+/** Pause all, Resume all or Stop all of a conversation (Pause, Resume and Stop beside its message box), with the
+ * version this tab shows. */
+export async function conversationAction(chat: string, action: 'pause' | 'resume' | 'stop', version: number | undefined) {
+  // A read after a click may already describe the next reply. Never upgrade or omit the displayed version.
+  if (version === undefined) throw new Error('The conversation controls are still loading.')
+  try {
+    const result = await (action === 'pause' ? api.pauseAll(chat, version) : action === 'resume' ? api.resumeAll(chat, version)
+      : api.stopAll(chat, version))
+    applyConversationState(result.state)
+    return result
+  } catch (reason) {
+    return applyRefusal(reason)
+  }
+}
+
+/** A run card's button with the run's version. A refusal (409) applies the state it carries and reloads the
+ * conversation, so the card shows the run as it is now; the error is rethrown for the card's error line. */
+export async function runAction(chat: string, run: string, action: RunAction, version: number,
+  options: { model?: string; reasoning_effort?: string } = {}) {
+  try {
+    const result = await api.runAction(chat, run, action, version, options)
+    applyConversationState(result.state)
+    bump(chat)
+    return result
+  } catch (reason) {
+    bump(chat)
+    return applyRefusal(reason)
+  }
 }
 
 // -- live model output ------------------------------------------------------
@@ -230,9 +292,11 @@ function leaveWorkspace(path?: string) {
   window.location.reload()
 }
 
+// Each tab has its own model: its choice is kept for the tab (sessionStorage, so a reload keeps it) and never
+// follows another tab's; the last choice made anywhere (localStorage) is only where a new tab starts.
 const MODEL_KEY = 'square-preferred-model'
 let preferredModel: string | null = null
-try { preferredModel = localStorage.getItem(MODEL_KEY) } catch { /* private browsing */ }
+try { preferredModel = sessionStorage.getItem(MODEL_KEY) ?? localStorage.getItem(MODEL_KEY) } catch { /* private browsing */ }
 
 function modelState(status: Status) {
   const choices = status.model_choices
@@ -246,7 +310,7 @@ function modelState(status: Status) {
 export function selectModel(id: string) {
   if (!state.status?.model_choices?.some(choice => choice.id === id)) return
   preferredModel = id
-  try { localStorage.setItem(MODEL_KEY, id) } catch { /* still applies in this tab */ }
+  try { sessionStorage.setItem(MODEL_KEY, id); localStorage.setItem(MODEL_KEY, id) } catch { /* still applies in this tab */ }
   set(modelState(state.status))
 }
 
@@ -374,6 +438,9 @@ function handle(event: ServerEvent) {
       refreshLists(100)
       bump('personalization')
       break
+    case 'memory':
+      bump('memory')
+      break
     case 'chat_deleted':
       forgetChat(event.chat, event.seq)
       break
@@ -409,6 +476,9 @@ function handle(event: ServerEvent) {
       refreshLists(50)
       bump('projects')
       break
+    case 'runs':
+      applyConversationState(event.state)
+      break
   }
 }
 
@@ -418,33 +488,40 @@ let source: EventSource | null = null
 let retry: number | undefined
 
 function connect() {
+  if (state.auth !== 'ok') return
   source?.close()
   window.clearTimeout(retry)
-  source = new EventSource('/api/events')
-  source.onopen = () => {
+  const stream = new EventSource('/api/events')
+  source = stream
+  stream.onopen = () => {
+    if (source !== stream) return
     // A view whose request failed while the harness was away loads again.
     const returning = state.connection === 'reconnecting'
     set({ connection: 'open' })
     if (returning) refreshAll()
   }
-  source.onmessage = (message) => {
+  stream.onmessage = (message) => {
+    if (source !== stream) return
     try {
       handle(JSON.parse(message.data))
     } catch (error) {
       console.warn('Ignored malformed event', error)
     }
   }
-  source.onerror = () => {
+  stream.onerror = () => {
+    if (source !== stream) return
     set({ connection: 'reconnecting' })
-    if (source && source.readyState === EventSource.CLOSED) {
-      // The browser gave up (server stopped, or the token was refused).
+    if (stream.readyState === EventSource.CLOSED) {
+      // The browser gave up (server stopped, token refused, or a sign-in redirect it cannot follow):
+      // the status request tells which, and an expired hosted session shows its prompt from there.
       retry = window.setTimeout(async () => {
         try {
           await api.status()
+          if (source !== stream) return
           connect()
           refreshAll()
         } catch (error) {
-          if (error instanceof ApiError && error.status === 401) return
+          if (source !== stream || (error instanceof ApiError && error.status === 401)) return
           retry = window.setTimeout(() => connect(), 3000)
         }
       }, 2000)
@@ -459,15 +536,27 @@ export function refreshAll() {
   set((s) => ({ resync: s.resync + 1 }))
 }
 
+// Called only after a fresh account check confirmed the original identity.
+export function resumeSession() {
+  if (state.auth !== 'expired') return
+  resumeRequests()
+  set({ auth: 'ok', connection: 'connecting' })
+  connect()
+  refreshAll()
+}
+
 let unauthorizedListener: (() => void) | null = null
 export async function start() {
   unauthorizedListener?.()
-  unauthorizedListener = onUnauthorized(() => {
+  unauthorizedListener = onUnauthorized((auth) => {
+    window.clearTimeout(retry)
     source?.close()
-    set({ auth: 'needed' })
+    source = null
+    set({ auth })
   })
   try {
     const status = await api.status()
+    if (state.auth === 'expired') return
     if (state.status && state.status.workspace !== status.workspace) {
       leaveWorkspace(status.workspace)
       return
@@ -477,6 +566,7 @@ export async function start() {
     refreshLists()
     refreshSnapshot()
   } catch (error) {
+    if (state.auth === 'expired') return
     if (error instanceof ApiError && error.status === 401) set({ auth: 'needed' })
     else {
       set({ auth: 'ok', connection: 'reconnecting' })

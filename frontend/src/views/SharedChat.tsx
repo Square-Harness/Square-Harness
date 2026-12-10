@@ -19,7 +19,7 @@ import { isSharedFigure, SharedFigure } from './SharedFigure'
 import './SharedChat.css'
 
 type SharedFile = { id: string; name: string; mime: string; size: number }
-type Message = { role: string; title?: string; time?: string; text: string; files?: string[] }
+type Message = { role: string; title?: string; time?: string; text: string; files?: string[]; reply_to?: number | null }
 type Entry = { section?: string; title: string; text: string; files?: string[] }
 type Snapshot = {
   title: string; messages: Message[]; notebook: Entry[]; files: SharedFile[]
@@ -164,25 +164,30 @@ function EntryBody({ entry, files }: { entry: Message | Entry; files: FileIndex 
 // The published transcript also contains tool calls and route cards. A clarification
 // is the one route that actually speaks to the reader.
 function conversationMessages(messages: Message[]) {
-  const visible: Message[] = []
-  let reply: Message | undefined
-  function finishReply() {
-    if (reply) visible.push(reply)
-    reply = undefined
-  }
+  // Several messages can be queued before the first answer arrives. Keep every completed
+  // answer with its own question. Older copies without an association retain their saved order.
+  const groups: Message[][] = []
+  const questions = new Map<number, Message[]>()
   for (const [index, message] of messages.entries()) {
     if (message.role === 'user' || message.role === 'review') {
-      finishReply()
-      visible.push(message)
-    } else if (message.role === 'assistant' && messages[index + 1]?.role !== 'tool') {
+      const group = [message]
+      groups.push(group)
+      if (message.role === 'user') questions.set(index, group)
+      continue
+    }
+    let reply: Message | undefined
+    if (message.role === 'assistant' && (message.reply_to !== undefined || messages[index + 1]?.role !== 'tool')) {
       if (message.text.trim() || message.files?.length) reply = message
     } else if (message.role === 'route' && message.title === 'Question') {
       const question = message.text.split(/\n\n(?:proposed|accepted|answered|dismissed|pending|done)(?:\n\n|$)/, 1)[0]
       if (question.trim()) reply = { ...message, role: 'assistant', text: question }
     }
+    if (!reply) continue
+    const owner = message.reply_to == null ? undefined : questions.get(message.reply_to)
+    if (owner) owner.push(reply)
+    else groups.push([reply])
   }
-  finishReply()
-  return visible
+  return groups.flat()
 }
 
 const successLine = /^(?:ok|done|finished|complete|completed|ran)(?:\n\n|$)/i

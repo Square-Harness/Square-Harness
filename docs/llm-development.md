@@ -15,6 +15,14 @@ title call. A queued turn captures its own choice. Resumed work uses its saved
 model. OpenRouter settlement uses the reported cost when available and the
 request’s price caps when it must estimate a charge.
 
+For Kimi, send the eligible endpoints in `only` and omit `order` and `sort`.
+OpenRouter chooses among endpoints that support the request and meet the
+privacy and price limits. The pool includes native MXFP4 endpoints. The caps
+are $2 per million input tokens and $10 per million output tokens. A paused
+Proof may resume with the exact previous Kimi policy. Rebuild that policy
+from the catalog after checking the whole saved policy, including JSON types.
+Never copy an endpoint list from a checkpoint into a request.
+
 Limits follow the selected model. `model_limits.py` holds the DS4 deployment
 values, which are multiples of DS4's output per call. For a model that
 generates less per call, `Hub.model_args` gives each task the launch settings
@@ -34,19 +42,22 @@ reasoning call: `OpenRouter._payload` gives it the model's own output cap, as
 for every other reasoning call, so a caller sizes a cap for its answer only
 and never for one model. Measured on the three such models of the picker, this
 reasoning takes 35 to 3,243 tokens whatever the cap, and a cap of 1,024 cut
-half of the answers. A meter compares usage with the cap really sent
-(`call_policy.wire_output_cap`), never with the caller's own.
+half of the answers. `call_policy.wire_output_cap` computes the total including
+reasoning. `BudgetClient` reserves this total under the pool lock, limited by
+the context, worker and tree balances. A nested review enforces its own
+reservation too. OpenRouter applies `_sh_output_limit` after adding reasoning
+room and omits the field from the wire request. The independent title budget
+covers one such call. Its short answer setting and input validation still apply.
 
 Keep the harness independent of the model:
 
 - A model's facts live in its catalog entry: context, output per call,
   reasoning levels, sampling fields, images. Code asks the entry or the helpers
   above. It never tests a model's name.
-- A routing decision is a plan, and a plan that cannot run is not an error. When
-  a planned worker cannot start (a source it does not read, a missing file),
-  `mode_calls` records it under `proof_routing.unrunnable`, starts the workers
-  that can run, and tells the Assistant to do the rest with its own tools. The
-  turn fails only when the Assistant itself cannot do the work.
+- A valid plan may still ask a worker to read an unsupported source or a
+  missing file. `mode_calls` records refusals in `proof_routing.unrunnable`
+  and returns the work to the Assistant. Check the dependent tasks before
+  dispatching their predecessors. An inadmissible graph must not run in part.
 - Without a tokenizer, input is counted from what the provider reported.
   `DeepInfra.count_input_tokens` takes the reported prompt tokens of the longest
   message prefix already sent and bounds only the new messages by their bytes.
@@ -80,9 +91,9 @@ installs keep the default of three. Retain numeric limits stored by saved jobs.
 
 Confirmed repetition carries the actual OpenRouter upstream on the generation
 exception. Only an existing recovery dispatch may attach that provider to its
-internal request. The serializer moves its endpoint variants behind the other
-entries in the configured order, retaining the original allowlist, fallback,
-required parameters, privacy, quantization and price filters. Proof stores
+internal request. For that retry alone the serializer orders the allowed
+endpoints with the repeating provider last, even for an automatic route.
+It retains the fallback, required parameters, privacy, quantization and price filters. Proof stores
 the provider with the failed call so restarting from the checkpoint recovers
 the same routing decision. Ordinary requests use the original configuration.
 
@@ -174,7 +185,7 @@ simpler or equally simple, explicit about what it guarantees, and consistent
 with its surroundings. When a feature would make the code hard to reason about,
 propose a simpler version first.
 
-Version 1.1.0. At each release, also update `frontend/src/whatsNew.ts`: what is
+Version 1.2.0. At each release, also update `frontend/src/whatsNew.ts`: what is
 new in that version (major.minor), at most three items, shown under the skills on
 the start page; a version without an entry shows only its number, and an item's
 link may open a part of the interface but never call a skill.
@@ -551,6 +562,273 @@ The source of truth for the machine-readable version is
   root using a private atomic write and revision check. The Assistant captures
   the preferences at turn admission and keeps that context on resume. The
   personalization event refreshes conversation math definitions in the GUI.
+- **Assistant memory.** `memory.py` holds the notes the Assistant keeps between
+  conversations and the tree it sees them in, `/memories`: `user/notes` and
+  `project/notes` (read and write), the user's two files `user/INSTRUCTIONS.md`
+  and `project/PROJECT.md` (read-only) and the user's other projects under
+  `projects/<name>/` (read-only). The model names a path; `Memory._resolve` maps
+  it to private storage and to nothing else: the notes about the user and the
+  instructions under the GUI root's `.mathagent/memory/user/`, a project's notes
+  under the workspace's `.mathagent/memory/projects/<id>/`, never in the project's
+  own folder, which a user may send to a co-author. Keep these properties. The
+  Assistant never writes the user's files; only the user moves a note into them
+  (`POST /api/memory/promote`). The list of notes is generated from the files and
+  never stored. A write keeps the previous version for one undo, and saves its
+  result in the pending call before returning, so a resumed turn does not write
+  twice. A note written after the turn read files or pages is marked `sources`.
+  Sizes derive from the model's result budget (`memory.context_chars`), never from
+  a model name. `memory.standing` builds the one message of standing context of
+  an Assistant turn (instructions, project notebook, list of notes);
+  `Hub._assistant_turn` freezes it in the checkpoint (`standing_context`,
+  `memory_tool`), and a checkpoint from before it resumes with its
+  `personal_context`. Workers, reviews, write-ups and the direct `Agent` still
+  receive `personal_context` and `project_context`. The direct `Agent` (the
+  `@explore` conversation, the terminal) has the tool read-only
+  (`Workspace.notes`), to read a notebook the request names. The list of notes
+  gives each note's text while it fits (`Memory.context`): a live run with
+  descriptions only ignored a saved convention, because the note was never
+  opened. When the notes do not all fit, every note keeps its line and the
+  shortest texts are given first, whatever their age: giving the most recent
+  first left a preference saved 300 notes ago as a bare line, and it was not
+  applied (0 of 3 live, 3 of 3 after, on a context of a million tokens). When
+  not even the lines fit (301 notes on 128k tokens list 47 lines), half of the
+  room goes to notes given whole, shortest first, and the rest to lines by
+  recency: lines first left no text at all there. No rule gives every note a
+  place in a block of fixed size (`memory.context_chars`, a sixteenth of the
+  context in characters): a long note, or one among hundreds of short ones, is
+  found by `search` only. A folder that reaches `MAX_NOTES` raises
+  `memory.Full`, final for the turn and that scope (`Memory._full`): told only
+  that the folder was full, the model deleted or rewrote other notes to make
+  room (3 of 5 live runs). A turn the controller routes straight to a worker never calls the
+  Assistant model, so it could not save a note (seen live with "from now on …"
+  beside a reference lookup). The routing decision therefore carries an optional
+  `remember` flag, asked for only when the Assistant has its notes
+  (`route_request(keeps_notes=True)`, `proof_routing.REMEMBER`). With the flag on
+  a route the controller starts itself (`web_lookup`, `suggested`, `workers`,
+  `prove`), `ModeOrchestrator._note_first` gives the Assistant one short call
+  before the work, with the memory tool only (`memory.NOTE_FIRST`); it runs once
+  per turn (`note_first` in the state), its words are not shown, and its failure
+  costs the note, never the turn. On a route the Assistant answers itself, the
+  flag adds `memory.NOTE_REMINDER` to its first call: a fact or decision stated in
+  passing was otherwise not saved. The flag never selects a route, and no code
+  reads the wording of the message. An investigation takes no note. The workers
+  whose answer is the reply (Explore, Explain, a whole review) receive the notes
+  as `notes_context` (`Memory.context(worker=True)`, heading `memory.WORKER`,
+  frozen in the checkpoint like `personal_context`): a saved convention was
+  ignored by a routed Explore. The writers, the reference check and Proof build
+  their own prompts and do not receive notes. When the Assistant reads another
+  project's notes, `Memory.on_open` adds a conversation line (`memory.action`
+  `read`) from which the interface shows that project's notes as written. A
+  worker's copy of the conversation leaves out the Assistant's exchanges about
+  its notes (`orchestrator._without_notes`), earlier turns included: a worker's
+  saved requests are plain text in a feedback bundle, where no redaction reaches
+  them (found by hand in a reference check's request). A user-written file read
+  with the same tool (another project's notebook) stays, for work delegated from
+  it. The
+  standing instructions are the file `user/INSTRUCTIONS.md`;
+  `personalization.json` keeps the macros and a copy of the text, from which an
+  older installation is migrated on first load. Feedback bundles
+  (`feedback._redact`) and shared pages (`chat_share`) leave out the notes, their
+  names, the standing context, the workers' `notes_context` and the memory tool's
+  results; feedback bundles also drop `personal_context`, `memory_tool` and `frozen` at any depth,
+  and run records never hold any context (shared pages never show raw `runs`): check both by hand
+  after changing what a transcript or a saved state holds. No unit test covers
+  the memory (decision of 2026-12-06); verify a change with a live run.
+  Each scope also has a read-only `conversations` folder: `user/conversations`
+  (the conversations held outside any project), `project/conversations` and
+  `projects/<name>/conversations`, never the conversation that asks. `memory.py`
+  does not read the chat store: the hub passes a provider
+  (`Memory(conversations=...)`, built in `Hub._memory`) whose `listing` is
+  `store.earlier_conversations` and whose `text` is `store.conversation_text`
+  (the user's and the Assistant's messages and one line per skill card; no
+  thinking, tool payload or notice; cached per saved version of the file). A file
+  is named by the start of the conversation's ID and resolved against the scope's
+  own listing, so a path cannot reach a conversation of another scope. `search`
+  returns the notes, paragraphs and messages that hold every word of the query,
+  case and accents apart, a few rows per conversation. The standing context lists
+  the most recent conversations of the turn's own scope (`memory.RECENT`); the
+  direct `Agent` path has none. A view of a conversation carries no `written_by`,
+  so `_without_notes` keeps it out of the workers' copies, counts as a source
+  read (`Orchestrator._read_sources`) and adds a conversation line
+  (`memory.action` `read` with `chat`) that opens it. The routing step is told
+  that only the Assistant reads earlier conversations
+  (`proof_routing.EARLIER`): a request that needs one and a skill is otherwise
+  sent to the skill, which cannot read it (paired routing calls on DS4: 80 of 80
+  direct with the text, 45 of 80 without; requests that refer to no other
+  conversation kept their routes). The Assistant then puts what it found into the
+  task it delegates; Write-Up refuses such a task, because its material is files
+  or the current conversation's record. The switches (`memory.load_settings`) are
+  applied by `Memory` itself, read again before each command (`Memory._refresh`),
+  so that every path obeys them, the terminal included. With notes off for
+  everything or for the turn's project, the turn keeps a `Memory` with no note
+  scope and no conversation (`writable` False): the read-only schema, no
+  `memory.POLICY`, no `remember` flag (`route_request(keeps_notes=False,
+  notebooks=True)`), and only the other projects' notebooks, which the user wrote
+  (main read them before the memory existed). A project switched off keeps its
+  notes and conversations from the others (`Memory._closed`). The terminal builds
+  `Memory(notes=False)`. A resumed turn whose notes were switched off meanwhile
+  gets a standing context and `notes_context` without them. `_without_notes`
+  decides on the call: a memory call whose result is not in the copy (a note
+  written in the same message as a delegation) is dropped. Memory results are
+  never archived for `read_conversation`, which refuses them: an archived copy
+  reached workers and feedback bundles under another tool's name. A deletion
+  leaves the revision `deleted:<hash of the removed version>`, so an Undo cannot
+  restore a version deleted later; Delete and Move on the Memory page send the
+  revision the editor loaded. The `.previous-<name>` copy is what an Undo
+  restores, and it is the removed text itself: it must not outlive the Undo it
+  serves. The Memory page erases at once (`remove(keep=False)` for Delete and Move;
+  `memory_save` erases the version an edit replaced, for which no Undo exists).
+  A change the Assistant or the review made keeps its copy until the user's next
+  message in that conversation (`Hub._erase_kept(before=...)` at admission, for
+  the changes `store.kept_memory_changes` says the user had before them: a line
+  the review added after the reply, and every line of the turn that just ended
+  when the message was queued during it (`followup`), last one message more),
+  until the conversation is deleted, or until the application starts or opens
+  another folder (`Hub.start_memory`, `memory.erase_kept`,
+  `store.pending_memory_reviews(expire=True)`); the conversation line then
+  carries `expired` and the interface offers no Undo. A line whose Undo fails
+  for any reason that cannot change (text erased, note changed again, project
+  deleted) is marked by `server.memory_undo`. This concerns the memory folders
+  only: a conversation keeps its messages, the lines with a note's description
+  and, in `assistant_state`, the turn's memory calls and its frozen
+  `standing_context`, until its next turn or its deletion; a turn paused before
+  a note was deleted resumes with the block it started with. An erased deletion leaves
+  the marker `memory.ERASED` under the same name, with the deletion's time, so
+  `memory.removed` still tells the review not to save it again.
+  `Hub.delete_project` removes the project's notes (`memory.discard`) and its
+  switch (`memory.forget_project`); a turn paused before and resumed after
+  keeps no project notes (`Hub._memory`). A read of `projects/<x>` in a turn
+  whose request (`Memory(request=...)`) does not contain that project's name or
+  path as written is refused with `memory.NOT_NAMED`, which states the two
+  cases and lets the model send that reading again, which opens the project for
+  the turn (kept by reading, `Memory._asked`: by project, a second reading in
+  the same message was served before the model saw the first refusal; neither
+  it nor `_full` survives a pause): a project the user describes
+  in other words is read on the second call, and "the project" said outside any
+  project is answered by a question. The wording alone, in `POLICY`, gave 3 of 8
+  right outside a project; the check gives 8 of 8, and 4 of 4 for a project named
+  loosely. It decides nothing from the words of the message beyond that exact
+  lookup: keep it so. A skill forced with its handle never calls the Assistant
+  model: `mode_calls` puts `Memory.named_notebooks(query)` in
+  `state['notebook_source']`, and `agent.py` gives it to the worker through
+  `prompts.with_notebook_evidence`. That lookup is exact and has no model
+  behind it: a project named with an everyday word receives its notebook
+  whenever the word appears. With notes off (`Memory.notes_off`), whenever the
+  switch came, `Orchestrator._notes_dropped` lists once the memory calls made
+  until then (`state['notes_hidden']`) and `_without_notes(only=...)` keeps
+  them from the model; later calls and their refusals stay in view, and the
+  turn goes on with the read-only tool and no policy. A worker asks the switch
+  again before each request (`agent.notes_gate`). Every Assistant call carries the policy text and the
+  tool description: keep both short (`tests/test_openrouter.py` fits the answer
+  ceiling into a 64k context, which the fixed prompt nearly fills).
+- **Memory review and import** (`gui/memory_review.py`). When the conversation loop
+  finds nothing to start (`Hub.loop_idle`), and when a card or other non-step task
+  ends (`Hub._advance`), `_schedule_review` runs: one review at a time (`Hub._review`,
+  queue `_review_queue`), only when no step is live or starting and no routing runs
+  (`_chat_busy`; runs and card carriers do not count: the review reads while work
+  goes on), started once `InferencePool.free()`. The conversation is picked and the
+  slot reserved under the hub lock; the claim reads the file outside it. `store.claim_memory_review`
+  gives the eligible transcript for the selected transport and project when it holds a user
+  message. Each scope in `memory_review.by_scope` starts at the pre-upgrade cursor.
+  Match each item to its chain, including via its run or archived turn, or its explicit review
+  scope. Skip unknown origins. Recheck the actual client before review. The initial cursor
+  is set at the first admitted message
+  (`append_items(review_from=True)`, so older conversations are reviewed only from
+  their next turn) and moved by `finish_memory_review`, which also accumulates the
+  review's usage (`usage_total` counts it). Admission of a message sets
+  `routing`, calls `_cancel_review` and compares transcripts without the lines of
+  note changes (`store.without_memory_lines`), which a review adds and an undo
+  marks with `touch=False` (the conversation does not move up the list). A user
+  message admitted while notes are off for its scope carries `notes_off: True`,
+  and `store._stretch` marks every item of its chain the same way (an item tagged
+  with a chain takes its chain's mark, wake-up replies included; a route card takes
+  its run's chain's; an untagged item, the message before it; a discarded message,
+  which started no turn, changes nothing):
+  `memory_review.material` leaves the whole turn out (the reply repeats what the
+  user said), also as "previous exchange", so switching notes on later never
+  exposes it (`reviewable(claim)` false moves the cursor without a call). A
+  stretch is not claimed while the inbox holds a startable event; a chain paused or
+  waiting does not hold it. With notes off now and messages of the stretch sent
+  while they were on, the cursor stays (`_review_notes` False): moving it lost what
+  they said. A notes folder found full stays full for the rest of
+  its chain (`state['memory_full']`, the full scopes), and `store.conversation_text`
+  gives one `[Work update rN, <skill>, <state>: <outcome>]` line per work update. Deleting or moving a
+  conversation, retiring a project and admission cancel its review;
+  `Hub.restart_review` (every Memory-page save, delete, move, undo and import,
+  and every change of the memory switches) cancels the running review and queues
+  its conversation again. The log line of a review lists the reason of each
+  refused write (`done['reasons']`). A follow-up that
+  `_advance` starts brings the review at its own end. The review
+  writes through `Memory(by='review')` built by `_review_notes` (no other projects,
+  no conversations; None when notes are off for it or the project is gone, which
+  moves the cursor without a call); each command runs under the hub lock after a
+  cancellation check, so nothing is written after a new message is admitted, and
+  its lines are published after the lock is released. `memory_review.review` sends
+  `memory.REVIEW` (built from `memory.SAVE_RULES`, the save rules `memory.POLICY`
+  composes, byte-identical) and `material` (the standing context a turn would get,
+  the lines saved in the stretch and not deleted after, what the user removed
+  (`memory_review.removed`: this conversation's undone lines, plus every note of
+  its scopes deleted since the stretch's first message, `memory.removed(folder,
+  since)`, read from the `.previous-*` copy a deletion keeps), the end of the
+  previous exchange, the stretch: all its texts share `result_budget(ctx)` by one
+  water filling (`_fair`), replies counted at most `NOTE_CHARS`). Tools: view,
+  create and str_replace, in `review_tool(claim['scopes'])`, which names only the
+  note folders the conversation has; every write carries `user_words` that `memory.grounded`
+  finds in a user message of the stretch as whole words, typographic quotes folded
+  (any occurrence: a quote that had to point to one place refused a preference
+  said twice); a write at a removed path
+  (`memory.canonical`) is refused unless its quote is in a message sent after the
+  removal, and that refusal gives no further round. Both checks are anchors: a
+  one-word quote passes, and the same sentence under another name is stopped
+  only by the model, which is told what was removed. A code check cannot judge
+  that the quote supports the note: it stops copied replies, not a model that
+  follows an injection.
+  The review goes on while a round brought a view or a refusal it can correct,
+  stops after a round of clean writes (one call in the usual case), refuses a
+  command it already sent (compared as parsed, with its path as the tree reads
+  it) and is bounded three ways: its output allowance, `(user messages + 1) ×
+  NOTE_CHARS`, doubled with reasoning and measured from the usage; its rounds,
+  `2 × (user messages + 1) + 1`, the same count (a round to read and one to
+  write for each expected note); and its time; `busy_patience(0)`. A fixed
+  count of three calls stopped a review that had to read two notes before
+  updating one; with no count, a scripted model that viewed something else
+  each round made 267 calls on its output allowance.
+  A call cut by its length or the allowance raises
+  `memory_review.Unfinished`. A cancellation keeps the cursor. A failure is
+  recorded by `store.fail_memory_review`: one that produced no output (none
+  reported and none streamed: `done['produced']`) and is an
+  `AgentError` or `OSError` (the provider never answered) costs nothing and is
+  tried again when another turn ends (`Hub._review_later`) or at start
+  (`store.pending_memory_reviews`); any other is counted, and
+  `store.REVIEW_ATTEMPTS` counted failures from the same cursor give up what the
+  last one read, with a log line (counted by the stretch's end, a conversation
+  that went on, or a note the failing review saved, reset the count every
+  time). A failure that never produces output (a key refused, a context too
+  small) is retried at each turn's end without limit: it costs no generation. Before, a failed review was simply lost until the conversation's next
+  message. An unreadable stretch (model withdrawn, conversation deleted) moves
+  the cursor, and what any review spent is added through
+  `finish_memory_review(end=None)`.
+  Reviews and imports publish no `task` events (`_engine` skips `update_wait` for
+  kind `memory`). `gui_memory_review=False` (the
+  scripted tests, the terminal investigation) turns reviews off. Notes record
+  their author (`memory.AUTHORS`, header `by`); a note the user wrote stays
+  `by: user` whoever edits it; `Memory(by='review')` refuses str_replace on a note
+  by the user or of unknown author. `memory.write` refuses a credential
+  (`feedback.secret_in`, which returns the kind and never the text: held keys, the
+  precise shapes `feedback._KEYS` and a password inside an address; the scanners
+  are linear in the text (measured to a megabyte on runs of `:`, `=`, `token_`
+  and `eyJ-`). A provider prefix makes a key when the body, taken whole, holds a
+  digit or both cases: lower-case names (`hf_hub_download_timeout`) pass. A `NAME=value` line is removed from reports but does
+  not refuse a note: it refused formulas and sentences). Undo from a
+  conversation line sends `chat`, and a deletion on the Memory page uses the note's
+  `chat`, to mark the lines `undone` (`store.mark_memory_undone`): the review's
+  "removed by the user" list. Import: `POST /api/memory/import/propose`
+  (`Hub.propose_import`: `feedback.scrub`, parts of `result_budget(ctx)`, one call
+  per part with the `propose_note` tool and `memory.IMPORT`, `source_words`
+  grounded in the part) and `/import/save` (`memory.import_notes`, `by: import`,
+  `sources`, the scope's room checked before the first write); both refuse while
+  notes are off for the target (`server._notes_on`). `POST /api/memory/export` is `memory.archive` (no `.previous-*`,
+  no lock files).
 - **File tools.** New GUI workspaces allow each group in `tools.READ_GROUPS`
   (TeX, PDF, Python, other text and code). The active folder's
   `.mathagent/gui-settings.json` governs implicit discovery and reading.
@@ -905,10 +1183,9 @@ The source of truth for the machine-readable version is
     gets it with each of its own reads (`ModeOrchestrator._routing_inspect`):
     it writes the revise objective before the Assistant reads anything, and
     without the table it counted the frames itself and named the wrong one.
-    `documents.requested_name` and `proof_routing.writer_needs_proof` are
-    wording heuristics: check a change to them against requests that name a
-    file as an input or a model, and against a proof the message supplies or
-    points to.
+    The routing decision supplies the intended output and its source. `documents.requested_name`
+    checks the basename against the current user message. The target of a revision still needs
+    designation, a readable path and a current version. A supporting source cannot be its target.
   - For an explicit request to supply a missing proof, the writer's admission
     checks the Proof job bound to the user's original objective. It receives
     the saved argument only on a completed, positively reviewed proof. A
@@ -981,7 +1258,9 @@ The source of truth for the machine-readable version is
     input change can trigger a rebuild of a recognized PDF. The default
     forward lookup preserves an unrecognized or externally replaced PDF and
     returns an approximate position. The viewer offers **Recompile PDF** and
-    passes `rebuild: true` only after confirmation. Unsaved source drafts
+    passes `rebuild: true` only after confirmation. Both replacement paths
+    check the `pdf_sha` returned with `needs_rebuild` against the PDF on disk
+    before compiling. A stale confirmation is refused. Unsaved source drafts
     stay in the editor. A failed build keeps the existing PDF. Source and
     input digests are rechecked before replacing a PDF after a build.
     A write-up compiles with SyncTeX (`writeup._record_compile`): beside
@@ -993,6 +1272,17 @@ The source of truth for the machine-readable version is
     this PDF, the line at the click's fraction of the text (`approximate`).
     The viewer hands the line to the `<job>:tex` result in memory
     (`OutputsTab.showResultLine`), since a result's address has no line.
+    `compile_source` (`POST /api/files/compile`, the viewer's **Compile** and
+    Ctrl/⌘+Enter or Ctrl/⌘+S) builds any source that starts a document (`target_pdf`,
+    reported as `compilable` by `/api/files/view`) into the PDF of its name,
+    creating it when missing. It shares `_build` with the forward lookup, so
+    the same rules hold; it skips the build when the recorded map is current,
+    asks `rebuild` for a PDF not built here, and returns every error with its
+    file named from the interface root. The viewer saves a draft before
+    compiling. Saves continue during a build, with only the latest requested
+    build waiting. If the draft still matches and the editor is in front,
+    a successful build switches to the PDF through the
+    forward lookup (whose map is then current, so it does not build again). `COMPILE_SLOTS` bounds builds to two at once per server.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
@@ -1028,7 +1318,12 @@ The source of truth for the machine-readable version is
     earlier turn, a worker result or the routing model's own wording never
     counts. `_validated_tasks` drops a proposed `python_lab` task without such
     a clause, and `mode_calls.routed_python_task` accepts a delegation only for
-    the exact request saved in that validated decision. The gate cannot tell a
+    the exact request saved in that validated decision. The controller binds
+    each execution receipt to its user turn, task ID, approved text, assigned files,
+    source scope and effort. The scheduler carries the original action through a
+    delayed start. Earlier results enter as data, outside that action. The existing
+    wording check is retained for execution authority during this transition.
+    The gate cannot tell a
     pasted, unquoted exercise ("Simulate a random walk …") from the user's own
     request: there the routing model's judgment is the remaining barrier;
   - the Assistant cannot start `sanity_check`, nor `python_lab` outside the
@@ -1136,7 +1431,10 @@ uploads while editing. The server releases abandoned uploads after 24 hours of
 inactivity or when it restarts. Publish exactly the submitted uploads
 at successful turn or queue admission, using the original destination and
 the usual collision-safe names. Forms and the workspace browser support
-immediate imports.
+immediate imports. In `Hub.post_message`, keep the upload and image transactions open through
+the write of both the message and its inbox event. Job start messages carry their working inputs
+in `files` and an empty `attached_files`. A public export skips synthetic starts and derives file
+macros only from explicit attachments, alongside the display defaults and user text.
 
 The composer sends its displayed `reasoning_effort` with each new hosted
 DeepSeek turn. Capture it at admission and pass it to the queued turn and its
@@ -1174,48 +1472,270 @@ see newly saved revisions; model answers do not update the notebook. Notebook
 changes never grant tool permissions. Keep managed project notebooks, including
 retired ones, out of workspace inventories, title extraction and generic file
 tools, including worker pins. Only the saved project assignment supplies standing
-instructions. A plain contents request displays a literal quotation directly.
-Keep the quotation in the visible transcript and a receipt in model history.
-For an interpretation, supply the explicitly selected notebook as a separate
-tool result, frozen for the turn and its workers. Later turns do not inherit
-the notebook as an attachment or as project preferences.
+instructions. Another project's notebook is read by the model with the `memory`
+tool (`/memories/projects/<name>/PROJECT.md`), on the Assistant and on the direct
+chat path alike; the standing context lists those paths by project name, because
+a live run without the list answered that no such notebook existed. No code
+decides from the wording of a request that it concerns a notebook: the lookup by
+regular expressions, its verbatim display and the simulated
+`inspect_project_notebook` call were removed on 2026-12-07 after a paired live
+comparison (they recognised one of five ways of asking). The routing step is
+told that only the Assistant reads notebooks, with the names of the other
+projects (`proof_routing.NOTEBOOKS`, sent with `keeps_notes`): without it, two
+of four runs sent "what does the Fourier series notebook say about its open
+question?" to a worker. The tool result of another project's notebook says whose
+conversations the text addresses (`written_by`) before the text: with "the
+user" alone, two answers of five followed its "answer in French". The tool result says
+that the text belongs to another project and sets no preference; `PROJECT_SCOPE`
+keeps the same rule in the system prompt. Later turns do not inherit the
+notebook as an attachment or as project preferences. A turn saved by an earlier
+version may carry `notebook_source` in its state: `with_notebook_evidence` and
+the worker contexts still read it on resume.
 
-Each GUI has ten task slots for running jobs and worker turns, and a shared
-pool of 200 model requests. These limits apply across profiles and to existing
-workspaces with saved concurrency preferences. An
-Assistant turn starts at once without a slot (`Hub._begin(light=True)`): its
-routing and direct answers only make model calls, which the inference pool
-bounds. Its first delegated worker calls `Hub._hold_slot`, which takes a free
-slot or joins the same FIFO queue as new jobs (a turn the user resumed goes
-ahead of new work, behind earlier resumed turns); the turn keeps the slot until it
-ends, and the wait is excluded from its time allowance (`BudgetClient.waiting`).
-Pause and queue cancellation withdraw a waiting request and pause the turn with
-its saved work; per-conversation refusal is unchanged. Queue entries carry
-`position` and `queued_at`, and each task summary says whether it holds a slot.
-`POST /api/chats/<id>/route` with `queue: true` on a busy conversation holds one
-follow-up per conversation (`Hub.followups`, summary `followup: true`, listed after
-the slot queue; the chat view's `queued_followup`). `Hub._advance` starts it when
-the conversation's last task ends by itself (done, error, or a pause the user did
-not request), through `_assistant_turn(task=...)` so the queued task keeps its ID.
-A turn the user paused keeps it waiting; `/api/queue/<task>/cancel` removes it.
+Each GUI has ten task slots for running jobs and runs, and a shared pool of 200 model requests. These
+limits apply across profiles and to existing workspaces with saved concurrency preferences. A step of an
+Assistant conversation (below) takes no slot: it only makes model calls, which the inference pool bounds. Each
+delegated run takes a slot of its own (`Hub._hold_run_slot`, the same FIFO queue as new jobs; a resumed run
+goes ahead of new work); the wait is not counted in its time. Queue entries carry `position` and
+`queued_at`, and each task summary says whether it holds a slot. `/api/queue/<task>/cancel` removes a slot
+request (card jobs, Explore turns). There are no follow-ups: `queue` on `POST /api/chats/<id>/route` is
+ignored.
 
-Stop ends an Assistant turn for good without touching any job's saved state.
-`POST /api/task/kill` (`Hub.kill`) cancels a running task exactly as a pause does
-and marks it (`killed` in its summary); when the turn has saved its checkpoint,
-`Hub._run` closes it with `Hub._close_turn`: the saved turn becomes `set_aside`
-(the status a new message gives a paused turn) with one notice, and an
-investigation closes through `stop_state` with its report, as **Stop and report**
-does. `POST /api/chats/<id>/assistant/stop` (`Hub.stop_assistant`) does the same
-to a turn that is already paused, and is refused with 409 while the conversation
-has running or queued work. A stopped turn counts as ended for the queued
-follow-up. The worker jobs keep their own paused state and resume from their
-pages. On a job that runs without a conversation, kill is only a pause: Stop is
-offered on Assistant turns alone, and a job's engine state has no "stopped by
-the user" status. The message box recalls sent messages with the arrow keys
+**Chains, steps and the inbox** (`gui/conversation.py`, stage 2 of the never-busy redesign). An Assistant
+conversation holds **chains**: one per message, from the message to its final reply. The chain id is the
+state id (`assistant_<hex>`), carried by the message's user item (`chain`) and by every transcript and history
+item the chain writes; `assistant_state` is the newest chain, `chains` the older open ones (`store.chain_state`,
+`open_chains`, `all_chains`). The chat file also holds an **inbox** of events: `message` (W1), `run_end` and
+`run_paused` (W7), `resume` (Resume all). `Hub.post_message` saves the message and its event in one write
+(W1) and pokes the `ConversationLoop`, which runs at most one **step** per conversation: `startable` takes the
+oldest event that can start (a run event of a held chain, or of a batch with runs still open, waits) and every
+startable event of that chain. A step is `first` (a message), `wake` (a run's end reached a waiting chain) or
+`resume` (a chain paused during a step). It is an ordinary `_assistant_turn` on the chain's state: its first
+checkpoint removes the events it took (W3); its end (`store.commit_step`, W5) appends its messages and items,
+saves the chain `waiting` while it has open runs and closes it otherwise. The step never waits for work:
+`delegate` (`parent.background_runs`) starts a run (`RunExecutor.start_delegated`) and returns at once. When the
+run ends, its end and its chain's `run_end` event are one write (W7, `store._wake_event`, only for runs with
+`origin.by == 'step'`); the wake-up step gets the result as a **work update** (an assistant `read_result` call
+and a `delegate` tool result tagged `work_update`), with the other chains' messages since it last looked
+(`foreign`) and the work status line. Pauses and stops by the user wake nothing; a provider pause writes
+`run_paused`. `Hub._start_step` decides first, wake or resume; the loop's lock is a leaf. `Hub.loop_idle` (the
+loop found nothing) schedules the memory review. The writes: W1 message and event; W3 events taken; W4 a
+step's checkpoint; W5 the step's end; W6 old chains settled; W7 a run's end and its event; W8 Stop all in one
+write. Restart: running chains read paused, nothing starts at boot, pending events wait for the next message
+or Resume all.
+
+**Investigations** are runs (`kind investigation`, `origin {by: step, chain}`): an `@investigate` message's
+Task becomes the run's carrier (`Hub._carry_investigation`) instead of a step, so the loop stays free. Its
+workers are records with `origin.by investigation` (no events; Resume all never resumes them alone). The
+terminal (`terminal_investigation.py`) waits on that carrier Task, pauses it on Ctrl-C and resumes it with
+Resume all (`/investigate-resume`); it reads the investigation's chain, not the newest one.
+
+**Planned runs** (stage 3 of the never-busy redesign). A proposed run waits
+for the user. A scheduled run waits for its predecessors (`after`) or is
+ready to start (`due`). A hold records `predecessor_stopped`,
+`proof_not_accepted` or `prerequisite_failed`. Each record keeps its action,
+origin, version and card when it starts. An exact run starts from its saved
+action without asking the model for another brief. Cancellation ends the
+record with reason `user`, `expired` or `skipped`. `runs.actions` uses
+`runs.start_blocked` to decide whether to offer Run now. A failed requirement
+leaves only Cancel.
+
+`Hub.run_action(chat, run, action, version)` (`POST /api/chats/<id>/runs/<rid>`, under the control lock) refuses a stale version with 409, the
+conversation state and `run_states`. W9 `store._settle_scheduled` runs inside
+`_settle_chains`. It propagates failed requirements to dependent jobs, leaves
+paused predecessors waiting and queues a `due` event for each newly eligible
+job. A stopped or cancelled predecessor holds ordinary dependent work.
+The remaining writes are W10 `start_planned`, W11 a start message,
+W12 proposals at the step's commit (`commit_step(expire_before=)`), W13
+`run_change` (buttons and `cancel_run`/`schedule_run`), W14 `create_planned` (idempotent by the origin's
+call/task/child). A `due` event of an open chain wakes it as a **due step** (`state['due']`, a work update with the
+saved action and the outcomes of the runs it waited for): exact records start at once (`Orchestrator._start_due
+(exact_only=True)`), the model starts the others with `start_run` or a `delegate` that binds the record
+(`child['start']`, or `_due_match` by skill), and `_finish` starts any due run the step left unstarted. A `due`
+event with no open chain gets a **start message** (`Hub._start_due_messages`, one write with the event taken) that
+opens a chain for it; Start now does the same through `post_message(starts=rid)`. The Assistant has `propose_run`
+in every step and `schedule_run`, `cancel_run` in first steps. It can use `start_run` for due runs
+and in first steps for eligible planned records. These run after the batch's other calls. Open proposals expire only when a message's first step
+starts or schedules work (`state['expires_proposals']`), or on another proposal's Start now or Start after. The
+open-problem offer is a proposed record named by its reply item (`run`); routing's `accepts_offer` adds it to
+`state['due']`. Stop all stops scheduled records and leaves proposals; Pause all holds chains, so `due` events wait;
+Resume all is also enabled by a startable event older than this process.
+`ModeOrchestrator._schedule_later` submits the routing graph's deferred tasks
+to the existing scheduler. `state['later_runs']` maps each entry of `later`
+to its saved run ID. Each run waits only for its own predecessors.
+
+`store._mirror_plan` mirrors an investigation's plan in the write that saves
+its state. Each pending task gets a scheduled record (origin `investigation`, `after` its tasks' records, no card, no buttons, never
+due), `delegate_blocking` starts it, a skipped task's record is `cancelled/skipped`, and the rest stop when the
+investigation ends. The work status lists **Scheduled** (not an investigation's tasks) and **Open proposals**. The page: status words
+from the run state, a Scheduled group in the lanes, and the chat list's `work` per Assistant row (no work strip
+above the box: the controls sit beside it, below).
+
+**Edges settled in stage 4.** A first step paused before its first checkpoint (Pause all in the first seconds of a
+reply: the chain has no state yet) keeps its message: `store.hold_message` marks the message's inbox events `held`
+and adds `Hub.PAUSE_NOTICE`, in one write; `conversation.can_start` skips held events; Resume all releases them
+(`apply_runs(release=True)`) and Stop all discards them (`discard`, the Stop notice); a shutdown leaves them unheld.
+A chain whose step raises `ProviderChanged` (a restart on another endpoint, images on a model without images) is
+held the same way, with one line giving the reason, and Resume all tries again; a saved chain is still never sent to
+another endpoint unasked. `Hub._routing_work` supplies the run ID, skill,
+state and request of each unfinished job to `route_request(current_work=)`.
+When the user asks to control those jobs, `about_current_work` selects
+`direct` with no new tasks, so the Assistant acts with its run tools.
+`stop_run` and `cancel_run` answer `stopping`/`stopped`/`cancelled` and
+name the scheduled runs that now wait for the user (`Hub._dependents`, `scheduled_after_it`); `pause_run` says they
+keep waiting. An investigation paused by a provider error records `task.pause_error`, so its run is
+`paused/retryable_error` (`runs._task_update`), with a notice; no step is woken (its chain has none). A card says
+`paused` while its run is paused (`store._paused_cards`, at every save), never `stopped`. Every chat step's end
+publishes a `runs` event (other pages' chat-list rows). `waiting_routed_tasks` leaves out later tasks that are
+scheduled runs. A resumed step reattaches a child still marked `start` without
+its `run`. Replaying a graph after a crash reuses the saved records by chain
+and task, or creates them if the write never happened. Older plans without
+task IDs only look up existing records on resume. Resume all resumes the runs
+a paused chain already names and leaves its pending delegations to that chain.
+A talk design read in the background stays `fresh` when its work update arrives after a message of the user.
+
+**Edges settled after the review of the memory branch.** Forgotten notes: `memory.Memory.seen` holds the revision
+of every note whose line or text the tree put before a model (its context blocks, the tool's results and writes; a
+deletion leaves its `deleted:` revision), saved as `notes_seen` in the chain checkpoint and in a run's `frozen`. A
+resume or wake-up step calls `Memory.stale`: when a note it holds was deleted or changed since, the standing context
+and the workers' notes are built again from the notes as they are, and the chain's `dropped_notes` keeps the memory
+exchanges naming that note out of its later requests (`orchestrator._without_note_paths`); otherwise the context
+stays frozen for the chain. A run's worker gets its frozen notes unless `Hub._run_notes` finds one stale. A
+checkpoint saved without `notes_seen` is built again. Switched off: `Hub._run_notes` gives a run's worker no notes when
+Memory is off for everything or for the chain's project (post_message's rule), and `Hub._assistant_worker` calls
+`_notes_dropped` before an investigation's worker reads its parent's copy. Endpoints: a delegated run's `frozen`
+keeps its chain's `transport`; Resume all compares it with the current one (`Hub._endpoint_refusal`, as
+`check_assistant_transport` does; a record without it uses its chain's) and, on a mismatch, writes `hold_endpoint`
+instead of `resume`: the run stays `paused/retryable_error` with a `provider_changed` error its card shows, nothing
+is launched, and Resume all tries again. `Hub._run_delegated` checks the same before building its client. Paths:
+`Memory._names` takes `projects/<slug>` or `projects/<id>` only as a whole path component (`projects/core` is not in
+`projects/corelab/…`), for `named_notebooks` and the not-named check. Saves: a run checkpoint that cannot be written
+(`RunContext.save` → `RunContext.failed`) sets the handle's `save_error` and its cancel, so the worker's client refuses
+its next call; `RunExecutor._execute` then ends the run `pause_by_itself` with a `save_failed` error (its chain is
+woken with `run_paused`), and Resume all continues from the last saved checkpoint. A run already pausing or stopping
+keeps that end. Images: `post_message` snapshots every explicitly attached image when it accepts the message (an
+existing workspace image outside the hub lock, an upload inside its admission as before), into the item's
+`queued_images`, which the step's `_capture_images` uses; a missing image is refused at send.
+
+For a new Assistant step, use `store.chain_user_index` and `store.turn_material` for inherited sources
+and conversation history. The controller adds the request itself. Later messages already in the inbox
+and their tagged results must stay out of these inputs. Earlier replies and the current chain's worker
+results can arrive after the request and still belong in the material. Build write-up inputs from one
+such snapshot. Keep the original chat for saved indices, commits and wake-up events.
+
+A message event carries the normalized `assistant_transport` from submission until its first
+checkpoint. `Hub._destination_ready` holds a mismatched event before dispatch. Resume retries the
+check. A legacy event first records the displayed destination and waits for Resume. Keep pending
+text out of title requests and recall, including the default title preview. A review waits for held
+messages at its own destination. A blocked event stays excluded from other turns while Resume rechecks it.
+
+Scheduling pins the model and freezes the endpoint and reasoning level on the record. A due job
+can start after its original chain has closed. Its start message uses those settings, and
+`store.start_planned` checks them again before replacing the frozen state. A cancellation removes
+the matching due event and synthetic start in the transition write. A binding lost during dispatch
+ends with a refusal. Stop checks the expected version again under the storage lock. A decision
+that leaves no live step retries when the next eligible event changed. A card ending wakes the loop.
+
+Reserve a card start for its chain in the same write as its message. Keep the reservation out of
+other turns' run lists and history. Recheck the owner under the chat write lock, even for calls
+formed before the reservation. A worker checks cancellation when it acquires a record and passes
+the conversation control lock before launch. The Parallel work panel sends the displayed control
+version and addresses waiting runs by chat, run and version. Keep synthetic starts out of recall.
+
+The last checkpoint before a step is published records `pending_commit`. A failed publication
+holds only the owning chain. Resume retries the write with the saved answer or receipts, ahead
+of further events. Stop all clears this checkpoint and pending results, including the live chain's.
+Select the chain's own project snapshot on resume. Recheck named memory reads by stable project
+ID before sending them again. A project name can be reassigned.
+
+Shared snapshots link replies to public user-message positions (`reply_to`). A null position means
+a standalone reply. Older copies without pointers keep their saved order. Omit internal notices,
+discarded drafts and assistant tool requests from the public transcript. In the private transcript,
+`stream_task` lets a saved answer replace its live preview in the same render. Match the task ID
+because a single chain can produce multiple answers.
+
+A detached worker gets a switch callback without a writable memory tree. Keep the first revision
+seen for a note until the context is rebuilt, so an edit cannot make an older snapshot look current.
+
+Each piece of an Assistant conversation's work is a **run**, recorded in the chat file
+(`runs`, keyed `r1`, `r2`, …; `run_seq`; `state_version`) by `gui/runs.py` (pure: `transition`,
+`effective`, `summary`, `controls`, `derive_runs`) and the store's run writes (`store.create_run`,
+`apply_runs`, `apply_run`, `end_run`). A run is `delegated` (a worker a step started), `card` (a card's
+**Start**), `page` (a job page's Resume of a job whose run had ended) or `investigation`. Each delegated run has
+its own `RunContext` (budget pool, lock, agent; 4.10 of the stage-2 specification): its usage is written with
+its end. `transition` is the only code that changes a run's state:
+
+| # | From | Event | To | Actions |
+|---|---|---|---|---|
+| T1 | — | `create` | `waiting`, reason `slot` | `admit` |
+| T2 | `waiting` | `admit` | `running` | — |
+| T2b | `waiting`, `running` | `wait_file` | `waiting`, reason `file`, `target {path, holder}` | — |
+| T3 | `waiting` | `pause` | `paused`, reason `user` or `interrupted` | `withdraw` |
+| T4 | `running` | `pause` | `pausing`, same reason | `cancel` |
+| T5 | `running`, `pausing` | `stop` | `pausing`, `stop_requested`, reason `user` | `kill` |
+| T6 | `waiting`, `paused` | `stop` | `stopped`, reason `user` | `withdraw` |
+| T7 | `pausing` | `interrupted` | `paused` with the T4 reason, or `stopped` if `stop_requested` | — |
+| T8 | `running` | `interrupted` | `paused`, reason `interrupted` (`stopped` if `stop_requested`) | — |
+| T9 | `running`, `pausing` | `finish` | `finished`; `value`, `result` saved | — |
+| T10 | `waiting`, `running`, `pausing` | `fail` | `failed`, reason `error`, `error` set | — |
+| T11 | `running`, `pausing` | `pause_by_itself` | `paused`, reason `retryable_error`, `error` set | — |
+| T12 | `paused` | `resume` | `waiting`, reason `resume`; `error`, `value` cleared | `resume_carrier` |
+| T14 | `waiting`, `running`, `pausing` of another boot or with no live carrier | (read) | `paused`, reason `interrupted` (`stopped` if `stop_requested`) | — |
+| T15 | `waiting`, `running`, `pausing` | `orphaned` | as T14 | — |
+
+`wait_file` (4.7): a run that must write a file another open run of the conversation writes waits for it to
+end or pause, then is admitted again. Internal event: `reconcile` (closes a run the checkpoint recorded complete
+when its end was never saved). Reasons: `slot`, `resume`, `file` (waiting); `user`, `interrupted` (pausing,
+paused); `retryable_error` (paused); `user` (stopped); `error` (failed). `after_turn` and `set_aside` (and the
+old T13 `set_aside` event, the `defer` event and the follow-up queue) are gone; the two reasons are only read
+from records saved before. Every run write that changes a control bumps `state_version` and publishes a `runs`
+event with the page state (`Hub.conversation_state`: `step {live, status, chain, kind}`, `waiting_message`,
+`chains`, `inbox {pending, held}`, runs not ended with their effective states, `controls`, `version`,
+`busy_since`; `turn` stays for older pages). Conversations saved before runs read derived records
+(`runs.derive_runs`) until their first run write; a read never writes.
+
+`RunExecutor` (`Hub.runs`, its lock is a leaf: never take another lock under it) carries runs: a delegated run
+executes `run_worker` in its own thread (`square-run-<id>`) with its own cancel (`RunHandle`, which owns its
+model calls and approvals), and re-attaching to a run that already finished returns its saved `value` (no
+second execution). Investigations keep the blocking `delegate_blocking` for their workers. Card and page runs
+are carried by ordinary hub Tasks whose `on_update` (`card_update`) maps the Task's state to run events.
+`RunExecutor.live_check` tells the store which runs this process still carries (T14 reads the others as
+paused). A job has at most one live run (`job_owner`): `resume_proof` and `resume_research` refuse a job a
+conversation is running with the owner message, so a job never runs twice.
+
+`Hub.control(chat, action, version)` runs **Pause all**, **Resume all** and **Stop all** under the
+conversation's control lock (`Hub._control_lock`; `POST /api/chats/<id>/pause-all|resume-all|stop-all`, page
+state at `GET /api/chats/<id>/state`). A stale Stop all (`version` older than `state_version`) is refused with
+409 and the current state; a stale Pause all or Resume all acts if the current state still allows it; nothing
+to act on is 409 too. Pause all pauses every waiting or running run, holds every open chain (their run events
+wait) and pauses the live step. Resume all, in one write, resumes every paused run it may (not an
+investigation's workers), clears `held` and adds a `resume` event for each chain paused during a step; then the
+carriers start and the loop is poked. Stop all (W8) stops every run not ended and closes every chain paused
+during a step with the Stop notice in one write, and kills the live step; messages in the inbox stay.
+`POST /api/chats/<id>/step/stop` (`Hub.stop_step`; no button of the page calls it any more) kills the live step alone: a first step
+that started nothing closes its chain `stopped` with the Stop notice; a step whose chain has open runs or events
+drops its uncommitted messages and leaves the chain paused and held (Resume all continues it). The Assistant
+can do the same on the user's words: a `first` step gets `pause_run`, `stop_run` and `resume_run`
+(`parent.run_controls` → `Hub.control_run`: one run, or `all` without touching the calling step; never with an
+`@skill`; the result is a short fact and a resumed step does not act twice). `resume_run` exists because, without
+it, "Resume task" on a paused Proof was answered by delegating the same proof again: `all` is Resume all, one run
+id resumes that run alone and lifts the hold of its chain (`Hub._resume_asked`). `POST /api/chats/<id>/assistant/resume` and
+`/assistant/stop` are aliases with an optional version. On the page (`ChatView.tsx`), an Assistant conversation's
+controls sit on the right of its message box, from `conversation_state.controls`: **Pause** (Pause all) while
+anything works (Pausing… while it pauses), otherwise **Resume** (Resume all), and **Stop** (Stop all) whenever
+`stop_all`; no label says "all", and Enter still sends while they show. The reply being written is told apart from
+the jobs by its own Task (`concurrency.assistantStep`: a `chat` Task of the conversation with no `run`); its live
+turn shows its thinking, times and tools whatever the jobs do (`LiveTurnView`'s `agentsWorking` is for a job that
+writes into the conversation, such as an investigation). A job page asks `Hub.job_view` (`run` and `conversation_state` in the job GET, `?chat=` as a
+hint; `Hub.job_run` finds the conversation): Pause and Stop there are the conversation's; Resume
+(`Hub.resume_job`) is Resume all, and continues an ended job that can go on as a new `page` run
+(`_continue_job`, the only place budget additions apply). A card with a run keeps **Cancel** only while its
+run waits (`cancel_route`). On a job that runs without a conversation, kill is only a pause: a job's engine
+state has no "stopped by the user" status. The message box recalls sent messages with the arrow keys
 (`frontend/src/recall.ts`): from the conversation's saved user messages, with
 the `@` skill of an explicit call put back in front, or from the tab's own
 memory in a new conversation; recall stores nothing in the browser. Esc in the
-box pauses the running turn (`ChatView` `boxKeys`). Unsent drafts are kept per
+box only closes a menu (`ChatView` `boxKeys`). Unsent drafts are kept per
 conversation in `sessionStorage` (`frontend/src/drafts.ts`: text only, this tab
 only, cleared on send, on deletion of the conversation and on sign-out or account
 change); do not move them to `localStorage` or to the server. While the tab is
@@ -1225,9 +1745,11 @@ hidden, `frontend/src/attention.ts` puts ended work in the tab title from the
 Conversation titles run after successful work, one at a time, at the lowest
 priority: the title waits (without registering as an inference owner) until
 a model-request slot is free and no request waits (`InferencePool.free`),
-and once admitted is not interrupted by new work. Their
-separate budget permits at most 4,096 conservatively counted input tokens,
-64 output tokens and 15 seconds, with thinking disabled and no tools. A title
+and once admitted is not interrupted by new work. Their separate budget
+permits at most 4,096 conservatively counted input tokens and no tools.
+A title requests 64 answer tokens with thinking disabled and a 15-second
+deadline. Models requiring reasoning get the same total output cap as
+other reasoning calls within context and use the transport stall timeout. A title
 reads the first message's own words (1,400 bytes) and, of the LaTeX documents
 it pastes or attaches, only their title and abstract (`store.title_material`):
 a preamble sent alone made DeepSeek write titles in Chinese. The first 1,400
@@ -1238,8 +1760,8 @@ updates use the existing chat lock and cannot overwrite a manual rename or
 transcript. The hosted adapter
 validates a strict internal bounded-title payload before counting its input with
 the smaller bound (`_bounded_input_tokens`); ordinary calls keep the full count.
-The transport-only `_start_seconds` that `DeepInfra.stream` adds is not part of
-the bounded title or routing shape. A failed title is printed to stderr.
+The internal limits `_start_seconds` and `_sh_output_limit` add no input to
+the bounded title or routing request. A failed title is printed to stderr.
 
 `images.py` freezes explicitly attached PNG/JPEG/static WebP bytes in the private
 workspace's content-addressed `.mathagent/images` cache. JSON histories and job
@@ -1354,6 +1876,7 @@ documented together when releasing these features.
 | | `tools.py` | `Workspace`: `list_files`, `search_text`, `read_file`, `write_file` (approval), `run_python` (approval, unsandboxed), `check_reference` |
 | Assistant | `orchestrator.py` | Owns the conversation, delegates to `router.JOB_MODES`, persists each child before running it and its result before returning it |
 | | `assistant_budget.py`, `mode_calls.py`, `router.py`, `source_tasks.py`, `conversation_sources.py`, `worker_errors.py`, `reporting.py` | Shared accounting; explicit `@mode` calls; mode list and task schema; source selection; permanent-failure errors; report footers |
+| | `memory.py` | The notes the Assistant keeps between conversations: the `/memories` tree, the `memory` tool, the standing context of a turn |
 | | `review_position.py` | The literature review started beside a review: its question, the own-preprint marks and the "Position in the literature" part of the reply |
 | | `documents.py`, `revisions.py`, `notes.py` | The writers, which only write: a new document (Document); a change to a file of the folder, its kept versions and reverts (Revise); a notes or document conversation (the file with the request where it was asked, or with the selected passages marked, the routing step's and the Assistant's paragraphs, the notes worker's rules, and the Markdown structure the Document worker also follows) |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
@@ -1489,14 +2012,10 @@ and kind ("step 2 (Exploration)"), never by plan ID.
 The dependency scheduler protects planned Proof slots and their prerequisites
 from discretionary skips. Select a restricted claim when its prerequisites have
 settled. Keep it distinct from the general target in the record and the worker.
-Independent deliverables in an ordinary DS4 turn use a validated batch through
-the native adapters. Each branch receives its own objective. Python Lab requires
-a run request in the current user message (see Security posture). Only tasks
-that can start now are in that batch. A task marked `after_results` by the
-router, and a write-up without files of its own beside other work, is saved in
-the decision's `later` list: the Assistant delegates it once the batch has
-returned, so its worker sees those results. A routed Explore task that asks for
-a LaTeX note or a write-up becomes a Write-up task.
+
+Ordinary hosted turns use the native delegation adapters. For a plan with
+several tasks, see [Routing and dependencies](#routing-and-dependencies).
+Python Lab still requires a run request in the current user message.
 
 The shared routing instructions assign the construction of an argument for a
 specific nontrivial claim to Proof, including when the user asks for an outline.
@@ -1552,9 +2071,10 @@ available to a turn. New GUI user messages record `attached_files` for the
 selection and `files` for source resolution. Preserve older records without
 guessing their origin. Combine explicitly named readable documents with selected
 attachments and resolve later document references against the conversation.
-For a project recall question without selected files, use the scoped index and
-notebook. An explicit file or a request to search the workspace keeps its usual
-scope. Independent workers receive their assigned sources.
+For a project recall question the model uses the scoped index and the notebook;
+the router's `chat_recap` decision narrows its tools, and no code recognises
+such a question from its wording. An explicit file or a request to search the
+workspace keeps its usual scope. Independent workers receive their assigned sources.
 When the user asks whether an earlier document is readable, record a real
 `read_file` result before making an access claim. A filename, or a child job
 that merely received the path, does not establish that any text was read.
@@ -1676,9 +2196,9 @@ added. Never trim the policy or narrow the skills a turn may delegate to save pr
 tokens: a small saving is not worth a rule missing from a call or a misjudged
 routing decision that cannot start the right worker.
 
-The Assistant has `write_file` only when the current user message's own words ask
-to save a file (`orchestrator.write_requested`; quotations and code are not the
-user's words). `Orchestrator._write_file` uses `Workspace.write_file` and its
+The Assistant exposes `write_file` for a planned direct save to a path in the current request.
+`Orchestrator._direct_saves` checks the destination again at execution. Most new text files go through
+Document. `Orchestrator._write_file` uses `Workspace.write_file` and its
 per-call approval, refuses to replace an existing file the message does not name,
 excludes the approval wait from the turn's time and saves the result on the
 pending call so a resume never writes twice.
@@ -1748,6 +2268,13 @@ once the batch has returned, and a paused or interrupted batch reuses its
 finished children. In the hub, publish on the event bus after releasing
 `Hub._lock`: every other path takes the bus lock first.
 
+In the GUI the turn's `delegate` callback is `RunExecutor.delegate` (`gui/runs.py`): for each child it
+creates the run record (or re-attaches to the child's existing run on resume) and executes the worker in the
+run's own thread. The child stays the turn's checkpoint, as above; the record copies no context (no history,
+messages, brief, personal or standing context, notes or memory tool results). The run keeps the worker's
+returned `value` until the turn's checkpoint records the child complete, so a crash between the two never
+runs the worker again.
+
 Conversational Proof preparation uses the existing main-agent tool loop and
 native `delegate` transaction for both Qwen and DeepInfra. Explicit `@prove`
 and the DS4 routing decision select the required mode. Preparation has a hard
@@ -1755,9 +2282,12 @@ ceiling of 2,048 generated tokens per call and two calls total, rather than
 the ordinary main-agent allowance. The first call may use a read-only context
 tool; the second must delegate to Proof. Enforce that handoff in the controller
 as well as the advertised tool choice, including for backends that do not
-support a forced tool choice. Preparation input is capped at 16,384 tokens per
-call and 32,768 cumulatively, using the backend's counter or a labelled
-estimate. If the full request exceeds that allowance, hand it to Proof; do not
+support a forced tool choice. Preparation input is capped per call at a quarter
+of the model's context (`PROOF_PREP_INPUT_SHARE`), never less than 16,384 tokens
+(`PROOF_PREP_INPUT_FLOOR`), and at twice that cumulatively, using the backend's
+counter or a labelled estimate. The cap follows the context because a fixed one
+is reached by the fixed part of the call alone once folders grow: with a byte
+estimate, a listing of 87 files skipped every preparation. If the full request exceeds that allowance, hand it to Proof; do not
 trim user hypotheses or exact context to fit the preparation call. A handoff
 (`ModeOrchestrator._handoff`) delegates the user's request itself, which is the
 task the card, the Proof page and the index show; the controller note
@@ -1857,10 +2387,18 @@ prefill time), so a silent accepted stream raises `DeepInfraSilentStart` instead
 waiting for the provider's own error. `generation_attempts` replaces a failed logical
 call up to `RETRIES` times within its window's deadline: a failure before output at
 once (silent start) or after a short pause, a failure after output started only when
-the caller restarts the whole call (`replay=True`, the worker wrapper
-`retry_generation_call`) and at most `REPLAYS` times. Conversation streams
-(`generation_stream`, the orchestrator, investigations) pass `replay=False`. Every
-replacement's first message starts with one more space (measured to start silent
+the caller can discard that response, and at most `REPLAYS` times.
+Every `generation_attempts` caller specifies `replay`. Agent and orchestrator
+calls default to `replay_private=False`. An opt-in also filters the stream
+through `ActivityOnly`. A display filter alone cannot authorize a replay.
+Each attempt starts with empty text, reasoning and tool calls. History
+updates and tool execution stay outside the loop. `fit_replay` checks
+remaining input and refits the output before fresh admission. Private
+investigation drafts retry inside their revision's share.
+Keep a single recovery owner. Literature defers work and records failed
+units itself. Proof and Proof Check keep their native recovery. Optional
+`bounded_json` calls go directly to their existing fallback on a broken stream.
+Every replacement's first message starts with one more space (measured to start silent
 requests more often). The tester ledger charges a failed stream with unknown usage
 an estimate (`HostedQuota.charge(..., estimated=True)`: input bytes plus framing,
 streamed characters plus 256). Proof gives every replacement a fresh dispatch key.
@@ -2249,8 +2787,12 @@ from a conversation; the body alone is exported too, as `-body.tex` and
 `document-body.tex` in the ZIP).
 `@writeup` and the `summarize` worker mode (a bare `@writeup`, or the Assistant's own delegation) reach it through the Assistant's worker adapter
 with the conversation as material (`store.conversation_record`). With no other
-material, notes pasted under the request are pinned as `request-notes.md`
-(`state['inline_material']`) and printed once in the writing call.
+material, the request itself is pinned as `request-notes.md`
+(`state['inline_material']`) and printed once in the writing call, whatever its
+length: pasted notes, or a subject to write on. There is no length test: a
+400-character threshold made the same request pass or fail with the wording of
+the routing step. What the request does not give is the outline's `needs`
+(`needs_input`), never invented.
 
 Slides (the outline's kind `slides`) are a write-up with a talk design before
 it and their own verification after it. Whether a message asks for slides
@@ -2420,13 +2962,17 @@ Keep the old call roles renderable for saved jobs.
   styles (state, `report.md`, artifacts); a write-up made in a conversation is
   deleted with it;
 - `checks/<id>/`: literature checks;
-- `chats/`: conversations and Assistant checkpoints;
+- `chats/`: conversations and Assistant checkpoints; an Assistant conversation also holds
+  its runs (`runs`, `run_seq`, `state_version`), and each route card of a run names it (`run`);
 - `experiments/`: sandbox runs (256 MB of native artifacts, oldest healthy directories rotated; complete newly returned numerical evidence persists in `index/experiments/`);
 - `literature/`: source cache.
 
+- `memory/projects/<id>/notes/`: the Assistant's notes for a project.
+
 The `--gui-root` folder's `.mathagent/` also holds `gui-token`, `gui-state.json`,
 `templates/`, `styles/` and `style-choice.json` (writing styles and which one
-write-ups use). All of it is private user data and is ignored by git.
+write-ups use), and `memory/` (the Assistant's notes about the user, the user's
+standing instructions `INSTRUCTIONS.md`, and `settings.json`). All of it is private user data and is ignored by git.
 
 ## Add a feature
 
@@ -2460,6 +3006,12 @@ finds no text in a selected PDF during ordinary chat, the Assistant can use
 `inspect_office` to try OCR by page. The checkpoint remembers which PDFs
 need this fallback. A request to put worker results in an Office file keeps
 the Office operations available when the Assistant receives those results.
+
+For a complete, single-page XLSX selection without formulas or omitted
+columns, `office._numeric_columns` computes the count, sum, mean and sample
+and population standard deviations by cell range. It accepts a text heading
+followed by at least two finite numbers, or numbers alone. Blanks, booleans
+and mixed data disqualify a column. The summaries must fit the preview budget.
 
 Every value in a preview is a JSON scalar (`_short`): a workbook also holds
 dates, times and durations. The recorded dimension of a sheet is a hint, and
@@ -2641,6 +3193,73 @@ again in the working copy, marked) to the Revise rules; the revision is finished
 as any other (its list of changes is the reply). The transcript item's `notes`
 holds `selections` (bounds only); **Asked in** opens the file at the first one.
 
+### Reply to a passage of a reply
+
+Reply (`components/ReplyQuote.tsx`, `mathagent/quotes.py`) quotes passages of the
+Assistant's replies in a message. It uses the browser's own selection: a reply is
+rendered Markdown and KaTeX, not numbered lines. `ChatView` wraps each final Assistant
+reply of an Assistant conversation in `[data-reply=<transcript index>]` (`display:
+contents`); a selection with both ends in one of them shows the button once the pointer
+is released (or on `selectionchange` without a pointer down). `quotedText` writes each
+formula as its TeX (KaTeX's `annotation`) and code as code: a block between ``` fences with
+its language, inline code between backticks (`fenced`; a selection inside one piece of code
+is fenced as a whole), so that the model knows it is code and the bubble does not draw a
+`$…$` in it as a formula. A formula the selection cuts gives the TeX of
+the part selected (`texParts.formulaPart`): the source is cut into its top-level pieces
+(a symbol with its scripts, a command with its braced arguments, a group, an environment,
+`\left…\right`), each piece is drawn alone by KaTeX with the conversation's macros, and
+the pieces whose glyphs the selection covers are quoted. When the pieces drawn alone do
+not give the formula's glyphs exactly, the whole formula is quoted. The
+bubble recalls the passage with `Excerpt`: the passage rendered as Markdown, as in the
+reply, and laid on one line by CSS (its blocks `display: inline`, a quad apart), never
+flattened as text and parsed again (a passage that began with a list item became one long
+list item). `Excerpt` sets `reply-quote-clipped`, which fades the line's end, only when
+the line is wider than the bubble. In the bubble, Enter calls `onQuote` (the passage and
+the comment join `quotes`, shown by `QuoteChips` in the message box) and Ctrl/⌘+Enter
+calls `onSend`, which is
+`send(text, undefined, quote)`: the typed words are the message, sent with that passage
+and with the box's quotes and attachments, and the box's text stays (`sent` is empty).
+With an empty box, `send` makes the last comment the message (taken off its passage).
+While the bubble is open, a pointer released on a new passage replaces the passage and
+keeps the comment; one released with no passage closes the bubble, and one pressed
+outside the conversation closes it at once (before what the click does, e.g. Send).
+Closing an edit that way, or clicking another chip, saves it (`commit`); Escape does
+not. A pointer pressed on
+the bubble or on a draft chip (`[data-quote-draft]`) does not count as a selection, nor
+does the `selectionchange` it causes (until the next key).
+The button and the bubble are placed from their measured height (`ResizeObserver`, as a
+comment grows) and from the passage's lines that the conversation shows (`placeOf`): under
+the last of them when they fit, else above the first (anchored by their bottom, so they
+grow upwards), else against the window's bottom edge; above first for a selection drawn
+upwards (its focus before its anchor), where the pointer was released. Once no line of
+the passage is shown, the button goes; the open bubble stays, against the edge the passage
+went past (the conversation's bottom edge, growing upwards, or its top edge), so the comment
+can still be written. Always inside the window.
+Quotes are chips side by side (`Chip`): the comment's first words, or the passage's,
+cut by CSS. A draft quote keeps where its passage is, as the number of characters of
+its reply's text before its two ends (`Spot`), under a symbol (`withSpot`): a spread copy
+keeps it, the request's JSON drops it. The box's quotes are kept per conversation in the
+tab with the draft (`drafts.saveDraftQuotes`, `storedQuotes`/`restoredQuotes`, spots
+included), so they survive a visit to another conversation and a reload. A click on a
+draft chip sets `ChatView`'s `editing`; `ReplySelection` finds the passage again
+(`located`: the range at its spot, kept when it quotes the same text; otherwise only a
+place under the reply or the chip, unmarked), scrolls the conversation so that the
+passage's last line is at the middle of it, whatever the passage's length (`bringIntoView`;
+the bubble goes under it), and opens the bubble with the comment. Enter calls
+`onEdit(quote, changed)`, the bin `onEdit(quote, null)`, and an edit whose quote leaves
+the box ends. A sent message's chips scroll to their reply.
+The request carries `quotes: [{reply, text, comment}]`: `quotes.checked` validates their
+shape, and `Hub.post_message`, when it saves the message, `quotes.check_replies` that each
+`reply` is an Assistant item of the transcript, which is append-only, so the index is
+stable. The user item keeps the typed `content` and `quotes` (`QuotedPassages` shows
+them); the conversation loop's step reads them back from that item, so a message sent
+while a reply is being written keeps its quotes. `Hub._assistant_turn` gives the planners
+`quotes.request(content, quotes)` (the passages, then the message) as the turn's query:
+`parent.run` and `source_request` read it, so the routing step, the workers, the saved
+history and a resumed turn all have the quotes. The heuristics on the user's own words
+(sources named, compile and conversion requests, project lookups) still read `content`.
+An investigation the message starts (`_carry_investigation`) gets the same query.
+
 ### Change how a skill works
 
 - **Wording of the method** (what the model is told): edit its `SKILL.md`, then
@@ -2733,6 +3352,16 @@ requests. The local backend answers `{}` (no email), which disables the account 
 after a restored browser-cache entry or an identity change, and lose their old
 content before browser caching; signing out does not mutate server history.
 
+The browser uses manual redirects for private API requests. A redirected
+request makes one check of an uncached `GET /api/account`, and only a redirect
+there triggers the hosted sign-in prompt. A network failure makes no check and
+shows a connection error. A live stream that Access redirects fails for good;
+the status request made before reconnecting then sees the redirect.
+Keep the workspace mounted and locked, pause requests and live updates, and
+open sign-in in a separate tab without an opener. On return, verify the same
+email before resuming reads. An inconclusive check leaves the prompt in place.
+Never replay a submission. Local 401 responses still use device pairing.
+
 The authenticated gateway owns `GET/POST/DELETE /api/chats/<id>/share`.
 On publication it selects the verified owner's backend and reads its private
 `share-export` ZIP. Keep the export limited to that chat's transcript, notebook
@@ -2791,15 +3420,16 @@ transport; its provider values are class attributes (`display`, `origin_host`, `
 model name to the wire name, `tolerate_repeated_finish`) and its provider wording sits in `_refusal` (HTTP refusals:
 unavailable, rate_limit or fatal), `_stream_error` (errors inside an accepted stream) and `_read_service_tier`.
 `openrouter.OpenRouter` uses the selected catalog entry’s wire model and a byte
-estimate for tokenization. Its payload specifies the endpoint order and allowlist,
+estimate for tokenization. Its payload specifies the endpoint allowlist, optional order,
 required parameters, ZDR, denied data collection, precision filters, price caps,
-standard tier and reported usage. It disables context compression. A 402 is a transient rate limit (its message omits the status, since
-referee.provider_refused stops a review on `HTTP 402`) only when `error.metadata.limit_source` is
-`openrouter_in_flight_budget` (the wording decides only when no source is given); a 403/404/503 naming routing
-rules, data policy or guardrails is fatal with a routing hint. Inside an accepted stream, an error chunk is a busy
-provider (replaced like DeepInfra's) only for codes 408/429/5xx or a busy `metadata.error_type`
-(`_BUSY_CODES`, `_BUSY_TYPES`; generic wording such as "Provider returned error" counts only without a 4xx code);
-any other 4xx keeps its meaning (invalid request, auth, credit) and is not resent. A resume on another provider or
+standard tier and reported usage. It disables context compression. A 402 is retried
+only for `error.metadata.limit_source=openrouter_in_flight_budget` with a valid
+`Retry-After` within the deadline. A 403/404/503 naming routing rules, data
+policy or guardrails is fatal. For both HTTP refusals and errors inside a
+successful HTTP response, a recognized authorization, credit or invalid
+request type takes precedence over a busy code. An unfamiliar type preserves
+a recognized transient code. Unknown types alone cannot trigger a replay.
+Permanent 4xx errors keep their meaning even if the message suggests a retry. A resume on another provider or
 endpoint raises `model_limits.ProviderChanged` (a ValueError), which `workers.worker_error` maps to a retryable
 `provider_changed`, so an Assistant child stays interrupted instead of failing. Its stream
 repeats an empty finish frame carrying usage, which `backends._stream` accepts only for such a class. DeepInfra's
@@ -2916,15 +3546,203 @@ once for a recognized transient rate or capacity response within its short wait
 limit. A continuing rejection checkpoints the job for Resume. Initial connection/header waits remain governed by
 the request timeout.
 
-DS4 unassigned Assistant turns use `proof_routing.route_request` before free
-generation. The bounded, nonthinking structured decision selects a direct answer,
-Proof, an investigation or ordinary specialist routing. Existing explicit mode
-and automatic source/reference selections take precedence. `ModeOrchestrator`
-saves the decision and usage, then runs the short preparation and durable Proof
-handoff when required. A proof request with no statement anywhere
-(`mode_calls.statement_missing`: no file, image, project or earlier message, no
-formula and no content word) asks for it instead (`statement_missing`), routed or
-selected with `@prove`. A routed Proof that the router flags
+### Routing and dependencies
+
+For ordinary Assistant turns across profiles, `proof_routing.route_request`
+asks the selected model for a structured decision. The first call sets
+`think=False` when the model supports it and the current message has no images.
+An automatic read to identify a proof target repeats the classification from the
+original request and the source excerpt. If the draft starts Proof independently
+while another output requires a different root task, check their source sets.
+For overlapping or unspecified sources the same inspection uses the selected
+reasoning level to check for a shared prerequisite. Disjoint sources keep the
+fast read. This adds
+no new call or forced dependency. A single proof reply without a selected
+workflow, recap or saved inputs uses the native Proof path, including its
+confirmation step for open problems. When the model itself requests more
+information, when correcting a plan or when the message has images, the router
+uses the turn's normal reasoning setting. The client reports
+`always_reasons(model)`. A missing capability defaults to reasoning on.
+This choice affects the routing call alone.
+
+A `workers` decision gives each task a unique `id`. Its `after` list names
+the tasks that must finish first. Its `requires` list is the subset whose
+results must succeed. A report can describe a failed check, while a proof
+that relies on a verified source needs the check to succeed. The separate
+`uses` list refers to saved runs of earlier turns. A task may need both.
+The model chooses these relationships. The controller checks the graph the
+model supplied and cannot infer a dependency the model omitted.
+
+`proof_routing._dependencies` rejects duplicate or unknown IDs, cycles and
+requirements outside `after`. The router can correct a decision once. Each file has a
+`producer` and a `proof_source` of `none`, `supplied`, `saved` or `new`. At admission
+`_bind_proofs` associates each output with its writer by ID. A mandatory path through
+another task also delivers the proof itself to that writer. Optional paths stay optional.
+Automatic file inspection may refine the claim. It cannot drop a success condition
+on Proof or its mandatory predecessors. Rebind the endpoints by unique task kind
+or exact input identity and validate the resulting graph again. If task identity
+is ambiguous, request correction or clarification before starting work.
+Only existing IDs are accepted and a question has no run ID. If an assignment needs
+the answer to a clarification, ask first.
+A graph that remains structurally invalid stops before dispatch. The saved
+decision splits the topological order into `tasks` with no predecessors and
+`later` with one or more. The controller checks assignments before starting
+the first batch. Keep the assigned files and the original request available
+when adding a predecessor's result to a task.
+
+In the GUI, `Hub.schedule_later` and `store.create_planned` translate task IDs
+into run IDs, including dependencies between two later jobs, in one write.
+`Hub._planned_context` supplies the same bindings on a wake, a card start
+and a start after the original chain closed. The controller appends saved
+inputs to the exact task. An unreadable required input stops that start.
+Without background runs, `ModeOrchestrator._advance_graph` submits ready
+batches using completed children and the same success test.
+
+`router.evidence_ready` checks the worker's result, including the review
+verdict for Proof. The run record keeps the verdict after its full result
+has been consumed. `gui.runs.failed_requirements` and
+`store._settle_scheduled` propagate a failed requirement through dependent
+tasks, including those waiting only for an intervening task to finish.
+A `prerequisite_failed` job cannot start automatically or through Run now.
+Independent branches can continue.
+
+The rules for the workers that write files (writeup, document, tikz, revise) are
+one text, `router.WRITING_SCOPE`, read by the routing step and by the Assistant
+(`orchestrator.POLICY`). It states principles (which worker by what the user
+wants to obtain, what runs first by where the content comes from, what a
+designated file is, the language of a request) and holds no example request
+and no wording to look for. Change it there, never in one of the two prompts,
+and never add code that rewrites a decision from the words of a request: such
+rewrites overruled correct plans (a typo check added before "apply corrections
+2 and 4", an Explore task turned into a Write-up with no material because its
+request said "LaTeX document"). Three were removed with this text: the typo
+check injected before a revise, Explore turned into Write-up, and `direct`
+turned into a Document.
+
+The following checks also apply before writing.
+
+- A file that needs original mathematics must name a writer linked to a Proof.
+  Each such writer waits for its own proofs. Earlier results travel by saved run ID.
+  The derived `file_needs_proof` summary remains for older consumers. It cannot
+  assign a proof from an unrelated branch. A cached result requires the same
+  action, including format, target, source selection, scope and output name.
+- `gui.runs.bound_proof` reads the proofs named in a Document, Revise or
+  Write-up run's direct predecessors. `router.reviewed_proof` accepts a
+  nonempty, error-free `candidate_complete` answer with outcome `proved` and
+  review status `no_issue_found`. The controller supplies the saved text.
+  `Hub._saved_proof` can reopen the job after the conversation consumed its
+  result. A refutation cannot supply a proof of the requested claim.
+- A failed required Proof blocks the writer. When the writer only waits for
+  Proof to finish, an unaccepted proof instead puts the writer on hold with
+  `proof_not_accepted`. An explicit start after that hold lets the writer
+  include the findings marked as unreviewed. A stopped proof does not grant
+  this permission.
+- No file is changed, and no Proof is started on a statement taken from a
+  file, because a model picked that file. `Orchestrator._designated` accepts a
+  file the user attached or named in their own messages, one this conversation
+  wrote, or one named in the Assistant's last reply (its question "is it X?").
+  A plan that fails this starts nothing (`ModeOrchestrator._complete_routing`
+  holds every task, `UndesignatedFile`), and the Assistant asks the user to
+  confirm the file.
+
+The decision lists the requested replies, new files and file changes in
+`deliverables`. `proof_routing.undelivered` matches each file to one task,
+using its `producer` when given and the target of an edit. A calculation
+counts only for an output assigned to it. Office outputs use the Assistant's
+own tools. Check text files even on a direct route. A clarification, a
+message about current work or a turn left to the Assistant to plan is exempt.
+
+The correction pass retains previously listed files. When a file still has
+no producer, `mode_calls._handed_back` tells the Assistant which work remains.
+`Orchestrator._delivery_pending` keeps the Assistant's tools available within
+the remaining budget and prevents a single worker's reply from closing the
+turn before the Assistant accounts for the missing work.
+
+`Hub._routing_results` lists the run ID, skill, request and outcome of each
+earlier job in `earlier_results`. `ModeOrchestrator._attach_used` reads the
+runs named in `uses` and appends the available saved text to the objective
+when the decision is made. A writer may select the relevant part of a reviewed
+proof without changing the mathematics. A previous argument that did not pass
+review travels with an explicit warning (`USED_UNREVIEWED`).
+
+The router reads the current message and standing source restrictions from
+the conversation. It records `web_restriction` as `none`, `no_web` or
+`given_sources_only`. The strongest restriction reported during inspection
+and correction stays with the decision. `ModeOrchestrator` applies
+`source_tasks.restrict` to the library again on wake. The host passes the
+restriction to each worker and freezes it with scheduled runs.
+`Orchestrator.web_restriction` also governs the Assistant's own tools.
+Turns without a routing decision retain the source checks in `source_tasks`.
+The web setting remains a hard limit. A plan that calls for public web
+retrieval when it is unavailable returns to the Assistant with route `other`.
+
+A `prove` decision carries the statement as the routing step read it (one
+prove task; kept as `statement` in the saved decision). The Assistant's
+preparation still writes the Proof's brief. When it gives no task, the Proof
+starts on the user's request as before, and its solver note
+(`mode_calls._handoff_statement`) now holds that statement as a reading to
+check against the request. Measured: on one request the preparation gave no
+usable task in two runs of two, while the routing step had written a precise
+statement each time and the code discarded it.
+
+A selected writing, review, Explore or Check skill constrains the plan. The
+planner sees the available resources before an inspection. The controller applies
+`source_roles` and the current selection on each inspection, on admission and on
+restore. An instruction to expand a selection or release a standing restriction
+must be attributable to a complete clause of this user message. The model
+interprets that clause. Keep model-free entry points and older checkpoints
+conservative when a decision is missing. A provider failure gives no new access.
+
+`web_scope` distinguishes a single turn, a standing rule, a release and a
+one-turn exception. Standing changes persist on the originating user item.
+The effective scope intersects the installation, parent and worker limits.
+A scoped comparison beside a review goes through the existing public brief.
+The plan supplies evidence depth to Check and coverage and a locator to readers.
+A citation alone cannot satisfy a request for direct statement verification.
+
+Office and Write-up receive the operation chosen for the available resources.
+An action never supplies its own saved artifact bytes. Check the actual version
+and any failed compilation before applying a repair. Keep the compatibility
+paths in `format_request.py` for model-free commands and existing prose shortcuts.
+Explicit local operations include `/convert-markdown`, `/convert-previous` and
+`/compile` in the GUI.
+
+Document calls `report_missing_material` for a gap and writes a TODO in
+the file. The tool is available to the writer while composing the draft.
+`workers._write_document` saves `needs` with the version before publication.
+`_publish_document` includes them in the partial result and the child's
+checkpoint. Resume checks the saved file against its digest before reusing
+the receipt. Never interpret a literal `MISSING:` line as a report.
+
+Once per turn, `DOCUMENT_HAND_BACK` asks the Assistant to obtain a missing
+reference, fact or authorized calculation and have Revise complete the file.
+The hand-back identifies the creating child and its actual output path.
+`_revision_target` checks the saved digest before accepting that output,
+including a numbered one. A missing proof is offered to the user.
+
+In the decision, every flag comes before `reason`, in the schema, in the
+required fields and in the examples: the instructions end the decision at the
+reason, and a required flag listed after it made the model write blank lines
+until the repetition guard stopped the call.
+
+The rules of background work in the Assistant's instructions are assembled for
+each call from the tools offered in it (`orchestrator.background_policy`): a
+sentence about pause_run, stop_run, resume_run, propose_run, start_run,
+schedule_run or cancel_run is sent only with that tool, and the instructions end with the list
+of the tools of the call (`offered_tools_line`). When you add a tool that is
+not offered in every call, key its sentences the same way.
+
+Check routing changes with synthetic requests and saved decisions outside
+the repository. Compare repeated router calls on the same inputs, including
+held-out requests. Measure latency and quality separately. Replay chains,
+independent branches, failed requirements, restarts and manual starts.
+Then check complete live turns with their workers and inspect the actual
+files.
+
+For Proof, `ModeOrchestrator` retains the original request and the prepared
+statement separately. The preparation tool `missing_statement` can ask the
+user for missing hypotheses without starting a worker. The planner can also
+return a clarification. A routed Proof that the router flags
 `open_problem` is not started: the reply explains, and `Hub._open_problem_card`
 adds a proposed Proof card with its cost that the user can start. A malformed routing decision is an operational failure;
 it must never fall back to an unreviewed direct proof. A routing call the provider refused or could not serve
@@ -2937,11 +3755,88 @@ read-only search/page loop, the original turn date and the conversation budget.
 For an attachment-dependent question the planner can inspect local material
 and pass the minimal public diagnostic. A web follow-up can carry the previous
 public search objective and the titles and URLs of pages opened for it.
-Those links are leads that the reader can reopen before citing them. Its tool results distinguish
-candidate URLs, opened pages and labeled links on those pages. The checkpoint
-keeps the full tool receipts. Later model calls retain the passages and use a
-shorter view of earlier search results and navigation. A dependent mathematical
-task can use the saved web result through the ordinary delayed-worker path.
+The reader can construct a public URL, including a query, under the same
+transport, redirect, site access and size limits as any other URL. Discovery
+gives no citation authority. A later attempt sees a bounded list of leads and
+failed origins from completed attempts in this turn. It must open a source
+itself before citing it. The checkpoint keeps the tool receipts. The model
+sees passages, preview cursors and a shorter view of earlier navigation.
+
+Count progress once per completed tool round. Each saved pending call records
+whether it added evidence. Clear the batch and update the counter together on
+resume. Three consecutive rounds without progress end tool use within the
+existing action and time budgets. A different wording of the same web task
+does not by itself count as fresh evidence, and nor does an incomplete web
+lookup that returned no sources. A partial answer from another worker does.
+Each planned web task whose attempt was incomplete may be retried once while the
+parent still has tools; a failed task is not, since a retry cannot change it.
+`routed_attempts` matches this turn's delegations to the plan from what the
+parent knew when it made each call. A retry and a waiting task's start are both
+reworded, so wording never decides. A call answered with an existing child ran
+nothing and is not an attempt. A call with a task's exact mode and request
+takes that task. Reworded calls are read as doing what the parent was asked. In
+one reply, the reworded calls of a mode start its waiting tasks, in order, when
+no task of that mode is unsettled (begun without a result that reports success:
+`complete`, `candidate_complete`, `reviewed`, `answered` or `listed`) and there
+are at least as many calls as those tasks. One reworded call is the retry it was
+offered when the mode has one unsettled task, whose only attempt the parent saw
+incomplete, and no waiting task. Any other reply settles nothing: each
+incomplete task's retry is spent unidentified, and the mode's waiting tasks are
+listed to the parent as possibly delegated already, to start only if no call
+carried them out (or, in the final answer, to say which were not carried out).
+A reworded call that does something else instead, such as another lookup, is
+read the same way. The planner can mark a single public objective as `whole_request`
+even when rephrased. Only a completed whole-request answer can go straight
+to chat, without an additional model call.
+
+The reader keeps JSON, CSV and TSV as untrusted text with their original
+bytes and decoded text hashed separately. Split lines for display only.
+Each HTML table is judged once, after Mozilla Readability's data-table test on
+the table's own rows and cells: a presentation role means layout; a summary,
+caption, `th`, `thead`, `tfoot`, `col` or `colgroup` means data; then a nested
+table, or a single row or column, means layout; otherwise the size decides.
+Each row of a data table is one line with tab-separated cells, placed by the
+HTML table model: a column span leaves empty cells, kept at the end of the row
+only within the table's width (its largest number of cells in a row), and a row
+span repeats its value on the rows it covers within its row group. Rows outside
+`thead`, `tbody` and `tfoot`, bare or inside another element (which an HTML
+parser moves out of the table or closes before them), form an implied `tbody`,
+which any of those (even hidden), a `caption`, a `col` or a `colgroup` ends;
+`_row_groups` decides each row's group once. As in an HTML parser, a table
+section closes the sections, rows and cells left open before it, and a cell
+outside a row starts one. In a table without header markup,
+a value that spans its whole row group labels the group (the number of a
+multi-line equation) and is shown once; with headers it is repeated. Only values
+that fit on one 180-character line are repeated. Span attributes follow the HTML
+integer rules and limits, and a row is at most 1000 columns wide. The columns
+that data rows place count against the 4 MB text limit, so span attributes cost
+no more than text could. A layout row without page structure (a heading, a list
+item, a nested table) is also one tab-separated line when its cells hold only
+inline content (an equation and its number) or fit on one line; other layout
+rows, such as a comment thread, are read cell by cell as blocks, and each nested
+table is judged on its own. A nested table inside a data cell reads as text of
+that cell. The extraction records the first and last line and the row count of
+each data table read one row per line (`tables` in the page metadata, under the
+structure hash). The extraction stops as soon as it passes the 4 MB text limit. On a
+MediaWiki page the article is the parser output inside `#mw-content-text`, not
+a status badge with the same class.
+A dependent Python Lab task uses the same graph as the other workers.
+The user's authorization still applies to its original objective.
+`ModeOrchestrator._start_ready_calculation` retains the single-calculation
+path for older saved plans without task IDs.
+The worker can read complete, cited data from this turn in
+`PARAMS["web_data"]`. Assign keys before cache reads, with structured data before HTML. Verify
+the URL, kind and text hash locally and use at most half the sandbox protocol
+allowance. Report unavailable inputs and never substitute a partial response
+or refetch from the sandbox. The worker's instruction shows, for each input,
+the expression that reads it, its type, length, URL and opening and, for HTML, the lines, row
+count and first row of its largest data tables, as the extraction recorded them, then the lines
+of the others as space allows and a bound on the rows of any left out. The experiment record keeps each
+input's URL, page, kind, text hash and size, never the data itself, and an
+empty mapping when no cited source was available. These references are outside
+the evidence digest, which older versions compute without them; the retained
+copy keeps them. `python -m mathagent.numerics rerun` reloads the text from the
+workspace cache after the same checks, and refuses when it is gone or changed.
 When the planner assigns a single Literature review and has no other obligation,
 deliver its finished or partial review verbatim, with its source qualifications.
 

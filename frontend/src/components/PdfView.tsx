@@ -4,7 +4,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { fileRawUrl, PDF_FIT } from '../api'
+import { apiFetch, fileRawUrl, PDF_FIT } from '../api'
 import type { PdfPlace } from '../router'
 import { ErrorNote, Loading } from './common'
 import { ChevronIcon, OutlineIcon } from './Icons'
@@ -73,7 +73,7 @@ export function PdfView({ path, url, name, version, place, onSource, handle }: {
     setDoc(null); setFailed(''); setFlash(null)
     ;(async () => {
       const lib = await pdfjs()
-      const response = await fetch(source, { credentials: 'same-origin', signal: controller.signal })
+      const response = await apiFetch(source, { signal: controller.signal })
       if (!response.ok) throw new Error(`The PDF could not be read (${response.status})`)
       const bytes = new Uint8Array(await response.arrayBuffer())
       if (controller.signal.aborted) return

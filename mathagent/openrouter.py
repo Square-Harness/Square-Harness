@@ -44,6 +44,7 @@ class ModelChoice:
     reasoning_efforts: tuple[str, ...] = ('none', 'low', 'high', 'max')
     # Some first-party models control their own sampling.
     provider_sampling: bool = False
+    automatic_routing: bool = False
     # Shown beside the model in the interface's menu: who makes it and where, and a short comment on how it
     # does in Square Harness at present. `caution` marks a comment the user should read before choosing it.
     origin: str = ''
@@ -56,6 +57,10 @@ class ModelChoice:
 _MISTRAL = 'mistralai/mistral-large-4-0'
 _ERGO = 'amazon/ergo-1.0'
 _KIMI = 'moonshotai/kimi-k3.1-pro'
+# Only exact, previously shipped policies may be restored by a paused Proof.
+_PREVIOUS_ROUTES = {
+    _KIMI: (('morph/fp8', 'deepinfra/bf16'), ('fp8', 'bf16'), '1.90', '9.50'),
+}
 _FIRST_PARTY_PRECISION = ('unknown', 'fp8', 'fp16', 'bf16', 'fp32')
 MODEL_CHOICES = {
     MODEL: ModelChoice('DeepSeek V4.1 Flash 1017', WIRE_MODEL, DEFAULT_PROVIDERS, ('fp8',),
@@ -68,8 +73,14 @@ MODEL_CHOICES = {
                        _FIRST_PARTY_PRECISION, '1.10', '3.30', output_tokens=131_072, context_tokens=1_048_568,
                        image_support=False, reasoning_efforts=('low', 'high', 'max'), provider_sampling=True,
                        origin='Amazon, United States', note='The newest. Does not read images.'),
-    _KIMI: ModelChoice('Kimi K3.1 Pro', _KIMI, ('morph/fp8', 'deepinfra/bf16'), ('fp8', 'bf16'),
-                       '1.90', '9.50', reasoning_efforts=('low', 'high', 'max'),
+    # OpenRouter ZDR endpoints checked 2026-12-08. Kimi uses native MXFP4 weights.
+    # Fireworks reports no precision. Parameter support is filtered per request.
+    _KIMI: ModelChoice('Kimi K3.1 Pro', _KIMI,
+                       ('morph/fp8', 'deepinfra/bf16', 'fireworks', 'particle-ai/mxfp4', 'inference-net/mxfp4',
+                        'wafer/mxfp4', 'primalabs/mxfp4', 'pareto-inference/mxfp4', 'modal/mxfp4',
+                        'baseten/fp8', 'doubleword/mxfp4'),
+                       ('fp8', 'bf16', 'mxfp4', 'unknown'), '2', '10', automatic_routing=True,
+                       reasoning_efforts=('low', 'high', 'max'),
                        origin='Moonshot AI, China', note='The most capable, and the most expensive.'),
 }
 
@@ -92,10 +103,10 @@ _GENERATION_ID = re.compile(r'gen-(?:[0-9]{9,13}-)?[A-Za-z0-9]{6,64}')
 # OpenRouter's wording of a refusal that is worth waiting out, matched inside its fields.
 _ROUTER_BUSY = _BUSY + ('rate limited upstream', 'temporarily rate limited', 'retry shortly', 'provider returned error',
                         'no available model provider', 'overloaded')
-# Inside an accepted stream, an upstream failure worth replacing: these codes, or these metadata.error_type values
-# (OpenRouter's stable field). Any other 4xx keeps its own meaning (invalid request, authorization, credit).
+# Transient OpenRouter failures. A specific error type takes precedence over a generic busy code.
+# Other 4xx responses keep their own meaning (invalid request, authorization, credit).
 _BUSY_CODES = {408, 429, 500, 502, 503, 504, 524, 529}
-_BUSY_TYPES = {'rate_limit_exceeded', 'provider_overloaded', 'provider_unavailable', 'timeout'}
+_BUSY_TYPES = {'rate_limit_exceeded', 'provider_overloaded', 'provider_unavailable', 'timeout', 'server'}
 # A request no allowed provider can ever serve (routing rules, parameters): waiting does not help. Matched in the
 # normalized signals (underscores and hyphens read as spaces).
 _UNSERVABLE = ('no endpoints found', 'no allowed providers', 'data policy', 'require parameters', 'requires parameters',
@@ -127,9 +138,18 @@ def routing(model=MODEL):
     providers = [item.strip() for item in raw.split(',') if item.strip()] if raw.strip() else list(choice.providers)
     if not 1 <= len(providers) <= 16 or any(not _SLUG.match(item) for item in providers):
         raise AgentError('SH_OPENROUTER_PROVIDERS must list 1 to 16 OpenRouter provider slugs, such as deepinfra,cohere')
-    return {'order': providers, 'only': providers, 'allow_fallbacks': True, 'require_parameters': True,
-            'data_collection': 'deny', 'zdr': True, 'quantizations': list(choice.quantizations),
-            'max_price': {'prompt': choice.input_price, 'completion': choice.output_price}}
+    return _provider_policy(providers, choice.quantizations, choice.input_price, choice.output_price,
+                            automatic=choice.automatic_routing)
+
+
+def _provider_policy(providers, quantizations, input_price, output_price, *, automatic=False):
+    policy = {'only': list(providers), 'allow_fallbacks': True, 'require_parameters': True,
+              'data_collection': 'deny', 'zdr': True, 'quantizations': list(quantizations),
+              'max_price': {'prompt': input_price, 'completion': output_price}}
+    # An explicit order disables OpenRouter's automatic selection even when fallbacks are allowed.
+    if not automatic:
+        policy['order'] = list(providers)
+    return policy
 
 
 class OpenRouter(DeepInfra):
@@ -153,6 +173,11 @@ class OpenRouter(DeepInfra):
         return choice.context_tokens, choice.output_tokens
 
     routing_for = staticmethod(routing)
+
+    @staticmethod
+    def previous_routing_for(model):
+        previous = _PREVIOUS_ROUTES.get(model)
+        return _provider_policy(*previous) if previous else None
 
     def always_reasons(self, model):
         choice = MODEL_CHOICES.get(model)
@@ -202,7 +227,10 @@ class OpenRouter(DeepInfra):
         data['usage'] = {'include': True}
         data['service_tier'] = 'default'
         choice = MODEL_CHOICES[payload['model']]
-        data['provider'] = self.routing_for(payload['model'])
+        data['provider'] = (self.previous_routing_for(payload['model']) if payload.get('_sh_previous_routing')
+                            else self.routing_for(payload['model']))
+        if not data['provider']:
+            raise AgentError('This model has no previous OpenRouter route')
         effort = data['reasoning_effort']
         data['max_tokens'] = min(data['max_tokens'], choice.output_tokens)
         if effort == 'none' and 'none' not in choice.reasoning_efforts:
@@ -215,6 +243,8 @@ class OpenRouter(DeepInfra):
             # apply: repetition, stalls, time and the job's allowance.
             room = choice.context_tokens - self._byte_bound(payload, data) - CONTEXT_MARGIN
             data['max_tokens'] = max(data['max_tokens'], min(choice.output_tokens, room))
+        if '_sh_output_limit' in payload:
+            data['max_tokens'] = min(data['max_tokens'], payload['_sh_output_limit'])
         if effort not in choice.reasoning_efforts:
             effort = choice.reasoning_efforts[0] if effort == 'none' else choice.reasoning_efforts[-1]
         data['reasoning_effort'] = effort
@@ -228,8 +258,8 @@ class OpenRouter(DeepInfra):
         if provider := payload.get('_sh_repeated_provider'):
             # Only change priority within the original allowlist. Endpoint
             # variants of the repeated provider stay available as fallbacks.
-            data['provider']['order'] = sorted(data['provider']['order'],
-                                              key=lambda slug: slug.partition('/')[0] == provider)
+            allowed = data['provider']['only']
+            data['provider']['order'] = sorted(allowed, key=lambda slug: slug.partition('/')[0] == provider)
         data['plugins'] = [{'id': 'context-compression', 'enabled': False}]
         return data
 
@@ -238,12 +268,19 @@ class OpenRouter(DeepInfra):
         served = super().models()
         return [name for name, wire in self.model_ids.items() if name != wire and wire in served] + served
 
+    def _typed_failure(self, kind):
+        # A known permanent cause overrides a busy status. An unfamiliar type cannot erase that status.
+        category, hint = _generation_failure({'type': kind}, self.display)
+        if category in {'quota', 'auth', 'invalid_request'}:
+            return category, hint
+        return 'unknown', 'OpenRouter reported an unrecognized error.'
+
     def _refusal(self, exc, deadline):
         code = exc.code
         if code in {400, 401, 405, 422}:
             return 'fatal', HINTS[code], False
         value = _read_error_body(exc, deadline)
-        _, _, source = _error_fields(value)
+        _, kind, source = _error_fields(value)
         signals = _provider_signals(value)
         if code in {403, 404}:
             if _mentions(signals, _UNSERVABLE):
@@ -252,21 +289,26 @@ class OpenRouter(DeepInfra):
                 return 'fatal', 'Check the OpenRouter credit balance and the key\'s credit limit.', False
             return 'fatal', HINTS[code], False
         if code == 402:
-            # OpenRouter's in-flight budget: the spending of calls still running is counted against the credit
-            # balance; it frees up as they finish. Any other 402 is out of credit. The stated source decides; the
-            # wording only when there is none.
-            if source == 'openrouter_in_flight_budget' or (source is None and _mentions(signals, ('in flight',))):
-                return 'rate_limit', 'the in-flight spending budget is full; waiting for running calls to finish.', True
+            # Only the temporary hold for concurrent requests comes with a retry instruction.
+            # The transport validates the delay and checks it against the original deadline.
+            if source == 'openrouter_in_flight_budget':
+                instructed = bool(exc.headers and exc.headers.get('Retry-After'))
+                return 'rate_limit', 'The in-flight spending budget is full. Wait for running calls to finish.', instructed
             return 'fatal', 'Check the OpenRouter credit balance and the key\'s credit limit.', False
+        if code == 503 and _mentions(signals, _UNSERVABLE):
+            return 'fatal', _ROUTING_HINT, False
+        if code in _BUSY_CODES and kind and kind not in _BUSY_TYPES:
+            # A definitive refusal costs no tokens, including when a gateway masks its cause.
+            category, hint = self._typed_failure(kind)
+            if category != 'unknown':
+                return category, hint, False
         if code == 429:
             if _credit_limit(signals):
                 return 'rate_limit', 'Check the provider credit balance and spending limit.', False
             if _mentions(signals, _BUSY):
                 return 'rate_limit', 'The model is temporarily at capacity.', True
             return 'rate_limit', 'The provider is temporarily limiting requests.', True
-        if code == 503 and _mentions(signals, _UNSERVABLE):
-            return 'fatal', _ROUTING_HINT, False
-        if code in {408, 500, 502, 503, 504, 524, 529}:
+        if code in _BUSY_CODES:
             return 'unavailable', None, True
         return 'fatal', 'The provider request failed; check its service status.', False
 
@@ -280,6 +322,10 @@ class OpenRouter(DeepInfra):
             return 'quota', 'OpenRouter reported a credit or spending limit during generation.'
         if code is not None and 400 <= code < 500 and code not in _BUSY_CODES:
             return _generation_failure({'code': code}, self.display)
+        if kind and kind not in _BUSY_TYPES:
+            category, hint = self._typed_failure(kind)
+            if category != 'unknown' or code not in _BUSY_CODES:
+                return category, hint
         busy = (code in _BUSY_CODES or kind in _BUSY_TYPES
                 or ((code is None or code >= 500) and _mentions(signals, _ROUTER_BUSY)))
         if busy:

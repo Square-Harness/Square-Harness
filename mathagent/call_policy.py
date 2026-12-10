@@ -49,6 +49,19 @@ def retry_repeated_prompt(method):
     return wrapped
 
 
+def fit_replay(client, payload, allocation):
+    """Refit a private round after settling the failed attempt. Never shorten the prompt.
+    The client still admits and reserves the replacement under lock when it is sent.
+    """
+    cap = allocation['output_tokens']
+    remaining = int(min(cap, getattr(client, 'remaining_tokens', cap)))
+    if (remaining < allocation['minimum_output_tokens']
+            or allocation['input_tokens'] > getattr(client, 'remaining_input_tokens', float('inf'))):
+        return False
+    payload['options']['num_predict'] = allocation['output_tokens'] = remaining
+    return True
+
+
 def wire_output_cap(client, payload, cap=None):
     """The output cap the provider receives for this call.
 

@@ -152,7 +152,7 @@ def combined_reading(agent, make_reader, paths, request, emit, samples, *, histo
         row = {'index': index}
         try:
             answer, coverage = explore_sources(reader, paths, request, reader_emit(index), None, _ignore_checkpoint,
-                                               requested=request, history=history)
+                                               requested=request, history=history, replay_private=True)
             stop = reader.last_stop_reason or ''
             row.update(coverage=coverage, stop_reason=stop, stats=dict(reader.last_stats or {}))
             if stop and answer == stop + '\n' + '\n'.join(coverage):

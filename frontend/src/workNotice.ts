@@ -15,6 +15,8 @@ const TOOLS: Record<string, string> = {
   open_url: 'Opening the source page', read_page: 'Reading the source page', search_page: 'Finding a passage on the page',
   run_python: 'Running a calculation', sanity_check: 'Testing examples', run_experiment: 'Testing examples',
   replace_text: 'Revising the document', write_file: 'Writing the document',
+  read_document: 'Reading the file', search_document: 'Finding a passage in the file', edit_document: 'Changing the file',
+  write_document: 'Rewriting the file', check_document: 'Checking the changed file', look_document: 'Looking at the page',
 }
 
 // Only for operational messages from the harness. Never filter a mathematical result or source passage.

@@ -767,7 +767,7 @@ def unit(mapping, unit_id):
 
 
 def resolve(mapping, target):
-    """The unit a request names: 'Lemma 3.2', 'lem:compact', 'Theorem 1.4', or 'the main theorem'."""
+    """The unit a request identifies by number, label or title."""
     target = (target or '').strip()
     if not target:
         return None
@@ -788,10 +788,6 @@ def resolve(mapping, target):
     for u in units:
         if u['label'] and re.search(r'(?<![\w:])' + re.escape(u['label']) + r'(?![\w:])', target):
             return u
-    if re.search(r'\bmain\b', target, re.I):
-        main = [u for u in units if u['main'] and u['proofs']]
-        if len(main) == 1:
-            return main[0]
     titled = [u for u in units if u['title'] and u['title'].lower() in target.lower() and len(u['title']) > 3]
     if len(titled) == 1:
         return titled[0]

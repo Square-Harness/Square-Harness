@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, type Ref } from 'react'
 import { elapsed } from '../format'
 import { reducedMotion } from '../pageMotion'
-import { useNow } from '../store'
+import { useApp, useNow } from '../store'
 
 /** The Square Harness logo: an ink square with a small square in its corner. */
 export function BrandMark({ size = 28, square }: { size?: number; square?: Ref<SVGRectElement> }) {
@@ -61,4 +61,13 @@ export function ThinkingLine({ word, since }: { word: string; since?: number | n
   const [mounted] = useState(() => Date.now() / 1000)
   const start = since || mounted
   return <p className="thinking-line" role="status"><span>{word}</span><time>{elapsed(Math.max(0, now / 1000 - start)) || '0 s'}</time></p>
+}
+
+/** The model a job runs on, after the job's name, where the page has a model menu: each tab chooses its own model,
+ * so two jobs side by side can run on different ones. Nothing with a single model, which the sidebar already names. */
+export function JobModel({ model }: { model?: string | null }) {
+  const choices = useApp().status?.model_choices
+  if (!model || !choices || choices.length < 2) return null
+  const name = choices.find((choice) => choice.id === model)?.name || model.split('/').pop() || model
+  return <span className="job-model" title={`This job runs on ${name}`}> · {name}</span>
 }

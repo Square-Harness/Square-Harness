@@ -7,6 +7,7 @@ import { activeAgent, deriveAgents, skillName, stamp, type AgentLane } from '../
 import { ago, displayPath, elapsed, plural } from '../format'
 import { openFile, openResult, openWorkPanel, type WorkSelection } from '../router'
 import { useApp, useNow } from '../store'
+import { JobModel } from './ModelMark'
 import { AgentsTab, laneStatus, LaneAttempts, LaneMark, openLane, SkillCover, SkillStats, WaitingForResults, workSeconds } from './AgentGroup'
 import { ChevronIcon, FileIcon } from './Icons'
 import { Inline, MathMacrosProvider } from './Markdown'
@@ -49,13 +50,15 @@ function AgentList({ chat }: { chat: Chat }) {
   const app = useApp()
   const now = useNow()
   const lanes = useMemo(() => deriveAgents(chat, app.proofs || [], app.research || []), [chat, app.proofs, app.research])
-  const order = (lane: AgentLane) => lane.status === 'running' ? 0 : lane.status === 'waiting' ? 1 : 2
+  const order = (lane: AgentLane) => lane.status === 'running' ? 0 : lane.status === 'waiting' ? 1 : lane.status === 'scheduled' ? 2 : 3
   const sorted = [...lanes].sort((a, b) => order(a) - order(b)
     || (stamp(b.ended_at || b.started_at) || 0) - (stamp(a.ended_at || a.started_at) || 0))
   const working = lanes.filter((lane) => lane.status === 'running').length
   const waiting = lanes.filter((lane) => lane.status === 'waiting').length
-  const finished = lanes.length - working - waiting
-  const counts = [working ? working + ' working' : '', waiting ? waiting + ' waiting' : '', finished ? finished + ' finished' : ''].filter(Boolean).join(', ')
+  const scheduled = lanes.filter((lane) => lane.status === 'scheduled').length
+  const finished = lanes.length - working - waiting - scheduled
+  const counts = [working ? working + ' working' : '', waiting ? waiting + ' waiting' : '', scheduled ? scheduled + ' scheduled' : '',
+    finished ? finished + ' finished' : ''].filter(Boolean).join(', ')
   // Two workers of the same skill are told apart by the question each was given.
   const repeated = new Set(lanes.filter((lane, i) => lanes.findIndex((other) => other.mode === lane.mode) !== i).map((lane) => lane.mode))
   return <Section title="Agents" aside={counts || undefined}>
@@ -67,7 +70,7 @@ function AgentList({ chat }: { chat: Chat }) {
           <SkillCover mode={lane.mode} />
           <span className="contents-text">
             <span className="contents-name">{skillName(lane.mode)}{repeated.has(lane.mode) && lane.objective
-              ? <>: <Inline mathProse limit={90}>{lane.objective}</Inline></> : null}</span>
+              ? <>: <Inline mathProse limit={90}>{lane.objective}</Inline></> : null}<JobModel model={lane.model} /></span>
             <span className="contents-status">{activeAgent(lane) || lane.status !== 'finished' ? <LaneMark lane={lane} /> : null}<span>{laneStatus(lane)}</span><LaneAttempts lane={lane} /></span>
           </span>
           {Number.isFinite(seconds) && <time className="contents-time">{elapsed(seconds)}</time>}

@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""Recognize requests whose entire instruction is a Markdown to LaTeX conversion."""
+"""Model-free commands, legacy shortcut compatibility and pinned input checks.
+
+Only admission and pre-existing jobs need to recognize the original prose
+shortcuts. A planned write-up carries its operation through execution and resume.
+"""
 import re
 import unicodedata
 from pathlib import Path
@@ -58,6 +62,8 @@ def markdown_conversion_request(query, files, *, style_mode='auto'):
     name = files[0]
     if not isinstance(name, str) or Path(name).suffix.lower() != '.md':
         return False
+    if query.strip() == '/convert-markdown':
+        return True
     text = _fold(query.strip())
     for path in dict.fromkeys((name, Path(name).name)):
         literal = re.escape(_fold(path))
@@ -96,7 +102,8 @@ _COMPILE_FOLLOWUP = re.compile(
 
 def compile_followup_request(query):
     """An explicit build of a previously delivered document, without edits or new inputs."""
-    return isinstance(query, str) and bool(_COMPILE_FOLLOWUP.fullmatch(' '.join(_fold(query).split())))
+    return isinstance(query, str) and (query.strip() == '/compile'
+                                       or bool(_COMPILE_FOLLOWUP.fullmatch(' '.join(_fold(query).split()))))
 
 
 def package_removal_target(query):
@@ -115,23 +122,6 @@ def package_removal_target(query):
     return 'it' if match[1] in ('it', 'package') else match[1]
 
 
-def manuscript_append_request(query):
-    """An explicit insertion at the end of an identified manuscript, in either word order."""
-    text = ' '.join(_fold(query).split())
-    target = (r"(?:(?:my|the|this|that|our|original|attached|existing|current|uploaded|latex|tex|"
-              r"mon|ma|le|la|ce|notre|du|de|joint) ){0,4}(?:document|manuscript|manuscrit|"
-              r"paper|draft|article|file|fichier|texte|[\w./-]+\.tex)\b")
-    end = rf"(?:to|at) the end of {target}|a la fin (?:de |du |de l')?{target}"
-    for clause in re.split(r'[;!?\n]|\.(?=\s|$)', text):
-        if re.search(r"\b(?:do not|don't|never|without|ne pas)\s+(?:append|add|insert|ajouter)", clause):
-            continue
-        if (re.search(rf"\b(?:add|insert|put|append|ajout\w*|ins[eé]r\w*)\b.*?\b(?:{end})", clause)
-                or re.search(rf"\b(?:{end})\b.*?\b(?:add|insert|put|append|ajout\w*|ins[eé]r\w*)\b", clause)
-                or re.search(rf"\bappend\b.*?\b(?:to|onto) {target}", clause)):
-            return True
-    return False
-
-
 def pdf_location_request(query):
     """A question about the existing PDF can intervene between a failed build and its repair."""
     if not isinstance(query, str):
@@ -142,6 +132,8 @@ def pdf_location_request(query):
 
 def previous_markdown_request(query, *, style_mode='auto'):
     """A pure conversion specifically pointing to an existing answer, independent of any filenames."""
+    if isinstance(query, str) and query.strip() == '/convert-previous':
+        return style_mode in ('auto', 'none')
     if not markdown_conversion_request(query, ['previous-answer.md'], style_mode=style_mode):
         return False
     text = _fold(query)
@@ -163,12 +155,20 @@ def conversion_source(state):
     if not re.fullmatch(r'M[1-9]\d*', source['id']) or source.get('source_archive'):
         return None
     style = (state.get('style_choice') or {}).get('mode', 'auto')
+    operation = state.get('writeup_operation')
+    if operation is not None:
+        if operation not in ('convert_markdown', 'convert_previous') or style not in ('auto', 'none'):
+            return None
+        if bool(source.get('origin')) != (operation == 'convert_previous'):
+            return None
+        return source['id'] if Path(source['path']).suffix.lower() == '.md' else None
     return source['id'] if markdown_conversion_request(state['goal'], [source['path']], style_mode=style) else None
 
 
 def can_recover_previous_markdown(state, snapshot):
     """An old conversation-only job must already contain the exact selected answer in its pinned record."""
-    if (not snapshot or state.get('kind') != 'writeup' or state.get('phase') not in ('outline', 'skeleton', 'draft')
+    if (state.get('writeup_operation') is not None or not snapshot
+            or state.get('kind') != 'writeup' or state.get('phase') not in ('outline', 'skeleton', 'draft')
             or state.get('variant') or state.get('images') or state.get('inline_material')
             or state.get('document') or state.get('body') or state.get('outputs')
             or not previous_markdown_request(state['goal'], style_mode=(state.get('style_choice') or {}).get('mode', 'auto'))):

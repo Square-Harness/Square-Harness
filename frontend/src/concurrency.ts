@@ -22,6 +22,11 @@ export const taskById = (snapshot: TaskSource, id: string | null | undefined) =>
 export const taskForJob = (snapshot: TaskSource, kind: TaskSummary['kind'], id: string | null) =>
   activeTasks(snapshot).find((entry) => entry.task.kind === kind && entry.task.target === id)
 
+/** The Assistant's own reply in its conversation (the step being written): a 'chat' Task of that conversation that
+ * carries no run. A run's carrier, and a card or an investigation that streams into the conversation, carry a run. */
+export const assistantStep = (snapshot: TaskSource, chat: string | null) =>
+  chat ? activeTasks(snapshot).find((entry) => entry.task.kind === 'chat' && entry.task.target === chat && !entry.task.run) : undefined
+
 export function chatWork(snapshot: TaskSnapshot, id: string | null) {
   if (!id) return { active: undefined, queued: undefined, routing: false, blocked: false }
   const active = activeTasks(snapshot).find((entry) => entry.task.target === id || entry.task.origin_chat === id || entry.live?.chat === id)

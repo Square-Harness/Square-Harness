@@ -11,7 +11,7 @@ import './CodeEditor.css'
 /** Large uncited files fall back to plain text so that typing stays immediate. */
 export const MAX_COLOURED = 400_000
 
-function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false, always = false) {
+function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false, always = false, errors?: ReadonlySet<number>) {
   const start = lines?.start, end = lines?.end
   // `always`: numbered whatever its size (passages are selected on the numbered lines); a large file then stays plain.
   const language = always && !lines && !syntax && text.length > MAX_COLOURED ? null : syntax ?? languageOf(name)
@@ -29,9 +29,9 @@ function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Lan
   }, [enabled, text, language, from, to])
   return useMemo(() => {
     if (coloured === null) return null
-    const { html, count } = numberedLines(coloured, start, end)
+    const { html, count } = numberedLines(coloured, start, end, errors)
     return { html, count, style: { '--gutter': Math.max(2, String(count).length) + 'ch' } as CSSProperties }
-  }, [coloured, start, end])
+  }, [coloured, start, end, errors])
 }
 
 function useRevealLines(lines?: LineRange) {
@@ -105,8 +105,10 @@ export function CodeView({ name, text, lines, syntax }: { name: string; text: st
  * textarea grows with the text and the box around both scrolls, so the two always line up and typing, selection
  * and undo stay the browser's own. The line numbers sit in the copy's left margin, outside the text.
  */
-export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, caret, selecting = false, overlay }: {
+export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, selecting = false, overlay }: {
   name: string; value: string; onChange: (value: string) => void; autoFocus?: boolean; lines?: LineRange
+  /** Lines the last compile of this source stopped at, marked in red. */
+  errorLines?: ReadonlySet<number>
   /** Cmd+click (Ctrl+click) on a line: the switch to the PDF at that line (a LaTeX source with its PDF). */
   onSyncClick?: (line: number) => void
   /** Put the caret at the start of this line, a third of the way down (a double-click in rendered notes). */
@@ -116,7 +118,7 @@ export function CodeEditor({ name, value, onChange, autoFocus = false, lines, on
   /** Drawn over the text, in its coordinates (the selected passages, the Ask bubble). */
   overlay?: ReactNode
 }) {
-  const numbered = useNumbered(name, value, lines, undefined, true, selecting || !!overlay)
+  const numbered = useNumbered(name, value, lines, undefined, true, selecting || !!overlay, errorLines)
   const box = useRevealLines(lines)
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { if (autoFocus) input.current?.focus() }, [autoFocus])

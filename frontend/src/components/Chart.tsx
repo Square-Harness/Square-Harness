@@ -7,6 +7,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { formatNumber, parseChart, scale, type ChartSeries, type ChartSpec, type ChartView, type Scale } from '../chart'
 import type { Element } from 'hast'
+import { apiFetch } from '../api'
 import { useLoad } from './common'
 import './Chart.css'
 
@@ -263,7 +264,7 @@ export function ChartBlock({ source, live }: { source: string; live?: boolean })
 /** A chart a sandbox run saved, fetched from the run's files. */
 export function RunChart({ url, caption }: { url: string; caption?: string }) {
   const { data, error } = useLoad(async () => {
-    const response = await fetch(url, { credentials: 'same-origin' })
+    const response = await apiFetch(url)
     if (!response.ok) throw new Error('The chart file is unavailable.')
     return parseChart(await response.text())
   }, [url])

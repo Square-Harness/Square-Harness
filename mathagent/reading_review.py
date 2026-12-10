@@ -196,6 +196,13 @@ class ReadingReviewRunner(PaperReviewRunner):
         # Only the human can select a remote manuscript. A delegated goal may paraphrase the request.
         reference = self.state.get('reference_context')
         urls = review_paper_urls(reference['query'] if reference else self.state['goal'])
+        nonprimary = (reference or {}).get('nonprimary_urls') or []
+        urls = [url for url in urls if url not in nonprimary]
+        primary = (reference or {}).get('primary_url')
+        if primary:
+            if primary not in urls:
+                raise WorkerInputError('Select a manuscript URL from your request.', code='needs_source')
+            urls = [primary]
         if not urls:
             raise WorkerInputError('Attach the manuscript or send a link to the paper.', code='needs_source')
         if len(urls) > 1:
@@ -249,6 +256,7 @@ class ReadingReviewRunner(PaperReviewRunner):
 
     def _step(self, phase):
         if phase == 'plan':
+            self._resolve_review_scope()
             if not self.state['sources']:
                 self.state['sources'] = self._linked_manuscripts()
             self._assemble_archives()
@@ -361,7 +369,7 @@ class ReadingReviewRunner(PaperReviewRunner):
 
         started = time.monotonic()
         answer, coverage = explore_sources(reader, [src['path'] for src in s['sources']], goal, display,
-                                           saved, checkpoint, requested=request)
+                                           saved, checkpoint, requested=request, replay_private=True)
         reason = reader.last_stop_reason or ''
         complete = bool(answer.strip()) and not _stopped(reason)
         checks = saved.get('checks', []) if saved and saved.get('final') else _reference_checks(reader.history, 0)
