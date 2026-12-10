@@ -1276,6 +1276,8 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
           {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'
             && step.item.job_id && !step.item.chain).map(step => step.item.job_id!), ...(reviewOffers?.get(index) || [])])]
             .map(job => <ReviewOffer key={job} job={job} />)}
+          {final && item.content && deliveredFiles(steps).map(outputs => <div key={outputs.document} className="message-actions delivered-file">
+            <span className="muted small">{outputs.document!.split('/').pop()}</span><RevisionActions outputs={outputs} /></div>)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer onYes={(label) => onAnswer(label, 'write_slides')} />}
           {item.run && runStates?.[item.run]?.offer && runStates[item.run].actions?.includes('start') && onOffer &&
             <ProofOffer onStart={() => onOffer(item.run!)} />}
@@ -1323,6 +1325,14 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   if (officeCard && officeIndex === undefined) blocks.push(officeCard)
   flush()
   return <>{out}</>
+}
+
+/** The files the Document and Revise workers of this turn wrote, once each (the last version), to offer them again
+ * under the final answer, where the reader is. */
+function deliveredFiles(steps: { item: TranscriptItem }[]) {
+  const files = new Map<string, NonNullable<TranscriptItem['outputs']>>()
+  for (const { item } of steps) if (item.role === 'route' && item.outputs?.document) files.set(item.outputs.document, item.outputs)
+  return [...files.values()]
 }
 
 /** What the model started for a message, at which effort, with a way to cancel it. */

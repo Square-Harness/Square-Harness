@@ -737,6 +737,9 @@ refused with a short message and the buttons redraw to the current state.
   review work?", "what happens to my files?"): it reads the matching section of
   this guide and answers from it. A message that calls a skill with `@` is not
   answered this way.
+- **Files of the turn**: the files that the workers of a turn wrote or revised in
+  your folder are offered again under the final answer, each with its name,
+  **View file**, **View the PDF** and its downloads.
 - **Call a skill yourself** by typing `@` in the text box: `@prove`, `@literature_check`,
   `@literature`, `@proof_check`, `@review`, `@typo`, `@explain`,
   `@writeup`, `@document`, `@revise`, `@tikz`, `@investigate`, `@explore`, `@python_lab`. Each handle is
@@ -837,7 +840,7 @@ refused with a short message and the buttons redraw to the current state.
   without leaving the source). **Ask** stays on the other blocks and saves your
   edits before asking. The check boxes of a task list (`- [ ] item`) are ticked with a click
   and saved at once, and a code block has a **Copy** button. The viewer's header holds these buttons, then
-  **Download** (the file as last saved) and the close button, on one line. The file
+  **Copy** (the whole text, unsaved changes included), **Download** (the file as last saved) and the close button, on one line. The file
   keeps its encoding. If the file changed on disk after you opened it (the model
   edited it, for example), it is not overwritten: reload it, or copy your text
   first. Text files (code, TeX, Markdown being edited) show line numbers in the
@@ -877,8 +880,9 @@ refused with a short message and the buttons redraw to the current state.
   without a source beside it), a write-up's or a summary's, a PDF a Python run
   saved (its link in the conversation opens it there; a click with ⌘ or Ctrl
   still opens a browser tab), the pages of a Word file, and a source file read
-  at a page, which opens at that page. Use the − and + buttons to zoom and the
-  percentage button to fit the width. A PDF with an outline (its bookmarks: a
+  at a page, which opens at that page. Use the − and + buttons, or pinch on a
+  trackpad, to zoom (the pages follow your fingers) and the percentage button
+  to fit the width. A PDF with an outline (its bookmarks: a
   LaTeX document's sections with `hyperref`) has an **Outline** button left of
   the zoom. The outline opens over the left of the pages, as in the browser's
   viewer: an entry with entries under it opens and closes with its arrow
@@ -2159,14 +2163,24 @@ How it works:
    uses, a citation outside your bibliography, and a command or environment your
    paper does not define each keep it a draft.
 
-From a conversation, the card has three actions. **View** opens the compiled
+From a conversation, the card has four actions. **View** opens the compiled
 PDF in a notebook tab (download it from the viewer's toolbar); a write-up that
 did not compile has no View. ⌘+click (Ctrl+click) the PDF to open the main
 LaTeX file at that line, as for a source and its PDF in your folder; the same
 click on the write-up's own page shows its `.tex` there. A PDF compiled before
 write-ups kept their SyncTeX data opens the `.tex` at an estimated line, and
 says so. **.tex** opens the main LaTeX file in a notebook
-tab, read-only: it is kept with the job, not in your folder. **Download all
+tab, read-only: it is kept with the job, not in your folder. **Edit in folder**
+copies it into your folder (the project's folder in a project's conversation),
+under a name from its title, builds its PDF there and opens it in the file
+viewer, where you edit and compile it like any file of the folder. The copy
+joins the conversation's files: "my changes" or "the tex" then mean it, and the
+Assistant sees what you changed. Once the copy exists the button reads **View
+file** and opens it as you left it; if you delete it, **Edit in folder** makes a
+new one. If the write-up gets a newer version after the copy (its review or its
+writing finished later), **Copy the new version** appears: it replaces the copy
+if you left it unchanged, and otherwise writes a new file beside it, so your
+changes are never overwritten. **Download all
 (.zip)** gives the LaTeX and the exact code, figures and template files it
 needs, and the body alone as `document-body.tex`; extract it into a folder to
 compile it yourself. The notebook's **Contents** also lists, under Files
@@ -2376,8 +2390,17 @@ When several files are versions of one document (`notes.md` and
 `notes-old.md`, `report.tex` and `report-2.tex`), "my notes" means the newest
 version, unless you ask about the earlier state (undo a change, go back to the
 old version); the Assistant asks which file only when different documents could
-be meant. Any text format can be revised: code, LaTeX, data and settings,
-Markdown and plain text.
+be meant. When you say "the tex", "my file", "my changes" or "my comments" without
+naming a file, it is a file this conversation wrote or revised (the newest
+first, above all one you changed since), never another file of the folder. Any
+text format can be revised: code, LaTeX, data and settings, Markdown and plain
+text.
+
+A `.tex` file the conversation delivers (a write-up, a summary or a Document) is
+yours to edit: change it, write remarks in the text where you want a change,
+save it, and ask for the next version; the reply ends with a sentence that says
+so. The sources a worker adds to a LaTeX file are cited with `\cite` and listed
+in the file's own `thebibliography` environment, not as a list of links.
 
 The worker edits a working copy of the file and changes only what you asked
 for; the rest of the file is kept as it is, with its encoding and each line's

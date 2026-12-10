@@ -1066,7 +1066,7 @@ def route_request(client, model, query, history=(), files=(), ctx=1_048_576, cur
                   temperature=DEFAULT_TEMPERATURE, web_context=None, office_context=False, keeps_notes=False,
                   notebooks=False, other_projects=(), earlier_conversations=False, proof_offer=None,
                   current_work=None, earlier_results=None, selected_mode=None, source_context=None, prior_review=False,
-                  notes_context=None):
+                  notes_context=None, conversation_files=()):
     """Return a validated route, reasoning, usage and request-allocation record.
 
 No worker is executed here. Failures are raised to the controller, which must
@@ -1075,7 +1075,9 @@ that refused or could not serve the call (deepinfra.provider_busy): the controll
 Assistant can still delegate, and the routing is tried again if the turn resumes before its first answer call.
 
 `overview` lists the workspace's files (tools.workspace_overview) and `known_files` their paths, which a task
-may name like attachments. `inspect(tool, arguments)` runs search_text or read_file for the routing step when
+may name like attachments. `conversation_files` lists, one line each, the files this conversation wrote (its workers,
+or Edit in folder for a write-up) and whether the user changed them since (revisions.Versions.listing); the rule
+for an unnamed file comes with it, so it is given only when there are such files. `inspect(tool, arguments)` runs search_text or read_file for the routing step when
 it asks to look at files before deciding (route "inspect"), while inspections supply new evidence.
 `keeps_notes`: the Assistant keeps notes this turn; the decision then also says whether the message holds
 something to keep ("remember"), which the controller needs when it starts the work without the Assistant.
@@ -1130,6 +1132,13 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                                         'Otherwise keep the standing rule unless this is an explicit exception.')
         known_files = list(dict.fromkeys([*known_files, *(path for group in source_context.get('prior_attachments', ())
                                                          for path in group)]))
+    if conversation_files:
+        # Given only when the conversation wrote files, with the rule that goes with them.
+        material['conversation_files'] = (
+            'The files this conversation wrote or revised, newest first. A request that refers to a file or to its '
+            'content without naming it means one of these (the newest first; above all one the user changed since), '
+            'never another file of the workspace; only a request that names another file means that one.\n'
+            + '\n'.join(conversation_files))
     if web_context is not None:
         material['public_web'] = web_context
     if isinstance(office_context, dict):

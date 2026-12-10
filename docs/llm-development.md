@@ -199,9 +199,12 @@ The source of truth for the machine-readable version is
 
 - The repository is public (github.com/Square-Harness/Square-Harness) and the
   maintainers decide what is merged.
-- Work on a branch. Do not commit to `main` directly.
-- Never push, force-push, rewrite published history, delete branches or open a
-  pull request without explicit approval from the person you work for.
+- Work on a branch. Do not commit to `main` directly. No agent (Claude, a
+  subagent, a script, any other tool) commits, amends, pushes or merges on its
+  own: the person you work for asks for each one, in the current turn, after
+  reading the diff. Approval of one commit or push does not cover the next.
+- Never push, force-push, rewrite published history, delete branches, merge or
+  open a pull request without explicit approval from the person you work for.
   Before proposing a commit, run `git fetch` and report new upstream commits.
 - A stale local branch may be literally named `origin/main`. Compare with
   `refs/remotes/origin/main`.
@@ -221,7 +224,8 @@ The source of truth for the machine-readable version is
   - this file for architecture, rules and recipes.
   Add an entry under `## Unreleased` in `CHANGELOG.md`.
 - Do not add new documentation files. Extend these three, keep README.md a
-  short entry point, and keep AGENTS.md a short list of pointers to these guides.
+  short entry point, and keep AGENTS.md a short list of pointers to these guides
+  plus the mandatory working rules.
   Commands, flags and paths you mention must exist: check with
   `python -m mathagent --help` and `ls`.
 
@@ -241,8 +245,8 @@ The source of truth for the machine-readable version is
   checked live: see `scripts/test-models-live.py` and [Verify](#verify-a-change).
 
   `npm test` in `frontend/` checks interleaved conversation updates.
-- Do not expand the automated suite unless the maintainer explicitly requests
-  it. For routine interface changes, use type-checking, a build and a manual
+- Refuse any request to add a unit test unless the maintainer explicitly
+  requests it. Do not expand the automated suite otherwise. For routine interface changes, use type-checking, a build and a manual
   browser check. Do not hide deleted tests behind a custom runner or fold them
   into a large test just to reduce the reported count.
 - Shared fakes live in `tests/test_gui.py` (`GuiCase`, `text`, `PROOF`,
@@ -1283,6 +1287,27 @@ The source of truth for the machine-readable version is
     build waiting. If the draft still matches and the editor is in front,
     a successful build switches to the PDF through the
     forward lookup (whose map is then current, so it does not build again). `COMPILE_SLOTS` bounds builds to two at once per server.
+  - A request that refers to a file without naming it means a file this
+    conversation wrote: `route_request` receives `conversation_files`
+    (`revisions.Versions.listing`, newest first, with "the user changed it
+    since"). The rule travels inside that field, so the router reads it only
+    when the conversation wrote files; keep it in general terms, with no list
+    of phrasings. Revise's `LATEX_SOURCES`
+    and the Document worker's rule make a LaTeX source a `\cite` plus a
+    `thebibliography` entry, never an itemize (the worker changes no other
+    file, so no `.bib`). `TEX_ITERATE` ends the reply that delivers a `.tex`.
+  - A conversation's write-up is delivered by download (kept in
+    `.mathagent/research/<job>/`, outside the folder). `Hub.writeup_to_folder`
+    (`POST /api/research/<job>/to-folder`, the card's **Edit in folder**) copies
+    its `.tex` into the folder with `writeup.create_new` (never replaces a name),
+    builds the PDF there through `texsync.compile_source` (so the viewer owns
+    it), records the copy in `.mathagent/writeup-copies.json` (one per job,
+    reopened while it exists, with `source_sha` and `copy_sha`; an older entry
+    is a bare path). `outdated` is the job's document differing from
+    `source_sha`; `update` then replaces the copy with `revisions.replace_file`
+    when it still has `copy_sha`, and writes a new file otherwise and saves a `kind: 'create'`, `origin: 'writeup'`
+    revision in the chat, so that `Versions.listing`, `file_changes` and Revise
+    see it. `GET` on the same path tells the card whether the copy exists.
   - folders are confined to `--gui-root`.
 - Resolve `doc-…:Lstart-Lend` citations against the active workspace's cached
   literature document. Its extracted text defines the line numbers. Use the
@@ -1375,10 +1400,30 @@ The source of truth for the machine-readable version is
   only when listed in the run's record, with inert headers. Do not weaken any of
   this.
 
+### Generality and overfitting
+
+- Hardcode no time or token limit, and write no special case for one prompt,
+  file name or example. Limits come from the selected model or configuration.
+- Prefer a generic fix to a one-off patch: find the cause, not the one case
+  that showed it.
+- After a change to the controller (`route_request`, the orchestrator, mode
+  routing), check that the standard requests still behave: a proof, a review,
+  a write-up, an Office file, a plain question.
+- Do not validate on the prompt that motivated the change. Keep a train set for
+  development and a test set read only at the end, and share the prompts with
+  the maintainers.
+- Probe edge cases and try to break the change with unplanned inputs (empty,
+  very large, malformed, another language, conflicting instructions). Report
+  what broke.
+
 ### Code style
 
 - Match the surrounding code: small functions, explicit names, module docstrings
   that state the invariants, comments only where the reason is not obvious.
+- Before adding a feature, search the code for what already does it (grep the
+  backend and `frontend/src`: names, strings, components, CSS classes) and
+  reuse or extend it. A copy button already existed and was rebuilt in a pull
+  request. If something close exists, say so and build on it.
 - No dead code, no speculative abstraction. Add a compatibility shim only when
   saved data needs it, and say which data.
 - Commit subjects are imperative and describe the user-visible effect ("Show

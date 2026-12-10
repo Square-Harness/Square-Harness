@@ -515,6 +515,14 @@ SLIDES_AWAITED = (
     'with mode explore, talk "redesign", the same files and the user\'s message as the request; the new design is then '
     'shown and the question asked again. When the message is about something else, answer it as usual and leave talk '
     'out.\n')
+# The closing of a reply that delivers a LaTeX file: the user can change it, and the conversation goes on with their version.
+TEX_ITERATE = (
+    '\nTHE LATEX FILE IS THE USER\'S TO EDIT: in addition to the limit above, end your reply with one short sentence, in '
+    'the language of the user\'s message, telling them that they can edit the .tex file themselves, adding remarks '
+    'in the text where they want a change, and save it, and that you then go on with this document together, '
+    'starting from their version. Write the words telling them to save the file in bold (**...**): you only see '
+    'what is saved.\n')
+
 SLIDES_DELIVERED = (
     '\nTHE SLIDES ARE WRITTEN: their files are on the card, and the result above says what was verified and what is '
     'left. Reply in the language the user wrote their request for the slides in%(button)s, in at most four short '
@@ -1597,7 +1605,8 @@ class Orchestrator:
                 '\nReport the Write-Up result from its saved status. For a draft, give the reason, whether a PDF '
                 'exists and any unresolved references the worker reports. The card carries the files. '
                 'Do not restate the mathematics or imply that the document received a mathematical review.\n'
-                if self._document_delivered() else '') + self._slides_note(tools)}]
+                if self._document_delivered() else '') + (TEX_ITERATE if self._tex_delivered() else '')
+                + self._slides_note(tools)}]
                 # One message of standing context (memory.standing); a turn without it (the terminal, a turn
                 # saved before it existed) has the user's instructions and the project notebook as two messages.
                 + [{'role': 'user', 'content': value} for value in
@@ -3242,6 +3251,16 @@ class Orchestrator:
         if not all(isinstance(v.get('reply'), str) and v['reply'].strip() for v in values):
             return None  # an unfinished revision or one that changed nothing: the main agent says why
         return self._worker_reply(children[-1], '\n\n'.join(v['reply'] for v in values))
+
+    def _tex_delivered(self):
+        """This turn delivered a LaTeX file that the user can edit and that the conversation goes on with: a write-up or
+        summary, or a .tex file of the Document worker (not the slides of a talk, which have their own closing)."""
+        if self._slides_delivered() is not None:
+            return False
+        return self._document_delivered() or any(
+            c['action']['mode'] == 'document' and c['status'] == 'complete'
+            and str(((c.get('result') or {}).get('outputs') or {}).get('document', '')).lower().endswith('.tex')
+            for c in self.state['children'])
 
     def _document_delivered(self):
         """A write-up or summary of this turn delivered a document (its message is in its result)."""

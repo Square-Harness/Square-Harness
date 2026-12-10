@@ -1114,6 +1114,13 @@ export const api = {
   compileFile: (path: string, pdf_sha?: string) => post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha }),
   syncForward: (path: string, line: number, unsaved: boolean, pdf_sha?: string) =>
     post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved, rebuild: !!pdf_sha, pdf_sha }),
+  /** The copy that Edit in folder made of a write-up, while it is still in the folder. */
+  writeupCopy: (job: string) => get<{ tex: string | null; outdated: boolean }>(`/api/research/${job}/to-folder`),
+  /** With `update`, the write-up's newer version replaces a copy left unchanged, or goes to a new file (`kept`: the
+   * edited copy, left as it was). */
+  writeupToFolder: (job: string, chat?: string | null, update = false) =>
+    post<{ tex: string; pdf: string | null; compiled: boolean; replaced: boolean; kept: string | null }>(
+      `/api/research/${job}/to-folder`, { chat: chat || null, update }),
   /** The source line at a point of a PDF's page; `fraction` (the point's place in the document) when no SyncTeX data. */
   syncInverse: (path: string, page: number, x: number, y: number, fraction: number) =>
     post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),

@@ -7,7 +7,7 @@ import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
 import { AskBubble, NO_SELECTION, newPassageId, SelectionLayer, type SelectionState } from '../components/DocumentAsk'
 import { FilePlacementDialog } from '../components/FileProject'
-import { ErrorNote, Loading, Modal, modalOpen } from '../components/common'
+import { CopyButton, ErrorNote, Loading, Modal, modalOpen } from '../components/common'
 import { CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
 import { NotesDocument, updateAsked, useAsked, type AskedQuestion, type NotesCell } from '../components/Notes'
 import { OfficeFilePreview } from '../components/OfficeFiles'
@@ -713,6 +713,8 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   // Deleting the file shown: asked for here, confirmed in a dialog, and the viewer closes with the file.
   const [deleting, setDeleting] = useState<'ask' | 'busy' | null>(null)
   const [deleteError, setDeleteError] = useState('')
+  const copyText = (file?.kind === 'markdown' || file?.kind === 'text')
+    && <CopyButton label="Copy" title="Copy the whole text of this file, unsaved changes included" text={draft} />
   const remove = async () => {
     setDeleting('busy'); setDeleteError(''); leaving.current = true
     try {
@@ -765,6 +767,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const actions = <>
     {askButton}
     {workingFile}
+    {copyText}
     {file && <a className="btn btn-quiet btn-small" href={fileDownloadUrl(path)} download={file.name}
       title={dirty ? 'Download the file as last saved; save first to include your changes' : 'Download this file'}>
       <DownloadIcon size={14} /> Download</a>}
@@ -783,6 +786,7 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
         tools={<>
           {askButton}
           {workingFile}
+          {copyText}
           {compileButton}
           {switchButton}
           {markdownMode}

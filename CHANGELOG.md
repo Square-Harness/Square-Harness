@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- A conversation's write-up keeps its files with the job, out of the folder: its card now has **Edit in folder**,
+  which copies the `.tex` into the folder under a name from its title, builds its PDF there and opens it in the file
+  viewer, to edit and compile it. The copy joins the conversation's files: "my changes" or "the tex" then mean
+  it, and the Assistant sees what you changed. Once it exists the button is **View file**, which opens it as you
+  left it. When the write-up gets a newer version after the copy (its review or its writing finished later), the card
+  offers **Copy the new version**: it replaces a copy you left unchanged, or goes to a new file beside the one you
+  edited.
+- The files that the workers of a turn wrote or revised are offered again under the final reply (View, View the
+  PDF, Download).
+- The file viewer has a **Copy** button that copies the whole text of the file, unsaved changes included.
+- A file named without its name ("the tex", "my changes") now means a file the conversation wrote or revised (the
+  router is given that list), not another file of the folder.
+- The sources that Revise and Document add to a LaTeX file are cited with `\cite` and listed in a `thebibliography`
+  environment of the file, instead of a bulleted list of links.
+- A reply that delivers a `.tex` file ends with a sentence saying that you can edit it, write remarks in the text and
+  save it, and that you go on with it together.
+- A PDF in the viewer zooms with a pinch on the trackpad, around the point under the fingers, as well as with
+  the − and + buttons.
 - Deleting a project deletes its conversations with it, with their messages, as **Delete conversation** deletes one;
   they no longer come back to the list of conversations. The files in its folder stay, and so do the jobs its
   conversations started (listed in the whole folder's record once the project is gone).

@@ -1380,6 +1380,7 @@ class ModeOrchestrator(Orchestrator):
                                              notebook_inspection=bool(state.get('notebook_source')),
                                              notes_context=state.get('notes'),
                                              known_files=state.get('workspace_paths', ()), inspect=self._routing_inspect,
+                                             conversation_files=(versions.listing() if (versions := getattr(self.agent, 'file_versions', None)) is not None else ()),
                                              # What the settings allow; the restriction the user states for this
                                              # turn is the routing step's to read (its web_restriction).
                                              web_context={'as_of_utc': state.get('as_of'),
