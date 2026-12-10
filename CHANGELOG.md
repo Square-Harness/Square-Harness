@@ -96,6 +96,7 @@
 - A routed Python Lab run needs whole sentences of your current message, quoted word for word, in any language (the
   English and French wording check is gone). A computation you did not ask to run no longer cancels the rest of the
   plan: it appears as a card that shows what will run; only Start runs it, and your next message expires it.
+- The account of a revision (**Changes to …**) no longer shows a tool call that the model wrote as text.
 
 ## 1.2.0 — 2026-12-08
 

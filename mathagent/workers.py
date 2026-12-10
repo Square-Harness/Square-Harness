@@ -29,7 +29,7 @@ from . import code_rules
 from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
-from .orchestrator import CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE, talk_step
+from .orchestrator import CUT_MARK, FINAL_PREDICT, PROOF_OUTCOMES, TALK_WRITE, _without_raw_tool_calls, talk_step
 from .proof import ProofRunner
 from .proof_support import complete_proof_evidence
 from .refcheck import EFFORTS as REFCHECK_EFFORTS, CheckRunner, nested_checker
@@ -1635,7 +1635,8 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     if not summary:
         try:
             prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide)
-            summary = agent.run(prompt, emit, fresh=True).strip()
+            # no tool is offered here: a tool call the model writes as text is markup, not an account (bug 35)
+            summary = _without_raw_tool_calls(agent.run(prompt, emit, fresh=True)).strip()
             if agent.last_stop_reason:
                 summary = ''
         except (AgentError, ValueError, OSError):
