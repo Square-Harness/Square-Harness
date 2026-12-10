@@ -353,6 +353,7 @@ export function toolLine(call: ToolCall, result?: string): string {
   if (fn.name === 'cancel_run') return `Cancelled ${field(args.run) || 'a run'}`
   if (fn.name === 'pause_run') return field(args.run) === 'all' ? 'Paused all the work' : `Paused ${field(args.run) || 'a run'}`
   if (fn.name === 'stop_run') return field(args.run) === 'all' ? 'Stopped all the work' : `Stopped ${field(args.run) || 'a run'}`
+  if (fn.name === 'resume_run') return field(args.run) === 'all' ? 'Resumed the paused work' : `Resumed ${field(args.run) || 'a run'}`
   if (fn.name === 'delegate') {
     const mode = typeof args.mode === 'string' ? args.mode.replaceAll('_', ' ') : 'task'
     const effort = typeof args.effort === 'string' ? ` · ${args.effort} effort` : ''
@@ -385,7 +386,7 @@ export function toolLine(call: ToolCall, result?: string): string {
 }
 
 /** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
-export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'read_guide', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
+export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
 export function Thinking({ text, live }: { text: string; live?: boolean }) {
   if (!text) return null

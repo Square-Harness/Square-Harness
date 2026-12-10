@@ -1193,9 +1193,10 @@ to its reply.
    **Stop all** also drops replies waiting on completed jobs. If the Assistant
    says it could not save a finished reply, **Resume** retries that save
    without asking the model for another answer.
-4. **In words**, you can ask the Assistant to pause, stop, start, schedule or
-   cancel a job ("pause the proof", "don't run the write-up"). It acts only when
-   you ask, and says what now waits for you.
+4. **In words**, you can ask the Assistant to pause, resume, stop, start,
+   schedule or cancel a job ("pause the proof", "resume it", "don't run the
+   write-up"). It acts only when you ask, and says what now waits for you. A
+   resumed job goes on from its saved work; no second job is started.
 5. **Proposals.** The Assistant can propose a job instead of starting it: its
    card offers **Start now**, **Start after the current work** and **Dismiss**.
    A proposal lasts until you start other work; a question does not end it.

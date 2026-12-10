@@ -292,9 +292,11 @@ function leaveWorkspace(path?: string) {
   window.location.reload()
 }
 
+// Each tab has its own model: its choice is kept for the tab (sessionStorage, so a reload keeps it) and never
+// follows another tab's; the last choice made anywhere (localStorage) is only where a new tab starts.
 const MODEL_KEY = 'square-preferred-model'
 let preferredModel: string | null = null
-try { preferredModel = localStorage.getItem(MODEL_KEY) } catch { /* private browsing */ }
+try { preferredModel = sessionStorage.getItem(MODEL_KEY) ?? localStorage.getItem(MODEL_KEY) } catch { /* private browsing */ }
 
 function modelState(status: Status) {
   const choices = status.model_choices
@@ -308,7 +310,7 @@ function modelState(status: Status) {
 export function selectModel(id: string) {
   if (!state.status?.model_choices?.some(choice => choice.id === id)) return
   preferredModel = id
-  try { localStorage.setItem(MODEL_KEY, id) } catch { /* still applies in this tab */ }
+  try { sessionStorage.setItem(MODEL_KEY, id); localStorage.setItem(MODEL_KEY, id) } catch { /* still applies in this tab */ }
   set(modelState(state.status))
 }
 

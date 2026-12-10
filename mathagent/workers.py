@@ -1635,8 +1635,9 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     if not summary:
         try:
             prompt = revisions.summary_prompt(target, action['request'], revisions.unified(old, new, name), slide)
-            # no tool is offered here: a tool call the model writes as text is markup, not an account (bug 35)
-            summary = _without_raw_tool_calls(agent.run(prompt, emit, fresh=True)).strip()
+            # no tool is offered here: a tool call the model writes as text is markup, not an account (bug 35);
+            # a reply left with chat-template control marks is not an account either (revisions.readable_summary)
+            summary = revisions.readable_summary(_without_raw_tool_calls(agent.run(prompt, emit, fresh=True)))
             if agent.last_stop_reason:
                 summary = ''
         except (AgentError, ValueError, OSError):

@@ -1651,9 +1651,11 @@ during a step with the Stop notice in one write, and kills the live step; messag
 `POST /api/chats/<id>/step/stop` (`Hub.stop_step`; no button of the page calls it any more) kills the live step alone: a first step
 that started nothing closes its chain `stopped` with the Stop notice; a step whose chain has open runs or events
 drops its uncommitted messages and leaves the chain paused and held (Resume all continues it). The Assistant
-can do the same on the user's words: a `first` step gets `pause_run` and `stop_run` (`parent.run_controls` →
-`Hub.control_run`: one run, or `all` without touching the calling step; never with an `@skill`; the result is a
-short fact and a resumed step does not act twice). `POST /api/chats/<id>/assistant/resume` and
+can do the same on the user's words: a `first` step gets `pause_run`, `stop_run` and `resume_run`
+(`parent.run_controls` → `Hub.control_run`: one run, or `all` without touching the calling step; never with an
+`@skill`; the result is a short fact and a resumed step does not act twice). `resume_run` exists because, without
+it, "Resume task" on a paused Proof was answered by delegating the same proof again: `all` is Resume all, one run
+id resumes that run alone and lifts the hold of its chain (`Hub._resume_asked`). `POST /api/chats/<id>/assistant/resume` and
 `/assistant/stop` are aliases with an optional version. On the page (`ChatView.tsx`), an Assistant conversation's
 controls sit on the right of its message box, from `conversation_state.controls`: **Pause** (Pause all) while
 anything works (Pausing… while it pauses), otherwise **Resume** (Resume all), and **Stop** (Stop all) whenever
@@ -3533,8 +3535,8 @@ until the repetition guard stopped the call.
 
 The rules of background work in the Assistant's instructions are assembled for
 each call from the tools offered in it (`orchestrator.background_policy`): a
-sentence about pause_run, stop_run, propose_run, start_run, schedule_run or
-cancel_run is sent only with that tool, and the instructions end with the list
+sentence about pause_run, stop_run, resume_run, propose_run, start_run,
+schedule_run or cancel_run is sent only with that tool, and the instructions end with the list
 of the tools of the call (`offered_tools_line`). When you add a tool that is
 not offered in every call, key its sentences the same way.
 

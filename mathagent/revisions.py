@@ -844,6 +844,19 @@ def summary_prompt(name, request, diff, slide=''):
             'unfinished work, checks and compilation separately.\n\nSAVED DIFF (- before, + after):\n' + diff)
 
 
+# A chat-template control mark (`<|im_start|>`, `<|im_end|>`, `<|tool_call|>`…): the sign of a tool call written as
+# text by a model that was given no tool for this call.
+_CONTROL_MARK = re.compile(r'<\|[A-Za-z_][\w ./-]{0,40}\|>')
+
+
+def readable_summary(text):
+    """A model's account of a revision, or '' when it is not prose to show the user: empty, or holding chat-template
+    control marks. A DS4 summary call once answered `<|im_start|>assistant to=bash<|im_end|> cat notes.md<|im_end|>`,
+    which was saved and shown under "What changed, in words"; the caller then lists the changed lines instead."""
+    text = str(text or '').strip()
+    return '' if _CONTROL_MARK.search(text) else text
+
+
 def literal_summary(before, after):
     """An exact account of a single, short, one-line replacement without asking a model to describe it."""
     a, b, ops = _ops(before, after)

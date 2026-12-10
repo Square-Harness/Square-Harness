@@ -1448,8 +1448,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         raise AgentError('The router selected an unavailable suggested specialist')
     if 'current_work' in material and decision.get('about_current_work') is True:
         # The message is about work already started or planned: no task is started for it; the Assistant's own call
-        # (with cancel_run, stop_run, pause_run and delegate) handles the whole message. What the routing step said
-        # of a proof the file needs stays with the decision: the Assistant may start a writer in that call.
+        # (with cancel_run, stop_run, pause_run, resume_run and delegate) handles the whole message. What the routing
+        # step said of a proof the file needs stays with the decision: the Assistant may start a writer in that call.
         plan, missing = {}, []
         decision = {'route': 'direct', 'effort': decision['effort'], 'tasks': [], 'about_current_work': True,
                     'reason': decision['reason'],

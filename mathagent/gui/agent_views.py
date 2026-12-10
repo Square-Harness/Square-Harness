@@ -98,6 +98,8 @@ def _lane(child, card, index, turn, batch, parent_status=None, run=None):
             'allowance': child.get('allocation', card.get('agent_allowance')), 'usage': _usage(child, card), 'error': error,
             'outcome': _short(card.get('outcome') or '', 1000),
             'timeline': child.get('agent_timeline') or card.get('agent_timeline') or [],
+            # The model its run was started with (each tab of the page chooses its own): shown on the job.
+            'model': (run or {}).get('model') or None,
             'run': _run_view(run)}
 
 

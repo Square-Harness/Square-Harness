@@ -8,6 +8,7 @@ import { count, duration, elapsed, plural } from '../format'
 import { coverOf, MODE_CALLS } from '../modeCalls'
 import { fileTabKey, openFile, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
 import { runAction, useApp, useNow, useTick } from '../store'
+import { JobModel } from './ModelMark'
 import { activityCaption } from '../workNotice'
 import { ErrorNote, useLoad } from './common'
 import { candidateLook, proofLook, researchLook } from './Square'
@@ -100,7 +101,7 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
       <span className="skill-card-text">
-        <span className="skill-card-name">{skillName(lane.mode)}</span>
+        <span className="skill-card-name">{skillName(lane.mode)}<JobModel model={lane.model} /></span>
         <span className="skill-card-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span></span>
       </span>
       {shown ? <span className="skill-card-shown" role="status">Shown in the notebook</span>
