@@ -23,11 +23,12 @@ from .model_limits import DEFAULT_TEMPERATURE, MODEL_OUTPUT_TOKENS
 from .jsonutil import loads_single
 from .documents import FORMATS, valid_format
 from .router import CODE_SCOPE, DELIVERABLE_SCOPE, JOB_MODES, PUBLIC_WEB_SCOPE, WRITING_SCOPE, previous_web_objective
+from .tools import CODE, source_suffix
 from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA, instruction_prose,
                            named_attachments, plan_inspection, source_flags, stricter)
 
 
-POLICY_VERSION = 24
+POLICY_VERSION = 25
 WRITERS = ('revise', 'document', 'writeup')
 PROOF_SOURCES = ('none', 'supplied', 'saved', 'new')
 TASK_OPTIONS = {
@@ -576,6 +577,10 @@ def undelivered(decision, known=()):
         else:
             missing.append(item)
     return missing
+
+
+# The workers that check proofs: code never goes to them (CODE_SCOPE).
+PROOF_CHECKERS = ('typo_check', 'quick_review', 'referee', 'detailed_review', 'prove')
 
 
 class InvalidPlan(ValueError):
@@ -1374,6 +1379,14 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
                     for task in batch for f in task.get('files', ()))):
                 raise InvalidPlan('Stay within the selected files unless the user asks for a wider workspace search. '
                                   'In that case copy the complete current clause into workspace_access.')
+            if any(t['mode'] in PROOF_CHECKERS and any(source_suffix(f).lower() in CODE | {'.py'} for f in t.get('files', ()))
+                   for t in batch):
+                # CODE_SCOPE: the proof checkers never receive code. A check of code against its source sent to one
+                # failed for want of a single proof to check, and the correction scheduled after it never ran.
+                raise InvalidPlan('A code file (by its extension) never goes to ' + ', '.join(PROOF_CHECKERS) + '. '
+                                  'Review code with route=direct; correct it with one revise per file, which reads '
+                                  'the file and its source, finds the errors and corrects them. A mathematical claim the code '
+                                  'depends on is its own task, stated without the code file.')
             if prior_review and type(decision.get('review_followup')) is not bool and not plan.get('question'):
                 raise InvalidPlan('State review_followup explicitly. A fresh report has review_followup=false.')
             if selected_mode and not plan.get('question') and not any(

@@ -180,6 +180,7 @@ rules, which replace the rules above on writing files for them.
   only the lines they require, and ends with the list of its corrections. A proof or computation it
   needs is its own task before it.
 - If it is unclear whether the user wants a review or a correction: review.
+- In source_roles, a code file to check or correct is primary; the text it must follow is supporting.
 - A new code file to keep: a document task (route=workers), in its extension's format. Code to copy:
   route=direct.
 """ + _CODE_RUNS + "\n" + CODE_CHECKS

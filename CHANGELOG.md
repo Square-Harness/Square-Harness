@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A code file is never sent to the proof checkers (typo check, quick review, referee, detailed review, proof):
+  such a plan goes back to the routing step once, which reviews the code directly or corrects it with one
+  revision per file.
+- A correction of a code file is no longer refused because the routing step took the file for supporting
+  material: the code to check or correct is primary, the text it follows is supporting.
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter
   adds the passage, with a comment if you wrote one, to the message box (several passages can go with one message);
   Ctrl/⌘+Enter sends your words at once as a reply to it. Formulas are quoted as their TeX. The Assistant, the

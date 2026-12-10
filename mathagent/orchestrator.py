@@ -34,7 +34,7 @@ from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .review_position import bounded_json
 from . import charts, memory, self_knowledge, texcheck
-from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
+from .tools import CODE, OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
 
@@ -2119,8 +2119,11 @@ class Orchestrator:
             raise ValueError('Choose the actual file to edit, rather than a symbolic link.')
         known = [*self.state.get('workspace_paths', []), *attached, relative]
         named, excluded = named_explore_sources(workspace, query, known)
+        # 'supporting' is the routing step's reading of the sources, not the user's word: a code file the Assistant
+        # chose to correct is not refused for it (the code is what changes; the text it follows supports it, bug 40).
+        code = source_suffix(relative).lower() in CODE | {'.py'}
         supporting = {item['source'] for item in route.get('source_roles', ())
-                      if item.get('role') in ('supporting', 'excluded')}
+                      if item.get('role') == 'excluded' or (item.get('role') == 'supporting' and not code)}
         if relative in excluded or path in workspace.excluded_files or relative in supporting:
             raise ValueError(f'{relative} is excluded or is supporting material for this request.')
         # A writer can hand back a fresh, possibly numbered output. Its exact saved version is a
