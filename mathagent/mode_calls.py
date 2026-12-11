@@ -591,6 +591,9 @@ class ModeOrchestrator(Orchestrator):
                 or missing_position('the literature review started beside the report reports no earlier result to compare '
                                     'the main results with; that review is on its own card'))
 
+    def _controller_stream(self):
+        return self._proof_pending()  # _stream gives the Proof preparation or its handoff (Orchestrator._code_to_checker)
+
     def _proof_pending(self):
         state = self.state or {}
         return ((self.required_mode == 'prove' or state.get('required_mode') == 'prove'

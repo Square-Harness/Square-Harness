@@ -764,9 +764,8 @@ refused with a short message and the buttons redraw to the current state.
   such as `.py .jl .rs .c .h .cpp .cc .cxx .hpp .hh .hxx .edp .idp .r .m .js .sh`,
   build files (`Makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile` by their exact
   name, and `.mk .cmake .dockerfile`; another name without an extension, such as
-  `Makefile (1)`, is refused; a second `Makefile` is kept as `Makefile-2`; drag
-  these files in rather than using the file dialog, which greys out names without
-  an extension), data in `.json .yaml .toml .csv`,
+  `Makefile (1)`, is refused; a second `Makefile` is kept as `Makefile-2`), data
+  in `.json .yaml .toml .csv`,
   and `.png .jpg` figures for write-ups; up to 20 MB). An existing file is never
   replaced: the new one is renamed. Empty files are refused, and so is a `.pdf`
   that is not a PDF (a LaTeX file named `.pdf`) or is cut short. Dropped files

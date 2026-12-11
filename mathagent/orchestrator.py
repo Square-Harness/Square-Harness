@@ -1901,7 +1901,9 @@ class Orchestrator:
             return {'role': 'assistant', 'content': '', 'tool_calls': [retry]}, ''
         return assistant, ''
 
-    def _prepare_calls(self, assistant):
+    def _prepare_calls(self, assistant, *, by_model=False):
+        # by_model: the calls were written by the Assistant's model, not built by the controller (a routed task, the
+        # Proof handoff): only those pass _code_to_checker.
         calls = assistant['tool_calls']
         previous_ids = {call.get('id') for message in self.state['messages']
                         for call in message.get('tool_calls', [])}
@@ -1934,7 +1936,8 @@ class Orchestrator:
                 batch_id = None
             elif batch_id is None:
                 batch_id = f"{self.state['id']}-b{self.state['main_calls']}-{len(previous_ids)}"
-            pending.append({'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None, 'batch_id': batch_id})
+            pending.append({'call': copy.deepcopy(call), 'status': 'pending', 'child_id': None, 'batch_id': batch_id,
+                            **({'by_model': True} if by_model else {})})
         self.state['messages'].append(assistant)
         self.state['pending_calls'] = pending
         self._save()
@@ -1968,6 +1971,29 @@ class Orchestrator:
     def _writer_proof_text(child):
         from .router import reviewed_proof
         return reviewed_proof(child.get('result')) if child and child.get('status') == 'complete' else ''
+
+    def _controller_stream(self):
+        """True while _stream answers for the controller rather than for the Assistant's model: in ModeOrchestrator,
+        the Proof preparation and its handoff, which start the Proof the routing step or the user chose."""
+        return False
+
+    def _code_to_checker(self, args):
+        """Refuse the Assistant's own delegation of a code file to a proof checker (CODE_SCOPE).
+
+        The routing step's plan is checked the same way (proof_routing), and a user's @ selection in mode_calls: this
+        is the third way in. Only calls the Assistant's model wrote come here (by_model), never one the controller
+        built (a routed task, the Proof handoff with every attached file). The files of the call are known by their
+        extension; a file attached to the turn but not named in the call does not count. A checker the user
+        selected with @ is binding and is not refused here."""
+        from .proof_routing import PROOF_CHECKERS
+        mode = args.get('mode') if isinstance(args, dict) else None
+        files = args.get('files') if isinstance(args, dict) else None
+        if (mode in PROOF_CHECKERS and mode != self.state.get('required_mode') and isinstance(files, list)
+                and any(isinstance(f, str) and source_suffix(f).lower() in CODE | {'.py'} for f in files)):
+            raise ValueError('A code file (by its extension) never goes to ' + ', '.join(PROOF_CHECKERS) + '. Review '
+                             'the code yourself in your answer: each error with its file, line, cause and corrected '
+                             'line, or say that none was found. To correct it, delegate one revise per file. A '
+                             'mathematical claim the code depends on is its own task, without the code file.')
 
     def _validate_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
@@ -2465,6 +2491,8 @@ class Orchestrator:
                                   leads=same_turn_leads(self.state) if call_id not in runs else None)
         if name == 'delegate':
             try:
+                if pending.get('by_model'):
+                    self._code_to_checker(args)
                 self._validate_delegate(args)
                 blocker = self._delegate_blocker(pending)
                 if blocker:
@@ -3713,6 +3741,7 @@ class Orchestrator:
                 tools = self._tools() if self._action_room() else []
                 payload = self._payload(tools)
                 tools_enabled = bool(payload.get('tools'))
+                by_model = not self._controller_stream()
                 try:
                     assistant, warning = self._stream(payload)
                 except ToolCallError:
@@ -3731,7 +3760,7 @@ class Orchestrator:
                     self.state['last_call']['status'] = 'incomplete'
                     return self._finish('incomplete', assistant['content'], warning)
                 if assistant.get('tool_calls'):
-                    self._prepare_calls(assistant)
+                    self._prepare_calls(assistant, by_model=by_model)
                     self._complete_pending(allow_tools=tools_enabled)
                     if self._started_runs and not self.state.get('due'):
                         return self._finish('waiting')

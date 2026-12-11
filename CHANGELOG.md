@@ -2,9 +2,6 @@
 
 ## Unreleased
 
-- A code file is never sent to the proof checkers (typo check, quick review, referee, detailed review, proof):
-  such a plan goes back to the routing step once, which reviews the code directly or corrects it with one
-  revision per file.
 - A correction of a code file is no longer refused because the routing step took the file for supporting
   material: the code to check or correct is primary, the text it follows is supporting.
 - **Reply** to a passage of the Assistant's replies: select it and a Reply button appears. In its bubble, Enter
@@ -91,12 +88,13 @@
   A second `Makefile` dropped is kept as `Makefile-2`, like any other file; another name without an extension
   (`Makefile (1)`, `Makefile-v2`) is still refused.
 - Code files get their own routing rules: a review or a debugging question is answered in the conversation (each
-  error with its file, line, cause and corrected line), never by the proof checkers; a correction is one Revise per
-  file that changes only the lines it needs; a new code file is a document in its language. When code must follow
-  a source (an equation, a scheme, an algorithm, a paper), the worker first lists the source's terms and steps, then
-  puts each in front of the code lines that carry it out.
+  error with its file, line, cause and corrected line), never by the proof checkers, whether the routing step or the
+  Assistant would send it there; a correction is one Revise per file that changes only the lines it needs; a new code
+  file is a document in its language. When code must follow a source (an equation, a scheme, an algorithm, a paper),
+  the worker first lists the source's terms and steps, then puts each in front of the code lines that carry it out.
 - A Python or JSON file being revised can no longer be left with a syntax error: such a change is refused and the
-  working copy stays as it was. A new Python or JSON file that does not parse goes back to the worker once.
+  working copy stays as it was. A new Python or JSON file that does not parse goes back to the worker once; if that
+  call fails, the draft is saved with its warning.
 - A routed Python Lab run needs whole sentences of your current message, quoted word for word, in any language (the
   English and French wording check is gone). A second model call checks that those sentences ask for this run now:
   a sentence that declines running code, or a piece cut from one, does not start it. A computation you did not ask to
@@ -104,8 +102,6 @@
   only Start runs it, and your next message expires it. A run you ask for in a list (one request per line) runs.
 - Selecting @typo, @proof_check, @review or @detailed_review with only code files attached is refused with the reason:
   these check mathematical writing; a code file is reviewed or corrected without @.
-- A new Python or JSON file is saved, with its warning, when the call that corrects its syntax fails.
-- The note under View changes says Ctrl+click outside a Mac.
 - A conversation no longer waits for ever for a planned task that could not start: such a task is cancelled with
   the reason. A task that waits for a correction that changed nothing now starts, with that outcome as its input.
 - The account of a revision (**Changes to …**) no longer shows a tool call that the model wrote as text.
