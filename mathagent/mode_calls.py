@@ -14,7 +14,8 @@ from .deepinfra import DeepInfraGenerationError, busy_patience, provider_busy, r
 from . import memory
 from .orchestrator import (MAIN_PREDICT, REVIEWED_PROOF, TURN_BUTTONS, WORKER_SUCCESS, Orchestrator,
                            UndesignatedFile)
-from .proof_routing import execution_grant, execution_matches, route_request, TASK_OPTIONS, WRITERS
+from .tools import CODE, source_suffix
+from .proof_routing import PROOF_CHECKERS, execution_grant, execution_matches, route_request, TASK_OPTIONS, WRITERS
 from .research import _job_directory, _read_state
 from .review_position import (BRIEF_OUTPUT, BRIEF_POLICY, BRIEF_SCHEMA, POSITION_OUTPUT, POSITION_POLICY, POSITION_SCHEMA,
                               bounded_json, copied_phrases, literature_goal, manuscript_head, missing_position, own_marks,
@@ -334,6 +335,12 @@ def validated_mode_call(content, selection, files=()):
         return SUMMARY_REQUEST, 'summarize'
     if not query:
         raise ValueError('Add a request after selecting a mode')
+    if mode in PROOF_CHECKERS and mode != 'prove' and files and all(
+            isinstance(f, str) and source_suffix(f) in CODE | {'.py'} for f in files):
+        # The proof checkers never receive code (proof_routing, CODE_SCOPE), and a selected worker is binding: such a
+        # selection could only end in a refused plan. The files are known by their extension, not by the request.
+        raise ValueError(f'@{call_handle(mode)} checks mathematical writing, not code. To review or correct a code '
+                         'file, send the request without @: the Assistant reviews code itself and corrects it.')
     return query, mode
 
 
@@ -1145,8 +1152,9 @@ class ModeOrchestrator(Orchestrator):
             if not getattr(self, 'background_runs', False):
                 continue
             try:
+                # The routing step's own sentence in the user's language; the fixed one when it gave none.
                 action = self._planned_action({'skill': 'python_lab', 'request': run['request'], 'files': run['files'],
-                                               'reason': HELD_RUN}, 'propose_run')
+                                               'reason': run.get('reason') or HELD_RUN}, 'propose_run')
             except ValueError:
                 continue
             call = f"{self.state['id']}_held_run_{i}"

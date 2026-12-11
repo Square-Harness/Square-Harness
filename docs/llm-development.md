@@ -1113,10 +1113,7 @@ The source of truth for the machine-readable version is
     occupied, both use the same numbered stem. A new Python or JSON file that
     does not parse goes back to the worker once for a correction, kept only if
     it parses (it is parsed, never run). A failed syntax or compilation check
-    on a new document is reported on the saved draft. The rules of the new
-    file's language (`code_rules`) are given with its objective
-    (`workers._language_rules`): the file is the worker's answer, not a
-    `write_file`.
+    on a new document is reported on the saved draft.
   - `workers._revise_document` edits the one existing text file selected by
     `Orchestrator._revision_target`. Workspace path, file type and 20 MiB
     size checks apply. The model edits a `revisions.Draft` in memory.
@@ -1126,9 +1123,7 @@ The source of truth for the machine-readable version is
     (`Draft.guard`, `revisions.PARSED_FORMATS`): a change that leaves a file
     that parsed with a syntax error is refused, the working copy stays as it
     was and the worker gets the error. A file that did not parse can be
-    repaired step by step. The first read or change of the working copy
-    carries the rules of the target's language (`code_rules`), which
-    `read_document` would otherwise never show.
+    repaired step by step.
     The controller preserves the source's encoding, BOM and line endings.
     `revisions.replace_file` compares the expected digest under the shared
     writer lock and atomically replaces each file. New files are created
@@ -1250,10 +1245,17 @@ The source of truth for the machine-readable version is
     punctuation of any script (`. ! ? ; :` and their other forms, line ends):
     a word or part of a sentence is refused, so "exécute" cannot be taken from
     "N'exécute pas le script." The check reads no meaning and holds no word
-    list, so it works in every language. Whether a sentence asks for a run is
-    the routing model's judgment: a whole sentence that declines execution, or
-    a pasted, unquoted exercise ("Simulate a random walk …"), passes the quote
-    check, and there the model is the remaining barrier.
+    list, so it works in every language. Whether the sentences ask for a run
+    is read by a second, separate model call (`proof_routing.asks_run`,
+    `RUN_CHECK`): given the whole message, the quoted sentences and the
+    computation, it answers `asks_run`. A sentence that declines a run ("Do
+    not run any code."), or a piece cut from one at a colon, a line end or an
+    abbreviation, gets a no. Without a yes (a no, an invalid answer or a failed
+    call) the task's authorization is left empty (`_checked_runs`), so the run
+    is held as below. The result is cached per quote and request across the
+    correction of a decision. Quoted sentences that a line end closed keep it
+    in the returned quote, so the quote reads back as the same sentences when
+    `execution_grant` checks it again.
     `_validated_tasks` (through `_without_unauthorized_runs`) takes out each
     `python_lab` task without such a quote, with the tasks that wait for it
     (`after`) and the files they were to write, and returns it in
@@ -1262,7 +1264,9 @@ The source of truth for the machine-readable version is
     and the same sentences cannot authorize two runs.
     `ModeOrchestrator._propose_held_runs` turns each held computation into a
     proposal (`state['proposals']`), written with its card at the end of the
-    step; the card shows the request and the files that will run. Only a click
+    step; the card shows the request and the files that will run, and the
+    routing step's `card_reason` (one sentence in the user's language; a fixed
+    sentence, `HELD_RUN`, when it gave none). Only a click
     starts it (`_start_planned_child` refuses a proposed `python_lab` that is
     not the user's start), and the next user message expires it
     (`store.append_items` with `expire`). Without background runs there is no
@@ -1487,7 +1491,11 @@ W12 proposals at the step's commit (`commit_step(expire_before=)`), W13
 call/task/child). A `due` event of an open chain wakes it as a **due step** (`state['due']`, a work update with the
 saved action and the outcomes of the runs it waited for): exact records start at once (`Orchestrator._start_due
 (exact_only=True)`), the model starts the others with `start_run` or a `delegate` that binds the record
-(`child['start']`, or `_due_match` by skill), and `_finish` starts any due run the step left unstarted. A `due`
+(`child['start']`, or `_due_match` by skill), and `_finish` starts any due run the step left unstarted. A due
+record its step cannot start (`_start_due` raises: a required input refused, a changed computation) is cancelled with
+the reason (`run_tools['unstartable']`, `Hub.close_unstartable`), so that its chain does not wait for it for ever.
+A finished predecessor that saved no text (a Revise that changed nothing) gives its outcome as its result
+(`used_result`), so the work that requires it starts. A `due`
 event with no open chain gets a **start message** (`Hub._start_due_messages`, one write with the event taken) that
 opens a chain for it; Start now does the same through `post_message(starts=rid)`. The Assistant has `propose_run`
 in every step and `schedule_run`, `cancel_run` in first steps. It can use `start_run` for due runs

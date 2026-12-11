@@ -1749,6 +1749,26 @@ class Hub:
         self._publish_runs(chat_id)
         return {'run': rid, 'state': 'cancelled', **self._dependents(chat_id, [rid], 'cancel')}
 
+    def close_unstartable(self, chat_id, chain_id, rid, reason):
+        """A due record of this chain that its step could not start (Orchestrator._start_due): nothing else starts it,
+        so it is cancelled with the reason, and the chain does not wait for it for ever (bug 45). Records of another
+        chain, or no longer scheduled, are left alone."""
+        with self._control_lock(chat_id):
+            _, seen = self._seen_runs(chat_id)
+            record = seen.get(rid)
+            if record is None or record.get('state') != 'scheduled' or record.get('for') != chain_id:
+                return
+            try:
+                _, saved, actions = store.run_change(
+                    self.root, chat_id, rid, 'cancel', kwargs={'reason': 'error'},
+                    fields={'error': {'code': 'not_started', 'message': str(reason), 'retryable': False}},
+                    card={'status': 'cancelled'}, live=self.runs.live_check)
+                self._run_actions(chat_id, [(rid, saved, actions)])
+            except (runs.Refused, store.NotFound):
+                return
+        self.bus.publish('chat_saved', chat=chat_id)
+        self._publish_runs(chat_id)
+
     def _dependents(self, chat_id, rids, action):
         """What a stop, cancel or pause of `rids` means for the scheduled runs that wait for them (the Assistant's tool
         result, so that its reply says it right): a stopped or cancelled predecessor makes them wait for the user; a
@@ -3882,6 +3902,10 @@ class Hub:
                     saved = earlier_result(None, run=run) or {}
                 text = next((saved[key] for key in ('answer', 'report') if isinstance(saved.get(key), str)
                              and saved[key].strip()), '')
+                if not text:
+                    # A finished run that saved no text (a Revise that changed nothing) still says how it ended: the
+                    # work planned after it needs that, not an unreadable result (bug 45).
+                    text = str((record.get('result') or {}).get('outcome') or '').strip()
                 measurements = saved.get('recorded_measurements')
                 if isinstance(measurements, str) and measurements.strip():
                     text += '\n\nRECORDED MEASUREMENTS:\n' + measurements
@@ -4157,6 +4181,9 @@ class Hub:
                 parent.run_tools = {'step_kind': step_kind,
                                     'schedule_later': lambda specs, **kw: self.schedule_later(
                                         chat_id, chain_id, specs, settings=scheduled_settings(), **kw),
+                                    # in every step: a due record its step cannot start is closed (bug 45)
+                                    'unstartable': lambda run, reason: self.close_unstartable(
+                                        chat_id, chain_id, run, reason),
                                     **({'schedule': lambda spec: self.schedule_runs(
                                         chat_id, chain_id, spec, settings=scheduled_settings()),
                                         'cancel': lambda run: self.cancel_planned(chat_id, run)} if step_kind == 'first' else {})}

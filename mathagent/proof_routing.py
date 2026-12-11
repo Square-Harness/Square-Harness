@@ -28,7 +28,7 @@ from .source_tasks import (RESTRICTIONS, SOURCE_POLICY, SOURCE_SCHEMA, instructi
                            named_attachments, plan_inspection, source_flags, stricter)
 
 
-POLICY_VERSION = 25
+POLICY_VERSION = 26
 WRITERS = ('revise', 'document', 'writeup')
 PROOF_SOURCES = ('none', 'supplied', 'saved', 'new')
 TASK_OPTIONS = {
@@ -72,6 +72,7 @@ SCHEMA = {
                 'uses': {'type': 'array', 'items': {'type': 'string'}},
                 **{k: spec for k, spec in TASK_OPTIONS.items() if k != 'proof_source'},
                 'authorization': {'type': 'string'},
+                'card_reason': {'type': 'string'},
                 'continues_web_topic': {'type': 'boolean'},
                 'whole_request': {'type': 'boolean'},
                 'after': {'type': 'array', 'items': {'type': 'string'}},
@@ -277,7 +278,9 @@ For each Python task the message asks to run, copy into
 'authorization', word for word, the whole sentence or sentences of the current message that ask
 for it: not part of a sentence, nor words from a quotation, a file or an earlier turn. When a run
 would help but the message neither asks for one nor declines it, plan it with authorization "": the user gets a
-card to start it, and the tasks that wait for it wait with it.
+card to start it, and the tasks that wait for it wait with it. Give every Python task a card_reason: one short
+sentence, in the language of the user's message, saying what the run would show; its card shows it if the run
+waits for the user.
 Each task.request must describe only its own deliverable while preserving its
 hypotheses and constraints. The attachment_references are AVAILABLE local sources. You see their
 names to assign work; the workers can read the actual documents. For each task, put only
@@ -487,9 +490,72 @@ def quoted_authorization(query, phrase):
     folded = [w.casefold() for w, _ in own]
     for i in range(len(own) - len(quote) + 1):
         if folded[i:i + len(quote)] == quote:
-            # The user's sentences as they wrote them, with the punctuation between them.
-            return ' '.join(w + end for w, end in own[i:i + len(quote)]).strip()
+            # The user's sentences as they wrote them, with the punctuation between them. A sentence that a line end
+            # closed keeps it, so that the result quotes the same sentences when it is read again (execution_grant).
+            return ''.join(w + (end + ' ' if end else '\n') for w, end in own[i:i + len(quote)]).strip()
     return None
+
+
+# The meaning of an authorization (decision 2026-12-11): quoted_authorization checks only that the words are the
+# user's own whole sentences. A second, separate model call reads what they mean, in any language: do they ask to run
+# this computation now? A sentence that declines a run ("Do not run any code.") or a part cut from one is not a
+# request. Without a yes (a no, or a call that fails) the run waits for the user on a card, as an unquoted one does.
+RUN_CHECK = """You check one permission for a computation. The user's current message and the sentences of it that
+were quoted to authorize running Python code are given, with the computation. Answer asks_run=true only if those
+sentences, read in the whole message, ask to run this computation now. Answer false if they decline running code,
+ask for code to be written or explained without running it, only mention or quote a run, or if the quote is cut
+from a sentence or a list that says otherwise. Answer with the JSON object only."""
+RUN_CHECK_SCHEMA = {'type': 'object', 'properties': {'asks_run': {'type': 'boolean'}}, 'required': ['asks_run'],
+                    'additionalProperties': False}
+
+
+def asks_run(client, model, ctx, temperature, query, phrase, request):
+    """True when a separate model call reads the quoted sentences `phrase` of `query` as asking to run `request` now
+    (RUN_CHECK); False on a no, and on any call that does not give a valid answer (the run then waits on a card)."""
+    payload = {'model': model, 'stream': True, 'think': getattr(client, 'always_reasons', lambda model: True)(model),
+               'format': RUN_CHECK_SCHEMA, '_sh_bounded_routing': True,
+               'messages': [{'role': 'system', 'content': RUN_CHECK},
+                            {'role': 'user', 'content': json.dumps({'current_user_message': query,
+                                                                    'quoted_sentences': phrase,
+                                                                    'computation': request}, ensure_ascii=False)}],
+               'options': {'num_ctx': ctx, 'num_predict': OUTPUT_TOKENS, 'temperature': temperature}}
+    try:
+        remaining = getattr(client, 'remaining_tokens', None)
+        cap = (max(0, int(remaining)) if isinstance(remaining, (int, float)) and not isinstance(remaining, bool)
+               and math.isfinite(remaining) else None)
+        payload, _ = allocate_call(client, payload, OUTPUT_TOKENS, minimum=16, explicit_cap=cap)
+        text, done = '', None
+        events = client.stream(payload)
+        try:
+            for event in events:
+                message = event.get('message') if isinstance(event, dict) else None
+                content = message.get('content', '') if isinstance(message, dict) else ''
+                text += content if isinstance(content, str) else ''
+                if isinstance(event, dict) and event.get('done'):
+                    done = event.get('done_reason')
+        finally:
+            if hasattr(events, 'close'):
+                events.close()
+        answer = loads_single(text) if done == 'stop' else None
+    except (AgentError, CallContextError, ValueError, TypeError, OSError):
+        return False
+    return isinstance(answer, dict) and answer.get('asks_run') is True
+
+
+def _checked_runs(decision, query, check):
+    """The decision with the authorization of each Python task that `check(phrase, request)` does not confirm left
+    empty, so that the run and the tasks that wait for it are held (_without_unauthorized_runs)."""
+    tasks = decision.get('tasks')
+    if not isinstance(tasks, list):
+        return decision
+    changed = []
+    for task in tasks:
+        phrase = (quoted_authorization(query, task.get('authorization'))
+                  if isinstance(task, dict) and task.get('mode') == 'python_lab' else None)
+        if phrase and not check(phrase, task.get('request') if isinstance(task.get('request'), str) else ''):
+            task = {**task, 'authorization': ''}
+        changed.append(task)
+    return {**decision, 'tasks': changed}
 
 
 def writer_proof_objective(query, statement=None):
@@ -738,9 +804,12 @@ def _without_unauthorized_runs(tasks, query, allowed):
         task = tasks[i]
         if isinstance(task.get('request'), str) and task['request'].strip():
             files = task.get('files') if isinstance(task.get('files'), list) else []
+            reason = task.get('card_reason')
             proposed.append({'mode': 'python_lab', 'request': task['request'].strip(),
                              'files': [_as_listed(f, allowed) for f in files
-                                       if isinstance(f, str) and _as_listed(f, allowed) in allowed]})
+                                       if isinstance(f, str) and _as_listed(f, allowed) in allowed],
+                             # Written by the routing step in the user's language (mode_calls.HELD_RUN otherwise).
+                             **({'reason': reason.strip()} if isinstance(reason, str) and reason.strip() else {})})
     dropped = set(held)
     ids = {t['id'] for i, t in enumerate(tasks) if i in dropped and isinstance(t.get('id'), str)}
     while True:
@@ -1187,6 +1256,14 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             raise AgentError('Proof routing returned an invalid decision; no direct proof was authorized')
         return {**decision, 'effort': 'high'}, text, stats, payload, allocation
 
+    confirmed = {}
+
+    def confirm_run(phrase, request):
+        # One check per quoted run and request, kept across the correction of a decision.
+        if (phrase, request) not in confirmed:
+            confirmed[phrase, request] = asks_run(client, model, ctx, temperature, query, phrase, request)
+        return confirmed[phrase, request]
+
     inspected, seen, told = [], set(), False
     restrictions = []
     exclusions = set()
@@ -1355,6 +1432,7 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
             except ValueError as exc:
                 raise InvalidPlan(str(exc)) from exc
             _preserve_proof_requirements(inspected_draft, decision)
+            decision = _checked_runs(decision, query, confirm_run)
             plan = _validated_tasks(decision, query, files, reading, known_files, prior_runs)
             batch = plan.get('tasks', []) + plan.get('later', [])
             if (isinstance(office_context, dict) and not office_context.get('inputs') and not office_context.get('recent')

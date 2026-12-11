@@ -21,6 +21,8 @@ import './Changes.css'
 /** From this width of the document (in CSS pixels) the changes are shown side by side: about 50 characters of code on
  * each side at the table's 12px monospace, beside the line numbers. */
 const SPLIT_WIDTH = 880
+// The key that opens a line from the changes: Cmd on a Mac, Ctrl elsewhere (both work everywhere).
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 
 /** The id of a revision's changes among the conversation's results (outputs.ts). */
 export const changesId = (revision: string) => 'changes:' + revision
@@ -176,7 +178,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
         <ErrorNote>{error || (!asking && failure)}</ErrorNote>
         {note && <p className="changes-state">{note}</p>}
         {readOnly && data && data.current !== 'missing' && <p className="changes-state" role="status">
-          The changes cannot be edited here. To change the file, open it (or Cmd+click a line):{' '}
+          The changes cannot be edited here. To change the file, open it (or {MAC ? 'Cmd' : 'Ctrl'}+click a line):{' '}
           <button type="button" className="link-btn" onClick={() => openViewer({ kind: 'file', path: folder + data.path,
             ...(clicked.current ? { lines: { start: clicked.current, end: clicked.current } } : {}) })}>
             {clicked.current ? `Edit at line ${clicked.current}` : 'Edit the file'}</button></p>}

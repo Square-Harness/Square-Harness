@@ -25,7 +25,6 @@ from .litreview import ReviewRunner, review_outcome
 from .mode_calls import USER_MODES, routed_python_task
 from .prompts import MODES
 from .router import CODE_CHECKS
-from . import code_rules
 from .model_limits import input_limit as model_input_limit, output_limit, is_ds4, HOSTED_DS4, ProviderChanged
 from .numerics import SandboxUnavailable
 from .numerics.executor import PROTOCOL_BYTES
@@ -1221,9 +1220,6 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         emit(kind, value)
 
     needs = []
-    if not figure:
-        # The rules of the new file's language (code_rules): its text is this worker's answer, not a write_file.
-        goal += _language_rules(agent, '.' + str(fmt or ''), agent.workspace.result_chars // 2)
     schemas, execute = agent.workspace.schemas, agent.workspace.execute
     if not figure:
         agent.workspace.schemas = lambda: schemas() + [documents.missing_schema()]
@@ -1276,7 +1272,10 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
                           'complete corrected file only, changing only what the error requires, with no explanation.'
                           '\n\nUSER REQUEST:\n' + child['context']['query'] + '\n\nASSIGNED CONTENT:\n'
                           + action['request'] + '\n\nDRAFT:\n' + text)
-                fixed, _ = documents.take_document(agent.run(prompt, emit, fresh=True), fmt)
+                try:
+                    fixed, _ = documents.take_document(agent.run(prompt, emit, fresh=True), fmt)
+                except (AgentError, ValueError):
+                    fixed = ''  # a failed correction call keeps the draft, as a correction that does not parse does
                 if not agent.last_stop_reason and fixed.strip() and checker(fixed)[0] is not False:
                     text, truncated = fixed, False  # otherwise the draft is kept, with its warning below
         if fmt == 'tex':
@@ -1407,18 +1406,6 @@ def _code_file(action):
     return suffix.lower() in CODE | {'.py'}
 
 
-def _language_rules(agent, suffix, room):
-    """The rules of a code file's language (code_rules), the first time in this task, as the workspace tools give
-    them: Revise reads its target through its working copy and Document writes its file as its answer, so neither
-    passes through read_file or write_file. '' when there are none or they were given."""
-    shown = agent.workspace.code_rules_shown
-    language, block = code_rules.pending(suffix, shown, room)
-    if language is None:
-        return ''
-    shown.add(language)
-    return block
-
-
 def _revise_document(host, agent, action, goal, emit, child, state_lock, save, root):
     """The Revise worker: the model edits a working copy of the file the user named (revisions.Draft); the
     controller checks it (a LaTeX document compiles, Python and JSON parse) and lets the model fix what its changes
@@ -1477,24 +1464,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     draft.result_chars = agent.workspace.result_chars
     schemas, execute = agent.workspace.schemas, agent.workspace.execute
     agent.workspace.schemas = lambda: schemas() + draft.schemas()
-
-    def draft_execute(name, arguments):
-        # The rules of the target's language come with the first read or change of the working copy (code_rules).
-        if name not in ('read_document', 'edit_document', 'write_document'):
-            return draft.execute(name, arguments)
-        budget = draft.result_chars
-        rules = _language_rules(agent, source_suffix(target), budget // 2)
-        draft.result_chars = budget - len(rules)
-        try:
-            value = draft.execute(name, arguments)
-        finally:
-            draft.result_chars = budget
-        if value.startswith('Tool error') and rules:
-            agent.workspace.code_rules_shown.discard(code_rules.LANGUAGES.get(source_suffix(target)))
-            return value
-        return value + rules
     agent.workspace.execute = lambda name, arguments, **options: (
-        draft_execute(name, arguments) if name in draft.names else execute(name, arguments, **options))
+        draft.execute(name, arguments) if name in draft.names else execute(name, arguments, **options))
 
     own_images = copy.deepcopy(agent.image_refs)
 

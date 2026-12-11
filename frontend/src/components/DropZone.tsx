@@ -6,7 +6,7 @@ import { api, type FileUpload } from '../api'
 import { beginUpload, dropTarget, useUploadsPending } from '../drop'
 import { useApp } from '../store'
 import { displayPath } from '../format'
-import { IMAGE_SUFFIXES, isImagePath } from './ImageAttachments'
+import { isImagePath } from './ImageAttachments'
 
 type Toast = { id: number; text: string; error?: boolean }
 
@@ -20,8 +20,6 @@ export function DropZone() {
   const input = useRef<HTMLInputElement>(null)
   const imageSupport = useRef(false)
   imageSupport.current = status?.image_support === true
-  const uploadSuffixes = useRef<string[] | undefined>(undefined)
-  uploadSuffixes.current = status?.upload_suffixes
   const uploading = useUploadsPending()
 
   useEffect(() => {
@@ -102,12 +100,9 @@ export function DropZone() {
     const choose = (event: Event) => {
       if (!input.current) return
       pickerTarget = dropTarget()
-      // The server's own list, so that the picker never greys out a file an upload would accept (a server that
-      // does not send it gets the earlier list). Archives are checked apart from it.
-      const accepted = uploadSuffixes.current ?? ['.tex', '.sty', '.cls', '.bib', '.md', '.txt', '.log', '.pdf', '.py']
-      const formats = [...accepted.filter((suffix) => !IMAGE_SUFFIXES.includes(suffix)), '.tar.gz', '.tgz', '.tar', '.gz']
-      if (imageSupport.current) formats.push(...IMAGE_SUFFIXES)
-      input.current.accept = event instanceof CustomEvent && typeof event.detail === 'string' ? event.detail : formats.join(',')
+      // No filter by default: a filter lists extensions only, so it would grey out a Makefile or a Dockerfile that
+      // an upload accepts. The server checks each file and says why it refuses one (upload).
+      input.current.accept = event instanceof CustomEvent && typeof event.detail === 'string' ? event.detail : ''
       input.current.click()
     }
     const selected = () => {

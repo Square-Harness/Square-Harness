@@ -3476,6 +3476,13 @@ class Orchestrator:
                     self.state['due'] = [e for e in self.state.get('due') or [] if e.get('run') != entry['run']]
                     self._save()
                 self._warning(f'Scheduled work {entry["run"]} could not start: {exc}')
+                # Nothing else starts it now: its record is closed, or the conversation waits for it for ever (bug 45).
+                close = (getattr(self, 'run_tools', None) or {}).get('unstartable')
+                if callable(close):
+                    try:
+                        close(entry['run'], f'Could not start: {exc}')
+                    except (ValueError, OSError) as error:
+                        self._warning(f'Scheduled work {entry["run"]} could not be closed: {error}')
 
     def _attach_inputs(self, task, runs, required=(), *, saved_proof=False):
         """Use saved outputs for both earlier turns and predecessors of this plan."""

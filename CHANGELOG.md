@@ -79,8 +79,8 @@
   file at that line in the viewer, where it is edited; Cmd+click (Ctrl+click) on a line opens it there.
 - C++ files named `.cc`, `.cxx`, `.hh` or `.hxx` and FreeFEM files (`.edp`, `.idp`) can be uploaded, opened
   in the viewer, and read, written and edited by the model, like the other code files. Nothing is compiled or run.
-- Attach files offers every kind of file an upload accepts: Julia, Rust, C/C++, TOML, JSON, CSV,
-  Word and Excel files are no longer greyed out in the file dialog.
+- Attach files no longer greys out any file in the file dialog: Julia, Rust, C/C++, TOML, JSON, CSV, Word,
+  Excel files, a Makefile or a Dockerfile can be chosen. A file an upload does not accept is refused with the reason.
 - Code blocks in the conversation are coloured as in the file viewer when they name their language
   (```` ```julia ````, ```` ```cpp ````, ```` ```py ````…).
 - The file viewer colours C++ apart from C (templates, raw strings `R"(…)"`, digit separators `1'000`, attributes
@@ -95,12 +95,19 @@
   file that changes only the lines it needs; a new code file is a document in its language. When code must follow
   a source (an equation, a scheme, an algorithm, a paper), the worker first lists the source's terms and steps, then
   puts each in front of the code lines that carry it out.
-- The model gets short rules for Julia, C/C++, FreeFEM and R the first time it reads or writes such a file in a task.
 - A Python or JSON file being revised can no longer be left with a syntax error: such a change is refused and the
   working copy stays as it was. A new Python or JSON file that does not parse goes back to the worker once.
 - A routed Python Lab run needs whole sentences of your current message, quoted word for word, in any language (the
-  English and French wording check is gone). A computation you did not ask to run no longer cancels the rest of the
-  plan: it appears as a card that shows what will run; only Start runs it, and your next message expires it.
+  English and French wording check is gone). A second model call checks that those sentences ask for this run now:
+  a sentence that declines running code, or a piece cut from one, does not start it. A computation you did not ask to
+  run no longer cancels the rest of the plan: it appears as a card that shows what will run and, in your language, why;
+  only Start runs it, and your next message expires it. A run you ask for in a list (one request per line) runs.
+- Selecting @typo, @proof_check, @review or @detailed_review with only code files attached is refused with the reason:
+  these check mathematical writing; a code file is reviewed or corrected without @.
+- A new Python or JSON file is saved, with its warning, when the call that corrects its syntax fails.
+- The note under View changes says Ctrl+click outside a Mac.
+- A conversation no longer waits for ever for a planned task that could not start: such a task is cancelled with
+  the reason. A task that waits for a correction that changed nothing now starts, with that outcome as its input.
 - The account of a revision (**Changes to …**) no longer shows a tool call that the model wrote as text.
 
 ## 1.2.0 — 2026-12-08
