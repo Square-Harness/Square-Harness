@@ -4089,13 +4089,14 @@ class Hub:
             main.scope_chat_id = chat_id
             main.file_versions = revisions.Versions(root, chat_id, main.workspace)  # the files its workers wrote (file_changes)
 
-            def earlier_result(job_id, transcript=fresh['transcript'], run=None):
+            def earlier_result(job_id, transcript=fresh['transcript'], run=None, source=chat_id):
                 """What a worker of an earlier turn of this conversation saved (read_result), whatever its outcome.
                 `run`: a run id (6.4 of the stage-3 specification): its record's job, or the answer its card names
-                (answer-mode jobs of other chains)."""
+                (answer-mode jobs of other chains). `source`: the conversation the run belongs to, this one unless a
+                task uses a run of another conversation given the same file (Hub._linked_results)."""
                 if run is not None:
                     try:
-                        latest = store.load_chat(root, chat_id)
+                        latest = store.load_chat(root, source)
                     except (OSError, ValueError, store.NotFound):
                         return None
                     record = self._model_runs(latest).get(run)
@@ -4108,7 +4109,7 @@ class Hub:
                             **({'error': runs.summary(record)['error']} if record.get('error') else {})}
                     if result.get('answer_id'):
                         try:
-                            saved = store.saved_chat_answer(root, chat_id, result['answer_id'], include_measurements=True)
+                            saved = store.saved_chat_answer(root, source, result['answer_id'], include_measurements=True)
                         except (OSError, ValueError, store.NotFound):
                             saved = None
                         if saved is not None:
@@ -4119,7 +4120,7 @@ class Hub:
                                     **({'cut': cut, 'note': 'The saved text is longer than one result.'} if cut else {})}
                     job = (record.get('job') or {}).get('id')
                     if job:
-                        found = earlier_result(job, latest['transcript'])
+                        found = earlier_result(job, latest['transcript'], source=source)
                         if found is not None:
                             return {**head, **found}
                     return {**head, 'outcome': result.get('outcome') or '',
@@ -4134,7 +4135,7 @@ class Hub:
                                  if (directory / (name + '.md')).is_file() else '' for name in ('proof', 'report')}
                         saved = {'answer': saved['proof'], 'report': saved['report']}
                     elif item.get('mode') == 'check':
-                        saved = {'answer': store.saved_chat_check(root, chat_id, job_id).get('answer') or ''}
+                        saved = {'answer': store.saved_chat_check(root, source, job_id).get('answer') or ''}
                     else:
                         state = store.research_state(root, job_id)
                         saved = {'report': state.get('report') or state.get('document') or state.get('draft') or ''}
@@ -4150,9 +4151,12 @@ class Hub:
 
             def used_result(run):
                 """What a task planned on an earlier run of this conversation receives (routing's `uses`): its skill,
-                how it ended and its saved text; for a Proof, whether its review accepted it and what it ended with."""
+                how it ended and its saved text; for a Proof, whether its review accepted it and what it ended with.
+                A run of another conversation given the same file is named `<conversation id>:<run id>`
+                (_linked_results)."""
+                source, rid = run.rsplit(':', 1) if ':' in run else (chat_id, run)
                 try:
-                    record = self._model_runs(store.load_chat(root, chat_id)).get(run)
+                    record = self._model_runs(store.load_chat(root, source)).get(rid)
                 except (OSError, ValueError, store.NotFound):
                     return None
                 if not isinstance(record, dict) or record.get('state') not in ('finished', 'failed'):
@@ -4167,7 +4171,7 @@ class Hub:
                             'text': failure or 'The worker failed without a result.'}
                 saved = record.get('value') or {}
                 if not saved.get('answer') and not saved.get('report'):
-                    saved = earlier_result(None, run=run) or {}
+                    saved = earlier_result(None, run=rid, source=source) or {}
                 text = next((saved[key] for key in ('answer', 'report') if isinstance(saved.get(key), str)
                              and saved[key].strip()), '')
                 measurements = saved.get('recorded_measurements')
@@ -4197,7 +4201,11 @@ class Hub:
             main.proof_offer_open = proof_offer_open
             # What routing must know to leave a message about that work to the Assistant (first steps only).
             main.current_work = None if resume else self._routing_work(fresh)
-            main.earlier_results = None if resume else self._routing_results(fresh)
+            # Its own finished work, and that of other conversations given a file of this message (_linked_results).
+            main.earlier_results = None if resume else (
+                [*(self._routing_results(fresh) or ()),
+                 *self._linked_results(fresh, [*attached_files, *([notes_turn['context']['path']] if notes_turn else [])])]
+                or None)
             main.project_context = projects.context(project_snapshot)
             main.notes = notes_turn['context'] if notes_turn else None
             # The standing context: the user's instructions, the project notebook and the list of the
@@ -4819,6 +4827,32 @@ class Hub:
                           'request': (record.get('request') or '')[:300],
                           'outcome': result.get('outcome') or result.get('status') or 'finished'})
         return found or None
+
+    # Workers whose result is the file they write: the file itself holds their work.
+    _FILE_WRITERS = ('revise', 'document', notes.MODE)
+
+    def _linked_results(self, chat, paths):
+        """Finished work of the user's other conversations that was given one of `paths` (the files of this message,
+        in the open folder), for the routing step beside the conversation's own (_routing_results): a lemma proved
+        where its document was attached is reused when the user asks, from another conversation, to write that proof
+        into the document (routing's `uses`). Only runs given the file count, not the rest of those conversations;
+        workers that wrote the file (_FILE_WRITERS) are left out. Each entry as _routing_results gives it, with the
+        conversation's title and its run id qualified by the conversation (`<conversation id>:<run id>`, used_result)."""
+        wanted = {path for path in paths if isinstance(path, str) and path}
+        found = []
+        for other in store.chats_naming(self.root, sorted(wanted), exclude=chat.get('id')):
+            for record in self._model_runs(other).values():
+                given = wanted.intersection(f for f in record.get('files') or () if isinstance(f, str))
+                if (not given or record.get('state') != 'finished' or record.get('skill') in self._FILE_WRITERS
+                        or (record.get('origin') or {}).get('by') == 'investigation'):
+                    continue
+                result = record.get('result') if isinstance(record.get('result'), dict) else {}
+                found.append({'run': f"{other['id']}:{record.get('id')}", 'mode': record.get('skill'),
+                              'skill': store.ROUTE_NAMES.get(record.get('skill'), record.get('skill') or 'Work'),
+                              'request': (record.get('request') or '')[:300],
+                              'outcome': result.get('outcome') or result.get('status') or 'finished',
+                              'conversation': other.get('title') or 'New conversation', 'files': sorted(given)})
+        return found
 
     @staticmethod
     def _due_match(parent, action, child):

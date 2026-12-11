@@ -1052,6 +1052,26 @@ def _cites(root, relative):
     return False
 
 
+def chats_naming(root, names, exclude=None):
+    """The saved conversations, other than `exclude`, whose file names one of `names` somewhere (a path, as JSON
+    writes it): those that can have run records given one of these files. A quick filter by bytes; the caller checks
+    the records."""
+    base = _chats(root)
+    needles = [json.dumps(name, ensure_ascii=False)[1:-1].encode('utf-8') for name in names if name]
+    found = []
+    for path in base.iterdir() if base is not None and needles else ():
+        if (not path.name.endswith('.json') or not _ID.fullmatch(path.name[:-5]) or path.is_symlink()
+                or path.name[:-5] == exclude):
+            continue
+        try:
+            data = path.read_bytes()
+            if any(needle in data for needle in needles):
+                found.append(load_chat(root, path.name[:-5]))
+        except (OSError, ValueError, NotFound):
+            continue
+    return found
+
+
 def _attachers(root, relative):
     """The conversations given this file as an attachment (one of their messages attached it), the first to attach it
     first. A notes conversation is not one of them."""

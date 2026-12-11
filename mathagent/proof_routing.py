@@ -152,7 +152,10 @@ CURRENT_WORK = ('current_work lists the work of this conversation that has not e
 
 # Sent only when the conversation has finished work (route_request, earlier_results). Without it the routing step
 # knew of that work only what the replies said of it: asked to put a proof found two turns before into a file, it
-# planned the proof again, and "apply corrections 2 and 4" ran the check again.
+# planned the proof again, and "apply corrections 2 and 4" ran the check again. The list also holds the work other
+# conversations did with a file this message gives (Hub._linked_results): a proof found where a document was attached
+# was found again when, from another conversation, the user asked to write it into that document. LINKED_RESULTS is
+# added only when the list holds such work.
 EARLIER_RESULTS = ('earlier_results lists the work of this conversation that has ended: its run id, skill, request '
                    'and how it ended. The text each one produced is saved. When a task of this decision works from '
                    'one of them (writing a proof that was found into a file, applying the findings of a check, '
@@ -164,6 +167,9 @@ EARLIER_RESULTS = ('earlier_results lists the work of this conversation that has
                    'Use proof_source saved when reusing an earlier Proof run. A result that ended without what was '
                    'asked of it (a proof its review did not accept, a failed run) can still be used when the user '
                    'asks for it; the task is then told how it ended.')
+LINKED_RESULTS = (' An entry with "conversation" was done in another conversation of the user, on the files it names, '
+                  'which this message also gives: use it in the same way when this message asks for work on those '
+                  'files that it already did.')
 
 POLICY = """Classify the CURRENT USER REQUEST for a mathematical research assistant.
 Return only the requested JSON decision. Do not solve the problem, write a
@@ -1086,8 +1092,9 @@ the user's projects (`other_projects`: their names) and, with `earlier_conversat
 conversations.
 `proof_offer`: the statement whose Proof the previous reply offered (a famous open problem); the decision then says
 whether the current request accepts that offer (``accepts_offer``, true only when the model says so).
-`earlier_results`: the conversation's work that has ended (a list of {run, skill, request, outcome}); a task of the
-decision may then name the runs it works from (``uses``), and the controller gives it their saved text.
+`earlier_results`: the conversation's work that has ended (a list of {run, skill, request, outcome}), and that of
+other conversations given a file of this message (with their `conversation` and `files`); a task of the decision may
+then name the runs it works from (``uses``), and the controller gives it their saved text.
 `current_work`: the conversation's work not ended (a list of {run, skill, state, request}); the decision then says
 whether the message is about that work (``about_current_work``). Such a message routes nothing: route direct, no
 tasks, so that the Assistant's own call, which can cancel, stop or pause that work, handles it.
@@ -1155,7 +1162,8 @@ tasks, so that the Assistant's own call, which can cancel, stop or pause that wo
         material['open_proof_offer'] = proof_offer
     if earlier_results:
         material['earlier_results'] = list(earlier_results)
-        material['earlier_results_rule'] = EARLIER_RESULTS
+        material['earlier_results_rule'] = EARLIER_RESULTS + (
+            LINKED_RESULTS if any(isinstance(item, dict) and item.get('conversation') for item in earlier_results) else '')
     elif history:
         material['proof_inputs'] = ('There are no saved run IDs. Omit uses. A summary of chat findings takes '
                                     'proof_source none. An argument in the conversation is supplied. '
