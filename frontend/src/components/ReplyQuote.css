@@ -33,6 +33,8 @@
 /* A quoted code block on that line: its text only, without its Copy button. */
 .reply-quote-excerpt .md-code { display: inline; }
 .reply-quote-excerpt .code-copy { display: none; }
+/* A passage of a text file (FileQuote.tsx): its text, in the editor's font. */
+.reply-quote-excerpt-plain { font-family: var(--font-mono); }
 .reply-quote-row { display: flex; align-items: flex-end; gap: 4px; }
 .reply-quote-field { flex: 1; min-width: 0; min-height: 36px; max-height: 40vh; padding: 7px 0; border: 0; outline: 0; resize: none;
   background: transparent; color: var(--text); font: var(--ui); field-sizing: content; }

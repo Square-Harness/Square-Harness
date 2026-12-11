@@ -58,7 +58,7 @@ export const passageAt = (passages: Passage[], pos: Pos) =>
   passages.find((passage) => compare(passage.start, pos) <= 0 && compare(pos, passage.end) <= 0)
 
 /** The offset of a place in the whole text (the lines joined by line breaks). */
-function offsetOf(lines: string[], pos: Pos): number {
+export function offsetOf(lines: string[], pos: Pos): number {
   let offset = 0
   for (let n = 0; n < pos.line - 1 && n < lines.length; n++) offset += lines[n].length + 1
   return offset + pos.ch
@@ -122,6 +122,12 @@ export function selectionsOf(lines: string[], passages: Passage[]) {
     end: [passage.end.line, column(lines[passage.end.line - 1] ?? '', passage.end.ch)] as [number, number],
     text: passageText(lines, passage),
   }))
+}
+
+/** The place of a [line, column] bound as `selectionsOf` gives it (columns in code points from 1), inside the file. */
+export function posOfBound(lines: string[], [line, col]: [number, number]): Pos {
+  const at = Math.min(Math.max(1, line), Math.max(1, lines.length))
+  return { line: at, ch: Array.from(lines[at - 1] ?? '').slice(0, Math.max(0, col - 1)).join('').length }
 }
 
 /** The place `offset` characters into the text of `lines` (a textarea's selection), clamped to the text. */

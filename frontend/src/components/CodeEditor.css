@@ -42,6 +42,12 @@
    (the same padding on both), so a wrapped line keeps one number and the text never moves. */
 .code-editor { --gutter-room: calc(var(--gutter, 2ch) + 26px); }
 .code-editor .code-editor-highlight, .code-editor .code-editor-input { padding-left: var(--gutter-room); }
+/* A margin right of the text for comments on passages (FileQuote.tsx): written out when the editor is wide, a marker
+   each when it is narrow (CodeEditor's WIDE_FROM). The same padding on both keeps them lined up. */
+.code-editor-margin-wide { --quote-margin: 232px; }
+.code-editor-margin-narrow { --quote-margin: 30px; }
+.code-editor:is(.code-editor-margin-wide, .code-editor-margin-narrow) :is(.code-editor-highlight, .code-editor-input) {
+  padding-right: calc(16px + var(--quote-margin)); }
 .code-numbered { counter-reset: code-line;
   background: linear-gradient(to right, var(--paper-2) calc(var(--gutter-room) - 10px), transparent 0); }
 .code-line { display: block; position: relative; counter-increment: code-line; }

@@ -3703,6 +3703,22 @@ class Hub:
         return {'job_id': previous['id'], 'source': copy.deepcopy(previous['sources'][0]),
                 'report': previous['draft'], 'followup': None}
 
+    def _quoted_file(self, path):
+        """A file quoted in a message (quotes.py; `path` under the interface root, as the viewer opens it): its text as
+        saved now, None when it cannot be read (gone, not text, or larger than the viewer opens), and its path as the
+        model's tools name it (in the open folder; otherwise as given)."""
+        try:
+            file = store.root_file(self.base, path)
+            try:
+                shown = file.resolve().relative_to(Path(self.root).resolve()).as_posix()
+            except ValueError:
+                shown = path
+            if file.stat().st_size > store.VIEW_TEXT_BYTES:
+                return None, shown
+            return decode_text(file.read_bytes(), file.name)[0], shown
+        except (OSError, ValueError, LookupError):
+            return None, path
+
     @staticmethod
     def _notes_request(chat, anchor, required_mode):
         """The file of a notes or document conversation (its path in the folder), None for another conversation;
@@ -3811,10 +3827,10 @@ class Hub:
                 raise ProviderChanged(images.UNSUPPORTED)
             content, files = saved['query'], saved.get('files', ())
             reasoning_effort = saved.get('reasoning_effort')
-        # What the planners read: the message with the passages of earlier replies it quotes (quotes.py), checked when
-        # the message was saved. The checks on the user's own words below read `content`; a resumed step's saved query
-        # already holds the quotes.
-        query = content if resume else reply_quotes.request(content, quotes)
+        # What the planners read: the message with the passages of earlier replies and of files it quotes (quotes.py),
+        # checked when the message was saved; a file's passage with its lines in the file as saved now. The checks on the
+        # user's own words below read `content`; a resumed step's saved query already holds the quotes.
+        query = content if resume else reply_quotes.request(content, quotes, read=self._quoted_file)
         model = self.selected_model(task.model if task is not None else model)
         reasoning_effort = task.reasoning_effort if task is not None else self._reasoning_effort(reasoning_effort)
         if not isinstance(content, str) or not content.strip():

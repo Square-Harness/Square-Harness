@@ -144,9 +144,14 @@ type ChatSubmission = {
    * the conversation of another text file, the passages selected in it. */
   notes?: NotesAnchor
 }
-/** A passage of a reply of the Assistant quoted in a message: the reply's index in the transcript, the passage as the
- * interface showed it (formulas as their TeX) and the user's comment on it (possibly empty). */
-export type ReplyQuote = { reply: number; text: string; comment: string }
+/** A passage quoted in a message, with the user's comment on it (possibly empty): either a passage of a reply of the
+ * Assistant (the reply's index in the transcript, the passage as the interface showed it, formulas as their TeX), or a
+ * passage of a text file shown in the viewer (FileQuote). */
+export type ReplyQuote = { reply: number; text: string; comment: string } | FileQuote
+/** A passage of a text file quoted in a message: the file (its path as the viewer opens it), [line, column] bounds from
+ * 1 (columns in characters, the end just after the last character, as SelectedPassage) and its text when quoted. */
+export type FileQuote = { file: string; start: [number, number]; end: [number, number]; text: string; comment: string }
+export const isFileQuote = (quote: ReplyQuote): quote is FileQuote => 'file' in quote
 /** A passage selected in a text file as a request carries it: [line, column] from 1 (columns in characters), the end
  * just after its last character, and its text. */
 export type SelectedPassage = { start: [number, number]; end: [number, number]; text: string }

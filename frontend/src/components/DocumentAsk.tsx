@@ -22,10 +22,10 @@ export const newPassageId = () => Math.random().toString(36).slice(2)
  * moves under a passage on it. */
 export const BUBBLE_IDLE_MS = 2000
 
-type Box = { left: number; top: number; width: number; height: number }
-type Shape = { rows: Box[]; first: Box; last: Box }
+export type Box = { left: number; top: number; width: number; height: number }
+export type Shape = { rows: Box[]; first: Box; last: Box }
 
-const rowsOf = (pre: HTMLElement) => pre.children as HTMLCollectionOf<HTMLElement>
+export const rowsOf = (pre: HTMLElement) => pre.children as HTMLCollectionOf<HTMLElement>
 
 /** A line's text nodes, each with the offset of its first character in the line (an empty line holds a zero-width
  * space, which counts for none). */
@@ -131,9 +131,21 @@ function segment(row: HTMLElement, from: number, to: number): DOMRect[] {
   return out.sort((a, b) => a.top - b.top)
 }
 
+/** A passage of the numbered copy of the text (`pre`, CodeEditor) as a DOM range: its screen rows, and a highlight. */
+export function passageRange(pre: HTMLElement, passage: Pick<Passage, 'start' | 'end'>): Range | null {
+  const rows = rowsOf(pre)
+  const first = rows[passage.start.line - 1], last = rows[passage.end.line - 1]
+  if (!first || !last) return null
+  const from = domPoint(first, passage.start.ch), to = domPoint(last, passage.end.ch)
+  const range = document.createRange()
+  range.setStart(from.node, from.offset)
+  range.setEnd(to.node, to.offset)
+  return range
+}
+
 /** Where a passage is drawn, relative to `origin` (the layer): its rows as a text editor shows a selection (from its
  * first character to the right edge, whole rows between, then to its last character), its first and last rows. */
-function shapeOf(pre: HTMLElement, origin: DOMRect, lines: string[], passage: Pick<Passage, 'start' | 'end'>): Shape | null {
+export function shapeOf(pre: HTMLElement, origin: DOMRect, lines: string[], passage: Pick<Passage, 'start' | 'end'>): Shape | null {
   const rows = rowsOf(pre)
   const { start, end } = passage
   if (!rows[start.line - 1] || !rows[end.line - 1]) return null

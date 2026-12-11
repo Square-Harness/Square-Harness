@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
+import { api, ApiError, isFileQuote, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { activeTasks, assistantStep, capacityFull, chatWork, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
@@ -11,7 +11,8 @@ import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
-import { QuoteChips, QuotedPassages, ReplySelection, restoredQuotes, storedQuotes } from '../components/ReplyQuote'
+import { QUOTE_SEND, openFileQuote, QuoteChips, QuotedPassages, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
+import { dropNewQuotes, useDraftQuotes } from '../quoteDrafts'
 import { ModelMark, ThinkingLine } from '../components/ModelMark'
 import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
@@ -28,7 +29,7 @@ import { MemoryNotice } from '../components/Memory'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
-import { loadDraft, loadDraftQuotes, saveDraft, saveDraftQuotes } from '../drafts'
+import { loadDraft, saveDraft } from '../drafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
@@ -196,13 +197,19 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   useEffect(() => { saveDraft(id, draft) }, [id, draft])
   const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
-  // Passages of replies quoted in the next message (Reply, components/ReplyQuote.tsx).
-  const [quotes, setQuotes] = useState<ReplyQuote[]>(() => restoredQuotes(loadDraftQuotes(id)))
-  useEffect(() => { saveDraftQuotes(id, storedQuotes(quotes)) }, [id, quotes])
-  // The quote whose chip was clicked, edited in the Reply bubble; an edit ends when its quote leaves the box.
-  const [editing, setEditing] = useState<ReplyQuote | null>(null)
-  useEffect(() => { if (editing && !quotes.includes(editing)) setEditing(null) }, [quotes, editing])
-  const endEdit = useCallback(() => setEditing(null), [])
+  // Passages of replies, and of files in the viewer beside the conversation, quoted in the next message (Reply,
+  // components/ReplyQuote.tsx, FileQuote.tsx), shared with the viewer (quoteDrafts.ts); the quote whose chip was
+  // clicked, edited in the Reply bubble (an edit ends when its quote leaves the box).
+  const { quotes, setQuotes, editing, setEditing } = useDraftQuotes(id ?? null)
+  const endEdit = useCallback(() => setEditing(null), [setEditing])
+  // A start page left (another conversation opened, or this one created by its first message) drops what was quoted
+  // beside it and not sent (quoteDrafts.ts).
+  useEffect(() => { if (!id) return dropNewQuotes }, [id])
+  /** A chip clicked: its quote is edited, in the conversation or in its file (opened in the viewer for that). */
+  const editQuote = (quote: ReplyQuote) => {
+    setEditing(quote)
+    if (isFileQuote(quote)) openFileQuote(quote)
+  }
   // Proposed names are display labels. Draft bytes can only be read or discarded by upload ID.
   const staged = useRef(new Map(kept?.staged))
   const inFlight = useRef(new Set<string>())
@@ -568,7 +575,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     try {
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
-      const message = { content: body, files: attachments, upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
+      // A file quoted (Reply in the viewer) goes with the message too, as an attachment, when it is in the open folder.
+      // (The open folder is the interface root when its path is empty.)
+      const folder = app.status?.workspace_path, prefix = folder ? folder + '/' : ''
+      const quotedFiles = quoted.flatMap((quote) => isFileQuote(quote) && folder != null && quote.file.startsWith(prefix)
+        ? [quote.file.slice(prefix.length)] : [])
+      const message = { content: body, files: [...new Set([...attachments, ...quotedFiles])], upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
         ...(quoted.length ? { quotes: quoted } : {}) }
       if (free) await api.route(chatId, message, modeCall)
       else await api.send(chatId, message)
@@ -704,6 +716,19 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // A message can go now (whatever the box holds): a reply typed under a passage is sent at once when it can.
   const sendable = !(blocked || sending || resuming || projectSaving || !!uploading || (hasImages && !app.status?.image_support))
   const ready = sendable && !(!draft.trim() && !hasImages && !quotes.some((quote) => quote.comment))
+  // A comment sent at once under a passage of a file in the viewer (FileQuote.tsx): sent with that passage when a
+  // message can go, otherwise kept with its passage in the message box.
+  const sendFromFile = useEffectEvent((event: Event) => {
+    const { chat, quote, text } = (event as CustomEvent<QuoteSend>).detail
+    if (chat !== id) return
+    if (sendable) void send(text, undefined, quote)
+    else setQuotes((now) => [...now, { ...quote, comment: text }])
+  })
+  useEffect(() => {
+    const heard = (event: Event) => sendFromFile(event)
+    window.addEventListener(QUOTE_SEND, heard)
+    return () => window.removeEventListener(QUOTE_SEND, heard)
+  }, [])
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
   // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
@@ -730,7 +755,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       {/* The start page scrolls as a whole column: its thin bar is the column's, not the inner sheet's. */}
       {start && <ScrollThumb key="start-thumb" />}
       <PaneFigure key="figure" chat={id} work={atWork} />
-      <ReplySelection key="reply-quote" root={scroller} enabled={free && !!id} sendable={sendable} editing={editing}
+      <ReplySelection key="reply-quote" root={scroller} enabled={free && !!id} sendable={sendable} editing={editing && !isFileQuote(editing) ? editing : null}
         onEdit={(quote, changed) => setQuotes((now) => changed ? now.map((item) => item === quote ? changed : item) : now.filter((item) => item !== quote))}
         onEditEnd={endEdit}
         onQuote={(quote) => {
@@ -813,7 +838,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </p>}
         <div className="composer-box">
         {!start && chips}
-        <QuoteChips key="quotes" quotes={quotes} disabled={sending} editing={editing} onEdit={setEditing} onRemove={(at) => setQuotes((now) => now.filter((_, index) => index !== at))} />
+        <QuoteChips key="quotes" quotes={quotes} disabled={sending} editing={editing} onEdit={editQuote} onRemove={(at) => setQuotes((now) => now.filter((_, index) => index !== at))} />
         {attachments.some((path) => !isImagePath(path)) && <div key="attached" className="composer-attached" role="group" aria-label="Attached to your next message">
           {attachments.filter((path) => !isImagePath(path)).map((path) => (
             <AttachedChip key={path} path={path} size={14} upload={staged.current.get(path)}>

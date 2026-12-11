@@ -74,6 +74,16 @@
 /* The change the arrows went to. */
 .diff-block-current .diff-number:first-child { box-shadow: inset 3px 0 0 var(--ink); }
 
+/* Side by side (DiffTable's `split`): each half coloured as its line, the version before left of a rule. Removed lines
+   are not struck through there: the left side is the version before. A place facing a line the other side has alone
+   is hatched. */
+.diff-split .diff-number + .diff-text { width: 50%; }
+.diff-split .diff-text:nth-child(2) { border-inline-end: 1px solid var(--line-strong); }
+.diff-split .diff-text { padding-left: 8px; }
+.diff-number.diff-add { color: var(--green-text); background: color-mix(in srgb, var(--green) 12%, transparent); }
+.diff-number.diff-del { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+.diff-filler { background: repeating-linear-gradient(-45deg, transparent 0 5px, color-mix(in srgb, var(--text-3) 30%, transparent) 5px 6px); }
+
 /* The whole document: removed lines are struck through. */
 .diff-del .diff-text { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--red) 60%, transparent); }
 .diff-del .diff-sign { text-decoration: none; }

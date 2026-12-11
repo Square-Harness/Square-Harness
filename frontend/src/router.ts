@@ -52,6 +52,12 @@ export function citationChat(route: Route) {
   return CHAT_MODES.includes(route.mode) ? route.id : route.from
 }
 
+/** The Assistant conversation open beside the viewer, where a passage quoted from a file goes (FileQuote.tsx): its id,
+ * '' for a new one not created yet, null when the viewer is beside no Assistant conversation. */
+export function assistantChat(route: Route) {
+  return route.mode === 'free' ? route.id ?? '' : null
+}
+
 function readLines(value: string | null): LineRange | undefined {
   const match = /^(\d+)(?:-(\d+))?$/.exec(value || '')
   if (!match) return

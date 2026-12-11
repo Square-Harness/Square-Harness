@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { createContext, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { api, ApiError, fileDownloadUrl, fileRawUrl, REFRESH_CITATIONS, type CitedDocument, type CompileError, type FileCompile, type FilePlacement, type NotesAnchor, type PlacementChoice, type ViewedFile } from '../api'
+import { api, ApiError, fileDownloadUrl, fileRawUrl, isFileQuote, REFRESH_CITATIONS, type CitedDocument, type FileQuote, type CompileError, type FileCompile, type FilePlacement, type NotesAnchor, type PlacementChoice, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeEditor, CodeView } from '../components/CodeEditor'
-import { AskBubble, NO_SELECTION, newPassageId, SelectionLayer, type SelectionState } from '../components/DocumentAsk'
+import { newPassageId } from '../components/DocumentAsk'
+import { fileSource, QuoteMargin } from '../components/FileQuote'
+import { QUOTE_SEND, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
 import { FilePlacementDialog } from '../components/FileProject'
 import { CopyButton, ErrorNote, Loading, Modal, modalOpen } from '../components/common'
 import { CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
@@ -15,8 +17,9 @@ import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../compone
 import { ago, bytes, displayPath } from '../format'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
 import { replaceBlock, toggleTask, type NoteBlock } from '../notes'
-import { fileLines, merged, posOfOffset, selectionsOf, withPassage } from '../selections'
-import { citationChat, citationTarget, closeFile, filesDeleted, href, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
+import { fileLines } from '../selections'
+import { useDraftQuotes } from '../quoteDrafts'
+import { assistantChat, citationChat, citationTarget, closeFile, filesDeleted, href, leaveFile, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type PdfPlace, type ViewerTarget } from '../router'
 import { useInFront } from '../keptTabs'
 import { useApp, useTick } from '../store'
 import { filePagesUrl } from '../api'
@@ -42,15 +45,6 @@ const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navig
 const notesPlaces = new Map<string, { line: number; top: number; at: number }>()
 // A project's notebook is the project's, edited from the project: it has no notes conversation.
 const PROJECT_NOTEBOOK = /(^|\/)projects\/[0-9a-f-]{36}\/project(-deleted)?\.md$/i
-
-/** Whether a press is on an element's own scroll bar (beside or below its content), not on what it holds. */
-function onScrollbar(target: Element, event: PointerEvent) {
-  if (!(target instanceof HTMLElement)) return false
-  const box = target.getBoundingClientRect()
-  const right = box.left + target.clientLeft + target.clientWidth, bottom = box.top + target.clientTop + target.clientHeight
-  return (target.scrollHeight > target.clientHeight && event.clientX >= right && event.clientX <= box.right)
-    || (target.scrollWidth > target.clientWidth && event.clientY >= bottom && event.clientY <= box.bottom)
-}
 
 /** The viewer page (#/file?path=…), for a file opened where no conversation is open; the bar above leads back. */
 export function FileView({ target }: { target?: ViewerTarget }) {
@@ -355,6 +349,8 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   useEffect(() => {
     if (!inFront) return
     const keys = (event: KeyboardEvent) => {
+      // A key a field of the page has used (Enter in the Reply bubble) is not a shortcut of the file.
+      if (event.defaultPrevented) return
       const command = event.ctrlKey || event.metaKey, key = event.key.toLowerCase()
       // A LaTeX source that compiles: Ctrl+S, like Ctrl+Enter, saves and compiles; elsewhere Ctrl+S only saves.
       if (command && (key === 'enter' || key === 's') && file?.compilable && !modalOpen()) { event.preventDefault(); void compile() }
@@ -532,110 +528,23 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
     await askIn(notesPath!, entry, { start: block.start, end: block.end, text: block.source }, top !== null ? { line: block.start, top } : null)
   }
 
-  // Any other text file of the open folder has a conversation of its own too (notes.py): Ask selects passages of it
-  // (DocumentAsk.tsx), and the question about them goes there. Markdown notes keep their blocks' Ask.
-  const documentPath = file?.kind === 'text' && file.editable && !snapshot ? file.conversation ?? null : null
-  const [selecting, setSelecting] = useState(false)
-  const [selection, setSelection] = useState<SelectionState>(NO_SELECTION)
-  const [question, setQuestion] = useState('')
-  const [sending, setSending] = useState(false)
-  const [askError, setAskError] = useState('')
+  // Reply in a text file: a passage selected in the editor is quoted, with a comment, in the next message of the
+  // Assistant conversation open beside the file (FileQuote.tsx, as a passage of a reply is); the passages quoted
+  // from this file are marked in it, their comments in its margin.
+  const quoteChat = useRouteValue(assistantChat)
+  const { quotes: chatQuotes, editing: chatEditing, setQuotes, setEditing: setQuoteEditing } = useDraftQuotes(quoteChat ?? null)
+  const quotable = quoteChat != null && !snapshot && (file?.kind === 'text' || file?.kind === 'markdown' && editing)
+  const fileQuotes = useMemo(() => chatQuotes.filter((quote): quote is FileQuote => isFileQuote(quote) && quote.file === path), [chatQuotes, path])
+  const editingHere = quotable && chatEditing && fileQuotes.includes(chatEditing as FileQuote) ? chatEditing : null
+  const quoteSource = useMemo(() => fileSource(path), [path])
+  const editorBox = useMemo(() => ({ get current() { return view.current?.querySelector<HTMLElement>('.code-editor') ?? null } }), [])
   const draftLines = useMemo(() => fileLines(draft), [draft])
-  /** The editor's own selection while it has the focus ([start, end] in its text), to become the first passage. */
-  const editorSelection = () => {
-    const area = view.current?.querySelector<HTMLTextAreaElement>('textarea.code-editor-input, textarea.file-view-editor')
-    return area && document.activeElement === area && area.selectionStart !== area.selectionEnd
-      ? [area.selectionStart, area.selectionEnd] as const : null
-  }
-  const keptSelection = useRef<readonly [number, number] | null>(null)
-  const startSelecting = (from: readonly [number, number] | null) => {
-    let initial = NO_SELECTION
-    if (from) {
-      const made = withPassage(draftLines, [], { id: newPassageId(), start: posOfOffset(draftLines, from[0]), end: posOfOffset(draftLines, from[1]) }, false)
-      if (made.id) initial = { passages: made.passages, focus: made.id, pending: null }
-    }
-    view.current?.querySelector<HTMLTextAreaElement>('textarea')?.blur()
-    window.getSelection()?.removeAllRanges()
-    setSelection(initial); setAskError(''); setSelecting(true)
-  }
-  const leaveSelecting = useCallback(() => { setSelecting(false); setSelection(NO_SELECTION); setAskError('') }, [])
-  // Another file, or one that has no conversation, ends the selecting; new text from disk keeps the passages in it.
-  useEffect(() => { if (!documentPath) leaveSelecting() }, [documentPath, leaveSelecting])
-  useEffect(() => { leaveSelecting() }, [path, leaveSelecting])
-  useEffect(() => {
-    setSelection((value) => value.passages.length ? { ...value, passages: merged(draftLines, value.passages) } : value)
-  }, [draftLines])
-  // Ctrl+I (⌘+I) starts selecting, again stops it; Escape drops the passages, then stops.
-  const shortcut = useEffectEvent((event: KeyboardEvent) => {
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'i') {
-      event.preventDefault(); event.stopPropagation()
-      if (selecting) leaveSelecting()
-      else startSelecting(editorSelection())
-    } else if (event.key === 'Escape' && selecting && !modalOpen()) {
-      event.preventDefault(); event.stopPropagation()
-      if (selection.passages.length || selection.pending) setSelection(NO_SELECTION)
-      else leaveSelecting()
-    }
-  })
-  useEffect(() => {
-    if (!inFront || !documentPath) return
-    window.addEventListener('keydown', shortcut, true)
-    return () => window.removeEventListener('keydown', shortcut, true)
-  }, [inFront, documentPath])
-  // A click outside the file stops selecting and drops the passages. Scrolling never does: a drag, a scroll bar
-  // (the browser's, or the app's thumbs) or a touch that scrolls is not a click.
-  useEffect(() => {
-    if (!selecting) return
-    let down: { x: number; y: number } | null = null
-    const pressed = (event: PointerEvent) => {
-      const target = event.target instanceof Element ? event.target : null
-      down = target && !target.closest('.code-editor-selecting, .doc-ask-toggle, .doc-ask-hint, .modal-scrim, .modal, .scroll-rail')
-        && !onScrollbar(target, event) ? { x: event.clientX, y: event.clientY } : null
-    }
-    const released = (event: PointerEvent) => {
-      if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) < 6) leaveSelecting()
-      down = null
-    }
-    const cancelled = () => { down = null }
-    document.addEventListener('pointerdown', pressed, true)
-    document.addEventListener('pointerup', released, true)
-    document.addEventListener('pointercancel', cancelled, true)
-    return () => {
-      document.removeEventListener('pointerdown', pressed, true)
-      document.removeEventListener('pointerup', released, true)
-      document.removeEventListener('pointercancel', cancelled, true)
-    }
-  }, [selecting, leaveSelecting])
-  const askDocument = async () => {
-    const passages = selection.passages, text = question.trim()
-    if (!documentPath || !passages.length || !text || sending) return
-    setSending(true); setAskError('')
-    try {
-      // A question is about the file as saved: edits not saved yet are saved first.
-      if (dirty && !(await save())) throw new Error('The file could not be saved, so the question was not sent: see the message above.')
-      const scroller = view.current?.querySelector<HTMLElement>('.code-editor')
-      const row = scroller?.querySelector<HTMLElement>(`.code-line[data-line="${passages[0].start.line}"]`)
-      const top = scroller && row ? row.getBoundingClientRect().top - scroller.getBoundingClientRect().top : null
-      const entry: AskedQuestion = { id: newPassageId(), start: passages[0].start.line, source: '', question: text, state: 'sending',
-        sent: Date.now(), passages: passages.map(({ start, end }) => ({ start, end })) }
-      const selections = selectionsOf(draftLines, passages)
-      if (!selections.length) throw new Error('The passages hold no text: select some.')
-      await askIn(documentPath, entry, { selections }, top !== null ? { line: passages[0].start.line, top } : null)
-      setQuestion('')
-      leaveSelecting()
-    } catch (reason) {
-      setAskError((reason as Error).message)
-    } finally {
-      setSending(false)
-    }
-  }
-  const askedPassages = useMemo(() => asked.flatMap((item) => item.passages ? [{ id: item.id, question: item.question, state: item.state,
-    error: item.error, passages: item.passages }] : []), [asked])
-  const askButton = documentPath && <button type="button" className={'btn btn-small doc-ask-toggle ' + (selecting ? 'btn-primary' : 'btn-quiet')}
-    aria-pressed={selecting} onMouseDown={() => { keptSelection.current = editorSelection() }}
-    onClick={() => { if (selecting) leaveSelecting(); else startSelecting(keptSelection.current); keptSelection.current = null }}
-    title={selecting ? `Stop selecting (${MOD_KEY}+I, or a click outside the file)` : `Select passages of this file and ask about them (${MOD_KEY}+I)`}>
-    Ask</button>
+  const quoting = quotable && <ReplySelection root={editorBox} enabled source={quoteSource} sendable={!!quoteChat} editing={editingHere}
+    onQuote={(quote) => setQuotes((now) => [...now, quote])}
+    onEdit={(quote, changed) => setQuotes((now) => changed ? now.map((item) => item === quote ? changed : item) : now.filter((item) => item !== quote))}
+    onEditEnd={() => setQuoteEditing(null)}
+    onSend={(quote, text) => window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: quoteChat!, quote, text } }))} />
+  const quoteMargin = quotable ? <QuoteMargin lines={draftLines} quotes={fileQuotes} editing={editingHere} onOpen={setQuoteEditing} /> : undefined
   // A new viewer of notes just asked about shows the block asked about where it was (not the top of the notes).
   useLayoutEffect(() => {
     const place = notesPlaces.get(path)
@@ -765,7 +674,6 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
   const saveButton = file?.editable && file.kind !== 'markdown' && <button type="button" className="btn btn-primary btn-small"
     disabled={!dirty || saving} onClick={() => void save()} title={saveTitle}>Save</button>
   const actions = <>
-    {askButton}
     {workingFile}
     {copyText}
     {file && <a className="btn btn-quiet btn-small" href={fileDownloadUrl(path)} download={file.name}
@@ -784,7 +692,6 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
       {panel && <ViewerHead name={name} title={snapshot?.title || displayPath(path)} onClose={onClose!}
         meta={<>{meta}{state && <> · <span className="file-view-state-inline">{state}</span></>}<span className="sr-only" role="status">{state}</span></>}
         tools={<>
-          {askButton}
           {workingFile}
           {copyText}
           {compileButton}
@@ -824,22 +731,16 @@ export function FileViewer({ target, onClose }: { target: ViewerTarget; onClose?
             return result.office
           }} />}
         {file?.kind === 'markdown' && (editing
-          ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} caret={caret} autoFocus={!caret} />
+          ? <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} caret={caret} autoFocus={!caret}
+              overlay={quoteMargin} margin={!!quoteMargin} />
           : <NotesDocument text={draft} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
               cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
               onCellText={editCell} onCellClose={leaveCell}
               onAsk={notesPath ? ask : undefined} asked={asked}
               onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} />)}
-        {selecting && <p className="doc-ask-hint muted small" role="status">Select a passage: drag across it, or double-click
-          where it starts, then where it ends. <kbd>{MOD_KEY}</kbd> held adds another; <kbd>Shift</kbd>+click stretches the nearest
-          one to the click; drag a passage's ends to move them. <kbd>{MOD_KEY}+I</kbd> or a click outside the file stops.</p>}
         {file?.kind === 'text' && <CodeEditor name={file.name} value={draft} onChange={setDraft} lines={lines} errorLines={errorLines}
-          onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} selecting={selecting}
-          overlay={documentPath && (selecting || askedPassages.length > 0) ? <SelectionLayer lines={draftLines} active={selecting}
-            value={selection} onChange={setSelection} asked={askedPassages}
-            bubble={<AskBubble count={selection.passages.length} question={question} onQuestion={setQuestion}
-              onSend={() => void askDocument()} onCancel={() => setSelection(NO_SELECTION)} sending={sending} error={askError} />} />
-            : undefined} />}
+          onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />}
+        {quoting}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}
         {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'}</p>}
       </div>
